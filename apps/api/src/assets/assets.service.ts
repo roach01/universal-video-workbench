@@ -1,0 +1,244 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Asset, AssetFolder, AssetKind as PrismaAssetKind } from '@prisma/client';
+import type { AssetKind, CreateAssetFolderInput, CreateAssetUploadInput, UpdateAssetFolderInput, UpdateAssetInput } from '@uvb/contracts';
+import { fileTypeFromBuffer } from 'file-type';
+import { lookup as lookupMime } from 'mime-types';
+import { nanoid } from 'nanoid';
+import sanitizeFilename from 'sanitize-filename';
+import { DomainError } from '../common/domain-error.js';
+import type { Environment } from '../config/environment.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { R2StorageService } from './r2-storage.service.js';
+
+const prismaKinds: Record<AssetKind, PrismaAssetKind> = { image: 'IMAGE', audio: 'AUDIO', video: 'VIDEO' };
+const apiKinds: Record<PrismaAssetKind, AssetKind> = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' };
+
+@Injectable()
+export class AssetsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: R2StorageService,
+    private readonly config: ConfigService<Environment, true>,
+  ) {}
+
+  async createUploadIntent(userId: string, input: CreateAssetUploadInput) {
+    const limit = this.limitFor(input.kind);
+    if (input.size > limit) throw new DomainError('ASSET_TOO_LARGE', '素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE, { limit });
+    this.assertMimeKind(input.kind, input.mimeType, input.fileName);
+    if (input.projectId) {
+      const count = await this.prisma.project.count({ where: { id: input.projectId, userId, deletedAt: null } });
+      if (!count) throw new DomainError('PROJECT_NOT_FOUND', '来源项目不存在', HttpStatus.NOT_FOUND);
+    }
+    const folderId = await this.resolveFolderId(userId, input.kind, input.folderId);
+    this.storage.assertConfigured();
+    const id = nanoid(24);
+    const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${userId}/assets/${id}`;
+    const uploadUrl = await this.storage.createUploadUrl(key, input.mimeType, input.size);
+    const asset = await this.prisma.asset.create({
+      data: {
+        id,
+        userId,
+        folderId,
+        sourceProjectId: input.projectId ?? null,
+        kind: prismaKinds[input.kind],
+        originalName: sanitizeFilename(input.fileName) || `asset-${id}`,
+        mimeType: input.mimeType.toLowerCase(),
+        size: BigInt(input.size),
+        r2Key: key,
+      },
+    });
+    return { asset: this.toDto(asset), uploadUrl, requiredHeaders: { 'Content-Type': input.mimeType } };
+  }
+
+  async completeUpload(userId: string, assetId: string, expectedEtag?: string) {
+    const asset = await this.requireAsset(userId, assetId, ['UPLOADING', 'FAILED']);
+    await this.prisma.asset.update({ where: { id: asset.id }, data: { status: 'VERIFYING', failureReason: null } });
+    try {
+      const head = await this.storage.head(asset.r2Key);
+      if (head.size !== Number(asset.size)) throw new DomainError('ASSET_SIZE_MISMATCH', '上传文件大小与声明不一致');
+      if (expectedEtag && head.etag && expectedEtag.replaceAll('"', '') !== head.etag) throw new DomainError('ASSET_ETAG_MISMATCH', '上传文件校验值不一致');
+      const detected = await fileTypeFromBuffer(await this.storage.readPrefix(asset.r2Key));
+      if (!detected) throw new DomainError('ASSET_TYPE_UNKNOWN', '无法识别素材的真实文件类型');
+      this.assertMimeKind(apiKinds[asset.kind], detected.mime, asset.originalName, false);
+      const updated = await this.prisma.asset.update({
+        where: { id: asset.id },
+        data: { status: 'READY', mimeType: detected.mime, etag: head.etag ?? null, failureReason: null },
+      });
+      return this.toDto(updated);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '素材验证失败';
+      await this.prisma.asset.update({ where: { id: asset.id }, data: { status: 'FAILED', failureReason: message } });
+      throw error;
+    }
+  }
+
+  async list(userId: string, options: { page: number; pageSize: number; query?: string; kind?: AssetKind; folderId?: string }) {
+    const where = {
+      userId,
+      deletedAt: null,
+      status: 'READY' as const,
+      ...(options.kind ? { kind: prismaKinds[options.kind] } : {}),
+      ...(options.folderId ? { folderId: options.folderId } : {}),
+      ...(options.query ? { originalName: { contains: options.query } } : {}),
+    };
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.asset.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (options.page - 1) * options.pageSize, take: options.pageSize }),
+      this.prisma.asset.count({ where }),
+    ]);
+    const signedItems = await Promise.all(items.map(async (asset) => {
+      try {
+        return { ...this.toDto(asset), accessUrl: await this.storage.createReadUrl(asset.r2Key, false) };
+      } catch {
+        return this.toDto(asset);
+      }
+    }));
+    return { items: signedItems, total, page: options.page, pageSize: options.pageSize };
+  }
+
+  async listFolders(userId: string, kind?: AssetKind) {
+    const folders = await this.prisma.assetFolder.findMany({
+      where: { userId, ...(kind ? { kind: prismaKinds[kind] } : {}) },
+      orderBy: [{ kind: 'asc' }, { updatedAt: 'desc' }],
+    });
+    return folders.map((folder) => this.folderToDto(folder));
+  }
+
+  async createFolder(userId: string, input: CreateAssetFolderInput) {
+    try {
+      const folder = await this.prisma.assetFolder.create({ data: { userId, kind: prismaKinds[input.kind], name: input.name.trim() } });
+      return this.folderToDto(folder);
+    } catch (error) {
+      if (this.isUniqueConstraint(error)) throw new DomainError('ASSET_FOLDER_EXISTS', '同类素材中已存在同名文件夹', HttpStatus.CONFLICT);
+      throw error;
+    }
+  }
+
+  async updateFolder(userId: string, folderId: string, input: UpdateAssetFolderInput) {
+    await this.requireFolder(userId, folderId);
+    try {
+      const folder = await this.prisma.assetFolder.update({ where: { id: folderId }, data: { name: input.name.trim() } });
+      return this.folderToDto(folder);
+    } catch (error) {
+      if (this.isUniqueConstraint(error)) throw new DomainError('ASSET_FOLDER_EXISTS', '同类素材中已存在同名文件夹', HttpStatus.CONFLICT);
+      throw error;
+    }
+  }
+
+  async deleteFolder(userId: string, folderId: string): Promise<void> {
+    await this.requireFolder(userId, folderId);
+    await this.prisma.assetFolder.delete({ where: { id: folderId } });
+  }
+
+  async updateAsset(userId: string, assetId: string, input: UpdateAssetInput) {
+    const asset = await this.requireAsset(userId, assetId, ['READY', 'FAILED', 'UPLOADING']);
+    const data = {
+      ...(input.name === undefined ? {} : { originalName: sanitizeFilename(input.name) || asset.originalName }),
+      ...(input.folderId === undefined ? {} : { folderId: input.folderId === null ? null : await this.resolveFolderId(userId, apiKinds[asset.kind], input.folderId) }),
+    };
+    return this.toDto(await this.prisma.asset.update({ where: { id: asset.id }, data }));
+  }
+
+  async createAccessUrl(userId: string, assetId: string, provider = false) {
+    const asset = await this.requireAsset(userId, assetId, ['READY']);
+    return { url: await this.storage.createReadUrl(asset.r2Key, provider), expiresIn: this.config.getOrThrow(provider ? 'R2_PROVIDER_URL_TTL_SECONDS' : 'R2_READ_URL_TTL_SECONDS') };
+  }
+
+  async permanentDelete(userId: string, assetId: string): Promise<void> {
+    const asset = await this.requireAsset(userId, assetId, ['READY', 'FAILED', 'UPLOADING']);
+    const references = await this.prisma.assetReference.count({ where: { assetId } });
+    if (references) throw new DomainError('ASSET_IN_USE', '素材仍被画布、版本或运行引用', HttpStatus.CONFLICT, { references });
+    await this.storage.delete(asset.r2Key);
+    await this.prisma.asset.delete({ where: { id: asset.id } });
+  }
+
+  async storeGenerated(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; body: Uint8Array }) {
+    const id = nanoid(24);
+    const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${input.userId}/assets/${id}`;
+    const uploaded = await this.storage.put(key, input.body, input.mimeType);
+    const kind = this.kindForMime(input.mimeType);
+    const folderId = await this.resolveFolderId(input.userId, kind);
+    const asset = await this.prisma.asset.create({
+      data: {
+        id,
+        userId: input.userId,
+        folderId,
+        sourceProjectId: input.projectId,
+        sourceRunId: input.runId,
+        sourceNodeRunId: input.nodeRunId,
+        sourceType: 'GENERATED',
+        kind: prismaKinds[kind],
+        status: 'READY',
+        originalName: sanitizeFilename(input.name) || `generated-${id}`,
+        mimeType: input.mimeType,
+        size: BigInt(input.body.byteLength),
+        r2Key: key,
+        etag: uploaded.etag ?? null,
+      },
+    });
+    return asset;
+  }
+
+  private async requireAsset(userId: string, assetId: string, statuses: Array<Asset['status']>): Promise<Asset> {
+    const asset = await this.prisma.asset.findFirst({ where: { id: assetId, userId, status: { in: statuses }, deletedAt: null } });
+    if (!asset) throw new DomainError('ASSET_NOT_FOUND', '素材不存在', HttpStatus.NOT_FOUND);
+    return asset;
+  }
+
+  private async requireFolder(userId: string, folderId: string): Promise<AssetFolder> {
+    const folder = await this.prisma.assetFolder.findFirst({ where: { id: folderId, userId } });
+    if (!folder) throw new DomainError('ASSET_FOLDER_NOT_FOUND', '素材文件夹不存在', HttpStatus.NOT_FOUND);
+    return folder;
+  }
+
+  private async resolveFolderId(userId: string, kind: AssetKind, requestedId?: string): Promise<string | null> {
+    const folder = await this.prisma.assetFolder.findFirst({
+      where: { userId, kind: prismaKinds[kind], ...(requestedId ? { id: requestedId } : {}) },
+      select: { id: true },
+      ...(!requestedId ? { orderBy: { createdAt: 'asc' as const } } : {}),
+    });
+    if (requestedId && !folder) throw new DomainError('ASSET_FOLDER_NOT_FOUND', '素材文件夹不存在或类型不匹配', HttpStatus.NOT_FOUND);
+    return folder?.id ?? null;
+  }
+
+  private assertMimeKind(kind: AssetKind, mimeType: string, fileName: string, checkExtension = true): void {
+    const normalized = mimeType.toLowerCase();
+    if (!normalized.startsWith(`${kind}/`)) throw new DomainError('ASSET_KIND_MISMATCH', '素材类型与 MIME 不一致');
+    if (!checkExtension) return;
+    const inferred = lookupMime(fileName);
+    if (inferred && !inferred.startsWith(`${kind}/`)) throw new DomainError('ASSET_EXTENSION_MISMATCH', '文件扩展名与素材类型不一致');
+  }
+
+  private kindForMime(mimeType: string): AssetKind {
+    const kind = mimeType.split('/')[0];
+    if (kind === 'image' || kind === 'audio' || kind === 'video') return kind;
+    throw new DomainError('UNSUPPORTED_GENERATED_ASSET', 'Provider 返回了不支持的素材类型');
+  }
+
+  private limitFor(kind: AssetKind): number {
+    return this.config.getOrThrow({ image: 'ASSET_IMAGE_MAX_BYTES', audio: 'ASSET_AUDIO_MAX_BYTES', video: 'ASSET_VIDEO_MAX_BYTES' }[kind] as 'ASSET_IMAGE_MAX_BYTES');
+  }
+
+  private folderToDto(folder: Pick<AssetFolder, 'id' | 'kind' | 'name' | 'createdAt' | 'updatedAt'>) {
+    return { id: folder.id, kind: apiKinds[folder.kind], name: folder.name, createdAt: folder.createdAt.toISOString(), updatedAt: folder.updatedAt.toISOString() };
+  }
+
+  private toDto(asset: Pick<Asset, 'id' | 'kind' | 'status' | 'originalName' | 'mimeType' | 'size' | 'folderId' | 'sourceProjectId' | 'sourceType' | 'createdAt'>) {
+    return {
+      id: asset.id,
+      kind: apiKinds[asset.kind],
+      status: asset.status,
+      originalName: asset.originalName,
+      mimeType: asset.mimeType,
+      size: asset.size.toString(),
+      folderId: asset.folderId ?? null,
+      sourceProjectId: asset.sourceProjectId ?? null,
+      sourceType: asset.sourceType,
+      createdAt: asset.createdAt.toISOString(),
+    };
+  }
+
+  private isUniqueConstraint(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+  }
+}

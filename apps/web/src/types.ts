@@ -1,0 +1,76 @@
+import type { Node } from '@xyflow/react';
+import type { CanvasNode, NodeRunDto, RunArtifactDto } from '@uvb/contracts';
+
+export type AssetKind = 'image' | 'audio' | 'video';
+
+export interface MediaAsset {
+  id: string;
+  kind: AssetKind;
+  name: string;
+  folderId: string | null;
+  meta: string;
+  mimeType: string;
+  size: string;
+  url?: string;
+}
+
+export type OutputKind = 'text' | 'json' | 'image' | 'audio' | 'video' | 'file' | 'media';
+
+export interface NodeOutput {
+  port: string;
+  kind: OutputKind;
+  file: string;
+}
+
+export interface NodeRuntime extends NodeRunDto {
+  artifacts: RunArtifactDto[];
+}
+
+export interface WorkflowNodeData extends Record<string, unknown> {
+  name: string;
+  kind: string;
+  glyph: string;
+  summary: string;
+  group?: string;
+  assets?: string[];
+  output?: NodeOutput;
+  highlighted?: boolean;
+  disabled?: boolean;
+  status?: '就绪' | '运行中' | '完成' | '失败';
+  runtime?: NodeRuntime;
+  previewAsset?: MediaAsset;
+  nodeType: CanvasNode['type'];
+  config: Record<string, unknown>;
+  mentionNames?: Record<string, string>;
+  onRename?: (nodeId: string, name: string) => void;
+}
+
+export type WorkflowNode = Node<WorkflowNodeData, 'workbench'>;
+
+export interface WorkflowGroupData extends Record<string, unknown> {
+  name: string;
+  childCount: number;
+  onRename?: (groupId: string, name: string) => void;
+}
+
+export type WorkflowGroupNode = Node<WorkflowGroupData, 'group'>;
+export type CanvasFlowNode = WorkflowNode | WorkflowGroupNode;
+
+export const isWorkflowGroup = (node: CanvasFlowNode): node is WorkflowGroupNode => node.type === 'group';
+export const isWorkflowNode = (node: CanvasFlowNode): node is WorkflowNode => node.type === 'workbench';
+
+export interface PaletteItem {
+  name: string;
+  kind: string;
+  glyph: string;
+  group?: string;
+  nodeType: CanvasNode['type'];
+}
+
+export interface CanvasContextMenu {
+  nodeId?: string;
+  x: number;
+  y: number;
+}
+
+export type ContextAction = 'run' | 'through' | 'duplicate' | 'toggle' | 'delete' | 'add-text' | 'add-media' | 'fit';

@@ -1,0 +1,274 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { Prisma, type Run, type RunMode } from '@prisma/client';
+import { canvasGraphSchema, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CreateRunInput } from '@uvb/contracts';
+import { uniq } from 'lodash-es';
+import { AssetsService } from '../assets/assets.service.js';
+import { DomainError } from '../common/domain-error.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { selectNodeIds } from './run-selection.js';
+
+@Injectable()
+export class RunsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly assets: AssetsService,
+  ) {}
+
+  async create(userId: string, input: CreateRunInput, batchId?: string) {
+    const canvas = await this.prisma.canvas.findFirst({
+      where: { projectId: input.projectId, project: { userId, deletedAt: null } },
+      include: { project: true },
+    });
+    if (!canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
+    const parsed = canvasGraphSchema.safeParse(canvas.graph);
+    if (!parsed.success) throw new DomainError('INVALID_CANVAS', '画布数据不合法', HttpStatus.UNPROCESSABLE_ENTITY, parsed.error.flatten());
+    const validation = validateRunnableGraph(parsed.data);
+    if (!validation.valid) throw new DomainError('CANVAS_NOT_RUNNABLE', '画布当前无法运行', HttpStatus.UNPROCESSABLE_ENTITY, { errors: validation.errors });
+
+    let selectedIds: string[];
+    try {
+      selectedIds = selectNodeIds(parsed.data, input.mode, input.targetNodeId);
+    } catch (error) {
+      throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
+    }
+    if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
+    const selected = new Set(selectedIds);
+    const references = this.assetReferences(parsed.data).filter((reference) => selected.has(reference.nodeId));
+    const assetIds = uniq(references.map((reference) => reference.assetId));
+    if (assetIds.length) {
+      const assets = await this.prisma.asset.findMany({ where: { id: { in: assetIds }, userId, status: 'READY', deletedAt: null }, select: { id: true, kind: true } });
+      if (assets.length !== assetIds.length) throw new DomainError('INVALID_ASSET_REFERENCE', '运行引用了不存在或未就绪的素材');
+    }
+
+    const run = await this.prisma.$transaction(async (transaction) => {
+      const version = await transaction.canvasVersion.upsert({
+        where: { canvasId_version: { canvasId: canvas.id, version: canvas.revision } },
+        update: {},
+        create: { canvasId: canvas.id, version: canvas.revision, graph: parsed.data as Prisma.InputJsonValue },
+      });
+      const created = await transaction.run.create({
+        data: {
+          userId,
+          projectId: input.projectId,
+          canvasVersionId: version.id,
+          batchId: batchId ?? null,
+          mode: input.mode,
+          targetNodeId: input.targetNodeId ?? null,
+          ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
+          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {} } as Prisma.InputJsonValue,
+          nodeRuns: {
+            create: parsed.data.nodes.filter((node) => selected.has(node.id)).map((node) => ({ nodeId: node.id, nodeType: node.type })),
+          },
+        },
+      });
+      if (references.length) {
+        await transaction.assetReference.createMany({
+          data: references.flatMap((reference) => [
+            { ...reference, canvasVersionId: version.id },
+            { ...reference, runId: created.id },
+          ]),
+        });
+      }
+      return created;
+    });
+    return this.toDto(run);
+  }
+
+  async createBatch(userId: string, input: { projectId: string; variables: Array<Record<string, unknown>> }) {
+    if (!input.variables.length || input.variables.length > 100) throw new DomainError('INVALID_BATCH_SIZE', '批量运行数量应为 1 到 100');
+    const batch = await this.prisma.batch.create({
+      data: { userId, projectId: input.projectId, variables: input.variables as Prisma.InputJsonValue },
+    });
+    try {
+      const runs = [];
+      for (const variables of input.variables) {
+        runs.push(await this.create(userId, { projectId: input.projectId, mode: 'BATCH', variables }, batch.id));
+      }
+      return { id: batch.id, status: batch.status, runs };
+    } catch (error) {
+      await this.prisma.batch.update({ where: { id: batch.id }, data: { status: 'FAILED' } });
+      throw error;
+    }
+  }
+
+  async list(userId: string, projectId?: string) {
+    const runs = await this.prisma.run.findMany({
+      where: { userId, ...(projectId ? { projectId } : {}) },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    return runs.map((run) => this.toDto(run));
+  }
+
+  async listBatches(userId: string, projectId?: string) {
+    return this.prisma.batch.findMany({
+      where: { userId, ...(projectId ? { projectId } : {}) },
+      include: { _count: { select: { runs: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+
+  async pauseBatch(userId: string, batchId: string) {
+    await this.requireBatch(userId, batchId);
+    await this.prisma.$transaction([
+      this.prisma.batch.update({ where: { id: batchId }, data: { status: 'PAUSED' } }),
+      this.prisma.run.updateMany({ where: { batchId, userId, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'PAUSED' } }),
+    ]);
+    return this.prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+  }
+
+  async resumeBatch(userId: string, batchId: string) {
+    await this.requireBatch(userId, batchId);
+    await this.prisma.$transaction([
+      this.prisma.batch.update({ where: { id: batchId }, data: { status: 'QUEUED' } }),
+      this.prisma.run.updateMany({ where: { batchId, userId, status: 'PAUSED' }, data: { status: 'QUEUED', workerId: null, heartbeatAt: null } }),
+    ]);
+    return this.prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+  }
+
+  async cancelBatch(userId: string, batchId: string) {
+    await this.requireBatch(userId, batchId);
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.batch.update({ where: { id: batchId }, data: { status: 'CANCELLED' } }),
+      this.prisma.run.updateMany({ where: { batchId, userId, status: { in: ['QUEUED', 'PAUSED'] } }, data: { status: 'CANCELLED', cancelRequestedAt: now, finishedAt: now } }),
+      this.prisma.run.updateMany({ where: { batchId, userId, status: 'RUNNING' }, data: { cancelRequestedAt: now } }),
+    ]);
+    return this.prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
+  }
+
+  async detail(userId: string, runId: string) {
+    const run = await this.prisma.run.findFirst({
+      where: { id: runId, userId },
+      include: { nodeRuns: { orderBy: [{ attempt: 'asc' }, { createdAt: 'asc' }] }, artifacts: { orderBy: { createdAt: 'asc' } } },
+    });
+    if (!run) throw new DomainError('RUN_NOT_FOUND', '运行不存在', HttpStatus.NOT_FOUND);
+    const artifacts = await Promise.all(run.artifacts.map(async (artifact) => {
+      let url: string | undefined;
+      if (artifact.assetId) {
+        try { url = (await this.assets.createAccessUrl(userId, artifact.assetId)).url; } catch { /* metadata and diagnostics remain available */ }
+      }
+      return {
+        id: artifact.id,
+        nodeRunId: artifact.nodeRunId,
+        assetId: artifact.assetId,
+        kind: artifact.kind,
+        name: artifact.name,
+        mimeType: artifact.mimeType,
+        textContent: artifact.textContent,
+        jsonContent: artifact.jsonContent,
+        ...(url ? { url } : {}),
+        createdAt: artifact.createdAt.toISOString(),
+      };
+    }));
+    return {
+      ...this.toDto(run),
+      nodeRuns: run.nodeRuns.map((nodeRun) => ({
+        id: nodeRun.id,
+        nodeId: nodeRun.nodeId,
+        nodeType: nodeRun.nodeType,
+        status: nodeRun.status,
+        attempt: nodeRun.attempt,
+        provider: nodeRun.provider,
+        input: nodeRun.input,
+        output: nodeRun.output,
+        errorCategory: nodeRun.errorCategory,
+        errorMessage: nodeRun.errorMessage,
+        diagnostic: resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage),
+        startedAt: nodeRun.startedAt?.toISOString() ?? null,
+        finishedAt: nodeRun.finishedAt?.toISOString() ?? null,
+        updatedAt: nodeRun.updatedAt.toISOString(),
+      })),
+      artifacts,
+    };
+  }
+
+  async pause(userId: string, runId: string) {
+    const result = await this.prisma.run.updateMany({ where: { id: runId, userId, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'PAUSED' } });
+    if (!result.count) throw new DomainError('RUN_NOT_PAUSABLE', '当前运行无法暂停', HttpStatus.CONFLICT);
+    return this.detail(userId, runId);
+  }
+
+  async resume(userId: string, runId: string) {
+    const result = await this.prisma.run.updateMany({
+      where: { id: runId, userId, status: 'PAUSED' },
+      data: { status: 'QUEUED', workerId: null, heartbeatAt: null },
+    });
+    if (!result.count) throw new DomainError('RUN_NOT_RESUMABLE', '当前运行无法恢复', HttpStatus.CONFLICT);
+    return this.detail(userId, runId);
+  }
+
+  async cancel(userId: string, runId: string) {
+    const run = await this.requireRun(userId, runId);
+    if (['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(run.status)) throw new DomainError('RUN_NOT_CANCELLABLE', '当前运行无法取消', HttpStatus.CONFLICT);
+    await this.prisma.run.update({
+      where: { id: run.id },
+      data: run.status === 'RUNNING' ? { cancelRequestedAt: new Date() } : { status: 'CANCELLED', cancelRequestedAt: new Date(), finishedAt: new Date() },
+    });
+    return this.detail(userId, runId);
+  }
+
+  async retry(userId: string, runId: string) {
+    const run = await this.prisma.run.findFirst({ where: { id: runId, userId }, include: { canvasVersion: true } });
+    if (!run) throw new DomainError('RUN_NOT_FOUND', '运行不存在', HttpStatus.NOT_FOUND);
+    if (!['FAILED', 'NEEDS_REVIEW', 'CANCELLED'].includes(run.status)) throw new DomainError('RUN_NOT_RETRYABLE', '当前运行无法重试', HttpStatus.CONFLICT);
+    const graph = canvasGraphSchema.parse(run.canvasVersion.graph);
+    const nodeIds = selectNodeIds(graph, run.mode, run.targetNodeId ?? undefined);
+    const nextAttempt = run.attempt + 1;
+    await this.prisma.$transaction([
+      this.prisma.run.update({
+        where: { id: run.id },
+        data: { status: 'QUEUED', attempt: nextAttempt, progress: 0, workerId: null, heartbeatAt: null, cancelRequestedAt: null, startedAt: null, finishedAt: null, errorCategory: null, errorMessage: null },
+      }),
+      this.prisma.nodeRun.createMany({
+        data: graph.nodes.filter((node) => nodeIds.includes(node.id)).map((node) => ({ runId: run.id, nodeId: node.id, nodeType: node.type, attempt: nextAttempt })),
+      }),
+    ]);
+    return this.detail(userId, runId);
+  }
+
+  async pauseQueue(userId: string): Promise<void> {
+    await this.prisma.user.update({ where: { id: userId }, data: { queuePausedAt: new Date() } });
+  }
+
+  async resumeQueue(userId: string): Promise<void> {
+    await this.prisma.user.update({ where: { id: userId }, data: { queuePausedAt: null } });
+  }
+
+  private async requireRun(userId: string, runId: string): Promise<Run> {
+    const run = await this.prisma.run.findFirst({ where: { id: runId, userId } });
+    if (!run) throw new DomainError('RUN_NOT_FOUND', '运行不存在', HttpStatus.NOT_FOUND);
+    return run;
+  }
+
+  private async requireBatch(userId: string, batchId: string) {
+    const batch = await this.prisma.batch.findFirst({ where: { id: batchId, userId } });
+    if (!batch) throw new DomainError('BATCH_NOT_FOUND', '批次不存在', HttpStatus.NOT_FOUND);
+    return batch;
+  }
+
+  private assetReferences(graph: CanvasGraph): Array<{ assetId: string; nodeId: string }> {
+    return graph.nodes.flatMap((node) => {
+      if (node.type === 'asset.reference') return node.config.assetIds.map((assetId) => ({ assetId, nodeId: node.id }));
+      return [];
+    });
+  }
+
+  private toDto(run: Pick<Run, 'id' | 'projectId' | 'mode' | 'targetNodeId' | 'status' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
+    return {
+      id: run.id,
+      projectId: run.projectId,
+      mode: run.mode,
+      targetNodeId: run.targetNodeId,
+      status: run.status,
+      progress: run.progress,
+      attempt: run.attempt,
+      errorCategory: run.errorCategory,
+      errorMessage: run.errorMessage,
+      diagnostic: resolveRunDiagnostic(run.errorCategory, run.errorMessage),
+      createdAt: run.createdAt.toISOString(),
+      updatedAt: run.updatedAt.toISOString(),
+    };
+  }
+}

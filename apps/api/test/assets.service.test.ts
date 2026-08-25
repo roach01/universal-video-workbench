@@ -1,0 +1,99 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AssetsService } from '../src/assets/assets.service.js';
+
+const settings = {
+  R2_KEY_PREFIX: 'users',
+  ASSET_IMAGE_MAX_BYTES: 25 * 1024 * 1024,
+  ASSET_AUDIO_MAX_BYTES: 200 * 1024 * 1024,
+  ASSET_VIDEO_MAX_BYTES: 2 * 1024 * 1024 * 1024,
+};
+
+describe('AssetsService', () => {
+  it('includes signed read URLs in a listed page without per-asset browser requests', async () => {
+    const createdAt = new Date('2026-08-25T00:00:00Z');
+    const asset = { id: 'asset-1', userId: 'user-1', folderId: null, kind: 'IMAGE', status: 'READY', originalName: 'slow.png', mimeType: 'image/png', size: 42n, r2Key: 'users/user-1/assets/asset-1', sourceProjectId: null, sourceType: 'UPLOAD', createdAt };
+    const prisma = {
+      asset: { findMany: vi.fn().mockResolvedValue([asset]), count: vi.fn().mockResolvedValue(1) },
+      $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    const storage = { createReadUrl: vi.fn().mockResolvedValue('https://r2.example/slow.png') };
+    const config = { getOrThrow: vi.fn().mockReturnValue(900) };
+    const service = new AssetsService(prisma as never, storage as never, config as never);
+
+    const result = await service.list('user-1', { page: 1, pageSize: 30 });
+
+    expect(result.items[0]).toMatchObject({ id: 'asset-1', accessUrl: 'https://r2.example/slow.png' });
+    expect(storage.createReadUrl).toHaveBeenCalledWith(asset.r2Key, false);
+  });
+
+  it('creates a private user-scoped R2 upload intent', async () => {
+    const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ ...data, status: 'UPLOADING', sourceType: 'UPLOAD', createdAt: new Date('2026-08-25T00:00:00Z') }));
+    const prisma = {
+      project: { count: vi.fn().mockResolvedValue(1) },
+      assetFolder: { findFirst: vi.fn().mockResolvedValue({ id: 'folder-1' }) },
+      asset: { create },
+    };
+    const storage = { assertConfigured: vi.fn(), createUploadUrl: vi.fn().mockResolvedValue('https://r2.example/upload') };
+    const config = { getOrThrow: (key: keyof typeof settings) => settings[key] };
+    const service = new AssetsService(prisma as never, storage as never, config as never);
+
+    const result = await service.createUploadIntent('user-1', {
+      projectId: 'project-1', kind: 'image', fileName: 'reference.png', mimeType: 'image/png', size: 1024,
+    });
+
+    expect(result.uploadUrl).toBe('https://r2.example/upload');
+    expect(result.asset.id).toBeTruthy();
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ userId: 'user-1', folderId: 'folder-1', r2Key: expect.stringMatching(/^users\/user-1\/assets\/[\w-]+$/) }),
+    }));
+  });
+
+  it('rejects an oversized upload before signing it', async () => {
+    const storage = { assertConfigured: vi.fn(), createUploadUrl: vi.fn() };
+    const service = new AssetsService({} as never, storage as never, { getOrThrow: (key: keyof typeof settings) => settings[key] } as never);
+
+    await expect(service.createUploadIntent('user-1', {
+      kind: 'image', fileName: 'huge.png', mimeType: 'image/png', size: settings.ASSET_IMAGE_MAX_BYTES + 1,
+    })).rejects.toMatchObject({ code: 'ASSET_TOO_LARGE' });
+    expect(storage.createUploadUrl).not.toHaveBeenCalled();
+  });
+
+  it('creates, renames and deletes a typed user folder', async () => {
+    const createdAt = new Date('2026-08-25T00:00:00Z');
+    const prisma = {
+      assetFolder: {
+        create: vi.fn().mockResolvedValue({ id: 'folder-1', userId: 'user-1', kind: 'IMAGE', name: '分镜参考', createdAt, updatedAt: createdAt }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'folder-1', userId: 'user-1', kind: 'IMAGE', name: '分镜参考', createdAt, updatedAt: createdAt }),
+        update: vi.fn().mockResolvedValue({ id: 'folder-1', userId: 'user-1', kind: 'IMAGE', name: '人物参考', createdAt, updatedAt: createdAt }),
+        delete: vi.fn().mockResolvedValue({ id: 'folder-1' }),
+      },
+    };
+    const service = new AssetsService(prisma as never, {} as never, {} as never);
+
+    const folder = await service.createFolder('user-1', { kind: 'image', name: '分镜参考' });
+    const renamed = await service.updateFolder('user-1', 'folder-1', { name: '人物参考' });
+    await service.deleteFolder('user-1', 'folder-1');
+
+    expect(folder).toMatchObject({ id: 'folder-1', kind: 'image', name: '分镜参考' });
+    expect(renamed).toMatchObject({ id: 'folder-1', kind: 'image', name: '人物参考' });
+    expect(prisma.assetFolder.delete).toHaveBeenCalledWith({ where: { id: 'folder-1' } });
+  });
+
+  it('renames an asset and validates its destination folder kind', async () => {
+    const createdAt = new Date('2026-08-25T00:00:00Z');
+    const asset = { id: 'asset-1', userId: 'user-1', folderId: null, kind: 'IMAGE', status: 'READY', originalName: 'old.png', mimeType: 'image/png', size: 42n, sourceProjectId: null, sourceType: 'UPLOAD', deletedAt: null, createdAt };
+    const prisma = {
+      asset: {
+        findFirst: vi.fn().mockResolvedValue(asset),
+        update: vi.fn().mockResolvedValue({ ...asset, folderId: 'folder-1', originalName: 'hero.png' }),
+      },
+      assetFolder: { findFirst: vi.fn().mockResolvedValue({ id: 'folder-1', kind: 'IMAGE' }) },
+    };
+    const service = new AssetsService(prisma as never, {} as never, {} as never);
+
+    const updated = await service.updateAsset('user-1', 'asset-1', { name: 'hero.png', folderId: 'folder-1' });
+
+    expect(updated).toMatchObject({ id: 'asset-1', originalName: 'hero.png', folderId: 'folder-1' });
+    expect(prisma.asset.update).toHaveBeenCalledWith({ where: { id: 'asset-1' }, data: { originalName: 'hero.png', folderId: 'folder-1' } });
+  });
+});

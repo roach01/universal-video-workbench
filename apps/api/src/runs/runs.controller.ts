@@ -1,0 +1,87 @@
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { createRunInputSchema, type CreateRunInput } from '@uvb/contracts';
+import { z } from 'zod';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
+import { CurrentUser, type AuthenticatedUser } from '../common/current-user.js';
+import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { RunsService } from './runs.service.js';
+
+const batchSchema = z.object({ projectId: z.string().min(1), variables: z.array(z.record(z.string(), z.unknown())).min(1).max(100) });
+
+@Controller()
+@UseGuards(JwtAuthGuard)
+export class RunsController {
+  constructor(private readonly runs: RunsService) {}
+
+  @Post('runs')
+  create(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(createRunInputSchema)) input: CreateRunInput) {
+    return this.runs.create(user.id, input);
+  }
+
+  @Get('runs')
+  list(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId?: string) {
+    return this.runs.list(user.id, projectId);
+  }
+
+  @Post('runs/queue/pause')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  pauseQueue(@CurrentUser() user: AuthenticatedUser) {
+    return this.runs.pauseQueue(user.id);
+  }
+
+  @Post('runs/queue/resume')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  resumeQueue(@CurrentUser() user: AuthenticatedUser) {
+    return this.runs.resumeQueue(user.id);
+  }
+
+  @Get('runs/:runId')
+  detail(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
+    return this.runs.detail(user.id, runId);
+  }
+
+  @Post('runs/:runId/pause')
+  pause(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
+    return this.runs.pause(user.id, runId);
+  }
+
+  @Post('runs/:runId/resume')
+  resume(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
+    return this.runs.resume(user.id, runId);
+  }
+
+  @Post('runs/:runId/cancel')
+  cancel(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
+    return this.runs.cancel(user.id, runId);
+  }
+
+  @Post('runs/:runId/retry')
+  retry(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
+    return this.runs.retry(user.id, runId);
+  }
+
+  @Post('batches')
+  createBatch(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(batchSchema)) input: z.infer<typeof batchSchema>) {
+    return this.runs.createBatch(user.id, input);
+  }
+
+  @Get('batches')
+  listBatches(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId?: string) {
+    return this.runs.listBatches(user.id, projectId);
+  }
+
+  @Post('batches/:batchId/pause')
+  pauseBatch(@CurrentUser() user: AuthenticatedUser, @Param('batchId') batchId: string) {
+    return this.runs.pauseBatch(user.id, batchId);
+  }
+
+  @Post('batches/:batchId/resume')
+  resumeBatch(@CurrentUser() user: AuthenticatedUser, @Param('batchId') batchId: string) {
+    return this.runs.resumeBatch(user.id, batchId);
+  }
+
+  @Post('batches/:batchId/cancel')
+  cancelBatch(@CurrentUser() user: AuthenticatedUser, @Param('batchId') batchId: string) {
+    return this.runs.cancelBatch(user.id, batchId);
+  }
+}

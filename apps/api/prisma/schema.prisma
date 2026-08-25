@@ -1,0 +1,357 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum AssetKind {
+  IMAGE
+  AUDIO
+  VIDEO
+}
+
+enum AssetStatus {
+  UPLOADING
+  VERIFYING
+  READY
+  FAILED
+  DELETED
+}
+
+enum AssetSourceType {
+  UPLOAD
+  GENERATED
+}
+
+enum RunStatus {
+  QUEUED
+  RUNNING
+  PAUSED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  NEEDS_REVIEW
+}
+
+enum RunMode {
+  NODE
+  THROUGH
+  ALL
+  BATCH
+}
+
+enum NodeRunStatus {
+  WAITING
+  SUBMITTING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  BLOCKED
+  CANCELLED
+  NEEDS_REVIEW
+}
+
+enum BatchStatus {
+  QUEUED
+  RUNNING
+  PAUSED
+  SUCCEEDED
+  PARTIAL
+  FAILED
+  CANCELLED
+}
+
+enum ArtifactKind {
+  TEXT
+  JSON
+  IMAGE
+  AUDIO
+  VIDEO
+  FILE
+}
+
+enum SkillSourceType {
+  ZIP
+  GIT
+}
+
+model User {
+  id              String           @id @default(cuid()) @db.VarChar(30)
+  email           String           @unique @db.VarChar(191)
+  displayName     String           @db.VarChar(100)
+  passwordHash    String           @db.VarChar(255)
+  queuePausedAt   DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  refreshSessions RefreshSession[]
+  projects        Project[]
+  assetFolders    AssetFolder[]
+  assets          Asset[]
+  skills          Skill[]
+  runs            Run[]
+  batches         Batch[]
+  auditLogs       AuditLog[]
+}
+
+model RefreshSession {
+  id        String    @id @default(cuid()) @db.VarChar(30)
+  userId    String    @db.VarChar(30)
+  tokenHash String    @db.VarChar(255)
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model Project {
+  id           String    @id @default(cuid()) @db.VarChar(30)
+  userId       String    @db.VarChar(30)
+  name         String    @db.VarChar(120)
+  deletedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  canvas       Canvas?
+  runs         Run[]
+  batches      Batch[]
+  sourceAssets Asset[]   @relation("AssetSourceProject")
+
+  @@index([userId, deletedAt, updatedAt])
+}
+
+model Canvas {
+  id        String           @id @default(cuid()) @db.VarChar(30)
+  projectId String           @unique @db.VarChar(30)
+  revision  Int              @default(0)
+  graph     Json
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  project   Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  versions  CanvasVersion[]
+  assetRefs AssetReference[]
+}
+
+model CanvasVersion {
+  id        String           @id @default(cuid()) @db.VarChar(30)
+  canvasId  String           @db.VarChar(30)
+  version   Int
+  graph     Json
+  createdAt DateTime         @default(now())
+  canvas    Canvas           @relation(fields: [canvasId], references: [id], onDelete: Cascade)
+  runs      Run[]
+  assetRefs AssetReference[]
+
+  @@unique([canvasId, version])
+}
+
+model Asset {
+  id              String           @id @default(cuid()) @db.VarChar(30)
+  userId          String           @db.VarChar(30)
+  folderId        String?          @db.VarChar(30)
+  sourceProjectId String?          @db.VarChar(30)
+  sourceRunId     String?          @db.VarChar(30)
+  sourceNodeRunId String?          @db.VarChar(30)
+  kind            AssetKind
+  status          AssetStatus      @default(UPLOADING)
+  sourceType      AssetSourceType  @default(UPLOAD)
+  originalName    String           @db.VarChar(255)
+  mimeType        String           @db.VarChar(127)
+  size            BigInt
+  r2Key           String           @unique @db.VarChar(512)
+  etag            String?          @db.VarChar(255)
+  metadata        Json?
+  failureReason   String?          @db.Text
+  deletedAt       DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folder          AssetFolder?     @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  sourceProject   Project?         @relation("AssetSourceProject", fields: [sourceProjectId], references: [id], onDelete: SetNull)
+  sourceRun       Run?             @relation("GeneratedAssets", fields: [sourceRunId], references: [id], onDelete: SetNull)
+  sourceNodeRun   NodeRun?         @relation("NodeGeneratedAssets", fields: [sourceNodeRunId], references: [id], onDelete: SetNull)
+  references      AssetReference[]
+  artifacts       Artifact[]
+
+  @@index([userId, status, kind, createdAt])
+  @@index([folderId])
+  @@index([sourceProjectId])
+}
+
+model AssetFolder {
+  id        String    @id @default(cuid()) @db.VarChar(30)
+  userId    String    @db.VarChar(30)
+  kind      AssetKind
+  name      String    @db.VarChar(120)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assets    Asset[]
+
+  @@unique([userId, kind, name])
+  @@index([userId, kind, updatedAt])
+}
+
+model AssetReference {
+  id              String         @id @default(cuid()) @db.VarChar(30)
+  assetId         String         @db.VarChar(30)
+  canvasId        String?        @db.VarChar(30)
+  canvasVersionId String?        @db.VarChar(30)
+  runId           String?        @db.VarChar(30)
+  nodeId          String         @db.VarChar(128)
+  createdAt       DateTime       @default(now())
+  asset           Asset          @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  canvas          Canvas?        @relation(fields: [canvasId], references: [id], onDelete: Cascade)
+  canvasVersion   CanvasVersion? @relation(fields: [canvasVersionId], references: [id], onDelete: Cascade)
+  run             Run?           @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([assetId])
+  @@index([canvasId])
+  @@index([canvasVersionId])
+  @@index([runId])
+}
+
+model Batch {
+  id        String      @id @default(cuid()) @db.VarChar(30)
+  userId    String      @db.VarChar(30)
+  projectId String      @db.VarChar(30)
+  status    BatchStatus @default(QUEUED)
+  variables Json
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  runs      Run[]
+
+  @@index([userId, projectId, createdAt])
+}
+
+model Run {
+  id                String           @id @default(cuid()) @db.VarChar(30)
+  userId            String           @db.VarChar(30)
+  projectId         String           @db.VarChar(30)
+  canvasVersionId   String           @db.VarChar(30)
+  batchId           String?          @db.VarChar(30)
+  mode              RunMode          @default(ALL)
+  targetNodeId      String?          @db.VarChar(128)
+  status            RunStatus        @default(QUEUED)
+  progress          Int              @default(0)
+  variables         Json?
+  inputSnapshot     Json
+  workerId          String?          @db.VarChar(100)
+  heartbeatAt       DateTime?
+  attempt           Int              @default(1)
+  cancelRequestedAt DateTime?
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  errorCategory     String?          @db.VarChar(100)
+  errorMessage      String?          @db.Text
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project           Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvasVersion     CanvasVersion    @relation(fields: [canvasVersionId], references: [id], onDelete: Restrict)
+  batch             Batch?           @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  nodeRuns          NodeRun[]
+  artifacts         Artifact[]
+  generatedAssets   Asset[]          @relation("GeneratedAssets")
+  assetRefs         AssetReference[]
+
+  @@index([status, createdAt])
+  @@index([userId, projectId, createdAt])
+  @@index([heartbeatAt])
+}
+
+model NodeRun {
+  id              String        @id @default(cuid()) @db.VarChar(30)
+  runId           String        @db.VarChar(30)
+  nodeId          String        @db.VarChar(128)
+  nodeType        String        @db.VarChar(64)
+  status          NodeRunStatus @default(WAITING)
+  attempt         Int           @default(1)
+  provider        String?       @db.VarChar(64)
+  providerTaskId  String?       @db.VarChar(255)
+  input           Json?
+  output          Json?
+  errorCategory   String?       @db.VarChar(100)
+  errorMessage    String?       @db.Text
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  heartbeatAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  run             Run           @relation(fields: [runId], references: [id], onDelete: Cascade)
+  artifacts       Artifact[]
+  generatedAssets Asset[]       @relation("NodeGeneratedAssets")
+
+  @@unique([runId, nodeId, attempt])
+  @@index([runId, status])
+  @@index([provider, providerTaskId])
+}
+
+model Artifact {
+  id          String       @id @default(cuid()) @db.VarChar(30)
+  runId       String       @db.VarChar(30)
+  nodeRunId   String?      @db.VarChar(30)
+  assetId     String?      @db.VarChar(30)
+  kind        ArtifactKind
+  name        String       @db.VarChar(255)
+  mimeType    String       @db.VarChar(127)
+  textContent String?      @db.LongText
+  jsonContent Json?
+  createdAt   DateTime     @default(now())
+  run         Run          @relation(fields: [runId], references: [id], onDelete: Cascade)
+  nodeRun     NodeRun?     @relation(fields: [nodeRunId], references: [id], onDelete: SetNull)
+  asset       Asset?       @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  @@index([runId, createdAt])
+  @@index([nodeRunId])
+}
+
+model Skill {
+  id          String         @id @default(cuid()) @db.VarChar(30)
+  userId      String         @db.VarChar(30)
+  name        String         @db.VarChar(120)
+  description String         @db.Text
+  enabled     Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  versions    SkillVersion[]
+
+  @@unique([userId, name])
+  @@index([userId, enabled])
+}
+
+model SkillVersion {
+  id             String          @id @default(cuid()) @db.VarChar(30)
+  skillId        String          @db.VarChar(30)
+  version        String          @db.VarChar(64)
+  sourceType     SkillSourceType
+  sourceUri      String?         @db.VarChar(1000)
+  sourceRevision String?         @db.VarChar(255)
+  manifest       Json
+  promptTemplate String          @db.LongText
+  checksum       String          @db.VarChar(128)
+  createdAt      DateTime        @default(now())
+  skill          Skill           @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([skillId, version])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid()) @db.VarChar(30)
+  userId     String?  @db.VarChar(30)
+  action     String   @db.VarChar(100)
+  entityType String   @db.VarChar(100)
+  entityId   String?  @db.VarChar(128)
+  data       Json?
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+}

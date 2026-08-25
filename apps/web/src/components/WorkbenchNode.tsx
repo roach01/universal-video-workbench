@@ -1,0 +1,101 @@
+import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { renderRichTextTemplate } from '@uvb/contracts';
+import { CircleAlert } from 'lucide-react';
+import type { WorkflowNode } from '../types';
+import MediaPreview from './MediaPreview';
+import ProgressiveImage from './ProgressiveImage';
+import InlineEdit from './ui/InlineEdit';
+
+const plainText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
+  plainText(value),
+  (nodeId) => `@${mentionNames[nodeId] ?? '已删除节点'}`,
+);
+
+function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string } {
+  const content = data.config.content as { template?: unknown } | undefined;
+  const authored = promptPreview(content?.template, data.mentionNames ?? {});
+  switch (data.nodeType) {
+    case 'input.text':
+      return { body: authored || plainText(data.config.text) || '输入文本内容' };
+    case 'generate.text':
+      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词', meta: plainText(data.config.model) || 'DeepSeek' };
+    case 'generate.image':
+      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写图片提示词', meta: `${plainText(data.config.size) || '1:1'} / ${plainText(data.config.resolution) || '1k'}` };
+    case 'skill.prompt':
+      return { body: authored || plainText(data.config.input) || '填写 Skill 输入', meta: data.config.skillVersionId === 'unconfigured' ? '尚未选择 Skill' : '声明式 Skill' };
+    case 'output':
+      return { body: data.output?.file || '等待上游输出' };
+    case 'generate.video':
+      return { body: '视频生成暂未启用' };
+    default:
+      return { body: data.summary };
+  }
+}
+
+const runtimeLabels = {
+  WAITING: '排队',
+  SUBMITTING: '提交中',
+  RUNNING: '运行中',
+  SUCCEEDED: '完成',
+  FAILED: '失败',
+  BLOCKED: '已阻塞',
+  NEEDS_REVIEW: '需复核',
+  CANCELLED: '已取消',
+} as const;
+
+function runtimeValue(value: unknown, key: string): string {
+  if (!value || typeof value !== 'object' || !(key in value)) return '';
+  const current = (value as Record<string, unknown>)[key];
+  return typeof current === 'string' ? current.trim() : '';
+}
+
+export default function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
+  const sourceOnly = data.kind === 'INPUT' || data.kind === 'MEDIA';
+  const targetOnly = data.kind === 'OUTPUT';
+  const preview = nodePreview(data);
+  const runtime = data.runtime;
+  const runtimeLabel = runtime ? runtimeLabels[runtime.status] : data.status;
+  const prompt = runtimeValue(runtime?.input, 'prompt') || runtimeValue(runtime?.input, 'text') || preview.body;
+  const imageArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
+  const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
+  const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
+  const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
+  const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
+  return (
+    <article data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
+      {!sourceOnly && <Handle type="target" position={Position.Left} />}
+      <header className="flow-node-title">
+        <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />
+        {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
+      </header>
+      {failed ? (
+        <div className="flow-node-runtime flow-node-failure">
+          <p className="flow-node-prompt" title={prompt}>{prompt}</p>
+          <div role="alert"><CircleAlert size={13} /><span>{runtime.errorMessage || '节点执行失败'}</span></div>
+        </div>
+      ) : imageArtifact ? (
+        <div className="flow-node-runtime flow-node-image-result">
+          <p className="flow-node-prompt" title={prompt}>{prompt}</p>
+          <div className="flow-node-output-media">
+            {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} alt={imageArtifact.name} showStatus /> : <span>{imageArtifact.name}</span>}
+          </div>
+          <footer><span title={imageArtifact.name}>{imageArtifact.name}</span><strong>输出</strong></footer>
+        </div>
+      ) : runtime?.status === 'SUCCEEDED' && outputText ? (
+        <div className="flow-node-runtime flow-node-text-result">
+          <small>输入</small><p>{prompt}</p>
+          <small>输出</small><p>{outputText}</p>
+        </div>
+      ) : data.previewAsset ? (
+        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact showLoading /></div>
+      ) : (
+        <div className="flow-node-preview">
+          <p>{prompt}</p>
+          {preview.meta && <small>{preview.meta}</small>}
+        </div>
+      )}
+      {!targetOnly && <Handle type="source" position={Position.Right} />}
+    </article>
+  );
+}

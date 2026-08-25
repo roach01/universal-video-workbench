@@ -1,0 +1,416 @@
+import { expect, test } from '@playwright/test';
+
+test('registers, uses history routes, organizes assets and drags nodes and files onto a project canvas', async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const now = new Date().toISOString();
+  const projects = [{ id: 'project-1', name: '默认项目', deletedAt: null, createdAt: now, updatedAt: now }];
+  const folders = [
+    { id: 'folder-image', kind: 'image', name: '图片', createdAt: now, updatedAt: now },
+    { id: 'folder-audio', kind: 'audio', name: '音频', createdAt: now, updatedAt: now },
+    { id: 'folder-video', kind: 'video', name: '视频', createdAt: now, updatedAt: now },
+  ];
+  const assets: Array<Record<string, unknown>> = [];
+  const pendingAssets = new Map<string, Record<string, unknown>>();
+  const runs: Array<Record<string, unknown>> = [];
+  const runDetails = new Map<string, Record<string, unknown>>();
+  const canvases = new Map<string, { revision: number; graph: Record<string, unknown> }>();
+  let assetSequence = 0;
+  let refreshSessionAvailable = false;
+  let refreshCalls = 0;
+
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace('/api/v1/', '');
+    if (path === 'auth/register') {
+      refreshSessionAvailable = true;
+      return route.fulfill({ json: { accessToken: 'access-token', user: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', createdAt: now } } });
+    }
+    if (path === 'auth/refresh') {
+      refreshCalls += 1;
+      if (!refreshSessionAvailable) return route.fulfill({ status: 401, json: { code: 'REFRESH_TOKEN_REQUIRED', message: '登录状态已失效', requestId: 'request-refresh' } });
+      return route.fulfill({ json: { accessToken: 'refreshed-access-token', user: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', createdAt: now } } });
+    }
+    if (request.headers()['authorization'] === 'Bearer expired-access-token') {
+      return route.fulfill({ status: 401, json: { code: 'INVALID_ACCESS_TOKEN', message: '访问令牌已过期', requestId: 'request-expired' } });
+    }
+    if (path === 'auth/me') return route.fulfill({ json: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', createdAt: now } });
+    if (path === 'projects' && request.method() === 'GET') return route.fulfill({ json: projects });
+    if (path === 'projects' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      const project = { id: `project-${projects.length + 1}`, name: body.name, deletedAt: null, createdAt: now, updatedAt: now };
+      projects.push(project);
+      return route.fulfill({ json: project });
+    }
+    if (/^projects\/[^/]+\/canvas$/.test(path) && request.method() === 'GET') {
+      const projectId = path.split('/')[1]!;
+      const saved = canvases.get(projectId) ?? { revision: 0, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
+      return route.fulfill({ json: { id: `canvas-${projectId}`, projectId, revision: saved.revision, graph: saved.graph, updatedAt: now } });
+    }
+    if (/^projects\/[^/]+\/canvas$/.test(path) && request.method() === 'PUT') {
+      const projectId = path.split('/')[1]!;
+      const body = request.postDataJSON();
+      const saved = { revision: body.revision + 1, graph: body.graph };
+      canvases.set(projectId, saved);
+      return route.fulfill({ json: { id: `canvas-${projectId}`, projectId, ...saved, updatedAt: now } });
+    }
+    if (path === 'asset-folders' && request.method() === 'GET') return route.fulfill({ json: folders });
+    if (path === 'assets' && request.method() === 'GET') return route.fulfill({ json: { items: assets, total: assets.length, page: 1, pageSize: 100 } });
+    if (path === 'assets/upload-intents') {
+      const body = request.postDataJSON();
+      const id = `asset-${++assetSequence}`;
+      const asset = { id, kind: body.kind, status: 'UPLOADING', originalName: body.fileName, mimeType: body.mimeType, size: String(body.size), folderId: body.folderId ?? 'folder-image', sourceProjectId: body.projectId ?? null, sourceType: 'UPLOAD', createdAt: now };
+      pendingAssets.set(id, asset);
+      return route.fulfill({ json: { asset, uploadUrl: `http://127.0.0.1:55100/mock-upload/${id}`, requiredHeaders: { 'Content-Type': body.mimeType } } });
+    }
+    const completeMatch = path.match(/^assets\/(asset-\d+)\/complete$/);
+    if (completeMatch) {
+      const asset = { ...pendingAssets.get(completeMatch[1]!), status: 'READY' };
+      assets.push(asset);
+      return route.fulfill({ json: asset });
+    }
+    if (/^assets\/asset-\d+\/url$/.test(path)) return route.fulfill({ json: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } });
+    if (path === 'skills') return route.fulfill({ json: [] });
+    if (path === 'runs' && request.method() === 'GET') return route.fulfill({ json: runs });
+    const runDetailMatch = path.match(/^runs\/(run-\d+)$/);
+    if (runDetailMatch && request.method() === 'GET') return route.fulfill({ json: runDetails.get(runDetailMatch[1]!) });
+    const retryRunMatch = path.match(/^runs\/(run-\d+)\/retry$/);
+    if (retryRunMatch && request.method() === 'POST') {
+      const detail = runDetails.get(retryRunMatch[1]!);
+      if (detail) Object.assign(detail, { status: 'QUEUED', progress: 0, errorCategory: null, errorMessage: null, diagnostic: null, updatedAt: now });
+      const run = runs.find((item) => item.id === retryRunMatch[1]);
+      if (run) Object.assign(run, { status: 'QUEUED', progress: 0, errorCategory: null, errorMessage: null, diagnostic: null, updatedAt: now });
+      return route.fulfill({ json: detail });
+    }
+    if (path === 'runs' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      const run = { id: `run-${runs.length + 1}`, projectId: body.projectId, mode: body.mode, targetNodeId: body.targetNodeId ?? null, status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now };
+      runs.unshift(run);
+      const graph = canvases.get(body.projectId)?.graph as { nodes?: Array<{ id: string; type: string }> } | undefined;
+      const selectedNodes = body.mode === 'ALL' ? graph?.nodes ?? [] : (graph?.nodes ?? []).filter((node) => node.id === body.targetNodeId);
+      runDetails.set(run.id, {
+        ...run,
+        nodeRuns: selectedNodes.map((node) => ({ id: `node-run-${node.id}`, nodeId: node.id, nodeType: node.type, status: 'WAITING', attempt: 1, provider: null, input: null, output: null, errorCategory: null, errorMessage: null, diagnostic: null, startedAt: null, finishedAt: null, updatedAt: now })),
+        artifacts: [],
+      });
+      return route.fulfill({ json: run });
+    }
+    return route.fulfill({ status: 204 });
+  });
+  await page.route('**/mock-upload/**', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    await route.fulfill({ status: 200, headers: { ETag: 'test-etag' } });
+  });
+  await page.route('**/mock-image/**', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
+  });
+
+  await page.goto('/auth/register');
+  await page.getByLabel('显示名称').fill('Creator');
+  await page.getByLabel('邮箱').fill('creator@example.com');
+  await page.getByLabel('密码').fill('password-123');
+  await page.getByRole('button', { name: '创建账号' }).click();
+  await expect(page).toHaveURL(/\/projects$/);
+  await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('uvb-session') ?? '{}')?.state?.accessToken)).toBe('access-token');
+
+  await page.evaluate(() => {
+    const session = JSON.parse(localStorage.getItem('uvb-session') ?? '{}') as { state?: { accessToken?: string | null } };
+    if (session.state) session.state.accessToken = 'expired-access-token';
+    localStorage.setItem('uvb-session', JSON.stringify(session));
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible();
+  await expect.poll(() => refreshCalls).toBe(2);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('uvb-session') ?? '{}')?.state?.accessToken)).toBe('refreshed-access-token');
+
+  await page.evaluate(() => {
+    const session = JSON.parse(localStorage.getItem('uvb-session') ?? '{}') as { state?: { accessToken?: string | null } };
+    if (session.state) session.state.accessToken = null;
+    localStorage.setItem('uvb-session', JSON.stringify(session));
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible();
+  await expect.poll(() => refreshCalls).toBe(3);
+
+  await page.getByRole('button', { name: '新建项目' }).click();
+  await page.getByPlaceholder('例如：秋季品牌短片').fill('第二项目');
+  await page.getByRole('button', { name: '创建并进入' }).click();
+  await expect(page).toHaveURL(/\/projects\/project-2\/canvas$/);
+  await expect(page.getByText('第二项目', { exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: '返回项目列表' }).click();
+  await page.getByRole('link', { name: '素材' }).click();
+  await expect(page).toHaveURL(/\/assets$/);
+  await expect(page.locator('.portal-rail')).toHaveCSS('transform', 'none');
+  await expect(page.getByText('图片', { exact: true }).first()).toBeVisible();
+  const libraryTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['audio-data'], 'voice.mp3', { type: 'audio/mpeg' }));
+    return transfer;
+  });
+  await page.locator('.asset-drop-area').dispatchEvent('drop', { dataTransfer: libraryTransfer });
+  await page.getByRole('tab', { name: /声音/ }).click();
+  await expect(page.locator('.asset-card').filter({ hasText: 'voice.mp3' })).toBeVisible();
+  await page.getByRole('tab', { name: /图片/ }).click();
+  await page.locator('input[type=file]').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: Buffer.from('png-data') });
+  await expect(page.locator('.upload-queue')).toBeVisible();
+  await expect(page.locator('.upload-task').filter({ hasText: 'reference.png' })).toContainText(/正在上传|正在校验|上传完成/);
+  await expect(page.locator('.asset-card').filter({ hasText: 'reference.png' })).toBeVisible();
+  await page.locator('input[type=file]').setInputFiles({ name: 'replacement.png', mimeType: 'image/png', buffer: Buffer.from('replacement-data') });
+  const replacementAssetCard = page.locator('.asset-card').filter({ hasText: 'replacement.png' });
+  await expect(replacementAssetCard).toBeVisible();
+  await replacementAssetCard.locator('.asset-name').click();
+  const replacementNameInput = page.getByLabel('重命名 replacement.png');
+  await expect(replacementNameInput).toBeVisible();
+  const editingAssetCard = page.locator('.asset-card').filter({ has: replacementNameInput });
+  const folderSelect = editingAssetCard.getByRole('combobox', { name: '移动 replacement.png 到文件夹' });
+  await folderSelect.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(page.locator('select')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await editingAssetCard.getByRole('button', { name: '取消重命名' }).click();
+
+  await page.getByRole('link', { name: '项目' }).click();
+  const defaultProject = page.locator('.project-row').filter({ hasText: '默认项目' });
+  await defaultProject.getByRole('button', { name: '进入画布' }).click();
+  await expect(page).toHaveURL(/\/projects\/project-1\/canvas$/);
+
+  const canvas = page.locator('.react-flow__pane');
+  const flowStage = page.locator('.flow-stage');
+  const textNode = page.locator('.palette-item').filter({ hasText: '文本输入' });
+  const nodeTransfer = await page.evaluateHandle(() => new DataTransfer());
+  await textNode.dispatchEvent('dragstart', { dataTransfer: nodeTransfer });
+  await flowStage.dispatchEvent('dragenter', { dataTransfer: nodeTransfer });
+  await expect(flowStage).toHaveClass(/drop-active/);
+  await expect(page.locator('.canvas-drop-overlay')).toHaveCount(0);
+  await flowStage.dispatchEvent('dragleave', { dataTransfer: nodeTransfer });
+  await textNode.dispatchEvent('dragend', { dataTransfer: nodeTransfer });
+  await textNode.dragTo(canvas, { targetPosition: { x: 170, y: 210 } });
+  const textCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '文本输入', exact: true }) });
+  await expect(textCard).toBeVisible();
+  const textFlowNodeId = await textCard.locator('xpath=..').getAttribute('data-id');
+  expect(textFlowNodeId).toBeTruthy();
+  const stableTextCard = page.locator(`.react-flow__node[data-id="${textFlowNodeId}"] .flow-card`);
+  const cardBeforeHover = await textCard.boundingBox();
+  await textCard.hover();
+  const cardAfterHover = await textCard.boundingBox();
+  expect(cardAfterHover?.x).toBe(cardBeforeHover?.x);
+  expect(cardAfterHover?.y).toBe(cardBeforeHover?.y);
+
+  const zoomLabel = page.locator('.canvas-topbar .tool-group span');
+  const zoomBefore = Number((await zoomLabel.textContent())?.replace('%', ''));
+  await flowStage.hover();
+  await page.mouse.wheel(0, -500);
+  await expect.poll(async () => Number((await zoomLabel.textContent())?.replace('%', ''))).toBeGreaterThan(zoomBefore);
+  await page.mouse.wheel(0, 500);
+  await expect.poll(async () => Number((await zoomLabel.textContent())?.replace('%', ''))).toBeLessThanOrEqual(zoomBefore);
+  const zoomBeforeControl = Number((await zoomLabel.textContent())?.replace('%', ''));
+  await page.keyboard.down('Control');
+  try {
+    await page.mouse.wheel(0, -500);
+    await expect.poll(async () => Number((await zoomLabel.textContent())?.replace('%', ''))).toBeGreaterThan(zoomBeforeControl);
+    await page.mouse.wheel(0, 500);
+    await expect.poll(async () => Number((await zoomLabel.textContent())?.replace('%', ''))).toBeLessThanOrEqual(zoomBeforeControl);
+  } finally {
+    await page.keyboard.up('Control');
+  }
+
+  const generateTextNode = page.locator('.palette-item').filter({ hasText: '文字生成' });
+  await generateTextNode.dragTo(canvas, { targetPosition: { x: 450, y: 210 } });
+  const generateTextCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '文字生成', exact: true }) });
+  const generateTextFlowNodeId = await generateTextCard.locator('xpath=..').getAttribute('data-id');
+  expect(generateTextFlowNodeId).toBeTruthy();
+  await textCard.locator('.react-flow__handle.source').dragTo(generateTextCard.locator('.react-flow__handle.target'));
+  await generateTextCard.click();
+  const editor = page.locator('.rich-editor-content');
+  await editor.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('根据 @');
+  const upstreamSuggestion = page.locator('.mention-suggestions button').filter({ hasText: '文本输入' });
+  await expect(upstreamSuggestion).toBeVisible();
+  await upstreamSuggestion.click();
+  await expect(editor.locator('.rich-mention')).toHaveText('@文本输入');
+  await expect(generateTextCard).toContainText('@文本输入');
+
+  const imageNode = page.locator('.palette-item').filter({ hasText: '图生图' });
+  await imageNode.dragTo(canvas, { targetPosition: { x: 450, y: 310 } });
+  const imageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图', exact: true }) });
+  const imageFlowNodeId = await imageCard.locator('xpath=..').getAttribute('data-id');
+  expect(imageFlowNodeId).toBeTruthy();
+  await imageCard.click();
+  await expect(imageCard).toHaveClass(/selected/);
+  const backgroundPage = await context.newPage();
+  await backgroundPage.goto('about:blank');
+  await backgroundPage.bringToFront();
+  await page.bringToFront();
+  await backgroundPage.close();
+  await expect(imageCard).toHaveClass(/selected/);
+
+  await page.locator('.node-palette').getByRole('button', { name: /素材/ }).first().click();
+  const reusableAsset = page.locator('.palette-asset').filter({ hasText: 'reference.png' });
+  await reusableAsset.dragTo(canvas, { targetPosition: { x: 170, y: 310 } });
+  const referenceCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: 'reference.png', exact: true }) });
+  await expect(referenceCard).toBeVisible();
+  const referenceFlowNodeId = await referenceCard.locator('xpath=..').getAttribute('data-id');
+  expect(referenceFlowNodeId).toBeTruthy();
+  await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
+  await referenceCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
+  await imageCard.click();
+  await page.keyboard.press('Control+d');
+  const duplicateImageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图 副本', exact: true }) });
+  await expect(duplicateImageCard).toBeVisible();
+  const duplicateImageNodeId = await duplicateImageCard.locator('xpath=..').getAttribute('data-id');
+  expect(duplicateImageNodeId).toBeTruthy();
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as {
+      edges?: Array<{ source: string; target: string }>;
+    } | undefined;
+    return graph?.edges
+      ?.filter((edge) => edge.target === duplicateImageNodeId)
+      .map((edge) => edge.source)
+      .sort() ?? [];
+  }).toEqual([generateTextFlowNodeId, referenceFlowNodeId].sort());
+  await imageCard.click({ position: { x: 8, y: 8 } });
+  await expect(imageCard).toHaveClass(/selected/);
+  await expect(page.getByText('参考图片来自上游', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /选择参考图片/ })).toHaveCount(0);
+  const imageEditor = page.locator('.rich-editor-content');
+  await imageEditor.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('根据 @');
+  await page.locator('.mention-suggestions button').filter({ hasText: 'reference.png' }).click();
+  await expect(imageCard).toContainText('@reference.png');
+  await expect(imageCard).not.toContainText('{{node:');
+  await expect(page.locator('.node-inspector')).not.toContainText(/n-\d+/);
+  await expect(page.locator('.detail-drawer')).toContainText('reference.png');
+  await expect(page.locator('.detail-drawer')).not.toContainText(/n-\d+/);
+  await page.locator('.upstream-image-source .mention').click();
+  await expect(page.getByText('已高亮来源节点，当前选择保持不变')).toHaveCount(0);
+
+  await referenceCard.click();
+  await page.getByRole('button', { name: '替换图片素材' }).click();
+  const assetPicker = page.getByRole('dialog', { name: '替换图片素材' });
+  await expect(assetPicker).toBeVisible();
+  await expect(assetPicker.getByRole('button', { name: '图片', exact: true })).toBeVisible();
+  await expect(assetPicker.getByRole('button', { name: /声音|视频/ })).toHaveCount(0);
+  await expect(assetPicker.locator('.asset-row[aria-pressed="true"]')).toHaveCount(1);
+  await assetPicker.locator('.asset-row').filter({ hasText: 'replacement.png' }).click();
+  await expect(assetPicker.locator('.asset-row[aria-pressed="true"]')).toHaveCount(1);
+  await expect(assetPicker.locator('.selection-summary')).toContainText('replacement.png');
+  await assetPicker.getByRole('button', { name: '使用该素材' }).click();
+  await expect(page.locator('.flow-card').filter({ has: page.getByRole('button', { name: 'replacement.png', exact: true }) })).toBeVisible();
+  await expect(imageCard).toContainText('@replacement.png');
+
+  const dataTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['direct-image'], 'direct.png', { type: 'image/png' }));
+    return transfer;
+  });
+  await page.locator('.flow-stage').dispatchEvent('drop', { dataTransfer, clientX: 630, clientY: 320 });
+  await expect(page.locator('.flow-card').filter({ hasText: 'direct.png' })).toBeVisible();
+  await page.getByRole('button', { name: '删除节点' }).click();
+  await expect(page.locator('.flow-card').filter({ hasText: 'direct.png' })).toHaveCount(0);
+
+  const cardBeforeEdit = await stableTextCard.boundingBox();
+  await textCard.hover();
+  await textCard.getByRole('button', { name: '修改节点名称' }).click();
+  const nodeNameInput = page.locator('input[aria-label="修改节点名称"]');
+  await expect(nodeNameInput).toBeVisible();
+  const cardDuringEdit = await stableTextCard.boundingBox();
+  expect(cardDuringEdit?.x).toBeCloseTo(cardBeforeEdit!.x, 2);
+  expect(cardDuringEdit?.y).toBeCloseTo(cardBeforeEdit!.y, 2);
+  expect(cardDuringEdit?.width).toBeCloseTo(cardBeforeEdit!.width, 2);
+  expect(cardDuringEdit?.height).toBeCloseTo(cardBeforeEdit!.height, 2);
+  await nodeNameInput.fill('镜头描述');
+  await nodeNameInput.press('Enter');
+  const renamedTextCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '镜头描述', exact: true }) });
+  await expect(renamedTextCard).toBeVisible();
+  const cardAfterEdit = await stableTextCard.boundingBox();
+  expect(cardAfterEdit?.x).toBeCloseTo(cardBeforeEdit!.x, 2);
+  expect(cardAfterEdit?.y).toBeCloseTo(cardBeforeEdit!.y, 2);
+  expect(cardAfterEdit?.width).toBeCloseTo(cardBeforeEdit!.width, 2);
+  expect(cardAfterEdit?.height).toBeCloseTo(cardBeforeEdit!.height, 2);
+  await expect(generateTextCard).toContainText('@镜头描述');
+  await expect(generateTextCard).not.toContainText('{{node:');
+
+  const renamedTextNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '镜头描述', exact: true }) });
+  const generateTextFlowNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '文字生成', exact: true }) });
+  await renamedTextNode.click();
+  await generateTextFlowNode.click({ modifiers: ['Shift'] });
+  const groupButton = page.getByRole('button', { name: '打组', exact: true });
+  await expect(groupButton).toBeEnabled();
+  await groupButton.click();
+  const group = page.locator('.flow-group');
+  await expect(group).toBeVisible();
+  const groupBeforeEdit = await group.boundingBox();
+  await group.hover();
+  await group.getByRole('button', { name: '修改分组名称' }).click();
+  const groupNameInput = page.locator('input[aria-label="修改分组名称"]');
+  await expect(groupNameInput).toBeVisible();
+  const groupDuringEdit = await group.boundingBox();
+  expect(groupDuringEdit?.width).toBeCloseTo(groupBeforeEdit!.width, 2);
+  expect(groupDuringEdit?.height).toBeCloseTo(groupBeforeEdit!.height, 2);
+  await groupNameInput.fill('脚本流程');
+  await groupNameInput.press('Enter');
+  await expect(page.locator('.flow-group').filter({ hasText: '脚本流程' })).toBeVisible();
+  const groupAfterEdit = await group.boundingBox();
+  expect(groupAfterEdit?.width).toBeCloseTo(groupBeforeEdit!.width, 2);
+  expect(groupAfterEdit?.height).toBeCloseTo(groupBeforeEdit!.height, 2);
+
+  await page.locator('.node-palette').getByRole('button', { name: /大纲/ }).click();
+  const outline = page.getByLabel('画布节点大纲');
+  await expect(outline).toContainText('脚本流程');
+  await expect(outline).toContainText('镜头描述');
+  await expect(outline).toContainText('文字生成');
+
+  await page.getByRole('button', { name: '自动整理', exact: true }).click();
+  await expect(page.getByText('已自动整理画布', { exact: true })).toBeVisible();
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as {
+      groups?: Array<{ name?: string }>;
+      nodes?: Array<{ groupId?: string }>;
+    } | undefined;
+    return {
+      groupName: graph?.groups?.[0]?.name,
+      groupedNodes: graph?.nodes?.filter((node) => node.groupId).length ?? 0,
+    };
+  }).toEqual({ groupName: '脚本流程', groupedNodes: 2 });
+
+  await page.reload();
+  await expect(page.locator('.flow-group').filter({ hasText: '脚本流程' })).toBeVisible();
+  await page.locator('.node-palette').getByRole('button', { name: /大纲/ }).click();
+  await expect(page.getByLabel('画布节点大纲')).toContainText('镜头描述');
+
+  await page.getByRole('button', { name: '运行画布' }).click();
+  await expect(page.getByText('等待运行', { exact: true })).toBeVisible();
+
+  const latestRun = runs[0]!;
+  const latestRunDetail = runDetails.get(String(latestRun.id))!;
+  const failedDiagnostic = { reason: 'APIMart 尚未配置', suggestion: '配置 APIMART_API_KEY 后重启 Worker，再重试本次运行。', retryable: true };
+  Object.assign(latestRun, { status: 'FAILED', progress: 100, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic });
+  Object.assign(latestRunDetail, {
+    status: 'FAILED', progress: 100, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic,
+    nodeRuns: [{ id: 'node-run-image', nodeId: imageFlowNodeId, nodeType: 'generate.image', status: 'FAILED', attempt: 1, provider: 'apimart', input: { prompt: '西装定妆照' }, output: null, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic, startedAt: now, finishedAt: now, updatedAt: now }],
+    artifacts: [],
+  });
+  await expect(imageCard).toContainText('APIMart 尚未配置', { timeout: 5_000 });
+  await page.getByRole('button', { name: /运行失败/ }).click();
+  const runPopover = page.locator('.run-popover');
+  await expect(runPopover).toContainText('配置 APIMART_API_KEY 后重启 Worker');
+  await expect(runPopover.getByRole('button', { name: '重试运行' })).toBeVisible();
+
+  Object.assign(latestRun, { status: 'SUCCEEDED', progress: 100, errorCategory: null, errorMessage: null, diagnostic: null });
+  Object.assign(latestRunDetail, {
+    status: 'SUCCEEDED', progress: 100, errorCategory: null, errorMessage: null, diagnostic: null,
+    nodeRuns: [{ id: 'node-run-image', nodeId: imageFlowNodeId, nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart', input: { prompt: '西装定妆照' }, output: { kind: 'assets', assetIds: ['generated-1'] }, errorCategory: null, errorMessage: null, diagnostic: null, startedAt: now, finishedAt: now, updatedAt: now }],
+    artifacts: [{ id: 'artifact-image', nodeRunId: 'node-run-image', assetId: 'generated-1', kind: 'IMAGE', name: '定妆图.png', mimeType: 'image/png', textContent: null, jsonContent: null, url: 'http://127.0.0.1:55100/mock-image/generated.png', createdAt: now }],
+  });
+  await runPopover.getByTitle('刷新').click();
+  await expect(imageCard).toContainText('完成');
+  await expect(imageCard).toContainText('西装定妆照');
+  await expect(imageCard.getByText('图片加载中')).toBeVisible();
+  await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
+  await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
+});

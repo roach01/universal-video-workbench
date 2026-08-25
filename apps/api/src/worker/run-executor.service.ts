@@ -1,0 +1,329 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Prisma } from '@prisma/client';
+import { canvasGraphSchema, renderRichTextTemplate, validateRunnableGraph, type CanvasGraph, type CanvasNode } from '@uvb/contracts';
+import { uniq } from 'lodash-es';
+import Mustache from 'mustache';
+import { AssetsService } from '../assets/assets.service.js';
+import { DomainError } from '../common/domain-error.js';
+import type { Environment } from '../config/environment.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { ApiMartService } from '../providers/apimart.service.js';
+import { DeepSeekService } from '../providers/deepseek.service.js';
+import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
+
+interface ExecutionNodeState {
+  id: string;
+  nodeId: string;
+  status: string;
+  output: unknown;
+  providerTaskId: string | null;
+  errorCategory: string | null;
+  errorMessage: string | null;
+}
+
+@Injectable()
+export class RunExecutorService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly deepSeek: DeepSeekService,
+    private readonly apiMart: ApiMartService,
+    private readonly assets: AssetsService,
+    private readonly config: ConfigService<Environment, true>,
+  ) {}
+
+  async execute(runId: string, workerId: string): Promise<void> {
+    const completeRun = await this.prisma.run.findFirst({
+      where: { id: runId, status: 'RUNNING', workerId },
+      include: { canvasVersion: true, nodeRuns: true },
+    });
+    if (!completeRun) return;
+    const parsed = canvasGraphSchema.safeParse(completeRun.canvasVersion.graph);
+    if (!parsed.success) {
+      await this.failRun(runId, workerId, 'INVALID_CANVAS_VERSION', '冻结画布版本不合法');
+      if (completeRun.batchId) await this.syncBatch(completeRun.batchId);
+      return;
+    }
+    const validation = validateRunnableGraph(parsed.data);
+    if (!validation.valid) {
+      await this.failRun(runId, workerId, 'CANVAS_NOT_RUNNABLE', validation.errors.join('; '));
+      if (completeRun.batchId) await this.syncBatch(completeRun.batchId);
+      return;
+    }
+    const attempts = completeRun.nodeRuns.filter((node) => node.attempt === completeRun.attempt);
+    const states = new Map<string, ExecutionNodeState>(attempts.map((node) => [node.nodeId, {
+      id: node.id,
+      nodeId: node.nodeId,
+      status: node.status,
+      output: node.output,
+      providerTaskId: node.providerTaskId,
+      errorCategory: node.errorCategory,
+      errorMessage: node.errorMessage,
+    }]));
+    let activeNodeRunId: string | undefined;
+    const heartbeat = setInterval(() => {
+      void this.heartbeat(runId, workerId, activeNodeRunId).catch(() => undefined);
+    }, this.config.getOrThrow('WORKER_HEARTBEAT_MS'));
+    heartbeat.unref();
+
+    try {
+      for (const nodeId of validation.order) {
+        const state = states.get(nodeId);
+        if (!state || state.status === 'SUCCEEDED') continue;
+        const control = await this.controlState(runId, workerId);
+        if (control === 'cancel') {
+          await this.cancelRun(runId, completeRun.attempt);
+          return;
+        }
+        if (control === 'pause' || control === 'lost') return;
+        const directUpstream = parsed.data.edges.filter((edge) => edge.target === nodeId).map((edge) => states.get(edge.source)).filter((value): value is ExecutionNodeState => Boolean(value));
+        if (directUpstream.some((item) => ['FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW'].includes(item.status))) {
+          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'BLOCKED', finishedAt: new Date(), errorCategory: 'UPSTREAM_NODE_FAILED', errorMessage: '上游节点失败' } });
+          state.status = 'BLOCKED';
+          state.errorCategory = 'UPSTREAM_NODE_FAILED';
+          state.errorMessage = '上游节点失败';
+          continue;
+        }
+        const node = parsed.data.nodes.find((item) => item.id === nodeId);
+        if (!node) continue;
+        activeNodeRunId = state.id;
+        try {
+          const missingUpstreamIds = parsed.data.edges.filter((edge) => edge.target === nodeId && !states.has(edge.source)).map((edge) => edge.source);
+          if (missingUpstreamIds.length) {
+            const names = parsed.data.nodes.filter((item) => missingUpstreamIds.includes(item.id)).map((item) => item.name).join('、');
+            throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `上游节点“${names || '未知节点'}”没有本次运行输出，请改用“运行到此节点”`);
+          }
+          const upstream = this.ancestorStates(nodeId, parsed.data, states);
+          const output = await this.executeNode(completeRun, node, state, upstream, parsed.data, workerId);
+          await this.prisma.nodeRun.update({
+            where: { id: state.id },
+            data: { status: 'SUCCEEDED', output: output as Prisma.InputJsonValue, finishedAt: new Date(), heartbeatAt: new Date() },
+          });
+          state.status = 'SUCCEEDED';
+          state.output = output;
+          await this.persistArtifact(completeRun.id, state.id, node, output);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'RUN_INTERRUPTED') {
+            const latest = await this.controlState(runId, workerId);
+            if (latest === 'cancel') await this.cancelRun(runId, completeRun.attempt);
+            return;
+          }
+          if (error instanceof ProviderSubmissionUncertainError) {
+            await this.prisma.$transaction([
+              this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, finishedAt: new Date() } }),
+              this.prisma.run.update({ where: { id: runId }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, workerId: null, heartbeatAt: null, finishedAt: new Date() } }),
+            ]);
+            return;
+          }
+          const category = error instanceof DomainError ? error.code : 'NODE_EXECUTION_FAILED';
+          const message = error instanceof Error ? error.message : '节点执行失败';
+          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'FAILED', errorCategory: category, errorMessage: message, finishedAt: new Date() } });
+          state.status = 'FAILED';
+          state.errorCategory = category;
+          state.errorMessage = message;
+        } finally {
+          activeNodeRunId = undefined;
+        }
+        const done = [...states.values()].filter((item) => ['SUCCEEDED', 'FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW'].includes(item.status)).length;
+        await this.prisma.run.updateMany({ where: { id: runId, workerId }, data: { progress: Math.round(done / states.size * 100), heartbeatAt: new Date() } });
+      }
+
+      const failed = [...states.values()].some((state) => state.status === 'FAILED' || state.status === 'BLOCKED');
+      const firstFailure = [...states.values()].find((state) => state.status === 'FAILED' || state.status === 'BLOCKED');
+      await this.prisma.run.updateMany({
+        where: { id: runId, workerId, status: 'RUNNING' },
+        data: {
+          status: failed ? 'FAILED' : 'SUCCEEDED',
+          progress: 100,
+          workerId: null,
+          heartbeatAt: null,
+          finishedAt: new Date(),
+          ...(failed ? {
+            errorCategory: firstFailure?.errorCategory ?? 'NODE_FAILURE',
+            errorMessage: firstFailure?.errorMessage ?? '一个或多个节点执行失败',
+          } : {}),
+        },
+      });
+    } finally {
+      clearInterval(heartbeat);
+      if (completeRun.batchId) await this.syncBatch(completeRun.batchId);
+    }
+  }
+
+  private async executeNode(
+    run: { id: string; userId: string; projectId: string },
+    node: CanvasNode,
+    state: ExecutionNodeState,
+    upstream: ExecutionNodeState[],
+    graph: CanvasGraph,
+    workerId: string,
+  ): Promise<Record<string, unknown>> {
+    const content = this.renderNodeContent(node, upstream);
+    if (node.type === 'input.text') {
+      await this.recordInput(state.id, { text: content });
+      return { kind: 'text', text: content };
+    }
+    if (node.type === 'asset.reference') {
+      await this.recordInput(state.id, { assetIds: node.config.assetIds });
+      return { kind: 'assets', assetIds: node.config.assetIds, ...(content ? { text: content } : {}) };
+    }
+    if (node.type === 'output') {
+      await this.recordInput(state.id, { upstreamNodeIds: upstream.map((item) => item.nodeId) });
+      return { kind: 'output', values: upstream.map((item) => item.output), ...(content ? { text: content } : {}) };
+    }
+    if (node.type === 'generate.video') {
+      await this.recordInput(state.id, { prompt: content });
+      throw new DomainError('VIDEO_PROVIDER_DISABLED', '视频生成 Provider 暂未配置');
+    }
+
+    const upstreamText = upstream.map((item) => this.renderOutput(item.output)).filter(Boolean).join('\n\n');
+    if (node.type === 'generate.text') {
+      const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
+      await this.recordInput(state.id, { prompt, model: node.config.model });
+      await this.markSubmitting(state.id, 'deepseek');
+      const text = await this.deepSeek.generate({ model: node.config.model, prompt, ...(node.config.systemPrompt ? { systemPrompt: node.config.systemPrompt } : {}) });
+      return { kind: 'text', text };
+    }
+    if (node.type === 'skill.prompt') {
+      const version = await this.prisma.skillVersion.findFirst({ where: { id: node.config.skillVersionId, skill: { userId: run.userId, enabled: true } } });
+      if (!version) throw new Error('Skill 版本不存在或已停用');
+      const prompt = Mustache.render(version.promptTemplate, { input: content, upstream: node.config.content ? '' : upstreamText });
+      await this.recordInput(state.id, { prompt, skillVersionId: version.id });
+      await this.markSubmitting(state.id, 'deepseek');
+      const text = await this.deepSeek.generate({ model: this.config.getOrThrow('DEEPSEEK_DEFAULT_MODEL'), prompt });
+      return { kind: 'text', text, skillVersionId: version.id };
+    }
+    if (node.type === 'generate.image') {
+      const upstreamAssetIds = uniq(upstream.flatMap((item) => this.outputAssetIds(item.output)));
+      const images = await this.prisma.asset.findMany({ where: { id: { in: upstreamAssetIds }, userId: run.userId, kind: 'IMAGE', status: 'READY', deletedAt: null }, select: { id: true } });
+      const assetIds = images.map((asset) => asset.id).slice(0, 16);
+      await this.recordInput(state.id, { prompt: content, size: node.config.size, resolution: node.config.resolution, referenceAssetIds: assetIds });
+      const imageUrls = [];
+      for (const assetId of assetIds) imageUrls.push((await this.assets.createAccessUrl(run.userId, assetId, true)).url);
+      let taskId = state.providerTaskId;
+      if (!taskId) {
+        await this.markSubmitting(state.id, 'apimart');
+        taskId = await this.apiMart.submit({ prompt: content, size: node.config.size, resolution: node.config.resolution, ...(imageUrls.length ? { imageUrls } : {}) });
+        await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
+        state.providerTaskId = taskId;
+      }
+      const resultUrl = await this.apiMart.poll(taskId, async () => (await this.controlState(run.id, workerId)) === 'run');
+      const downloaded = await this.apiMart.downloadResult(resultUrl);
+      const asset = await this.assets.storeGenerated({
+        userId: run.userId,
+        projectId: run.projectId,
+        runId: run.id,
+        nodeRunId: state.id,
+        name: `${node.name}.png`,
+        mimeType: downloaded.mimeType,
+        body: downloaded.body,
+      });
+      return { kind: 'assets', assetIds: [asset.id] };
+    }
+    throw new Error(`不支持的节点类型：${(node as CanvasNode).type}`);
+  }
+
+  private async markSubmitting(nodeRunId: string, provider: string): Promise<void> {
+    await this.prisma.nodeRun.update({ where: { id: nodeRunId }, data: { status: 'SUBMITTING', provider, startedAt: new Date(), heartbeatAt: new Date() } });
+  }
+
+  private async recordInput(nodeRunId: string, input: Record<string, unknown>): Promise<void> {
+    await this.prisma.nodeRun.update({
+      where: { id: nodeRunId },
+      data: { status: 'RUNNING', input: input as Prisma.InputJsonValue, startedAt: new Date(), heartbeatAt: new Date() },
+    });
+  }
+
+  private async persistArtifact(runId: string, nodeRunId: string, node: CanvasNode, output: Record<string, unknown>): Promise<void> {
+    if (output.kind === 'assets') {
+      for (const assetId of this.outputAssetIds(output)) {
+        const asset = await this.prisma.asset.findUnique({ where: { id: assetId } });
+        if (asset?.sourceRunId === runId) {
+          await this.prisma.artifact.create({ data: { runId, nodeRunId, assetId, kind: asset.kind, name: asset.originalName, mimeType: asset.mimeType } });
+        }
+      }
+      return;
+    }
+    if (output.kind === 'text') {
+      await this.prisma.artifact.create({ data: { runId, nodeRunId, kind: 'TEXT', name: `${node.name}.txt`, mimeType: 'text/plain', textContent: String(output.text ?? '') } });
+      return;
+    }
+    await this.prisma.artifact.create({ data: { runId, nodeRunId, kind: 'JSON', name: `${node.name}.json`, mimeType: 'application/json', jsonContent: output as Prisma.InputJsonValue } });
+  }
+
+  private async controlState(runId: string, workerId: string): Promise<'run' | 'pause' | 'cancel' | 'lost'> {
+    const run = await this.prisma.run.findUnique({ where: { id: runId }, select: { status: true, workerId: true, cancelRequestedAt: true } });
+    if (!run || run.workerId !== workerId) return 'lost';
+    if (run.cancelRequestedAt) return 'cancel';
+    if (run.status === 'PAUSED') return 'pause';
+    return run.status === 'RUNNING' ? 'run' : 'lost';
+  }
+
+  private async cancelRun(runId: string, attempt: number): Promise<void> {
+    await this.prisma.$transaction([
+      this.prisma.run.update({ where: { id: runId }, data: { status: 'CANCELLED', progress: 100, workerId: null, heartbeatAt: null, finishedAt: new Date() } }),
+      this.prisma.nodeRun.updateMany({ where: { runId, attempt, status: { in: ['WAITING', 'SUBMITTING', 'RUNNING'] } }, data: { status: 'CANCELLED', finishedAt: new Date() } }),
+    ]);
+  }
+
+  private async failRun(runId: string, workerId: string, category: string, message: string): Promise<void> {
+    await this.prisma.run.updateMany({ where: { id: runId, workerId }, data: { status: 'FAILED', errorCategory: category, errorMessage: message, workerId: null, heartbeatAt: null, finishedAt: new Date() } });
+  }
+
+  private async heartbeat(runId: string, workerId: string, nodeRunId?: string): Promise<void> {
+    await this.prisma.run.updateMany({ where: { id: runId, workerId, status: 'RUNNING' }, data: { heartbeatAt: new Date() } });
+    if (nodeRunId) await this.prisma.nodeRun.updateMany({ where: { id: nodeRunId, status: { in: ['SUBMITTING', 'RUNNING'] } }, data: { heartbeatAt: new Date() } });
+  }
+
+  private renderOutput(output: unknown): string {
+    if (!output || typeof output !== 'object') return '';
+    if ('text' in output && typeof output.text === 'string') return output.text;
+    return JSON.stringify(output);
+  }
+
+  private renderNodeContent(node: CanvasNode, upstream: ExecutionNodeState[]): string {
+    const legacy = node.type === 'input.text' ? node.config.text
+      : node.type === 'skill.prompt' ? node.config.input
+        : node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'generate.video' ? node.config.prompt : '';
+    if (!node.config.content) return legacy;
+    const byId = new Map(upstream.map((state) => [state.nodeId, state]));
+    return renderRichTextTemplate(node.config.content.template, (nodeId) => {
+      const state = byId.get(nodeId);
+      if (!state || state.status !== 'SUCCEEDED') throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `引用的上游节点尚无可用输出：${nodeId}`);
+      return this.renderOutput(state.output);
+    });
+  }
+
+  private ancestorStates(nodeId: string, graph: CanvasGraph, states: Map<string, ExecutionNodeState>): ExecutionNodeState[] {
+    const ids = new Set<string>();
+    const visit = (targetId: string) => {
+      for (const edge of graph.edges.filter((item) => item.target === targetId)) {
+        if (ids.has(edge.source)) continue;
+        ids.add(edge.source);
+        visit(edge.source);
+      }
+    };
+    visit(nodeId);
+    return graph.nodes.map((node) => states.get(node.id)).filter((state): state is ExecutionNodeState => Boolean(state && ids.has(state.nodeId)));
+  }
+
+  private outputAssetIds(output: unknown): string[] {
+    if (!output || typeof output !== 'object' || !('assetIds' in output) || !Array.isArray(output.assetIds)) return [];
+    return output.assetIds.filter((id): id is string => typeof id === 'string');
+  }
+
+  private async syncBatch(batchId: string): Promise<void> {
+    const runs = await this.prisma.run.findMany({ where: { batchId }, select: { status: true } });
+    if (!runs.length) return;
+    const statuses = runs.map((run) => run.status);
+    let status: 'QUEUED' | 'RUNNING' | 'PAUSED' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED' | 'CANCELLED';
+    if (statuses.includes('RUNNING')) status = 'RUNNING';
+    else if (statuses.includes('QUEUED')) status = 'QUEUED';
+    else if (statuses.includes('PAUSED')) status = 'PAUSED';
+    else if (statuses.every((value) => value === 'SUCCEEDED')) status = 'SUCCEEDED';
+    else if (statuses.every((value) => value === 'CANCELLED')) status = 'CANCELLED';
+    else if (statuses.includes('SUCCEEDED')) status = 'PARTIAL';
+    else status = 'FAILED';
+    await this.prisma.batch.update({ where: { id: batchId }, data: { status } });
+  }
+}

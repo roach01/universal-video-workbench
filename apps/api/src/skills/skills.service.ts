@@ -1,0 +1,120 @@
+import { createHash } from 'node:crypto';
+import { promises as dns } from 'node:dns';
+import fs, { promises as fsPromises } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Prisma } from '@prisma/client';
+import git from 'isomorphic-git';
+import http from 'isomorphic-git/http/node';
+import ipaddr from 'ipaddr.js';
+import type { InstallGitSkillInput } from '@uvb/contracts';
+import { DomainError } from '../common/domain-error.js';
+import type { Environment } from '../config/environment.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { parseSkillMarkdown, type ParsedSkill } from './skill-parser.js';
+import { readSkillMarkdownFromZip } from './zip-reader.js';
+
+@Injectable()
+export class SkillsService {
+  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService<Environment, true>) {}
+
+  async installZip(userId: string, archive: Buffer) {
+    if (!archive.length || archive.length > this.config.getOrThrow('SKILL_MAX_ARCHIVE_BYTES')) throw new DomainError('SKILL_ARCHIVE_TOO_LARGE', 'Skill ZIP 超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
+    try {
+      const source = await readSkillMarkdownFromZip(archive, this.config.getOrThrow('SKILL_MAX_EXTRACTED_BYTES'));
+      return this.persist(userId, parseSkillMarkdown(source), 'ZIP', null, null);
+    } catch (error) {
+      throw new DomainError('INVALID_SKILL_ARCHIVE', error instanceof Error ? error.message : 'Skill ZIP 无效');
+    }
+  }
+
+  async installGit(userId: string, input: InstallGitSkillInput) {
+    const url = await this.validateGitUrl(input.url);
+    const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-skill-'));
+    const resolvedTemp = path.resolve(directory);
+    try {
+      await git.clone({ fs, http, dir: directory, url: url.toString(), ...(input.ref ? { ref: input.ref, singleBranch: true } : {}), depth: 1, noTags: true });
+      if (await this.exists(path.join(directory, '.gitmodules'))) throw new DomainError('SKILL_SUBMODULES_FORBIDDEN', 'Skill Git 仓库不允许包含子模块');
+      const skillPath = path.join(directory, 'SKILL.md');
+      if ((await fsPromises.lstat(skillPath)).isSymbolicLink()) throw new DomainError('SKILL_SYMLINK_FORBIDDEN', 'SKILL.md 不允许是符号链接');
+      const source = await fsPromises.readFile(skillPath, 'utf8');
+      const revision = await git.resolveRef({ fs, dir: directory, ref: 'HEAD' });
+      return await this.persist(userId, parseSkillMarkdown(source), 'GIT', url.toString(), revision);
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw new DomainError('SKILL_GIT_INSTALL_FAILED', error instanceof Error ? error.message : 'Git Skill 安装失败');
+    } finally {
+      const checked = path.resolve(directory);
+      if (checked === resolvedTemp && checked.startsWith(path.resolve(os.tmpdir()) + path.sep)) await fsPromises.rm(checked, { recursive: true, force: true });
+    }
+  }
+
+  async updateGit(userId: string, skillId: string) {
+    const version = await this.prisma.skillVersion.findFirst({
+      where: { skillId, skill: { userId }, sourceType: 'GIT' },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!version?.sourceUri) throw new DomainError('GIT_SKILL_NOT_FOUND', '该 Skill 没有可更新的 Git 来源', HttpStatus.NOT_FOUND);
+    return this.installGit(userId, { url: version.sourceUri });
+  }
+
+  async list(userId: string) {
+    return this.prisma.skill.findMany({ where: { userId }, include: { versions: { orderBy: { createdAt: 'desc' } } }, orderBy: { updatedAt: 'desc' } });
+  }
+
+  async setEnabled(userId: string, skillId: string, enabled: boolean) {
+    const result = await this.prisma.skill.updateMany({ where: { id: skillId, userId }, data: { enabled } });
+    if (!result.count) throw new DomainError('SKILL_NOT_FOUND', 'Skill 不存在', HttpStatus.NOT_FOUND);
+    return this.prisma.skill.findUniqueOrThrow({ where: { id: skillId }, include: { versions: true } });
+  }
+
+  private async persist(userId: string, parsed: ParsedSkill, sourceType: 'ZIP' | 'GIT', sourceUri: string | null, sourceRevision: string | null) {
+    const checksum = createHash('sha256').update(JSON.stringify(parsed.manifest)).update('\0').update(parsed.promptTemplate).digest('hex');
+    return this.prisma.$transaction(async (transaction) => {
+      const skill = await transaction.skill.upsert({
+        where: { userId_name: { userId, name: parsed.manifest.name } },
+        update: { description: parsed.manifest.description },
+        create: { userId, name: parsed.manifest.name, description: parsed.manifest.description },
+      });
+      const existing = await transaction.skillVersion.findUnique({ where: { skillId_version: { skillId: skill.id, version: parsed.manifest.version } } });
+      if (existing) {
+        if (existing.checksum === checksum) return transaction.skill.findUniqueOrThrow({ where: { id: skill.id }, include: { versions: true } });
+        throw new DomainError('SKILL_VERSION_CONFLICT', '同一 Skill 版本已有不同内容', HttpStatus.CONFLICT);
+      }
+      await transaction.skillVersion.create({
+        data: {
+          skillId: skill.id,
+          version: parsed.manifest.version,
+          sourceType,
+          sourceUri,
+          sourceRevision,
+          manifest: parsed.manifest as Prisma.InputJsonValue,
+          promptTemplate: parsed.promptTemplate,
+          checksum,
+        },
+      });
+      return transaction.skill.findUniqueOrThrow({ where: { id: skill.id }, include: { versions: true } });
+    });
+  }
+
+  private async validateGitUrl(value: string): Promise<URL> {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) throw new DomainError('SKILL_GIT_URL_REJECTED', '只允许无凭据的 HTTPS Git 地址');
+    if (!this.config.getOrThrow('SKILL_GIT_ALLOWED_HOSTS').includes(host)) throw new DomainError('SKILL_GIT_HOST_REJECTED', 'Git 域名不在允许列表');
+    const addresses = await dns.lookup(host, { all: true });
+    if (!addresses.length || addresses.some(({ address }) => this.isPrivateAddress(address))) throw new DomainError('SKILL_GIT_PRIVATE_HOST', 'Git 地址解析到了私网或保留地址');
+    return url;
+  }
+
+  private isPrivateAddress(address: string): boolean {
+    const range = ipaddr.parse(address).range();
+    return !['unicast'].includes(range);
+  }
+
+  private async exists(file: string): Promise<boolean> {
+    try { await fsPromises.access(file); return true; } catch { return false; }
+  }
+}
