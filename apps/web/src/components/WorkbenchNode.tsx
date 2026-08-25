@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
-import { CircleAlert } from 'lucide-react';
+import { CircleAlert, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
 import MediaPreview from './MediaPreview';
 import ProgressiveImage from './ProgressiveImage';
@@ -62,11 +62,21 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
+  const isTextInput = data.nodeType === 'input.text';
+  const authoredText = isTextInput
+    ? promptPreview((data.config.content as { template?: unknown } | undefined)?.template, data.mentionNames ?? {}) || plainText(data.config.text)
+    : '';
+  const characterCount = Array.from(authoredText).length;
   return (
     <article data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
       <header className="flow-node-title">
-        <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />
+        {isTextInput ? (
+          <div className="flow-text-heading">
+            <span className="flow-text-kicker"><Type size={10} />文本源</span>
+            <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />
+          </div>
+        ) : <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />}
         {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
       </header>
       {failed ? (
@@ -78,7 +88,7 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         <div className="flow-node-runtime flow-node-image-result">
           <p className="flow-node-prompt" title={prompt}>{prompt}</p>
           <div className="flow-node-output-media">
-            {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} alt={imageArtifact.name} showStatus /> : <span>{imageArtifact.name}</span>}
+            {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} alt={imageArtifact.name} preserveAspectRatio showStatus /> : <span>{imageArtifact.name}</span>}
           </div>
           <footer><span title={imageArtifact.name}>{imageArtifact.name}</span><strong>输出</strong></footer>
         </div>
@@ -88,7 +98,12 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
           <small>输出</small><p>{outputText}</p>
         </div>
       ) : data.previewAsset ? (
-        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact showLoading /></div>
+        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading /></div>
+      ) : isTextInput ? (
+        <div className="flow-text-input-preview" data-empty={characterCount === 0}>
+          <p>{authoredText || '在右侧面板写下正文'}</p>
+          <footer><span>{characterCount > 0 ? `${characterCount} 字符` : '空白文稿'}</span><strong>可引用输入</strong></footer>
+        </div>
       ) : (
         <div className="flow-node-preview">
           <p>{prompt}</p>

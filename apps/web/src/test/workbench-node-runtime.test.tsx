@@ -24,6 +24,28 @@ function renderNode(data: Record<string, unknown>) {
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('renders text input as a distinct document source card', () => {
+    const { container } = renderNode({
+      name: '旁白文稿', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
+      config: { text: '镜头从雨后的街道缓慢推进。' }, summary: 'input.text', onRename: vi.fn(),
+    });
+
+    expect(screen.getByText('文本源')).toBeInTheDocument();
+    expect(screen.getByText('镜头从雨后的街道缓慢推进。')).toBeInTheDocument();
+    expect(screen.getByText('13 字符')).toBeInTheDocument();
+    expect(container.querySelector('.flow-text-input-preview')).toHaveAttribute('data-empty', 'false');
+  });
+
+  it('marks reference images for intrinsic-ratio rendering', () => {
+    const { container } = renderNode({
+      name: '人物参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: {}, summary: 'asset.reference',
+      previewAsset: { id: 'asset-1', kind: 'image', name: '人物.jpg', folderId: null, meta: '900 × 1600', mimeType: 'image/jpeg', size: '1 MB', url: 'https://r2.example/person.jpg' },
+      onRename: vi.fn(),
+    });
+
+    expect(container.querySelector('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+  });
+
   it('shows the resolved prompt and generated image as the node output', () => {
     renderNode({
           name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',

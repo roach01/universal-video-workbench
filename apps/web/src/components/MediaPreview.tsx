@@ -5,10 +5,11 @@ import ProgressiveImage from './ProgressiveImage';
 interface MediaPreviewProps {
   asset?: MediaAsset;
   compact?: boolean;
+  preserveAspectRatio?: boolean;
   showLoading?: boolean;
 }
 
-export default function MediaPreview({ asset, compact = false, showLoading = false }: MediaPreviewProps) {
+export default function MediaPreview({ asset, compact = false, preserveAspectRatio = false, showLoading = false }: MediaPreviewProps) {
   if (!asset) return <div className="empty-preview">尚未选择素材</div>;
   if (asset.kind === 'audio') {
     return (
@@ -21,7 +22,7 @@ export default function MediaPreview({ asset, compact = false, showLoading = fal
   if (asset.kind === 'video') return <div className="media-preview video">{asset.url ? <video controls preload="metadata" src={asset.url} aria-label={`${asset.name} 视频预览`} /> : <Video size={24} />}{!compact && <div className="media-filename"><Video size={13} /><span>{asset.name}</span></div>}</div>;
   return (
     <div className="media-preview image">
-      {asset.url ? <ProgressiveImage src={asset.url} alt={asset.name} showStatus={showLoading || !compact} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}
+      {asset.url ? <ProgressiveImage src={asset.url} alt={asset.name} preserveAspectRatio={preserveAspectRatio} showStatus={showLoading || !compact} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}
       {!compact && <div className="media-filename"><Image size={13} /><span>{asset.name}</span></div>}
     </div>
   );

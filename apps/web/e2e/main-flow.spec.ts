@@ -190,6 +190,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await textNode.dragTo(canvas, { targetPosition: { x: 170, y: 210 } });
   const textCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '文本输入', exact: true }) });
   await expect(textCard).toBeVisible();
+  await expect(textCard).toHaveClass(/node-input-text/);
+  await expect(textCard.getByText('文本源', { exact: true })).toBeVisible();
   const textFlowNodeId = await textCard.locator('xpath=..').getAttribute('data-id');
   expect(textFlowNodeId).toBeTruthy();
   const stableTextCard = page.locator(`.react-flow__node[data-id="${textFlowNodeId}"] .flow-card`);
@@ -253,6 +255,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await reusableAsset.dragTo(canvas, { targetPosition: { x: 170, y: 310 } });
   const referenceCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: 'reference.png', exact: true }) });
   await expect(referenceCard).toBeVisible();
+  await expect(referenceCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+  await expect(referenceCard.getByRole('img', { name: 'reference.png' })).toHaveCSS('object-fit', 'contain');
   const referenceFlowNodeId = await referenceCard.locator('xpath=..').getAttribute('data-id');
   expect(referenceFlowNodeId).toBeTruthy();
   await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
@@ -412,5 +416,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard).toContainText('西装定妆照');
   await expect(imageCard.getByText('图片加载中')).toBeVisible();
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
+  await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
   await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
+  await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toHaveCSS('object-fit', 'contain');
 });

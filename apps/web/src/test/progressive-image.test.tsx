@@ -23,4 +23,18 @@ describe('ProgressiveImage', () => {
 
     expect(screen.getByText('图片加载失败')).toBeVisible();
   });
+
+  it('preserves the source image ratio when requested', () => {
+    render(<ProgressiveImage src="https://r2.example/portrait.png" alt="完整人物图" preserveAspectRatio />);
+
+    const image = screen.getByRole('img', { name: '完整人物图' });
+    Object.defineProperties(image, {
+      naturalWidth: { configurable: true, value: 900 },
+      naturalHeight: { configurable: true, value: 1600 },
+    });
+    fireEvent.load(image);
+
+    expect(image.parentElement).toHaveAttribute('data-layout', 'intrinsic');
+    expect(image.parentElement).toHaveStyle({ aspectRatio: '900 / 1600' });
+  });
 });
