@@ -1,4 +1,6 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, createWriteStream } from 'node:fs';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { HttpStatus, Injectable } from '@nestjs/common';
@@ -77,6 +79,18 @@ export class R2StorageService {
       Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, Body: createReadStream(filePath), ContentType: mimeType, ContentLength: size,
     }));
     return { etag: result.ETag?.replaceAll('"', '') };
+  }
+
+  async downloadToFile(key: string, filePath: string): Promise<void> {
+    this.assertConfigured();
+    try {
+      const result = await this.client.send(new GetObjectCommand({ Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key }));
+      if (!result.Body || !('pipe' in result.Body)) throw new DomainError('ASSET_DOWNLOAD_FAILED', '素材无法从 R2 流式读取', HttpStatus.BAD_GATEWAY);
+      await pipeline(result.Body as Readable, createWriteStream(filePath, { flags: 'wx' }));
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw new DomainError('ASSET_DOWNLOAD_FAILED', '素材从 R2 下载失败', HttpStatus.BAD_GATEWAY);
+    }
   }
 
   async delete(key: string): Promise<void> {

@@ -1,8 +1,8 @@
 import { zodResolver } from '@hookform/resolvers/zod';
-import { comfyUiWorkflowSchema, createComfyUiConfigInputSchema, type ComfyUiConfigDto } from '@uvb/contracts';
+import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, createComfyUiConfigInputSchema, type ComfyUiConfigDto, type ComfyUiWorkflowTemplate } from '@uvb/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { apiJson, apiVoid } from '../lib/api';
@@ -24,12 +24,35 @@ type SettingsForm = z.infer<typeof formSchema>;
 
 const emptyForm: SettingsForm = { name: '', serverUrl: 'http://127.0.0.1:8189', workflowJson: '{\n  \n}' };
 
+const mediaLabels = { image: '图片', video: '视频', audio: '音频' } as const;
+
+function TemplateSummary({ template, compact = false }: { template: ComfyUiWorkflowTemplate; compact?: boolean }) {
+  const parts = [
+    ...(template.prompt ? ['提示词'] : []),
+    ...template.media.map((group) => `${mediaLabels[group.kind]} ≤${group.capacity}${compact ? '' : `（已识别 ${group.slots.length} 个原型）`}`),
+  ];
+  if (compact) return <small>{parts.length ? `动态输入：${parts.join(' · ')}` : '未识别动态输入'}</small>;
+  return <div className="workflow-template-preview" role="status">
+    <div><strong>动态模板已解析</strong><span>运行时按画布直接连入数量自动增删分支，不修改这份原始 JSON。</span></div>
+    <div className="workflow-template-capacities">{parts.length ? parts.map((part) => <span key={part}>{part}</span>) : <span className="muted">未识别提示词或媒体输入原型</span>}</div>
+  </div>;
+}
+
 export default function ComfyUiSettings({ notify }: { notify: (message: string) => void }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<ComfyUiConfigDto | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ComfyUiConfigDto | null>(null);
   const configs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs') });
-  const { register, reset, handleSubmit, formState: { errors } } = useForm<SettingsForm>({ resolver: zodResolver(formSchema), defaultValues: emptyForm });
+  const { register, reset, handleSubmit, watch, formState: { errors } } = useForm<SettingsForm>({ resolver: zodResolver(formSchema), defaultValues: emptyForm });
+  const workflowJson = watch('workflowJson');
+  const parsedTemplate = useMemo(() => {
+    try {
+      const workflow = comfyUiWorkflowSchema.safeParse(JSON.parse(workflowJson));
+      return workflow.success ? compileComfyUiWorkflowTemplate(workflow.data) : null;
+    } catch {
+      return null;
+    }
+  }, [workflowJson]);
 
   useEffect(() => {
     if (editing === undefined) return;
@@ -67,7 +90,7 @@ export default function ComfyUiSettings({ notify }: { notify: (message: string) 
         {(configs.data ?? []).map((config) => (
           <article className="comfy-config-card" key={config.id}>
             <span className="comfy-server-icon"><Server size={19} /></span>
-            <div><h3>{config.name}</h3><code title={config.serverUrl}>{config.serverUrl}</code><small>{Object.keys(config.workflow).length} 个工作流节点</small></div>
+            <div><h3>{config.name}</h3><code title={config.serverUrl}>{config.serverUrl}</code><TemplateSummary template={config.template} compact /></div>
             <button className="icon-button quiet" aria-label={`编辑 ${config.name}`} onClick={() => setEditing(config)}><Pencil size={15} /></button>
             <button className="icon-button quiet danger" aria-label={`删除 ${config.name}`} onClick={() => setDeleting(config)}><Trash2 size={15} /></button>
           </article>
@@ -83,6 +106,7 @@ export default function ComfyUiSettings({ notify }: { notify: (message: string) 
               <label className="field"><span>名称</span><input autoFocus placeholder="例如：4090 工作站" {...register('name')} />{errors.name && <small className="field-error">{errors.name.message}</small>}</label>
               <label className="field"><span>服务器地址</span><input placeholder="http://127.0.0.1:8189" {...register('serverUrl')} />{errors.serverUrl && <small className="field-error">{errors.serverUrl.message}</small>}</label>
               <label className="field workflow-json-field"><span>Workflow JSON</span><textarea spellCheck={false} rows={18} placeholder="粘贴 ComfyUI 的 Save (API Format) JSON" {...register('workflowJson')} />{errors.workflowJson && <small className="field-error">{errors.workflowJson.message}</small>}</label>
+              {parsedTemplate && <TemplateSummary template={parsedTemplate} />}
             </div>
             {save.error && <div className="form-error"><CircleAlert size={14} />{save.error.message}</div>}
             <footer><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? '保存中…' : '保存配置'}</button></footer>

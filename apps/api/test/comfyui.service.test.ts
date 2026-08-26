@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({
   baseUrls: [] as Array<string | undefined>,
-  fromJson: vi.fn((workflow: unknown) => workflow),
+  setInput: vi.fn(),
+  fromFile: vi.fn((filePath: string) => ({ filePath })),
+  fromJson: vi.fn((workflow: unknown) => ({ json: workflow, setInput: sdk.setInput })),
   submit: vi.fn(),
   getJob: vi.fn(),
 }));
@@ -13,6 +15,7 @@ vi.mock('@comfyorg/sdk', async (importOriginal) => {
     ...actual,
     Comfy: class {
       workflows = { fromJson: sdk.fromJson };
+      assets = { fromFile: sdk.fromFile };
       jobs = { get: sdk.getJob };
       constructor() { sdk.baseUrls.push(process.env.COMFY_BASE_URL); }
       submit = sdk.submit;
@@ -42,6 +45,26 @@ describe('ComfyUiService', () => {
     expect(sdk.baseUrls).toEqual(['http://127.0.0.1:8189']);
     expect(process.env.COMFY_BASE_URL).toBeUndefined();
     expect(sdk.fromJson).toHaveBeenCalledWith({ '1': { class_type: 'SaveVideo', inputs: {} } });
+  });
+
+  it('applies prompt and media invocation inputs to a cloned workflow template', async () => {
+    sdk.submit.mockResolvedValue({ id: 'job-dynamic' });
+    const service = new ComfyUiService(config as never);
+    const workflow = { '10': { class_type: 'LoadImage', inputs: { image: 'default.png' } }, '20': { class_type: 'PrimitiveStringMultiline', inputs: { value: 'default prompt' } } };
+    const promptBinding = { id: 'prompt', kind: 'prompt', nodeId: '20', inputName: 'value', label: '提示词', classType: 'PrimitiveStringMultiline', nodeTitle: 'Prompt', required: false } as const;
+    const imageBinding = { id: 'image-1', kind: 'image', nodeId: '10', inputName: 'image', label: '参考图 1', classType: 'LoadImage', nodeTitle: '加载图像', required: false } as const;
+
+    await service.submit('http://127.0.0.1:8189', workflow, {
+      prompt: '新的提示词',
+      promptBinding,
+      assets: [{ binding: imageBinding, filePath: 'D:/tmp/reference.png' }],
+    });
+
+    expect(sdk.setInput).toHaveBeenNthCalledWith(1, '20', 'value', '新的提示词');
+    expect(sdk.fromFile).toHaveBeenCalledWith('D:/tmp/reference.png');
+    expect(sdk.setInput).toHaveBeenNthCalledWith(2, '10', 'image', { filePath: 'D:/tmp/reference.png' });
+    expect(workflow['10'].inputs.image).toBe('default.png');
+    expect(workflow['20'].inputs.value).toBe('default prompt');
   });
 
   it('resumes an existing job and exposes only video outputs', async () => {

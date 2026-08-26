@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
 
 test('registers, uses history routes, organizes assets and drags nodes and files onto a project canvas', async ({ page, context }) => {
   test.setTimeout(150_000);
@@ -75,7 +76,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     if (path === 'comfyui-configs' && request.method() === 'GET') return route.fulfill({ json: comfyUiConfigs });
     if (path === 'comfyui-configs' && request.method() === 'POST') {
       const body = request.postDataJSON();
-      const config = { id: `cfg-${comfyUiConfigs.length + 1}`, ...body, createdAt: now, updatedAt: now };
+      const config = { id: `cfg-${comfyUiConfigs.length + 1}`, ...body, template: compileComfyUiWorkflowTemplate(body.workflow), createdAt: now, updatedAt: now };
       comfyUiConfigs.push(config);
       return route.fulfill({ json: config });
     }

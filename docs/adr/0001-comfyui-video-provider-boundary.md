@@ -32,7 +32,7 @@ Accepted
 
 - 当前官方 SDK 的自托管路径要求部署 `comfy-api-proxy`，直接指向旧版 ComfyUI HTTP API 会失败。
 - 地址白名单变更需要重启 API/Worker。
-- workflow 本期按配置原样提交；提示词或上游素材到 workflow 节点字段的映射需要后续单独定义。
+- workflow 的动态提示词与媒体输入由 ADR-0002 定义；本 ADR 仍负责 Provider、冻结快照和产物边界。
 
 ### Neutral
 

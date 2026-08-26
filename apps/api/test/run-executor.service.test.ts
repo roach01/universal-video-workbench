@@ -213,9 +213,90 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-video', 'worker-1');
 
-    expect(comfyUi.submit).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow);
+    expect(comfyUi.submit).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow, { prompt: '', assets: [] });
     expect(comfyUi.waitForVideos).toHaveBeenCalledWith('http://127.0.0.1:8189', 'comfy-job-1', expect.any(Function));
     expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '成片.mp4', mimeType: 'video/mp4' }));
     expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset' }) });
+  });
+
+  it('expands a media prototype to the connected asset count without mutating the frozen workflow', async () => {
+    const workflow = {
+      '1': { class_type: 'PrimitiveStringMultiline', inputs: { value: '模板提示词' }, _meta: { title: 'Input Text (Prompt)' } },
+      '10': { class_type: 'LoadImage', inputs: { image: 'template.png' }, _meta: { title: '加载图像' } },
+      '11': { class_type: 'ResizeImagesByLongerEdge', inputs: { image: ['10', 0], size: 1024 }, _meta: { title: '缩放图像' } },
+      '20': { class_type: 'ReferenceVideoModel', inputs: { prompt: ['1', 0], 'ref_images.ref_image_0': ['11', 0] } },
+      '21': { class_type: 'SaveVideo', inputs: { video: ['20', 0] } },
+    };
+    const frozenWorkflow = structuredClone(workflow);
+    const graph = {
+      nodes: [
+        { id: 'asset-a', type: 'asset.reference', name: '首图', position: { x: 0, y: 0 }, config: { assetIds: ['image-a'] } },
+        { id: 'asset-b', type: 'asset.reference', name: '尾图', position: { x: 0, y: 100 }, config: { assetIds: ['image-b'] } },
+        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进' } },
+      ],
+      edges: [
+        { id: 'a-video', source: 'asset-a', target: 'video-node' },
+        { id: 'b-video', source: 'asset-b', target: 'video-node' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-video', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { comfyUiConfigs: { 'cfg-1': { name: '本地工作站', serverUrl: 'http://127.0.0.1:8189', workflow } } },
+          canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'asset-run-a', nodeId: 'asset-a', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['image-a'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'asset-run-b', nodeId: 'asset-b', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['image-b'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'image-a', kind: 'IMAGE' }, { id: 'image-b', kind: 'IMAGE' }]),
+        findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-video', kind: 'VIDEO', originalName: '成片.mp4', mimeType: 'video/mp4' }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const assets = {
+      materializeReadyAssets: vi.fn().mockResolvedValue([
+        { id: 'image-a', kind: 'image', name: '首图.png', mimeType: 'image/png', filePath: 'C:\\tmp\\image-a.png' },
+        { id: 'image-b', kind: 'image', name: '尾图.png', mimeType: 'image/png', filePath: 'C:\\tmp\\image-b.png' },
+      ]),
+      storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
+    };
+    const comfyUi = {
+      submit: vi.fn().mockResolvedValue('comfy-job-2'),
+      waitForVideos: vi.fn().mockResolvedValue([{ name: 'output.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo: vi.fn() }]),
+    };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
+      comfyUi as never,
+    );
+
+    await service.execute('run-video', 'worker-1');
+
+    const [, submittedWorkflow, invocation] = comfyUi.submit.mock.calls[0]!;
+    expect((submittedWorkflow['20'] as { inputs: Record<string, unknown> }).inputs).toMatchObject({
+      'ref_images.ref_image_0': ['11', 0],
+      'ref_images.ref_image_1': ['uvb_image_1_11', 0],
+    });
+    expect(invocation).toMatchObject({
+      prompt: '镜头缓慢推进',
+      promptBinding: { nodeId: '1', inputName: 'value' },
+      assets: [
+        { binding: { nodeId: '10', kind: 'image' }, filePath: 'C:\\tmp\\image-a.png' },
+        { binding: { nodeId: 'uvb_image_1_10', kind: 'image' }, filePath: 'C:\\tmp\\image-b.png' },
+      ],
+    });
+    expect(workflow).toEqual(frozenWorkflow);
   });
 });

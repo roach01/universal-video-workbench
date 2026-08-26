@@ -252,6 +252,12 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_TASK_TIMEOUT: { suggestion: '先在 ComfyUI 队列中确认原任务状态；任务仍在运行时不要重复提交。', retryable: false },
     COMFYUI_VIDEO_OUTPUT_MISSING: { suggestion: '确认工作流使用视频保存节点，并以 API Format 重新导出工作流。', retryable: true },
     COMFYUI_CONFIG_SNAPSHOT_MISSING: { suggestion: '重新保存画布并创建一次新运行，以冻结当前 ComfyUI 配置。', retryable: true },
+    COMFYUI_CONFIG_SNAPSHOT_INVALID: { suggestion: '在系统设置中重新粘贴有效的 API Format JSON，保存画布后创建新运行。', retryable: true },
+    COMFYUI_PROMPT_SLOT_MISSING: { suggestion: '在工作流中保留一个可识别的正向提示词输入，然后重新保存 ComfyUI 配置。', retryable: true },
+    COMFYUI_INPUT_TYPE_UNSUPPORTED: { suggestion: '当前工作流缺少对应媒体分支原型；加入该类型的参考输入后重新导出 API Format JSON。', retryable: true },
+    COMFYUI_INPUT_LIMIT_EXCEEDED: { suggestion: '减少直接连接到视频节点的素材数量：最多 10 图、1 视频、3 音频。', retryable: true },
+    COMFYUI_INPUT_BINDING_FAILED: { suggestion: '检查视频节点的直接上游连接及工作流动态输入原型，然后重新运行。', retryable: true },
+    ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
     LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
     R2_NOT_CONFIGURED: { suggestion: '补齐 R2 环境变量并重启 API 与 Worker。', retryable: true },
@@ -333,6 +339,320 @@ export const comfyUiWorkflowSchema = z.record(z.string(), z.unknown())
   .refine((workflow) => !('nodes' in workflow && 'links' in workflow), '请使用 ComfyUI 的 API Format 工作流，而不是界面格式')
   .refine((workflow) => JSON.stringify(workflow).length <= 1_000_000, '工作流 JSON 不能超过 1 MB');
 
+export const comfyUiInputKindSchema = z.enum(['prompt', 'image', 'video', 'audio']);
+export type ComfyUiInputKind = z.infer<typeof comfyUiInputKindSchema>;
+export const COMFYUI_MEDIA_INPUT_LIMITS = { image: 10, video: 1, audio: 3 } as const;
+export const comfyUiInputBindingSchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: comfyUiInputKindSchema,
+  nodeId: idSchema,
+  inputName: z.string().min(1).max(200),
+  label: z.string().min(1).max(120),
+  classType: z.string().min(1).max(200),
+  nodeTitle: z.string().min(1).max(200),
+  required: z.boolean(),
+});
+export type ComfyUiInputBinding = z.infer<typeof comfyUiInputBindingSchema>;
+export type ComfyUiMediaInputBinding = ComfyUiInputBinding & { kind: AssetKind };
+
+export const comfyUiTemplateTargetSchema = z.object({
+  targetNodeId: idSchema,
+  inputNamePattern: z.string().min(1).max(200),
+  sourceNodeId: idSchema,
+  outputIndex: z.number().int().nonnegative(),
+});
+export const comfyUiTemplateMediaSlotSchema = z.object({
+  index: z.number().int().nonnegative(),
+  loaderNodeId: idSchema,
+  loaderInputName: z.string().min(1).max(200),
+  loaderClassType: z.string().min(1).max(200),
+  loaderTitle: z.string().min(1).max(200),
+  branchNodeIds: z.array(idSchema).min(1).max(64),
+  targets: z.array(comfyUiTemplateTargetSchema).min(1).max(8),
+});
+export type ComfyUiTemplateMediaSlot = z.infer<typeof comfyUiTemplateMediaSlotSchema>;
+export const comfyUiTemplateMediaGroupSchema = z.object({
+  kind: assetKindSchema,
+  capacity: z.number().int().positive().max(10),
+  slots: z.array(comfyUiTemplateMediaSlotSchema).min(1).max(10),
+});
+export type ComfyUiTemplateMediaGroup = z.infer<typeof comfyUiTemplateMediaGroupSchema>;
+export const comfyUiWorkflowTemplateSchema = z.object({
+  prompt: comfyUiInputBindingSchema.optional(),
+  media: z.array(comfyUiTemplateMediaGroupSchema).max(3),
+});
+export type ComfyUiWorkflowTemplate = z.infer<typeof comfyUiWorkflowTemplateSchema>;
+
+export interface InstantiatedComfyUiWorkflow {
+  workflow: Record<string, unknown>;
+  mediaBindings: ComfyUiMediaInputBinding[];
+}
+
+interface ComfyUiApiNode {
+  classType: string;
+  title: string;
+  inputs: Record<string, unknown>;
+}
+
+function comfyUiApiNodes(workflow: Record<string, unknown>): Map<string, ComfyUiApiNode> {
+  const result = new Map<string, ComfyUiApiNode>();
+  for (const [nodeId, value] of Object.entries(workflow)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const record = value as Record<string, unknown>;
+    if (typeof record.class_type !== 'string' || !record.inputs || typeof record.inputs !== 'object' || Array.isArray(record.inputs)) continue;
+    const meta = record._meta && typeof record._meta === 'object' && !Array.isArray(record._meta) ? record._meta as Record<string, unknown> : {};
+    result.set(nodeId, {
+      classType: record.class_type,
+      title: typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : record.class_type,
+      inputs: record.inputs as Record<string, unknown>,
+    });
+  }
+  return result;
+}
+
+function comfyUiReference(value: unknown): { nodeId: string; outputIndex: number } | null {
+  if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== 'string' || typeof value[1] !== 'number') return null;
+  return { nodeId: value[0], outputIndex: value[1] };
+}
+
+function compareComfyNodeIds(left: string, right: string): number {
+  const leftNumber = Number(left);
+  const rightNumber = Number(right);
+  if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber) && leftNumber !== rightNumber) return leftNumber - rightNumber;
+  return left.localeCompare(right, undefined, { numeric: true });
+}
+
+function promptScore(node: ComfyUiApiNode, inputName: string, value: unknown): number {
+  if (typeof value !== 'string') return Number.NEGATIVE_INFINITY;
+  const classType = node.classType.toLowerCase();
+  const title = node.title.toLowerCase();
+  const field = inputName.toLowerCase();
+  if (/negative|负面|反向/.test(title)) return Number.NEGATIVE_INFINITY;
+  let score = 0;
+  if (field === 'prompt') score += 100;
+  if (field === 'text' || field === 'value') score += 20;
+  if (/prompt|提示词|input text|positive|正向/.test(title)) score += 80;
+  if (/primitivestringmultiline|stringmultiline/.test(classType)) score += 50;
+  if (/cliptextencode/.test(classType)) score += 30;
+  return score;
+}
+
+function mediaInput(node: ComfyUiApiNode): { kind: Exclude<ComfyUiInputKind, 'prompt'>; inputName: string } | null {
+  const classType = node.classType.toLowerCase();
+  const candidates: Array<{ kind: Exclude<ComfyUiInputKind, 'prompt'>; inputNames: string[]; classPattern: RegExp }> = [
+    { kind: 'image', inputNames: ['image'], classPattern: /load.*image|image.*loader/ },
+    { kind: 'video', inputNames: ['video'], classPattern: /load.*video|video.*loader/ },
+    { kind: 'audio', inputNames: ['audio'], classPattern: /load.*audio|audio.*loader/ },
+  ];
+  for (const candidate of candidates) {
+    if (!candidate.classPattern.test(classType)) continue;
+    const inputName = candidate.inputNames.find((name) => name in node.inputs && !comfyUiReference(node.inputs[name]));
+    if (inputName) return { kind: candidate.kind, inputName };
+  }
+  return null;
+}
+
+function findComfyUiPrompt(nodes: Map<string, ComfyUiApiNode>): ComfyUiInputBinding | undefined {
+  const promptCandidates = [...nodes.entries()].flatMap(([nodeId, node]) => Object.entries(node.inputs).map(([inputName, value]) => ({
+    nodeId,
+    node,
+    inputName,
+    score: promptScore(node, inputName, value),
+  }))).filter((candidate) => candidate.score >= 50)
+    .sort((left, right) => right.score - left.score || compareComfyNodeIds(left.nodeId, right.nodeId));
+  const prompt = promptCandidates[0];
+  if (!prompt) return undefined;
+  return {
+    id: 'prompt',
+    kind: 'prompt',
+    nodeId: prompt.nodeId,
+    inputName: prompt.inputName,
+    label: '提示词',
+    classType: prompt.node.classType,
+    nodeTitle: prompt.node.title,
+    required: false,
+  };
+}
+
+interface DynamicComfyTarget {
+  kind: AssetKind;
+  index: number;
+  role: 'primary' | 'companion';
+  targetNodeId: string;
+  inputName: string;
+  inputNamePattern: string;
+  sourceNodeId: string;
+  outputIndex: number;
+}
+
+function dynamicComfyTarget(targetNodeId: string, inputName: string, value: unknown): DynamicComfyTarget | null {
+  const reference = comfyUiReference(value);
+  if (!reference) return null;
+  const patterns: Array<{ kind: AssetKind; role: DynamicComfyTarget['role']; pattern: RegExp }> = [
+    { kind: 'image', role: 'primary', pattern: /^ref_images?\.ref_image_(\d+)$/i },
+    { kind: 'video', role: 'primary', pattern: /^ref_videos?\.ref_video_(\d+)$/i },
+    { kind: 'video', role: 'companion', pattern: /^ref_video_audios?\.ref_video_audio_(\d+)$/i },
+    { kind: 'audio', role: 'primary', pattern: /^ref_audios?\.ref_audio_(\d+)$/i },
+  ];
+  for (const candidate of patterns) {
+    const match = candidate.pattern.exec(inputName);
+    if (!match?.[1]) continue;
+    const index = Number(match[1]);
+    return {
+      kind: candidate.kind,
+      index,
+      role: candidate.role,
+      targetNodeId,
+      inputName,
+      inputNamePattern: `${inputName.slice(0, inputName.length - match[1].length)}{index}`,
+      sourceNodeId: reference.nodeId,
+      outputIndex: reference.outputIndex,
+    };
+  }
+  return null;
+}
+
+function findMediaBranch(nodes: Map<string, ComfyUiApiNode>, sourceNodeId: string, kind: AssetKind, visiting = new Set<string>()): string[] | null {
+  if (visiting.has(sourceNodeId)) return null;
+  const node = nodes.get(sourceNodeId);
+  if (!node) return null;
+  const detected = mediaInput(node);
+  if (detected?.kind === kind) return [sourceNodeId];
+  const nextVisiting = new Set(visiting).add(sourceNodeId);
+  for (const value of Object.values(node.inputs)) {
+    const reference = comfyUiReference(value);
+    if (!reference) continue;
+    const upstream = findMediaBranch(nodes, reference.nodeId, kind, nextVisiting);
+    if (upstream) return [...upstream, sourceNodeId];
+  }
+  return null;
+}
+
+export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>): ComfyUiWorkflowTemplate {
+  const nodes = comfyUiApiNodes(workflow);
+  const prompt = findComfyUiPrompt(nodes);
+  const targets = [...nodes.entries()].flatMap(([targetNodeId, node]) => Object.entries(node.inputs)
+    .map(([inputName, value]) => dynamicComfyTarget(targetNodeId, inputName, value))
+    .filter((target): target is DynamicComfyTarget => Boolean(target)));
+  const media: ComfyUiTemplateMediaGroup[] = [];
+
+  for (const kind of ['image', 'video', 'audio'] as const) {
+    const primaryTargets = targets.filter((target) => target.kind === kind && target.role === 'primary')
+      .sort((left, right) => left.index - right.index || compareComfyNodeIds(left.sourceNodeId, right.sourceNodeId));
+    const slots: ComfyUiTemplateMediaSlot[] = [];
+    for (const primary of primaryTargets) {
+      const branch = findMediaBranch(nodes, primary.sourceNodeId, kind);
+      if (!branch?.length) continue;
+      const loaderNodeId = branch[0]!;
+      const loader = nodes.get(loaderNodeId)!;
+      const loaderInput = mediaInput(loader);
+      if (!loaderInput || loaderInput.kind !== kind) continue;
+      const companionTargets = targets.filter((target) => target.kind === kind && target.index === primary.index && target.role === 'companion');
+      const slotTargets = [primary, ...companionTargets.filter((target) => findMediaBranch(nodes, target.sourceNodeId, kind)?.[0] === loaderNodeId)];
+      const branchNodeIds = new Set(branch);
+      for (const target of slotTargets) for (const nodeId of findMediaBranch(nodes, target.sourceNodeId, kind) ?? []) branchNodeIds.add(nodeId);
+      slots.push({
+        index: primary.index,
+        loaderNodeId,
+        loaderInputName: loaderInput.inputName,
+        loaderClassType: loader.classType,
+        loaderTitle: loader.title,
+        branchNodeIds: [...branchNodeIds],
+        targets: slotTargets.map((target) => ({
+          targetNodeId: target.targetNodeId,
+          inputNamePattern: target.inputNamePattern,
+          sourceNodeId: target.sourceNodeId,
+          outputIndex: target.outputIndex,
+        })),
+      });
+    }
+    if (slots.length) media.push({ kind, capacity: COMFYUI_MEDIA_INPUT_LIMITS[kind], slots: slots.slice(0, COMFYUI_MEDIA_INPUT_LIMITS[kind]) });
+  }
+  return comfyUiWorkflowTemplateSchema.parse({ ...(prompt ? { prompt } : {}), media });
+}
+
+function formatComfyInputName(pattern: string, index: number): string {
+  return pattern.replace('{index}', String(index));
+}
+
+function rewriteComfyBranchReferences(value: unknown, nodeIds: Map<string, string>): unknown {
+  const reference = comfyUiReference(value);
+  if (reference) return [nodeIds.get(reference.nodeId) ?? reference.nodeId, reference.outputIndex];
+  if (Array.isArray(value)) return value.map((item) => rewriteComfyBranchReferences(item, nodeIds));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, rewriteComfyBranchReferences(item, nodeIds)]));
+  return value;
+}
+
+function removeDynamicComfyTargets(graph: Record<string, unknown>): void {
+  for (const value of Object.values(graph)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const inputs = (value as { inputs?: unknown }).inputs;
+    if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) continue;
+    for (const inputName of Object.keys(inputs)) {
+      if (/^(?:ref_images?\.ref_image_|ref_videos?\.ref_video_|ref_video_audios?\.ref_video_audio_|ref_audios?\.ref_audio_)\d+$/i.test(inputName)) {
+        delete (inputs as Record<string, unknown>)[inputName];
+      }
+    }
+  }
+}
+
+function uniqueComfyNodeId(graph: Record<string, unknown>, base: string): string {
+  if (!(base in graph)) return base;
+  let suffix = 2;
+  while (`${base}_${suffix}` in graph) suffix += 1;
+  return `${base}_${suffix}`;
+}
+
+export function instantiateComfyUiWorkflow(
+  workflow: Record<string, unknown>,
+  template: ComfyUiWorkflowTemplate,
+  counts: Partial<Record<AssetKind, number>>,
+): InstantiatedComfyUiWorkflow {
+  const graph = structuredClone(workflow);
+  const mediaBindings: ComfyUiMediaInputBinding[] = [];
+  removeDynamicComfyTargets(graph);
+  for (const group of template.media) {
+    const count = counts[group.kind] ?? 0;
+    if (!Number.isInteger(count) || count < 0 || count > group.capacity) throw new Error(`${group.kind} 输入数量超过模板支持范围 0-${group.capacity}`);
+    for (let index = 0; index < count; index += 1) {
+      const sourceSlot = group.slots[index] ?? group.slots[0]!;
+      let loaderNodeId = sourceSlot.loaderNodeId;
+      let targets = sourceSlot.targets;
+      if (index >= group.slots.length) {
+        const nodeIds = new Map<string, string>();
+        for (const nodeId of sourceSlot.branchNodeIds) {
+          const generatedId = uniqueComfyNodeId(graph, `uvb_${group.kind}_${index}_${nodeId}`);
+          nodeIds.set(nodeId, generatedId);
+          graph[generatedId] = null;
+        }
+        for (const nodeId of sourceSlot.branchNodeIds) {
+          const sourceNode = graph[nodeId];
+          if (!sourceNode || typeof sourceNode !== 'object' || Array.isArray(sourceNode)) throw new Error(`ComfyUI 输入原型节点不存在：${nodeId}`);
+          graph[nodeIds.get(nodeId)!] = rewriteComfyBranchReferences(structuredClone(sourceNode), nodeIds);
+        }
+        loaderNodeId = nodeIds.get(sourceSlot.loaderNodeId)!;
+        targets = sourceSlot.targets.map((target) => ({ ...target, sourceNodeId: nodeIds.get(target.sourceNodeId) ?? target.sourceNodeId }));
+      }
+      for (const target of targets) {
+        const targetNode = graph[target.targetNodeId] as { inputs?: Record<string, unknown> } | undefined;
+        if (!targetNode?.inputs) throw new Error(`ComfyUI 动态输入目标不存在：${target.targetNodeId}`);
+        targetNode.inputs[formatComfyInputName(target.inputNamePattern, index)] = [target.sourceNodeId, target.outputIndex];
+      }
+      mediaBindings.push({
+        id: `${group.kind}-${index + 1}`,
+        kind: group.kind,
+        nodeId: loaderNodeId,
+        inputName: sourceSlot.loaderInputName,
+        label: `${group.kind === 'image' ? '参考图' : group.kind === 'video' ? '参考视频' : '参考音频'} ${index + 1}`,
+        classType: sourceSlot.loaderClassType,
+        nodeTitle: sourceSlot.loaderTitle,
+        required: false,
+      });
+    }
+  }
+  return { workflow: graph, mediaBindings };
+}
+
 const comfyUiServerUrlSchema = z.string().trim().url().max(1_000).superRefine((value, context) => {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -351,6 +671,7 @@ export type UpdateComfyUiConfigInput = z.infer<typeof updateComfyUiConfigInputSc
 
 export const comfyUiConfigSchema = createComfyUiConfigInputSchema.extend({
   id: idSchema,
+  template: comfyUiWorkflowTemplateSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
 });

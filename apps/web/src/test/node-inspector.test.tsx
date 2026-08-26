@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import NodeInspector from '../components/NodeInspector';
 import type { WorkflowNode } from '../types';
@@ -47,6 +48,11 @@ describe('NodeInspector', () => {
   });
 
   it('enables a ComfyUI video node only after selecting a saved configuration', () => {
+    const workflow = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'template.png' } },
+      '2': { class_type: 'ReferenceVideoModel', inputs: { 'ref_images.ref_image_0': ['1', 0] } },
+      '3': { class_type: 'SaveVideo', inputs: { video: ['2', 0] } },
+    };
     const videoNode = {
       ...node,
       parentId: undefined,
@@ -63,8 +69,9 @@ describe('NodeInspector', () => {
     render(<NodeInspector
       node={videoNode}
       upstream={[]}
+      directUpstream={[{ ...node, id: 'image-1', data: { ...node.data, output: { port: 'output', kind: 'image', file: '参考图.png' } } } as WorkflowNode]}
       assets={[]}
-      comfyUiConfigs={[{ id: 'cfg-1', name: '4090 工作站', serverUrl: 'http://127.0.0.1:8189', workflow: { '1': { class_type: 'SaveVideo', inputs: {} } }, createdAt: '2026-08-26T00:00:00Z', updatedAt: '2026-08-26T00:00:00Z' }]}
+      comfyUiConfigs={[{ id: 'cfg-1', name: '4090 工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-08-26T00:00:00Z', updatedAt: '2026-08-26T00:00:00Z' }]}
       onChange={vi.fn()}
       onRun={vi.fn()}
       onDuplicate={vi.fn()}
@@ -78,6 +85,7 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: '视频 Provider' })).toHaveTextContent('ComfyUI');
     expect(screen.getByRole('combobox', { name: 'ComfyUI 配置' })).toHaveTextContent('4090 工作站');
     expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();
+    expect(screen.getByText('图片 1 / 10')).toBeInTheDocument();
   });
 
   it('keeps LibTV configurable while clearly disabling execution', () => {

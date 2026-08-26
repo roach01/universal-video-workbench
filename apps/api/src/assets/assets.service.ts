@@ -1,10 +1,11 @@
 import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Asset, AssetFolder, AssetKind as PrismaAssetKind } from '@prisma/client';
 import type { AssetKind, CreateAssetFolderInput, CreateAssetUploadInput, UpdateAssetFolderInput, UpdateAssetInput } from '@uvb/contracts';
 import { fileTypeFromBuffer } from 'file-type';
-import { lookup as lookupMime } from 'mime-types';
+import { extension as extensionForMime, lookup as lookupMime } from 'mime-types';
 import { nanoid } from 'nanoid';
 import sanitizeFilename from 'sanitize-filename';
 import { DomainError } from '../common/domain-error.js';
@@ -210,6 +211,29 @@ export class AssetsService {
         r2Key: key,
         etag: uploaded.etag ?? null,
       },
+    });
+  }
+
+  async materializeReadyAssets(userId: string, assetIds: string[], directory: string) {
+    const uniqueIds = [...new Set(assetIds)];
+    const records = await this.prisma.asset.findMany({
+      where: { id: { in: uniqueIds }, userId, status: 'READY', deletedAt: null },
+      select: { id: true, kind: true, originalName: true, mimeType: true, r2Key: true },
+    });
+    const byId = new Map(records.map((asset) => [asset.id, asset]));
+    const missing = uniqueIds.filter((id) => !byId.has(id));
+    if (missing.length) throw new DomainError('ASSET_NOT_FOUND', '上游素材不存在或尚未就绪', HttpStatus.NOT_FOUND, { assetIds: missing });
+    const files = new Map<string, string>();
+    for (const [index, asset] of records.entries()) {
+      const fallbackExtension = path.extname(asset.originalName).slice(1).replace(/[^a-z0-9]/gi, '');
+      const extension = extensionForMime(asset.mimeType) || fallbackExtension || 'bin';
+      const filePath = path.join(directory, `${index + 1}-${asset.id}.${extension}`);
+      await this.storage.downloadToFile(asset.r2Key, filePath);
+      files.set(asset.id, filePath);
+    }
+    return assetIds.map((id) => {
+      const asset = byId.get(id)!;
+      return { id: asset.id, kind: apiKinds[asset.kind], name: asset.originalName, mimeType: asset.mimeType, filePath: files.get(id)! };
     });
   }
 

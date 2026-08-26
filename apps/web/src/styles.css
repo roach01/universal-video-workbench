@@ -160,6 +160,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .settings-form-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 0 12px; }
 .workflow-json-field { grid-column: 1 / -1; }
 .workflow-json-field textarea { min-height: 330px; resize: vertical; tab-size: 2; color: #cbd6d0; font: 11px/1.58 'Geist Mono Variable', monospace; }
+.workflow-template-preview { display: flex; grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: 16px; margin-top: 2px; padding: 10px 11px; border: 1px solid rgba(72, 169, 131, .28); border-radius: 8px; background: rgba(72, 169, 131, .06); }
+.workflow-template-preview strong, .workflow-template-preview span { display: block; }
+.workflow-template-preview strong { font-size: 11px; font-weight: 610; }
+.workflow-template-preview > div:first-child span { margin-top: 3px; color: var(--muted); font-size: 9px; }
+.workflow-template-capacities { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.workflow-template-capacities > span { padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-raised); color: var(--muted-strong); font: 9px 'Geist Mono Variable', monospace; white-space: nowrap; }
 .project-toolbar { display: flex; max-width: 1300px; justify-content: space-between; margin: 0 auto; padding: 0 0 13px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 .project-toolbar button { padding: 0; background: transparent; color: var(--muted); }
 .project-toolbar button:hover, .project-toolbar button.active { color: var(--fg); }
@@ -510,6 +516,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .provider-note { margin-top: 9px; padding: 9px 10px; border-left: 2px solid rgba(72, 169, 131, .48); background: rgba(72, 169, 131, .07); color: var(--muted-strong); font-size: 10px; line-height: 1.55; }
 .provider-note.muted { border-left-color: var(--border-strong); background: var(--fg-soft); color: var(--muted); }
 .provider-note a { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 2px; }
+.comfy-input-capacity { display: flex; align-items: center; gap: 5px; margin-top: 9px; }
+.comfy-input-capacity > span { margin-right: auto; color: var(--muted); font-size: 9px; }
+.comfy-input-capacity small { padding: 3px 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted-strong); font: 9px 'Geist Mono Variable', monospace; }
+.comfy-input-capacity small.over-limit { border-color: rgba(224, 104, 91, .45); color: #ed8f83; }
 .inspector-artifacts { display: grid; gap: 7px; margin-top: 17px; }
 .inspector-artifacts > span { color: var(--muted-strong); font-size: 12px; font-weight: 560; }
 .inspector-actions { display: grid; flex: 0 0 auto; grid-template-columns: 1fr 1fr; gap: 7px; padding: 10px 12px 12px; border-top: 1px solid var(--border); background: #141817; }

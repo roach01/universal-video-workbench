@@ -38,7 +38,7 @@ describe('RunsService detail', () => {
     await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' });
 
     expect(transaction.run.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
-      inputSnapshot: expect.objectContaining({ comfyUiConfigs: { 'cfg-1': { id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow } } }),
+      inputSnapshot: expect.objectContaining({ comfyUiConfigs: { 'cfg-1': expect.objectContaining({ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: { media: [] } }) } }),
     }) }));
   });
 

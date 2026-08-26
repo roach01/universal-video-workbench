@@ -29,6 +29,7 @@ function NodeNameField({ value, onCommit }: { value: string; onCommit: (value: s
 interface NodeInspectorProps {
   node: WorkflowNode | null;
   upstream: WorkflowNode[];
+  directUpstream?: WorkflowNode[];
   assets: MediaAsset[];
   onChange: (patch: Partial<WorkflowNodeData>) => void;
   onRun: () => void;
@@ -56,14 +57,15 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-export default function NodeInspector({ node, upstream, assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onRenameAsset, skills = [], comfyUiConfigs = [] }: NodeInspectorProps) {
+export default function NodeInspector({ node, upstream, directUpstream = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onRenameAsset, skills = [], comfyUiConfigs = [] }: NodeInspectorProps) {
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
   const selectedComfyUiConfigId = String(node.data.config.comfyUiConfigId ?? 'unconfigured');
-  const hasSelectedComfyUiConfig = comfyUiConfigs.some((config) => config.id === selectedComfyUiConfigId);
+  const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
+  const hasSelectedComfyUiConfig = Boolean(selectedComfyUiConfig);
   const videoUnavailable = node.data.nodeType === 'generate.video' && (videoProvider === 'libtv' || !hasSelectedComfyUiConfig);
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const selectedAsset = selectedAssets[0];
@@ -80,6 +82,15 @@ export default function NodeInspector({ node, upstream, assets, onChange, onRun,
     updateConfig({ content, ...legacy });
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
+  const directMediaCounts = directUpstream.reduce((counts, item) => {
+    const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind;
+    const runtimeOutput = item.data.runtime?.output;
+    const outputCount = runtimeOutput && typeof runtimeOutput === 'object' && 'assetIds' in runtimeOutput && Array.isArray(runtimeOutput.assetIds)
+      ? runtimeOutput.assetIds.length
+      : 1;
+    if (outputKind === 'image' || outputKind === 'video' || outputKind === 'audio') counts[outputKind] += outputCount;
+    return counts;
+  }, { image: 0, video: 0, audio: 0 });
   return (
     <aside className="node-inspector" data-od-id="node-inspector">
       <div className="panel-title"><strong>节点设置</strong><span className="node-glyph">{node.data.glyph}</span></div>
@@ -95,7 +106,12 @@ export default function NodeInspector({ node, upstream, assets, onChange, onRun,
           <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig({ provider: value })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'libtv', label: 'LibTV' }]} /></div>
           {videoProvider === 'comfyui' ? <>
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
-            <div className="provider-note">工作流按系统设置中的 API Format JSON 原样提交。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
+            {selectedComfyUiConfig && <div className="comfy-input-capacity"><span>本次直接连入</span>{(['image', 'video', 'audio'] as const).map((kind) => {
+              const group = selectedComfyUiConfig.template.media.find((item) => item.kind === kind);
+              const label = { image: '图片', video: '视频', audio: '音频' }[kind];
+              return <small className={directMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{label} {directMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
+            })}</div>}
+            <div className="provider-note">系统以设置中的 JSON 为模板，运行时按直接连入的素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
           </> : <>
             <div className="field"><span>LibTV 模型</span><AppSelect ariaLabel="LibTV 模型" value={String(node.data.config.libtvModel ?? 'seedance-2.5')} onValueChange={(value) => updateConfig({ libtvModel: value })} options={[{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]} /></div>
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>

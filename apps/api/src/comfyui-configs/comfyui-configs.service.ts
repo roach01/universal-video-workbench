@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, type ComfyUiConfig } from '@prisma/client';
-import type { CreateComfyUiConfigInput, UpdateComfyUiConfigInput } from '@uvb/contracts';
+import { compileComfyUiWorkflowTemplate, type CreateComfyUiConfigInput, type UpdateComfyUiConfigInput } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -79,6 +79,7 @@ export class ComfyUiConfigsService {
       name: config.name,
       serverUrl: config.serverUrl,
       workflow: config.workflow,
+      template: compileComfyUiWorkflowTemplate(config.workflow as Record<string, unknown>),
       createdAt: config.createdAt.toISOString(),
       updatedAt: config.updatedAt.toISOString(),
     };

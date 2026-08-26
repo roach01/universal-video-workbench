@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type WorkflowGraph } from '@comfyorg/sdk';
+import type { ComfyUiInputBinding, ComfyUiMediaInputBinding } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
@@ -14,14 +15,24 @@ export interface ComfyUiVideoOutput {
   saveTo: (filePath: string) => Promise<void>;
 }
 
+export interface ComfyUiInvocation {
+  prompt: string;
+  promptBinding?: ComfyUiInputBinding;
+  assets: Array<{ binding: ComfyUiMediaInputBinding; filePath: string }>;
+}
+
 @Injectable()
 export class ComfyUiService {
   constructor(private readonly config: ConfigService<Environment, true>) {}
 
-  async submit(serverUrl: string, workflowJson: Record<string, unknown>): Promise<string> {
+  async submit(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
     const client = this.createClient(serverUrl);
     try {
-      const workflow = client.workflows.fromJson(workflowJson as WorkflowGraph);
+      const workflow = client.workflows.fromJson(structuredClone(workflowJson) as WorkflowGraph);
+      if (invocation?.promptBinding) workflow.setInput(invocation.promptBinding.nodeId, invocation.promptBinding.inputName, invocation.prompt);
+      for (const input of invocation?.assets ?? []) {
+        workflow.setInput(input.binding.nodeId, input.binding.inputName, client.assets.fromFile(input.filePath));
+      }
       return (await client.submit(workflow)).id;
     } catch (error) {
       if (error instanceof ComfyError) throw this.toDomainError(error);

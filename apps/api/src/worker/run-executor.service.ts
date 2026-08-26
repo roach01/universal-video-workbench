@@ -1,10 +1,22 @@
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
-import { canvasGraphSchema, comfyUiWorkflowSchema, renderRichTextTemplate, validateRunnableGraph, type CanvasGraph, type CanvasNode } from '@uvb/contracts';
+import {
+  canvasGraphSchema,
+  comfyUiWorkflowSchema,
+  comfyUiWorkflowTemplateSchema,
+  compileComfyUiWorkflowTemplate,
+  instantiateComfyUiWorkflow,
+  renderRichTextTemplate,
+  validateRunnableGraph,
+  type AssetKind,
+  type CanvasGraph,
+  type CanvasNode,
+  type ComfyUiWorkflowTemplate,
+} from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { extension as extensionForMime } from 'mime-types';
 import Mustache from 'mustache';
@@ -219,13 +231,63 @@ export class RunExecutorService {
       const configId = node.config.comfyUiConfigId;
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
-      await this.recordInput(state.id, { prompt: content, provider: 'comfyui', configId, configName: snapshot.name, serverUrl: snapshot.serverUrl });
       let taskId = state.providerTaskId;
       if (!taskId) {
-        await this.markSubmitting(state.id, 'comfyui');
-        taskId = await this.comfyUi.submit(snapshot.serverUrl, snapshot.workflow);
-        await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
-        state.providerTaskId = taskId;
+        if (content.trim() && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
+        const upstreamAssetIds = this.directUpstreamAssetIds(node.id, graph, upstream);
+        const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
+          where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
+          select: { id: true, kind: true },
+        }) : [];
+        const byId = new Map(records.map((asset) => [asset.id, asset.kind]));
+        const missing = [...new Set(upstreamAssetIds)].filter((id) => !byId.has(id));
+        if (missing.length) throw new DomainError('ASSET_NOT_FOUND', '连接到视频节点的素材不存在或尚未就绪', HttpStatus.NOT_FOUND, { assetIds: missing });
+        const groupedIds: Record<AssetKind, string[]> = { image: [], video: [], audio: [] };
+        const prismaKinds = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
+        for (const assetId of upstreamAssetIds) groupedIds[prismaKinds[byId.get(assetId)!]].push(assetId);
+        for (const kind of ['image', 'video', 'audio'] as const) {
+          const group = snapshot.template.media.find((candidate) => candidate.kind === kind);
+          if (groupedIds[kind].length && !group) throw new DomainError('COMFYUI_INPUT_TYPE_UNSUPPORTED', `当前模板没有识别到${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入原型`);
+          if (group && groupedIds[kind].length > group.capacity) throw new DomainError('COMFYUI_INPUT_LIMIT_EXCEEDED', `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入最多支持 ${group.capacity} 个`);
+        }
+        const instantiated = instantiateComfyUiWorkflow(snapshot.workflow, snapshot.template, {
+          image: groupedIds.image.length,
+          video: groupedIds.video.length,
+          audio: groupedIds.audio.length,
+        });
+        await this.recordInput(state.id, {
+          prompt: content,
+          provider: 'comfyui',
+          configId,
+          configName: snapshot.name,
+          serverUrl: snapshot.serverUrl,
+          mediaAssetIds: groupedIds,
+        });
+        const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-input-'));
+        const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+        try {
+          const materialized = upstreamAssetIds.length
+            ? await this.assets.materializeReadyAssets(run.userId, upstreamAssetIds, temporaryDirectory)
+            : [];
+          const filesByKind: Record<AssetKind, typeof materialized> = { image: [], video: [], audio: [] };
+          for (const file of materialized) filesByKind[file.kind].push(file);
+          const invocationAssets = instantiated.mediaBindings.map((binding) => {
+            const file = filesByKind[binding.kind].shift();
+            if (!file) throw new DomainError('COMFYUI_INPUT_BINDING_FAILED', `无法为${binding.label}匹配上游素材`);
+            return { binding, filePath: file.filePath };
+          });
+          await this.markSubmitting(state.id, 'comfyui');
+          taskId = await this.comfyUi.submit(snapshot.serverUrl, instantiated.workflow, {
+            prompt: content,
+            ...(content.trim() && snapshot.template.prompt ? { promptBinding: snapshot.template.prompt } : {}),
+            assets: invocationAssets,
+          });
+          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
+          state.providerTaskId = taskId;
+        } finally {
+          const checked = path.resolve(temporaryDirectory);
+          if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
+        }
       }
       const outputs = await this.comfyUi.waitForVideos(snapshot.serverUrl, taskId, () => this.controlState(run.id, workerId));
       const assetIds: string[] = [];
@@ -395,7 +457,13 @@ export class RunExecutorService {
     return output.assetIds.filter((id): id is string => typeof id === 'string');
   }
 
-  private comfyUiSnapshot(inputSnapshot: unknown, configId: string): { name: string; serverUrl: string; workflow: Record<string, unknown> } {
+  private directUpstreamAssetIds(nodeId: string, graph: CanvasGraph, upstream: ExecutionNodeState[]): string[] {
+    const byNodeId = new Map(upstream.map((state) => [state.nodeId, state]));
+    return graph.edges.filter((edge) => edge.target === nodeId)
+      .flatMap((edge) => this.outputAssetIds(byNodeId.get(edge.source)?.output));
+  }
+
+  private comfyUiSnapshot(inputSnapshot: unknown, configId: string): { name: string; serverUrl: string; workflow: Record<string, unknown>; template: ComfyUiWorkflowTemplate } {
     if (!inputSnapshot || typeof inputSnapshot !== 'object') throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_MISSING', '运行中缺少冻结的 ComfyUI 配置');
     const configs = (inputSnapshot as Record<string, unknown>).comfyUiConfigs;
     if (!configs || typeof configs !== 'object' || Array.isArray(configs)) throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_MISSING', '运行中缺少冻结的 ComfyUI 配置');
@@ -404,7 +472,9 @@ export class RunExecutorService {
     const record = current as Record<string, unknown>;
     const workflow = comfyUiWorkflowSchema.safeParse(record.workflow);
     if (typeof record.name !== 'string' || typeof record.serverUrl !== 'string' || !workflow.success) throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_INVALID', '冻结的 ComfyUI 配置不合法');
-    return { name: record.name, serverUrl: record.serverUrl, workflow: workflow.data };
+    const parsedTemplate = comfyUiWorkflowTemplateSchema.safeParse(record.template);
+    const template = parsedTemplate.success ? parsedTemplate.data : compileComfyUiWorkflowTemplate(workflow.data);
+    return { name: record.name, serverUrl: record.serverUrl, workflow: workflow.data, template };
   }
 
   private async syncBatch(batchId: string): Promise<void> {

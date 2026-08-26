@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
-import { canvasGraphSchema, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type CreateRunInput } from '@uvb/contracts';
+import { canvasGraphSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type CreateRunInput } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -51,6 +51,7 @@ export class RunsService {
       name: config.name,
       serverUrl: config.serverUrl,
       workflow: config.workflow,
+      template: compileComfyUiWorkflowTemplate(config.workflow as Record<string, unknown>),
     }]));
     const reusableIds = input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
       ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)

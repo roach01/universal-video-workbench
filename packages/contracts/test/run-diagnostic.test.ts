@@ -15,4 +15,12 @@ describe('run diagnostics', () => {
       retryable: false,
     });
   });
+
+  it('explains how to fix a ComfyUI dynamic input overflow', () => {
+    expect(resolveRunDiagnostic('COMFYUI_INPUT_LIMIT_EXCEEDED', '图片输入最多支持 10 个')).toEqual({
+      reason: '图片输入最多支持 10 个',
+      suggestion: '减少直接连接到视频节点的素材数量：最多 10 图、1 视频、3 音频。',
+      retryable: true,
+    });
+  });
 });

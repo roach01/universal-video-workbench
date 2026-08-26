@@ -107,4 +107,20 @@ describe('AssetsService', () => {
     expect(updated).toMatchObject({ id: 'asset-1', originalName: 'hero.png', folderId: 'folder-1' });
     expect(prisma.asset.update).toHaveBeenCalledWith({ where: { id: 'asset-1' }, data: { originalName: 'hero.png', folderId: 'folder-1' } });
   });
+
+  it('materializes ready R2 assets in the requested edge order', async () => {
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([
+      { id: 'audio-1', kind: 'AUDIO', originalName: '旁白.wav', mimeType: 'audio/wav', r2Key: 'users/user-1/assets/audio-1' },
+      { id: 'image-1', kind: 'IMAGE', originalName: '首图.png', mimeType: 'image/png', r2Key: 'users/user-1/assets/image-1' },
+    ]) } };
+    const storage = { downloadToFile: vi.fn().mockResolvedValue(undefined) };
+    const service = new AssetsService(prisma as never, storage as never, {} as never);
+
+    const result = await service.materializeReadyAssets('user-1', ['image-1', 'audio-1'], 'D:\\worker-inputs');
+
+    expect(result.map(({ id, kind }) => ({ id, kind }))).toEqual([{ id: 'image-1', kind: 'image' }, { id: 'audio-1', kind: 'audio' }]);
+    expect(storage.downloadToFile).toHaveBeenCalledTimes(2);
+    expect(storage.downloadToFile).toHaveBeenCalledWith('users/user-1/assets/image-1', expect.stringMatching(/image-1\.png$/));
+    expect(storage.downloadToFile).toHaveBeenCalledWith('users/user-1/assets/audio-1', expect.stringMatching(/audio-1\.wav$/));
+  });
 });
