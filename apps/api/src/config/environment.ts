@@ -51,6 +51,7 @@ const schema = z.object({
   APIMART_RESULT_ALLOWED_HOSTS: z.string().default('upload.apimart.ai,getapib.org').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
   COMFYUI_ALLOWED_HOSTS: z.string().default('localhost,127.0.0.1,host.docker.internal').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
   COMFYUI_CONTROL_INTERVAL_MS: positiveInteger(1_000),
+  COMFYUI_REQUEST_TIMEOUT_MS: positiveInteger(30_000),
   COMFYUI_JOB_TIMEOUT_MS: positiveInteger(7_200_000),
   WORKER_SCAN_INTERVAL_MS: positiveInteger(1_000),
   WORKER_CONCURRENCY: positiveInteger(2),

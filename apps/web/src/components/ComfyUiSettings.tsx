@@ -22,7 +22,7 @@ const formSchema = z.object({
 
 type SettingsForm = z.infer<typeof formSchema>;
 
-const emptyForm: SettingsForm = { name: '', serverUrl: 'http://127.0.0.1:8189', workflowJson: '{\n  \n}' };
+const emptyForm: SettingsForm = { name: '', serverUrl: 'http://127.0.0.1:8188', workflowJson: '{\n  \n}' };
 
 const mediaLabels = { image: '图片', video: '视频', audio: '音频' } as const;
 
@@ -101,10 +101,10 @@ export default function ComfyUiSettings({ notify }: { notify: (message: string) 
       {editing !== undefined && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="comfy-config-title">
           <form className="modal comfy-config-modal" onSubmit={handleSubmit((values) => save.mutate(values))}>
-            <header><div><h2 id="comfy-config-title">{editing ? '编辑 ComfyUI' : '新增 ComfyUI'}</h2><p>地址需指向安装了官方 v2 API 的 <code>comfy-api-proxy</code>。</p></div><button type="button" className="icon-button" onClick={() => setEditing(undefined)} aria-label="关闭"><X size={16} /></button></header>
+            <header><div><h2 id="comfy-config-title">{editing ? '编辑 ComfyUI' : '新增 ComfyUI'}</h2><p>支持原生 ComfyUI（通常为 8188）和官方 API v2 Proxy（通常为 8189），运行时自动识别。</p></div><button type="button" className="icon-button" onClick={() => setEditing(undefined)} aria-label="关闭"><X size={16} /></button></header>
             <div className="settings-form-grid">
               <label className="field"><span>名称</span><input autoFocus placeholder="例如：4090 工作站" {...register('name')} />{errors.name && <small className="field-error">{errors.name.message}</small>}</label>
-              <label className="field"><span>服务器地址</span><input placeholder="http://127.0.0.1:8189" {...register('serverUrl')} />{errors.serverUrl && <small className="field-error">{errors.serverUrl.message}</small>}</label>
+              <label className="field"><span>服务器地址</span><input placeholder="http://127.0.0.1:8188" {...register('serverUrl')} />{errors.serverUrl && <small className="field-error">{errors.serverUrl.message}</small>}</label>
               <label className="field workflow-json-field"><span>Workflow JSON</span><textarea spellCheck={false} rows={18} placeholder="粘贴 ComfyUI 的 Save (API Format) JSON" {...register('workflowJson')} />{errors.workflowJson && <small className="field-error">{errors.workflowJson.message}</small>}</label>
               {parsedTemplate && <TemplateSummary template={parsedTemplate} />}
             </div>

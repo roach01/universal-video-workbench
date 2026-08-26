@@ -33,6 +33,7 @@
     "@nestjs/throttler": "6.5.0",
     "@prisma/adapter-mariadb": "7.9.1",
     "@prisma/client": "7.9.1",
+    "@stable-canvas/comfyui-client": "1.5.9",
     "@uvb/contracts": "workspace:*",
     "argon2": "0.45.1",
     "class-transformer": "0.5.1",

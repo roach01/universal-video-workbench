@@ -9,6 +9,15 @@ const sdk = vi.hoisted(() => ({
   getJob: vi.fn(),
 }));
 
+const nativeSdk = vi.hoisted(() => ({
+  urls: [] as string[],
+  queuePrompt: vi.fn(),
+  fetchApi: vi.fn(),
+  getQueue: vi.fn(),
+  interrupt: vi.fn(),
+  deleteItem: vi.fn(),
+}));
+
 vi.mock('@comfyorg/sdk', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@comfyorg/sdk')>();
   return {
@@ -23,20 +32,66 @@ vi.mock('@comfyorg/sdk', async (importOriginal) => {
   };
 });
 
+vi.mock('@stable-canvas/comfyui-client', () => ({
+  HttpError: class HttpError extends Error {
+    constructor(message: string, public status: number) { super(message); }
+  },
+  Client: class {
+    constructor({ api_host, api_base, ssl }: { api_host: string; api_base: string; ssl: boolean }) { nativeSdk.urls.push(`${ssl ? 'https' : 'http'}://${api_host}${api_base}`); }
+    queuePrompt = nativeSdk.queuePrompt;
+    fetchApi = nativeSdk.fetchApi;
+    getQueue = nativeSdk.getQueue;
+    interrupt = nativeSdk.interrupt;
+    deleteItem = nativeSdk.deleteItem;
+  },
+}));
+
 import { ComfyUiService } from '../src/providers/comfyui.service.js';
 
 const config = {
-  getOrThrow: (key: string) => key === 'COMFYUI_CONTROL_INTERVAL_MS' ? 10 : 10_000,
+  getOrThrow: (key: string) => key === 'COMFYUI_CONTROL_INTERVAL_MS' ? 10 : key === 'COMFYUI_REQUEST_TIMEOUT_MS' ? 1_000 : 10_000,
 };
+
+function response(status: number, body = ''): Response {
+  return body
+    ? new Response(body, { status, headers: { 'content-type': 'application/json' } })
+    : new Response(null, { status });
+}
+
+function useV2Endpoint(): void {
+  vi.stubGlobal('fetch', vi.fn(async () => response(200, '{"status":"ok"}')));
+}
+
+function useNativeEndpoint(): void {
+  vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith('/api/v2/health')) return response(404);
+    if (url.endsWith('/system_stats')) return response(200, '{"system":{}}');
+    if (url.endsWith('/upload/image')) return response(200, '{"name":"reference.png","subfolder":"frameflow","type":"input"}');
+    throw new Error(`Unexpected probe: ${url}`);
+  }));
+}
 
 describe('ComfyUiService', () => {
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
     sdk.baseUrls.length = 0;
+    nativeSdk.urls.length = 0;
+    sdk.submit.mockReset();
+    sdk.getJob.mockReset();
+    sdk.fromFile.mockReset().mockImplementation((filePath: string) => ({ filePath }));
+    sdk.fromJson.mockReset().mockImplementation((workflow: unknown) => ({ json: workflow, setInput: sdk.setInput }));
+    nativeSdk.queuePrompt.mockReset();
+    nativeSdk.fetchApi.mockReset();
+    nativeSdk.getQueue.mockReset();
+    nativeSdk.interrupt.mockReset();
+    nativeSdk.deleteItem.mockReset();
     delete process.env.COMFY_BASE_URL;
   });
 
   it('constructs the official SDK against the selected server and restores process configuration', async () => {
+    useV2Endpoint();
     sdk.submit.mockResolvedValue({ id: 'job-1' });
     const service = new ComfyUiService(config as never);
 
@@ -48,6 +103,7 @@ describe('ComfyUiService', () => {
   });
 
   it('applies prompt and media invocation inputs to a cloned workflow template', async () => {
+    useV2Endpoint();
     sdk.submit.mockResolvedValue({ id: 'job-dynamic' });
     const service = new ComfyUiService(config as never);
     const workflow = { '10': { class_type: 'LoadImage', inputs: { image: 'default.png' } }, '20': { class_type: 'PrimitiveStringMultiline', inputs: { value: 'default prompt' } } };
@@ -68,6 +124,7 @@ describe('ComfyUiService', () => {
   });
 
   it('reports a refused ComfyUI connection as unavailable instead of an uncertain submission', async () => {
+    useV2Endpoint();
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8189'), { code: 'ECONNREFUSED' });
     sdk.submit.mockRejectedValue(new TypeError('fetch failed', { cause }));
     const service = new ComfyUiService(config as never);
@@ -79,6 +136,7 @@ describe('ComfyUiService', () => {
   });
 
   it('reports local workflow preparation errors before attempting submission', async () => {
+    useV2Endpoint();
     sdk.fromJson.mockImplementationOnce(() => { throw new Error('unsupported workflow shape'); });
     const service = new ComfyUiService(config as never);
 
@@ -90,6 +148,7 @@ describe('ComfyUiService', () => {
   });
 
   it('keeps a connection reset during submission in manual review', async () => {
+    useV2Endpoint();
     const cause = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
     sdk.submit.mockRejectedValue(new TypeError('fetch failed', { cause }));
     const service = new ComfyUiService(config as never);
@@ -117,5 +176,98 @@ describe('ComfyUiService', () => {
     expect(outputs[0]).toMatchObject({ name: 'result.mp4', mimeType: 'video/mp4', sizeBytes: 42 });
     await outputs[0]!.saveTo('D:/tmp/result.mp4');
     expect(saveTo).toHaveBeenCalledWith('D:/tmp/result.mp4');
+  });
+
+  it('detects a native ComfyUI server and submits through the native client', async () => {
+    useNativeEndpoint();
+    nativeSdk.queuePrompt.mockResolvedValue({ prompt_id: 'prompt-1', number: 1 });
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.submit('http://127.0.0.1:8188', { '1': { class_type: 'SaveVideo', inputs: {} } }, { prompt: '生成视频', assets: [] })).resolves.toBe('native:prompt-1');
+
+    expect(nativeSdk.urls).toEqual(['http://127.0.0.1:8188']);
+    expect(nativeSdk.queuePrompt).toHaveBeenCalledWith(0, { prompt: { '1': { class_type: 'SaveVideo', inputs: {} } }, workflow: {} });
+    expect(sdk.submit).not.toHaveBeenCalled();
+  });
+
+  it('uploads native inputs and injects the returned ComfyUI filename', async () => {
+    useNativeEndpoint();
+    nativeSdk.queuePrompt.mockResolvedValue({ prompt_id: 'prompt-assets', number: 2 });
+    const service = new ComfyUiService(config as never);
+    const workflow = { '10': { class_type: 'LoadImage', inputs: { image: 'default.png' } }, '20': { class_type: 'PrimitiveStringMultiline', inputs: { value: 'default prompt' } } };
+    const promptBinding = { id: 'prompt', kind: 'prompt', nodeId: '20', inputName: 'value', label: '提示词', classType: 'PrimitiveStringMultiline', nodeTitle: 'Prompt', required: false } as const;
+    const imageBinding = { id: 'image-1', kind: 'image', nodeId: '10', inputName: 'image', label: '参考图 1', classType: 'LoadImage', nodeTitle: '加载图像', required: false } as const;
+
+    await service.submit('http://127.0.0.1:8188', workflow, {
+      prompt: '新的提示词',
+      promptBinding,
+      assets: [{ binding: imageBinding, filePath: new URL(import.meta.url).pathname.slice(1) }],
+    });
+
+    expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:8188/upload/image', expect.objectContaining({ method: 'POST', body: expect.any(FormData) }));
+    expect(nativeSdk.queuePrompt).toHaveBeenCalledWith(0, {
+      prompt: {
+        '10': { class_type: 'LoadImage', inputs: { image: 'frameflow/reference.png' } },
+        '20': { class_type: 'PrimitiveStringMultiline', inputs: { value: '新的提示词' } },
+      },
+      workflow: {},
+    });
+    expect(workflow['10'].inputs.image).toBe('default.png');
+  });
+
+  it('polls a native task and exposes video history outputs', async () => {
+    nativeSdk.fetchApi.mockResolvedValue(response(200, JSON.stringify({
+      'prompt-2': {
+        status: { completed: true, status_str: 'success', messages: [] },
+        outputs: {
+          '99': { gifs: [{ filename: 'result.mp4', subfolder: 'videos', type: 'output', format: 'video/h264-mp4' }] },
+        },
+      },
+    })));
+    const service = new ComfyUiService(config as never);
+
+    const outputs = await service.waitForVideos('http://127.0.0.1:8188', 'native:prompt-2', async () => 'run');
+
+    expect(outputs).toHaveLength(1);
+    expect(outputs[0]).toMatchObject({ name: 'result.mp4', mimeType: 'video/mp4' });
+    expect(nativeSdk.fetchApi).toHaveBeenCalledWith('/history/prompt-2', { cache: 'no-store' });
+  });
+
+  it('surfaces the native ComfyUI execution error instead of a generic failure', async () => {
+    nativeSdk.fetchApi.mockResolvedValue(response(200, JSON.stringify({
+      'prompt-failed': {
+        status: { completed: true, status_str: 'error', messages: [['execution_error', { exception_message: '模型文件不存在', node_id: '42' }]] },
+        outputs: {},
+      },
+    })));
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.waitForVideos('http://127.0.0.1:8188', 'native:prompt-failed', async () => 'run')).rejects.toMatchObject({
+      code: 'COMFYUI_TASK_FAILED',
+      message: 'ComfyUI 工作流执行失败：模型文件不存在',
+    });
+  });
+
+  it('reports an unreachable ComfyUI host before attempting a paid submission', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8188'), { code: 'ECONNREFUSED' });
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed', { cause }); }));
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.submit('http://127.0.0.1:8188', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
+      code: 'COMFYUI_UNREACHABLE',
+    });
+    expect(sdk.submit).not.toHaveBeenCalled();
+    expect(nativeSdk.queuePrompt).not.toHaveBeenCalled();
+  });
+
+  it('reports an address that is neither native ComfyUI nor API v2 before submission', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => response(404)));
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.submit('http://127.0.0.1:8188', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
+      code: 'COMFYUI_ENDPOINT_INCOMPATIBLE',
+    });
+    expect(sdk.submit).not.toHaveBeenCalled();
+    expect(nativeSdk.queuePrompt).not.toHaveBeenCalled();
   });
 });
