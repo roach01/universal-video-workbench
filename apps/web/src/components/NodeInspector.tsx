@@ -1,6 +1,6 @@
 import { richTextContentSchema, type ComfyUiConfigDto, type RichTextContent } from '@uvb/contracts';
 import { Check, Copy, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { referenceNamesForRun } from '../lib/node-references';
 import type { MediaAsset, SkillOption, WorkflowNode, WorkflowNodeData } from '../types';
@@ -61,7 +61,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-export default function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [] }: NodeInspectorProps) {
+function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [] }: NodeInspectorProps) {
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
@@ -143,3 +143,5 @@ export default function NodeInspector({ node, upstream, directUpstream = [], rep
     </aside>
   );
 }
+
+export default memo(NodeInspector);

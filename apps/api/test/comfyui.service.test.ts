@@ -67,6 +67,39 @@ describe('ComfyUiService', () => {
     expect(workflow['20'].inputs.value).toBe('default prompt');
   });
 
+  it('reports a refused ComfyUI connection as unavailable instead of an uncertain submission', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8189'), { code: 'ECONNREFUSED' });
+    sdk.submit.mockRejectedValue(new TypeError('fetch failed', { cause }));
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.submit('http://127.0.0.1:8189', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
+      code: 'COMFYUI_UNREACHABLE',
+      message: '无法连接 ComfyUI 服务，请确认服务器已启动并可从后端访问',
+    });
+  });
+
+  it('reports local workflow preparation errors before attempting submission', async () => {
+    sdk.fromJson.mockImplementationOnce(() => { throw new Error('unsupported workflow shape'); });
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.submit('http://127.0.0.1:8189', { invalid: true })).rejects.toMatchObject({
+      code: 'COMFYUI_REQUEST_PREPARATION_FAILED',
+      message: 'ComfyUI 请求整理失败：unsupported workflow shape',
+    });
+    expect(sdk.submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps a connection reset during submission in manual review', async () => {
+    const cause = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    sdk.submit.mockRejectedValue(new TypeError('fetch failed', { cause }));
+    const service = new ComfyUiService(config as never);
+
+    await expect(service.submit('http://127.0.0.1:8189', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
+      name: 'ProviderSubmissionUncertainError',
+      message: 'ComfyUI 提交结果不确定，禁止自动重提',
+    });
+  });
+
   it('resumes an existing job and exposes only video outputs', async () => {
     const saveTo = vi.fn().mockResolvedValue('saved');
     sdk.getJob.mockResolvedValue({

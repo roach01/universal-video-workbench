@@ -1,10 +1,11 @@
 import { Folder } from 'lucide-react';
 import { type NodeProps } from '@xyflow/react';
+import { memo } from 'react';
 import type { WorkflowGroupNode as WorkflowGroupNodeType } from '../types';
 import InlineEdit from './ui/InlineEdit';
 import NodeResizeHandles from './ui/NodeResizeHandles';
 
-export default function WorkflowGroupNode({ id, data, selected }: NodeProps<WorkflowGroupNodeType>) {
+function WorkflowGroupNode({ id, data, selected }: NodeProps<WorkflowGroupNodeType>) {
   return (
     <section className={`flow-group ${selected ? 'selected' : ''}`}>
       <NodeResizeHandles
@@ -22,3 +23,9 @@ export default function WorkflowGroupNode({ id, data, selected }: NodeProps<Work
     </section>
   );
 }
+
+export default memo(WorkflowGroupNode, (previous, next) => (
+  previous.id === next.id
+  && previous.data === next.data
+  && previous.selected === next.selected
+));

@@ -1,5 +1,5 @@
 import { Box, ChevronRight, Film, Folder, GripVertical, Image as ImageIcon, ListTree, Music2, Search, Shapes, Sparkles, Type, Workflow } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { paletteItems } from '../data';
 import type { MediaAsset, PaletteItem, WorkflowGroupNode, WorkflowNode } from '../types';
 import ProgressiveImage from './ProgressiveImage';
@@ -17,7 +17,7 @@ interface NodePaletteProps {
   onSelectOutline: (id: string) => void;
 }
 
-export default function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
+function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'nodes' | 'assets' | 'outline'>('nodes');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -115,3 +115,5 @@ export default function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, o
     </aside>
   );
 }
+
+export default memo(NodePalette);

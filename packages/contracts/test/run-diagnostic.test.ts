@@ -23,4 +23,12 @@ describe('run diagnostics', () => {
       retryable: true,
     });
   });
+
+  it('allows retrying when the ComfyUI server was never reachable', () => {
+    expect(resolveRunDiagnostic('COMFYUI_UNREACHABLE', '无法连接 ComfyUI 服务')).toEqual({
+      reason: '无法连接 ComfyUI 服务',
+      suggestion: '确认 ComfyUI 服务器已启动，并检查系统设置地址、端口及后端网络；服务恢复后可直接重试。',
+      retryable: true,
+    });
+  });
 });

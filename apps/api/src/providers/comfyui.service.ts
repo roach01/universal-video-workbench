@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type WorkflowGraph } from '@comfyorg/sdk';
+import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type Workflow, type WorkflowGraph } from '@comfyorg/sdk';
 import type { ComfyUiInputBinding, ComfyUiMediaInputBinding } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
@@ -21,21 +21,64 @@ export interface ComfyUiInvocation {
   assets: Array<{ binding: ComfyUiMediaInputBinding; filePath: string }>;
 }
 
+const definitelyUnreachableCodes = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+]);
+
+function nestedErrorCode(error: unknown): string | undefined {
+  let current = error;
+  const visited = new Set<unknown>();
+  for (let depth = 0; depth < 5 && current && typeof current === 'object' && !visited.has(current); depth += 1) {
+    visited.add(current);
+    const record = current as { code?: unknown; cause?: unknown };
+    if (typeof record.code === 'string') return record.code;
+    current = record.cause;
+  }
+  return undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message.trim() ? error.message.trim() : '无法整理工作流请求';
+}
+
 @Injectable()
 export class ComfyUiService {
   constructor(private readonly config: ConfigService<Environment, true>) {}
 
   async submit(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
     const client = this.createClient(serverUrl);
+    let workflow: Workflow;
     try {
-      const workflow = client.workflows.fromJson(structuredClone(workflowJson) as WorkflowGraph);
+      workflow = client.workflows.fromJson(structuredClone(workflowJson) as WorkflowGraph);
       if (invocation?.promptBinding) workflow.setInput(invocation.promptBinding.nodeId, invocation.promptBinding.inputName, invocation.prompt);
       for (const input of invocation?.assets ?? []) {
         workflow.setInput(input.binding.nodeId, input.binding.inputName, client.assets.fromFile(input.filePath));
       }
+    } catch (error) {
+      if (error instanceof ComfyError) throw this.toDomainError(error);
+      throw new DomainError('COMFYUI_REQUEST_PREPARATION_FAILED', `ComfyUI 请求整理失败：${errorMessage(error)}`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+
+    try {
       return (await client.submit(workflow)).id;
     } catch (error) {
       if (error instanceof ComfyError) throw this.toDomainError(error);
+      const code = nestedErrorCode(error);
+      if (code && definitelyUnreachableCodes.has(code)) {
+        throw new DomainError(
+          'COMFYUI_UNREACHABLE',
+          '无法连接 ComfyUI 服务，请确认服务器已启动并可从后端访问',
+          HttpStatus.BAD_GATEWAY,
+          { causeCode: code },
+        );
+      }
       throw new ProviderSubmissionUncertainError('ComfyUI', { cause: error });
     }
   }

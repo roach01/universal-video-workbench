@@ -169,6 +169,21 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText(/\{\{node:image-node\}\}/)).not.toBeInTheDocument();
   });
 
+  it('marks completed text input and output for multiline truncation', () => {
+    const longText = Array.from({ length: 20 }, (_, index) => `第 ${index + 1} 段镜头描述`).join('\n');
+    const { container } = renderNode({
+      name: '最终视频提示词', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+      config: { prompt: longText, model: 'deepseek-v4-flash' }, summary: 'generate.text',
+      runtime: {
+        status: 'SUCCEEDED', input: { prompt: longText }, output: { kind: 'text', text: longText },
+        errorCategory: null, errorMessage: null, diagnostic: null,
+        artifacts: [{ id: 'artifact-text', kind: 'TEXT', name: '最终视频提示词.txt', mimeType: 'text/plain', assetId: null, textContent: longText, jsonContent: null }],
+      },
+    });
+
+    expect(container.querySelectorAll('.flow-node-text-result .flow-node-text-clamp')).toHaveLength(2);
+  });
+
   it('offers a large-image action only after the generated image node is selected', () => {
     const data = {
       name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',

@@ -6,7 +6,8 @@ import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHan
 import { copyCanvasSelection, duplicateConnectedEdges, pasteCanvasSelection, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
 import { canvasNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
-import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
+import { decorateCanvasNodes, type CanvasRenderCache } from '../lib/canvas-render';
+import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type ReferencePreview, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
 import DetailDrawer from './DetailDrawer';
 import NodeInspector from './NodeInspector';
@@ -17,7 +18,26 @@ import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 const nodeTypes: NodeTypes = { workbench: WorkbenchNode, group: WorkflowGroupNodeView };
 const defaultEdgeOptions = { zIndex: 1 };
+const emptySkills: SkillOption[] = [];
+const emptyComfyUiConfigs: ComfyUiConfigDto[] = [];
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const shallowObjectEqual = (left: object, right: object) => {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  return leftKeys.length === rightKeys.length && leftKeys.every((key) => Object.is(leftRecord[key], rightRecord[key]));
+};
+
+function useStableNodeList<T extends CanvasFlowNode>(nodes: T[]): T[] {
+  const previous = useRef(nodes);
+  const unchanged = previous.current.length === nodes.length && nodes.every((node, index) => {
+    const current = previous.current[index];
+    return current?.id === node.id && current.parentId === node.parentId && current.data === node.data;
+  });
+  if (!unchanged) previous.current = nodes;
+  return previous.current;
+}
 
 interface WorkflowCanvasProps {
   assets: MediaAsset[];
@@ -147,6 +167,10 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const groupSequenceRef = useRef((initialGraph.groups ?? []).length + 1);
   const clipboardRef = useRef<CanvasClipboard | null>(null);
   const pasteSequenceRef = useRef(1);
+  const mentionNamesRef = useRef<Record<string, string>>({});
+  const mentionSourcesRef = useRef<Record<string, ReferencePreview>>({});
+  const renderNodeCacheRef = useRef<CanvasRenderCache>(new Map());
+  const selectedIdRef = useRef<string | null>(null);
   const { fitView, screenToFlowPosition, zoomTo } = useReactFlow<CanvasFlowNode, Edge>();
   const { zoom } = useViewport();
   const contentNodes = useMemo(() => nodes.filter(isWorkflowNode), [nodes]);
@@ -174,21 +198,41 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       },
     };
   }), [contentNodes, runtimeByNode]);
-  const mentionNames = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name])), [runtimeContentNodes]);
-  const mentionSources = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, referencePreviewForNode(node, mentionNames)])), [mentionNames, runtimeContentNodes]);
+  const mentionNames = useMemo(() => {
+    const next = Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name]));
+    if (shallowObjectEqual(mentionNamesRef.current, next)) return mentionNamesRef.current;
+    mentionNamesRef.current = next;
+    return next;
+  }, [runtimeContentNodes]);
+  const mentionSources = useMemo(() => {
+    const previous = mentionSourcesRef.current;
+    const next = Object.fromEntries(runtimeContentNodes.map((node) => {
+      const candidate = referencePreviewForNode(node, mentionNames);
+      const current = previous[node.id];
+      return [node.id, current && shallowObjectEqual(current, candidate) ? current : candidate];
+    }));
+    if (shallowObjectEqual(previous, next)) return previous;
+    mentionSourcesRef.current = next;
+    return next;
+  }, [mentionNames, runtimeContentNodes]);
+  const activeNodeIds = useMemo(() => new Set([...runtimeByNode.entries()]
+    .filter(([, runtime]) => ['SUBMITTING', 'RUNNING'].includes(runtime.status))
+    .map(([nodeId]) => nodeId)), [runtimeByNode]);
   const renderEdges = useMemo(() => {
-    const activeNodeIds = new Set(runtimeContentNodes.filter((node) => ['SUBMITTING', 'RUNNING'].includes(node.data.runtime?.status ?? '')).map((node) => node.id));
     return edges.map((edge) => activeNodeIds.has(edge.source) || activeNodeIds.has(edge.target)
       ? { ...edge, animated: true, className: `${edge.className ?? ''} edge-running`.trim() }
       : { ...edge, animated: false, className: (edge.className ?? '').replace(/\bedge-running\b/g, '').trim() });
-  }, [edges, runtimeContentNodes]);
+  }, [activeNodeIds, edges]);
   const selectedNode = contentNodes.find((node) => node.id === selectedId) ?? null;
-  const selectedRuntimeNode = useMemo(() => {
-    const node = runtimeContentNodes.find((item) => item.id === selectedId);
-    return node ? { ...node, data: { ...node.data, mentionNames, mentionSources } } : null;
-  }, [mentionNames, mentionSources, runtimeContentNodes, selectedId]);
   const selectedGroup = groupNodes.find((node) => node.id === selectedId) ?? null;
   const groupableSelected = contentNodes.filter((node) => selectedIds.includes(node.id) && !node.parentId);
+  const contentNodesRef = useRef(contentNodes);
+  const runtimeByNodeRef = useRef(runtimeByNode);
+  const onRunRef = useRef(onRun);
+  contentNodesRef.current = contentNodes;
+  runtimeByNodeRef.current = runtimeByNode;
+  onRunRef.current = onRun;
+  selectedIdRef.current = selectedId;
 
   const renameEntity = useCallback((id: string, name: string) => {
     setNodes((items) => items.map((node): CanvasFlowNode => {
@@ -198,22 +242,31 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     }));
   }, [setNodes]);
   const requestNodeRun = useCallback((mode: 'NODE' | 'THROUGH', nodeId: string) => {
-    const runtime = runtimeByNode.get(nodeId);
+    const runtime = runtimeByNodeRef.current.get(nodeId);
     const hasCurrentOutput = runtime?.status === 'SUCCEEDED' && (runtime.artifacts.length > 0 || runtime.output !== null);
     if (hasCurrentOutput) {
-      setPendingRun({ mode, nodeId, nodeName: contentNodes.find((node) => node.id === nodeId)?.data.name ?? '当前节点' });
+      setPendingRun({ mode, nodeId, nodeName: contentNodesRef.current.find((node) => node.id === nodeId)?.data.name ?? '当前节点' });
       return;
     }
-    onRun(mode, nodeId);
-  }, [contentNodes, onRun, runtimeByNode]);
+    onRunRef.current(mode, nodeId);
+  }, []);
   const runThroughNode = useCallback((id: string) => requestNodeRun('THROUGH', id), [requestNodeRun]);
-  const renderNodes = useMemo<CanvasFlowNode[]>(() => nodes.map((node): CanvasFlowNode => {
-    if (isWorkflowGroup(node)) {
-      return { ...node, data: { ...node.data, childCount: contentNodes.filter((child) => child.parentId === node.id).length, onRename: renameEntity } };
-    }
-    const runtimeNode = runtimeContentNodes.find((item) => item.id === node.id) ?? node;
-    return { ...runtimeNode, data: { ...runtimeNode.data, mentionNames, mentionSources, onRename: renameEntity, onRun: runThroughNode } };
-  }), [contentNodes, mentionNames, mentionSources, nodes, renameEntity, runThroughNode, runtimeContentNodes]);
+  const renderNodes = useMemo<CanvasFlowNode[]>(() => {
+    const result = decorateCanvasNodes(nodes, renderNodeCacheRef.current, {
+      runtimeByNode,
+      mentionNames,
+      mentionSources,
+      onRename: renameEntity,
+      onRun: runThroughNode,
+    });
+    renderNodeCacheRef.current = result.cache;
+    return result.nodes;
+  }, [mentionNames, mentionSources, nodes, renameEntity, runThroughNode, runtimeByNode]);
+  const renderedContentNodes = useMemo(() => renderNodes.filter(isWorkflowNode), [renderNodes]);
+  const selectedRuntimeNodes = useStableNodeList(renderedContentNodes.filter((node) => node.id === selectedId));
+  const selectedRuntimeNode = selectedRuntimeNodes[0] ?? null;
+  const outlineNodes = useStableNodeList(contentNodes);
+  const outlineGroups = useStableNodeList(groupNodes);
 
   const resolveAddPosition = useCallback((explicitPosition?: { x: number; y: number }) => {
     if (explicitPosition) return explicitPosition;
@@ -226,7 +279,10 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   }, [screenToFlowPosition]);
 
   useEffect(() => {
-    try { onGraphChange(toCanvasGraph(nodes, edges, canvasViewport)); } catch { /* incomplete edits remain local until valid */ }
+    const timer = window.setTimeout(() => {
+      try { onGraphChange(toCanvasGraph(nodes, edges, canvasViewport)); } catch { /* incomplete edits remain local until valid */ }
+    }, 100);
+    return () => window.clearTimeout(timer);
   }, [canvasViewport, edges, nodes, onGraphChange]);
 
   useEffect(() => {
@@ -241,35 +297,43 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     }));
   }, [assets, setNodes]);
 
-  const upstream = useMemo(() => {
-    if (!selectedNode) return [];
+  const upstreamResult = useMemo(() => {
+    if (!selectedId) return [];
     const ids = new Set<string>();
     const visit = (target: string) => edges.filter((edge) => edge.target === target).forEach((edge) => { if (!ids.has(edge.source)) { ids.add(edge.source); visit(edge.source); } });
-    visit(selectedNode.id);
-    return runtimeContentNodes.filter((node) => ids.has(node.id));
-  }, [edges, runtimeContentNodes, selectedNode]);
-  const directUpstream = useMemo(() => {
-    if (!selectedNode) return [];
-    const ids = new Set(edges.filter((edge) => edge.target === selectedNode.id).map((edge) => edge.source));
-    return runtimeContentNodes.filter((node) => ids.has(node.id));
-  }, [edges, runtimeContentNodes, selectedNode]);
-  const replacementCandidates = useMemo(() => {
-    if (!selectedNode) return [];
-    const blocked = new Set([selectedNode.id]);
+    visit(selectedId);
+    return renderedContentNodes.filter((node) => ids.has(node.id));
+  }, [edges, renderedContentNodes, selectedId]);
+  const upstream = useStableNodeList(upstreamResult);
+  const directUpstreamResult = useMemo(() => {
+    if (!selectedId) return [];
+    const ids = new Set(edges.filter((edge) => edge.target === selectedId).map((edge) => edge.source));
+    return renderedContentNodes.filter((node) => ids.has(node.id));
+  }, [edges, renderedContentNodes, selectedId]);
+  const directUpstream = useStableNodeList(directUpstreamResult);
+  const replacementCandidateResult = useMemo(() => {
+    if (!selectedId) return [];
+    const blocked = new Set([selectedId]);
     const visit = (sourceId: string) => edges.filter((edge) => edge.source === sourceId).forEach((edge) => {
       if (blocked.has(edge.target)) return;
       blocked.add(edge.target);
       visit(edge.target);
     });
-    visit(selectedNode.id);
-    return runtimeContentNodes.filter((node) => !blocked.has(node.id) && node.data.output);
-  }, [edges, runtimeContentNodes, selectedNode]);
+    visit(selectedId);
+    return renderedContentNodes.filter((node) => !blocked.has(node.id) && node.data.output);
+  }, [edges, renderedContentNodes, selectedId]);
+  const replacementCandidates = useStableNodeList(replacementCandidateResult);
 
-  const updateSelected = (patch: Partial<WorkflowNodeData>) => setNodes((items) => items.map((node) => isWorkflowNode(node) && node.id === selectedNode?.id ? { ...node, data: { ...node.data, ...patch } } : node));
+  const updateSelected = useCallback((patch: Partial<WorkflowNodeData>) => {
+    const id = selectedIdRef.current;
+    if (!id) return;
+    setNodes((items) => items.map((node) => isWorkflowNode(node) && node.id === id ? { ...node, data: { ...node.data, ...patch } } : node));
+  }, [setNodes]);
   const replaceReference = useCallback((_previousNodeId: string, nextNodeId: string) => {
-    if (!selectedNode) return;
-    setEdges((items) => connectReferenceEdge(items, nextNodeId, selectedNode.id, `e-ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`));
-  }, [selectedNode, setEdges]);
+    const id = selectedIdRef.current;
+    if (!id) return;
+    setEdges((items) => connectReferenceEdge(items, nextNodeId, id, `e-ref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`));
+  }, [setEdges]);
   const duplicateNode = useCallback((node: WorkflowNode | null = selectedNode) => {
     if (!node) return;
     const id = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -386,10 +450,10 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     }
   }, [addAssetNode, addNodeFromPalette, onToast, onUpload, screenToFlowPosition]);
 
-  const highlightReference = (id: string) => {
+  const highlightReference = useCallback((id: string) => {
     setNodes((items) => items.map((node) => isWorkflowNode(node) ? { ...node, data: { ...node.data, highlighted: node.id === id } } : node));
     window.setTimeout(() => setNodes((items) => items.map((node) => isWorkflowNode(node) ? { ...node, data: { ...node.data, highlighted: false } } : node)), 1400);
-  };
+  }, [setNodes]);
   const runSelected = useCallback((through = false) => { if (selectedNode) requestNodeRun(through ? 'THROUGH' : 'NODE', selectedNode.id); }, [requestNodeRun, selectedNode]);
 
   const groupSelected = useCallback(() => {
@@ -539,10 +603,24 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   };
   const contextNode = nodes.find((node) => node.id === context?.nodeId);
   const contextEdge = edges.find((edge) => edge.id === context?.edgeId);
+  const duplicateNodeRef = useRef(duplicateNode);
+  const deleteNodeRef = useRef(deleteNode);
+  const removeFromGroupRef = useRef(removeFromGroup);
+  duplicateNodeRef.current = duplicateNode;
+  deleteNodeRef.current = deleteNode;
+  removeFromGroupRef.current = removeFromGroup;
+  const runInspectorNode = useCallback(() => {
+    const id = selectedIdRef.current;
+    if (id) requestNodeRun('NODE', id);
+  }, [requestNodeRun]);
+  const duplicateInspectorNode = useCallback(() => duplicateNodeRef.current(), []);
+  const deleteInspectorNode = useCallback(() => deleteNodeRef.current(), []);
+  const removeInspectorNodeFromGroup = useCallback(() => removeFromGroupRef.current(), []);
+  const openInspectorAssetPicker = useCallback(() => setAssetPickerOpen(true), []);
 
   return (
     <div className="workflow-layout">
-      <NodePalette onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} outlineNodes={contentNodes} outlineGroups={groupNodes} selectedId={selectedId} onSelectOutline={selectOutlineNode} />
+      <NodePalette onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} />
       <div
         className={`flow-stage ${canvasDropActive ? 'drop-active' : ''}`}
         ref={wrapperRef}
@@ -601,7 +679,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
         <DetailDrawer node={selectedRuntimeNode} upstream={upstream} />
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
-      <NodeInspector node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? []} comfyUiConfigs={comfyUiConfigs ?? []} onChange={updateSelected} onRun={() => selectedNode && requestNodeRun('NODE', selectedNode.id)} onDuplicate={() => duplicateNode()} onRemoveFromGroup={() => removeFromGroup()} onDelete={() => deleteNode()} onChooseAssets={() => setAssetPickerOpen(true)} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} />
+      <NodeInspector node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} onChange={updateSelected} onRun={runInspectorNode} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} />
       {context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextEdge ? <><span>连线操作</span><button onClick={() => contextAction('delete-edge')}>删除连线 <kbd>Delete</kbd></button></> : contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button>{contextNode.parentId && <button onClick={() => contextAction('remove-from-group')}>移出分组</button>}<button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
       {pendingRun && <div className="modal-backdrop" role="presentation"><div className="modal confirm-dialog rerun-confirm" role="dialog" aria-modal="true" aria-labelledby="rerun-confirm-title"><div className="rerun-mark"><RotateCcw size={18} /></div><h2 id="rerun-confirm-title">重新运行“{pendingRun.nodeName}”？</h2><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p><footer><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); onRun(request.mode, request.nodeId); }}>覆盖并运行</button></footer></div></div>}
       {shortcutsOpen && <div className="modal-backdrop"><div className="modal"><header><div><h2>画布快捷键</h2><p>键盘操作不会改变节点内容。</p></div><button className="icon-button" onClick={() => setShortcutsOpen(false)}>×</button></header><div className="shortcut-grid">{[['运行节点','Ctrl/⌘ Enter'],['运行到此','⇧ Ctrl/⌘ Enter'],['复制','Ctrl/⌘ C'],['粘贴','Ctrl/⌘ V'],['快速创建副本','Ctrl/⌘ D'],['打组','Ctrl/⌘ G'],['解组','⇧ Ctrl/⌘ G'],['选择／平移','V / H'],['适应画布','F'],['指针缩放','滚轮']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div></div></div>}

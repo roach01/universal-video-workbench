@@ -1,6 +1,7 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
+import { memo } from 'react';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
@@ -78,7 +79,7 @@ function runtimeValue(value: unknown, key: string): string {
   return typeof current === 'string' ? current.trim() : '';
 }
 
-export default function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
+function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
   const sourceOnly = data.nodeType === 'asset.reference';
   const targetOnly = data.kind === 'OUTPUT';
   const preview = nodePreview(data);
@@ -161,8 +162,8 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">
-          <small>输入</small><PromptText data={data} value={prompt} />
-          <small>输出</small><PromptText data={data} value={outputText} template={outputText} />
+          <small>输入</small><PromptText data={data} value={prompt} className="flow-node-text-clamp input" />
+          <small>输出</small><PromptText data={data} value={outputText} template={outputText} className="flow-node-text-clamp output" />
         </div>
       ) : data.previewAsset ? (
         <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
@@ -182,3 +183,9 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
     </div>
   );
 }
+
+export default memo(WorkbenchNode, (previous, next) => (
+  previous.id === next.id
+  && previous.data === next.data
+  && previous.selected === next.selected
+));

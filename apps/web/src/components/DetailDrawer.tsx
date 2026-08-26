@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, CircleAlert } from 'lucide-react';
-import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { referenceNamesForRun } from '../lib/node-references';
 import type { WorkflowNode } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
@@ -23,7 +23,7 @@ function objectText(value: unknown, key: string): string {
   return typeof current === 'string' ? current : '';
 }
 
-export default function DetailDrawer({ node, upstream }: DetailDrawerProps) {
+function DetailDrawer({ node, upstream }: DetailDrawerProps) {
   const [height, setHeight] = useState(176);
   const [collapsed, setCollapsed] = useState(false);
   const [tab, setTab] = useState<DetailTab>('detail');
@@ -64,3 +64,5 @@ export default function DetailDrawer({ node, upstream }: DetailDrawerProps) {
     </section>
   );
 }
+
+export default memo(DetailDrawer);
