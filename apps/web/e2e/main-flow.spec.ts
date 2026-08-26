@@ -487,6 +487,11 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const groupAfterEdit = await group.boundingBox();
   expect(groupAfterEdit?.width).toBeCloseTo(groupBeforeEdit!.width, 2);
   expect(groupAfterEdit?.height).toBeCloseTo(groupBeforeEdit!.height, 2);
+  await expect(group.locator('.flow-group-resize-handle')).toHaveCount(8);
+  await expect(group.locator('.flow-group-resize-handle.line.top:not(.left):not(.right)')).toBeVisible();
+  await expect(group.locator('.flow-group-resize-handle.line.right:not(.top):not(.bottom)')).toBeVisible();
+  await expect(group.locator('.flow-group-resize-handle.line.bottom:not(.left):not(.right)')).toBeVisible();
+  await expect(group.locator('.flow-group-resize-handle.line.left:not(.top):not(.bottom)')).toBeVisible();
   const resizeHandle = group.locator('.react-flow__resize-control.handle.bottom.right');
   await expect(resizeHandle).toBeVisible();
   const resizeHandleBox = await resizeHandle.boundingBox();

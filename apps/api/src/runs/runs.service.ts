@@ -1,11 +1,48 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
 import { canvasGraphSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type CreateRunInput } from '@uvb/contracts';
-import { uniq } from 'lodash-es';
+import { isEqual, uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { selectNodeIds } from './run-selection.js';
+
+const isTextOutput = (output: Prisma.JsonValue | null): output is Prisma.JsonObject => Boolean(
+  output
+  && typeof output === 'object'
+  && !Array.isArray(output)
+  && output.kind === 'text'
+  && typeof output.text === 'string',
+);
+
+function executionInputs(graph: CanvasGraph, nodeId: string) {
+  const nodeIds = new Set([nodeId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of graph.edges) {
+      if (nodeIds.has(edge.target) && !nodeIds.has(edge.source)) {
+        nodeIds.add(edge.source);
+        changed = true;
+      }
+    }
+  }
+  return {
+    nodes: graph.nodes
+      .filter((node) => nodeIds.has(node.id))
+      .map((node) => ({ id: node.id, type: node.type, disabled: Boolean(node.disabled), config: node.config }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+    edges: graph.edges
+      .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
+      .map((edge) => ({ source: edge.source, target: edge.target }))
+      .sort((left, right) => `${left.source}\u0000${left.target}`.localeCompare(`${right.source}\u0000${right.target}`)),
+  };
+}
+
+function hasSameExecutionInputs(current: CanvasGraph, frozen: Prisma.JsonValue, nodeId: string) {
+  const parsed = canvasGraphSchema.safeParse(frozen);
+  return parsed.success && isEqual(executionInputs(current, nodeId), executionInputs(parsed.data, nodeId));
+}
 
 @Injectable()
 export class RunsService {
@@ -78,14 +115,22 @@ export class RunsService {
         where: {
           nodeId: { in: reusableIds },
           status: 'SUCCEEDED',
-          run: { userId, projectId: input.projectId, canvasVersionId: version.id },
+          run: { userId, projectId: input.projectId },
         },
-        include: { artifacts: true },
+        include: {
+          artifacts: true,
+          run: { select: { canvasVersionId: true, canvasVersion: { select: { graph: true } } } },
+        },
         orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
+        take: Math.max(50, reusableIds.length * 20),
       }) : [];
       const cachedByNode = new Map<string, (typeof cachedCandidates)[number]>();
       for (const candidate of cachedCandidates) {
-        if (candidate.output !== null && !cachedByNode.has(candidate.nodeId)) cachedByNode.set(candidate.nodeId, candidate);
+        if (candidate.output === null || cachedByNode.has(candidate.nodeId)) continue;
+        const sameVersion = candidate.run.canvasVersionId === version.id;
+        const compatibleText = isTextOutput(candidate.output)
+          && hasSameExecutionInputs(parsed.data, candidate.run.canvasVersion.graph, candidate.nodeId);
+        if (sameVersion || compatibleText) cachedByNode.set(candidate.nodeId, candidate);
       }
       const executionIds = new Set([...selectedIds, ...cachedByNode.keys()]);
       const reusedCount = cachedByNode.size;

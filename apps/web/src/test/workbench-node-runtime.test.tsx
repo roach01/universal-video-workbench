@@ -33,7 +33,12 @@ describe('WorkbenchNode runtime result', () => {
     };
     const { container, unmount } = renderNode(data, true);
 
-    expect(container.querySelectorAll('.flow-node-resize-handle')).toHaveLength(4);
+    const handles = container.querySelectorAll('.flow-node-resize-handle');
+    expect(handles).toHaveLength(8);
+    expect(container.querySelector('.flow-node-resize-handle.line.top:not(.left):not(.right)')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.right:not(.top):not(.bottom)')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.bottom:not(.left):not(.right)')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.left:not(.top):not(.bottom)')).toBeInTheDocument();
     unmount();
 
     const unselected = renderNode(data, false);

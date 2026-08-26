@@ -35,6 +35,7 @@ export interface ReferencePreview {
   imageUrl?: string;
   imageKey?: string;
   status?: NodeRunDto['status'];
+  mentionNames?: Record<string, string>;
 }
 
 export interface WorkflowNodeData extends Record<string, unknown> {

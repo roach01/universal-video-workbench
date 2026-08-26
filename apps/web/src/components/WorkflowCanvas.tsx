@@ -175,7 +175,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     };
   }), [contentNodes, runtimeByNode]);
   const mentionNames = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name])), [runtimeContentNodes]);
-  const mentionSources = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, referencePreviewForNode(node)])), [runtimeContentNodes]);
+  const mentionSources = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, referencePreviewForNode(node, mentionNames)])), [mentionNames, runtimeContentNodes]);
   const renderEdges = useMemo(() => {
     const activeNodeIds = new Set(runtimeContentNodes.filter((node) => ['SUBMITTING', 'RUNNING'].includes(node.data.runtime?.status ?? '')).map((node) => node.id));
     return edges.map((edge) => activeNodeIds.has(edge.source) || activeNodeIds.has(edge.target)

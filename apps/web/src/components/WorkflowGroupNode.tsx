@@ -1,17 +1,18 @@
 import { Folder } from 'lucide-react';
-import { NodeResizer, type NodeProps } from '@xyflow/react';
+import { type NodeProps } from '@xyflow/react';
 import type { WorkflowGroupNode as WorkflowGroupNodeType } from '../types';
 import InlineEdit from './ui/InlineEdit';
+import NodeResizeHandles from './ui/NodeResizeHandles';
 
 export default function WorkflowGroupNode({ id, data, selected }: NodeProps<WorkflowGroupNodeType>) {
   return (
     <section className={`flow-group ${selected ? 'selected' : ''}`}>
-      <NodeResizer
-        isVisible={selected}
+      <NodeResizeHandles
+        nodeId={id}
+        visible={selected}
         minWidth={240}
         minHeight={140}
-        lineClassName="flow-group-resize-line"
-        handleClassName="flow-group-resize-handle"
+        className="flow-group-resize-handle"
       />
       <header className="flow-group-title">
         <Folder size={14} />

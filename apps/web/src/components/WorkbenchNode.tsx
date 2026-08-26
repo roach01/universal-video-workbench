@@ -1,4 +1,4 @@
-import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
+import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
@@ -8,6 +8,7 @@ import NodeReferenceText from './NodeReferenceText';
 import VideoPlayer from './VideoPlayer';
 import AppTooltip from './ui/AppTooltip';
 import InlineEdit from './ui/InlineEdit';
+import NodeResizeHandles from './ui/NodeResizeHandles';
 
 const plainText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
@@ -98,17 +99,25 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
     ? promptPreview((data.config.content as { template?: unknown } | undefined)?.template, data.mentionNames ?? {}) || plainText(data.config.text)
     : '';
   const characterCount = Array.from(authoredText).length;
+  const minHeight = isTextInput
+    ? 164
+    : imageArtifact || videoArtifact
+      ? 210
+      : data.previewAsset?.kind === 'audio'
+        ? 128
+        : data.previewAsset
+          ? 188
+          : 98;
   return (
     <div className="flow-node-shell">
-      <NodeResizer
+      <NodeResizeHandles
         nodeId={id}
-        isVisible={selected}
+        visible={selected}
         minWidth={data.previewAsset ? 220 : 200}
-        minHeight={data.previewAsset && data.previewAsset.kind !== 'audio' ? 150 : 96}
+        minHeight={minHeight}
         maxWidth={720}
         maxHeight={720}
-        lineClassName="flow-node-resize-line"
-        handleClassName="flow-node-resize-handle"
+        className="flow-node-resize-handle"
       />
       <article data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}

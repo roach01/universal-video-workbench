@@ -105,6 +105,7 @@ describe('RunsService detail', () => {
           .mockResolvedValueOnce([{
             id: 'previous-prompt-run', nodeId: 'prompt-node', status: 'SUCCEEDED', input: { prompt: '优化' }, output: { kind: 'text', text: '电影感街景' }, finishedAt: now,
             artifacts: [{ id: 'old-artifact', assetId: null, kind: 'TEXT', name: '优化提示词.txt', mimeType: 'text/plain', textContent: '电影感街景', jsonContent: null }],
+            run: { canvasVersionId: 'version-1', canvasVersion: { graph } },
           }]),
       },
       run: {
@@ -135,6 +136,79 @@ describe('RunsService detail', () => {
     ]);
     expect(createInput.data.progress).toBe(50);
     expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ runId: 'run-2', nodeRunId: 'new-prompt-run', textContent: '电影感街景' })] });
+  });
+
+  it('reuses an unchanged text ancestor after geometry or display-name edits create a new canvas version', async () => {
+    const now = new Date('2026-08-26T08:30:00.000Z');
+    const previousGraph = {
+      nodes: [
+        { id: 'input-node', type: 'input.text', name: '需求', position: { x: 0, y: 0 }, config: { text: '15 秒篮球视频' } },
+        { id: 'prompt-node', type: 'generate.text', name: '优化后', position: { x: 240, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '{{node:input-node}}' } },
+        { id: 'video-node', type: 'generate.video', name: '视频生成', position: { x: 480, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:prompt-node}}' } },
+      ],
+      edges: [
+        { id: 'input-prompt', source: 'input-node', target: 'prompt-node' },
+        { id: 'prompt-video', source: 'prompt-node', target: 'video-node' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const graph = {
+      ...previousGraph,
+      nodes: previousGraph.nodes.map((node) => node.id === 'prompt-node'
+        ? { ...node, name: '最终视频提示词', position: { x: 320, y: 80 }, width: 420, height: 240 }
+        : node),
+    };
+    const cached = {
+      id: 'previous-prompt-run', nodeId: 'prompt-node', status: 'SUCCEEDED', input: { prompt: '15 秒篮球视频' },
+      output: { kind: 'text', text: '最终提示词正文' }, startedAt: now, finishedAt: now,
+      artifacts: [{ id: 'old-artifact', assetId: null, kind: 'TEXT', name: '优化后.txt', mimeType: 'text/plain', textContent: '最终提示词正文', jsonContent: null }],
+      run: { canvasVersionId: 'version-old', canvasVersion: { graph: previousGraph } },
+    };
+    const incompatible = {
+      ...cached,
+      id: 'newer-but-incompatible-prompt-run',
+      output: { kind: 'text', text: '不应复用的旧提示词' },
+      run: {
+        canvasVersionId: 'version-changed-input',
+        canvasVersion: {
+          graph: {
+            ...previousGraph,
+            nodes: previousGraph.nodes.map((node) => node.id === 'prompt-node'
+              ? { ...node, config: { ...node.config, prompt: '已经修改过的提示词' } }
+              : node),
+          },
+        },
+      },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-new' }) },
+      nodeRun: {
+        findMany: vi.fn((query: { where?: { run?: { canvasVersionId?: string } } }) => Promise.resolve(query.where?.run?.canvasVersionId ? [] : [incompatible, cached])),
+      },
+      run: {
+        create: vi.fn().mockResolvedValue({
+          id: 'run-video', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-node', status: 'QUEUED', progress: 50, attempt: 1,
+          errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now,
+          nodeRuns: [{ id: 'new-prompt-run', nodeId: 'prompt-node' }, { id: 'new-video-run', nodeId: 'video-node' }],
+        }),
+      },
+      artifact: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      assetReference: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 8, graph, project: { id: 'project-1' } }) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow: { '1': { class_type: 'SaveVideo', inputs: {} } } }]) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-node' });
+
+    expect(transaction.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
+      expect.objectContaining({ nodeId: 'prompt-node', provider: 'cache', status: 'SUCCEEDED', output: { kind: 'text', text: '最终提示词正文' } }),
+      { nodeId: 'video-node', nodeType: 'generate.video' },
+    ]);
   });
 
   it('returns node diagnostics and a signed image artifact URL', async () => {

@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { ReferencePreview, WorkflowNode } from '../../types';
+import NodeReferenceText from '../NodeReferenceText';
 import ProgressiveImage from '../ProgressiveImage';
 import AppTooltip from './AppTooltip';
 
@@ -9,7 +10,7 @@ const objectText = (value: unknown, key: string) => {
   return typeof current === 'string' ? current.trim() : '';
 };
 
-export function referencePreviewForNode(node: WorkflowNode): ReferencePreview {
+export function referencePreviewForNode(node: WorkflowNode, names = node.data.mentionNames ?? {}): ReferencePreview {
   const runtime = node.data.runtime;
   const image = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
   const text = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT')?.textContent
@@ -20,6 +21,9 @@ export function referencePreviewForNode(node: WorkflowNode): ReferencePreview {
     ? String((node.data.config.content as { template: string }).template).trim()
     : '';
   const fallbackText = node.data.nodeType === 'input.text' ? String(node.data.config.text ?? '').trim() : '';
+  const previewText = node.data.nodeType === 'input.text'
+    ? authored || text || fallbackText
+    : text || authored || fallbackText;
   const imageUrl = image?.url || node.data.previewAsset?.url;
   const imageKey = image?.assetId || image?.id || node.data.previewAsset?.id;
   return {
@@ -27,10 +31,11 @@ export function referencePreviewForNode(node: WorkflowNode): ReferencePreview {
     name: node.data.name,
     kind: node.data.output?.kind ?? node.data.kind,
     ...(node.data.output?.file ? { file: node.data.output.file } : {}),
-    ...(text || authored || fallbackText ? { text: text || authored || fallbackText } : {}),
+    ...(previewText ? { text: previewText } : {}),
     ...(imageUrl ? { imageUrl } : {}),
     ...(imageKey ? { imageKey } : {}),
     ...(runtime?.status ? { status: runtime.status } : {}),
+    ...(Object.keys(names).length ? { mentionNames: names } : {}),
   };
 }
 
@@ -45,12 +50,12 @@ const statusLabel: Partial<Record<NonNullable<ReferencePreview['status']>, strin
   CANCELLED: '已取消',
 };
 
-function ReferencePreviewCard({ source }: { source: ReferencePreview }) {
+export function ReferencePreviewCard({ source }: { source: ReferencePreview }) {
   return (
     <div className="reference-tooltip-card">
       <header><strong>@{source.name}</strong><span>{source.status ? statusLabel[source.status] : '参考源'}</span></header>
       {source.imageUrl && <div className="reference-tooltip-image"><ProgressiveImage src={source.imageUrl} resourceKey={source.imageKey ?? source.id} alt={`${source.name} 输出预览`} preserveAspectRatio /></div>}
-      {source.text && <p>{source.text}</p>}
+      {source.text && <NodeReferenceText value={source.text} template={source.text} mentionNames={source.mentionNames} className="reference-tooltip-text" />}
       {!source.imageUrl && !source.text && <p className="reference-tooltip-empty">此节点还没有可预览的输出。</p>}
       <footer><span>{source.kind}</span>{source.file && <code>{source.file}</code>}</footer>
     </div>
