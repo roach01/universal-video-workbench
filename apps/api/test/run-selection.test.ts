@@ -35,4 +35,20 @@ describe('run node selection', () => {
 
     expect(selectNodeIds(imageGraph, 'NODE', 'image')).toEqual(['asset', 'image']);
   });
+
+  it('skips unavailable video branches while running the rest of the canvas', () => {
+    const mixedGraph: CanvasGraph = {
+      nodes: [
+        { id: 'text', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '写文案' } },
+        { id: 'video', type: 'generate.video', name: '视频', position: { x: 0, y: 100 }, config: { provider: 'comfyui', libtvModel: 'seedance-2.5', prompt: '生成视频' } },
+        { id: 'video-output', type: 'output', name: '视频输出', position: { x: 220, y: 100 }, config: {} },
+      ],
+      edges: [{ id: 'video-edge', source: 'video', target: 'video-output' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    expect(selectNodeIds(mixedGraph, 'ALL')).toEqual(['text']);
+    expect(selectNodeIds(mixedGraph, 'BATCH')).toEqual(['text']);
+    expect(selectNodeIds(mixedGraph, 'NODE', 'text')).toEqual(['text']);
+  });
 });

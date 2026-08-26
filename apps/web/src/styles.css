@@ -555,7 +555,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .rich-mention-shell { position: relative; display: inline-block; white-space: nowrap; }
 .rich-editor-content .rich-mention { appearance: none; cursor: pointer; }
 .rich-mention-shell.invalid .rich-mention { border-color: rgba(224, 104, 91, .55); background: rgba(224, 104, 91, .1); color: #ed8f83; text-decoration: underline dotted; text-underline-offset: 3px; }
-.rich-skill-mention { display: inline-block; max-width: 100%; overflow: hidden; padding: 1px 5px; border: 1px solid rgba(121, 178, 255, .36); border-radius: 4px; background: rgba(85, 139, 214, .12); color: #9bc4ff; font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: inherit; text-overflow: ellipsis; vertical-align: baseline; white-space: nowrap; }
+.rich-skill-mention { display: inline-flex; max-width: 100%; min-height: 19px; align-items: center; overflow: hidden; padding: 0 5px; border: 1px solid rgba(121, 178, 255, .36); border-radius: 4px; background: rgba(85, 139, 214, .12); color: #9bc4ff; font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: 1.35; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
 .rich-skill-mention.unavailable { border-color: rgba(224, 104, 91, .42); color: #ed8f83; }
 .reference-replacement-menu { position: fixed; z-index: 130; display: grid; width: 260px; max-height: 230px; overflow: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: var(--shadow); white-space: normal; }
 .reference-replacement-menu > strong { padding: 7px 8px 5px; color: var(--muted); font: 9px 'Geist Mono Variable', monospace; letter-spacing: .08em; }

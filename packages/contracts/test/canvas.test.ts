@@ -74,13 +74,13 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph).errors).toEqual([]);
   });
 
-  it('requires a selected ComfyUI configuration', () => {
+  it('allows an unfinished ComfyUI node on the canvas and leaves execution policy to the API', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{ id: 'video-1', type: 'generate.video', name: '视频生成', position: { x: 0, y: 0 }, config: { provider: 'comfyui' } }],
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     });
 
-    expect(validateRunnableGraph(graph).errors).toContain('ComfyUI 视频节点尚未选择配置');
+    expect(validateRunnableGraph(graph).errors).toEqual([]);
   });
 
   it('normalizes an account email at the shared API boundary', () => {

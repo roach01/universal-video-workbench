@@ -300,6 +300,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   expect(await skillSuggestion.locator('small').evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
   await skillSuggestion.click();
   await expect(editor.locator('.rich-skill-mention')).toHaveText('/分镜润色');
+  await expect(editor.locator('.rich-skill-mention')).toHaveCSS('vertical-align', 'middle');
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; config?: { content?: { skillVersionIds?: string[] } } }> } | undefined;
     return graph?.nodes?.find((node) => node.id === generateTextFlowNodeId)?.config?.content?.skillVersionIds ?? [];

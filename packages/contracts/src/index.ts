@@ -701,7 +701,6 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
   const incoming = new Map(graph.nodes.map((node) => [node.id, [] as string[]]));
   const errors: string[] = [];
 
-  if (graph.nodes.some((node) => node.type === 'generate.video' && !node.disabled && node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'))) errors.push('ComfyUI 视频节点尚未选择配置');
   if (graph.nodes.some((node) => node.type === 'skill.prompt' && !node.disabled && node.config.skillVersionId === 'unconfigured')) {
     errors.push('Skill 节点尚未选择版本');
   }

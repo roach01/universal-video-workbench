@@ -2,6 +2,52 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunsService } from '../src/runs/runs.service.js';
 
 describe('RunsService detail', () => {
+  it('runs available canvas branches when ComfyUI video is not configured', async () => {
+    const now = new Date('2026-08-26T01:00:00.000Z');
+    const graph = {
+      nodes: [
+        { id: 'text-1', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '写文案' } },
+        { id: 'video-1', type: 'generate.video', name: '视频', position: { x: 0, y: 100 }, config: { provider: 'comfyui', prompt: '生成视频' } },
+        { id: 'video-output', type: 'output', name: '视频输出', position: { x: 220, y: 100 }, config: {} },
+      ],
+      edges: [{ id: 'video-edge', source: 'video-1', target: 'video-output' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      run: { create: vi.fn().mockResolvedValue({
+        id: 'run-1', projectId: 'project-1', mode: 'ALL', targetNodeId: null, status: 'QUEUED', progress: 0, attempt: 1,
+        errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'text-run', nodeId: 'text-1' }],
+      }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await service.create('user-1', { projectId: 'project-1', mode: 'ALL' });
+
+    expect(transaction.run.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      nodeRuns: { create: [{ nodeId: 'text-1', nodeType: 'generate.text' }] },
+    }) }));
+  });
+
+  it('still rejects explicitly running an unconfigured ComfyUI video node', async () => {
+    const graph = {
+      nodes: [{ id: 'video-1', type: 'generate.video', name: '视频', position: { x: 0, y: 0 }, config: { provider: 'comfyui', prompt: '生成视频' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const service = new RunsService({
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+    } as never, {} as never);
+
+    await expect(service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' })).rejects.toMatchObject({
+      code: 'COMFYUI_CONFIG_NOT_FOUND',
+    });
+  });
+
   it('keeps LibTV configurable but rejects execution with a clear provider error', async () => {
     const graph = {
       nodes: [{ id: 'video-1', type: 'generate.video', name: 'Seedance', position: { x: 0, y: 0 }, config: { provider: 'libtv', libtvModel: 'seedance-2.5', prompt: '' } }],

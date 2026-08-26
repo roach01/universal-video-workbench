@@ -33,6 +33,10 @@ export class RunsService {
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
     const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => selectedIds.includes(node.id) && node.type === 'generate.video');
+    const unconfiguredComfyNode = selectedVideoNodes.find((node) => node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'));
+    if (unconfiguredComfyNode) {
+      throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', `节点“${unconfiguredComfyNode.name}”尚未选择 ComfyUI 配置`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
     const disabledLibTvNode = selectedVideoNodes.find((node) => node.config.provider === 'libtv');
     if (disabledLibTvNode) {
       throw new DomainError('LIBTV_PROVIDER_DISABLED', `节点“${disabledLibTvNode.name}”已配置 LibTV，但 LibTV 暂未开放运行`, HttpStatus.UNPROCESSABLE_ENTITY);

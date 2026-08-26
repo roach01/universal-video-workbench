@@ -5,7 +5,20 @@ export function selectNodeIds(graph: CanvasGraph, mode: 'NODE' | 'THROUGH' | 'AL
   const validation = validateRunnableGraph(graph);
   if (!validation.valid) throw new Error(validation.errors.join('; '));
   const enabled = new Set(graph.nodes.filter((node) => !node.disabled).map((node) => node.id));
-  if (mode === 'ALL' || mode === 'BATCH') return validation.order.filter((id) => enabled.has(id));
+  if (mode === 'ALL' || mode === 'BATCH') {
+    const blocked = new Set(graph.nodes.flatMap((node) => node.type === 'generate.video'
+      && (node.config.provider === 'libtv' || !node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured') ? [node.id] : []));
+    const pending = [...blocked];
+    while (pending.length) {
+      const source = pending.shift()!;
+      for (const edge of graph.edges.filter((item) => item.source === source)) {
+        if (blocked.has(edge.target)) continue;
+        blocked.add(edge.target);
+        pending.push(edge.target);
+      }
+    }
+    return validation.order.filter((id) => enabled.has(id) && !blocked.has(id));
+  }
   if (!targetNodeId || !enabled.has(targetNodeId)) throw new Error('目标节点不存在或已停用');
   if (mode === 'NODE') {
     const selected = new Set([targetNodeId]);
