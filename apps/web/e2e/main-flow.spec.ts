@@ -11,6 +11,13 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     { id: 'folder-video', kind: 'video', name: '视频', createdAt: now, updatedAt: now },
   ];
   const comfyUiConfigs: Array<Record<string, unknown>> = [];
+  const skills = [{
+    id: 'skill-1',
+    name: '分镜润色',
+    description: '把输入整理成可执行分镜',
+    enabled: true,
+    versions: [{ id: 'skill-version-1', version: '1.0.0' }],
+  }];
   const assets: Array<Record<string, unknown>> = [];
   const pendingAssets = new Map<string, Record<string, unknown>>();
   const runs: Array<Record<string, unknown>> = [];
@@ -80,7 +87,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
       comfyUiConfigs.push(config);
       return route.fulfill({ json: config });
     }
-    if (path === 'skills') return route.fulfill({ json: [] });
+    if (path === 'skills') return route.fulfill({ json: skills });
     if (path === 'runs' && request.method() === 'GET') return route.fulfill({ json: runs });
     const runDetailMatch = path.match(/^runs\/(run-\d+)$/);
     if (runDetailMatch && request.method() === 'GET') return route.fulfill({ json: runDetails.get(runDetailMatch[1]!) });
@@ -259,6 +266,40 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await upstreamSuggestion.click();
   await expect(editor.locator('.rich-mention')).toHaveText('@文本输入');
   await expect(generateTextCard).toContainText('@文本输入');
+  await expect(page.locator('.palette-item').filter({ hasText: '声明式 Skill' })).toHaveCount(0);
+
+  const connectedEdge = page.locator('.react-flow__edge-interaction').first();
+  await connectedEdge.click({ button: 'right' });
+  const edgeMenu = page.locator('.context-menu');
+  await expect(edgeMenu).toContainText('连线操作');
+  await edgeMenu.getByRole('button', { name: /删除连线/ }).click();
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { edges?: Array<{ source: string; target: string }> } | undefined;
+    return graph?.edges?.some((edge) => edge.source === textFlowNodeId && edge.target === generateTextFlowNodeId) ?? false;
+  }).toBe(false);
+
+  await generateTextCard.click();
+  const invalidReference = page.locator('.node-inspector .rich-mention-shell.invalid .rich-mention');
+  await expect(invalidReference).toBeVisible();
+  await invalidReference.click();
+  await page.getByRole('menuitem', { name: /@文本输入/ }).click();
+  await expect(invalidReference).toHaveCount(0);
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { edges?: Array<{ source: string; target: string }> } | undefined;
+    return graph?.edges?.some((edge) => edge.source === textFlowNodeId && edge.target === generateTextFlowNodeId) ?? false;
+  }).toBe(true);
+
+  await editor.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' /');
+  const skillSuggestion = page.locator('.mention-suggestions button').filter({ hasText: '分镜润色' });
+  await expect(skillSuggestion).toBeVisible();
+  await skillSuggestion.click();
+  await expect(editor.locator('.rich-skill-mention')).toHaveText('/分镜润色');
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; config?: { content?: { skillVersionIds?: string[] } } }> } | undefined;
+    return graph?.nodes?.find((node) => node.id === generateTextFlowNodeId)?.config?.content?.skillVersionIds ?? [];
+  }).toEqual(['skill-version-1']);
 
   const imageNode = page.locator('.palette-item').filter({ hasText: '图生图' });
   await imageNode.dragTo(canvas, { targetPosition: { x: 450, y: 310 } });

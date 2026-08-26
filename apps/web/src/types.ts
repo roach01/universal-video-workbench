@@ -80,10 +80,19 @@ export interface PaletteItem {
   nodeType: CanvasNode['type'];
 }
 
+export interface SkillOption {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  versions: Array<{ id: string; version: string }>;
+}
+
 export interface CanvasContextMenu {
   nodeId?: string;
+  edgeId?: string;
   x: number;
   y: number;
 }
 
-export type ContextAction = 'run' | 'through' | 'duplicate' | 'remove-from-group' | 'delete' | 'add-text' | 'add-media' | 'fit';
+export type ContextAction = 'run' | 'through' | 'duplicate' | 'remove-from-group' | 'delete' | 'delete-edge' | 'add-text' | 'add-media' | 'fit';

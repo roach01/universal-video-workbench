@@ -387,7 +387,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .react-flow { background: var(--bg); }
 .react-flow__attribution { display: none; }
 .react-flow__edge-path { stroke: #53615b; stroke-width: 1.5; }
-.react-flow__edge.selected .react-flow__edge-path { stroke: var(--accent); }
+.react-flow__edge-interaction { stroke-width: 18; cursor: pointer; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.25; filter: drop-shadow(0 0 3px rgba(72, 169, 131, .28)); }
 .react-flow__edge.edge-running .react-flow__edge-path { stroke: var(--accent-strong); stroke-width: 2; filter: drop-shadow(0 0 3px rgba(72, 169, 131, .36)); }
 .react-flow__handle { z-index: 2; width: 10px; height: 10px; border: 2px solid var(--surface-raised); background: #7f8d86; }
 .react-flow__handle::after { content: ''; position: absolute; inset: -6px; }
@@ -541,12 +542,26 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .rich-editor-toolbar button:disabled { opacity: .3; }
 .rich-editor-toolbar > span { width: 1px; height: 17px; margin: 0 3px; background: var(--border); }
 .rich-editor-toolbar small { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; color: var(--muted); font-size: 9px; }
+.rich-editor-toolbar small + small { margin-left: 4px; }
 .rich-editor-content { min-height: 132px; max-height: 280px; overflow: auto; padding: 10px 11px; outline: 0; color: var(--fg); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); }
 .rich-editor-content p { margin: 0 0 7px; }
 .rich-editor-content p:last-child { margin-bottom: 0; }
 .rich-editor-content ul, .rich-editor-content ol { margin: 5px 0; padding-left: 20px; }
 .rich-editor-content code { padding: 1px 4px; border-radius: 4px; background: var(--fg-soft); color: var(--accent-strong); font-family: 'Geist Mono Variable', monospace; }
 .rich-editor-content p.is-editor-empty:first-child::before { height: 0; float: left; color: #69746f; content: attr(data-placeholder); pointer-events: none; }
+.rich-mention-shell { position: relative; display: inline-block; white-space: nowrap; }
+.rich-editor-content .rich-mention { appearance: none; cursor: pointer; }
+.rich-mention-shell.invalid .rich-mention { border-color: rgba(224, 104, 91, .55); background: rgba(224, 104, 91, .1); color: #ed8f83; text-decoration: underline dotted; text-underline-offset: 3px; }
+.rich-skill-mention { display: inline-block; padding: 1px 5px; border: 1px solid rgba(121, 178, 255, .36); border-radius: 4px; background: rgba(85, 139, 214, .12); color: #9bc4ff; font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: inherit; vertical-align: baseline; white-space: nowrap; }
+.rich-skill-mention.unavailable { border-color: rgba(224, 104, 91, .42); color: #ed8f83; }
+.reference-replacement-menu { position: fixed; z-index: 130; display: grid; width: 260px; max-height: 230px; overflow: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: var(--shadow); white-space: normal; }
+.reference-replacement-menu > strong { padding: 7px 8px 5px; color: var(--muted); font: 9px 'Geist Mono Variable', monospace; letter-spacing: .08em; }
+.reference-replacement-menu > button { display: grid; min-height: 46px; gap: 3px; padding: 7px 8px; border-radius: 6px; background: transparent; color: var(--fg); text-align: left; }
+.reference-replacement-menu > button:hover, .reference-replacement-menu > button:focus-visible { background: var(--fg-soft); outline: 0; }
+.reference-replacement-menu > button span, .reference-replacement-menu > button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reference-replacement-menu > button span { font-size: 11px; font-weight: 600; }
+.reference-replacement-menu > button small, .reference-replacement-menu > small { color: var(--muted); font: 9px 'Geist Mono Variable', monospace; }
+.reference-replacement-menu > small { padding: 10px 8px; }
 .mention-suggestions { z-index: 120; display: grid; width: 250px; max-height: 240px; overflow: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: var(--shadow); }
 .mention-suggestions button { display: grid; min-height: 48px; gap: 3px; padding: 7px 8px; border-radius: 6px; background: transparent; color: var(--fg); text-align: left; }
 .mention-suggestions button:hover, .mention-suggestions button.active { background: var(--fg-soft); }

@@ -14,7 +14,20 @@ describe('serializeRichTextDocument', () => {
           { type: 'text', text: ' 生成图片' },
         ],
       }],
-    })).toEqual({ template: '根据 {{node:node-upstream}} 生成图片', mentions: ['node-upstream'] });
+    })).toEqual({ template: '根据 {{node:node-upstream}} 生成图片', mentions: ['node-upstream'], skillVersionIds: [] });
+  });
+
+  it('stores slash-selected Skills as execution configuration instead of provider text', () => {
+    expect(serializeRichTextDocument({
+      type: 'doc',
+      content: [{
+        type: 'paragraph',
+        content: [
+          { type: 'skillMention', attrs: { id: 'skill-version-1', label: '分镜润色' } },
+          { type: 'text', text: ' 把这段内容改成分镜' },
+        ],
+      }],
+    })).toEqual({ template: '把这段内容改成分镜', mentions: [], skillVersionIds: ['skill-version-1'] });
   });
 
   it('在节点卡片中用节点名称展示引用', () => {

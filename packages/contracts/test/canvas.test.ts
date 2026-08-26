@@ -96,6 +96,24 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph).errors).toContain('Skill 节点尚未选择版本');
   });
 
+  it('allows a text generation node configured only with a Skill', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'text-1',
+        type: 'generate.text',
+        name: '文案生成',
+        position: { x: 0, y: 0 },
+        config: {
+          model: 'deepseek-v4-flash',
+          prompt: '',
+          content: { html: '<p><span data-type="skillMention" data-id="skill-version-1"></span></p>', template: '', mentions: [], skillVersionIds: ['skill-version-1'] },
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    expect(validateRunnableGraph(graph).errors).toEqual([]);
+  });
+
   it('allows rich-text mentions only when they point to an upstream node', () => {
     const content = { html: '<p><span data-type="mention" data-id="input-1">@创意简报</span></p>', template: '{{node:input-1}}', mentions: ['input-1'] };
     const graph = canvasGraphSchema.parse({

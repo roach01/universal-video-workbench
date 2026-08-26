@@ -321,8 +321,22 @@ export class RunExecutorService {
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
     const upstreamText = upstream.map((item) => this.renderOutput(item.output, nodeNames.get(item.nodeId))).filter(Boolean).join('\n\n');
     if (node.type === 'generate.text') {
-      const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
-      await this.recordInput(state.id, { prompt, model: node.config.model });
+      const skillVersionIds = uniq(node.config.content?.skillVersionIds ?? []);
+      let prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
+      if (skillVersionIds.length) {
+        const versions = await this.prisma.skillVersion.findMany({
+          where: { id: { in: skillVersionIds }, skill: { userId: run.userId, enabled: true } },
+          select: { id: true, promptTemplate: true },
+        });
+        const byId = new Map(versions.map((version) => [version.id, version]));
+        if (skillVersionIds.some((id) => !byId.has(id))) {
+          throw new DomainError('SKILL_VERSION_UNAVAILABLE', '所选 Skill 版本不存在或已停用，请在提示词中重新选择');
+        }
+        for (const id of skillVersionIds) {
+          prompt = Mustache.render(byId.get(id)!.promptTemplate, { input: prompt, upstream: upstreamText });
+        }
+      }
+      await this.recordInput(state.id, { prompt, model: node.config.model, skillVersionIds });
       await this.markSubmitting(state.id, 'deepseek');
       const text = await this.deepSeek.generate({ model: node.config.model, prompt, ...(node.config.systemPrompt ? { systemPrompt: node.config.systemPrompt } : {}) });
       return { kind: 'text', text };

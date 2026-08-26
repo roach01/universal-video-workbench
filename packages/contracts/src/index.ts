@@ -54,6 +54,7 @@ export const richTextContentSchema = z.object({
   html: z.string().max(80_000),
   template: z.string().max(20_000),
   mentions: z.array(idSchema).max(100),
+  skillVersionIds: z.array(idSchema).max(20).optional(),
 });
 export type RichTextContent = z.infer<typeof richTextContentSchema>;
 
@@ -704,7 +705,9 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
   if (graph.nodes.some((node) => node.type === 'skill.prompt' && !node.disabled && node.config.skillVersionId === 'unconfigured')) {
     errors.push('Skill 节点尚未选择版本');
   }
-  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image') && !node.disabled && !(node.config.content?.template ?? node.config.prompt).trim())) {
+  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image') && !node.disabled
+    && !(node.config.content?.template ?? node.config.prompt).trim()
+    && !(node.type === 'generate.text' && node.config.content?.skillVersionIds?.length))) {
     errors.push('生成节点内容不能为空');
   }
   if (graph.nodes.some((node) => node.type === 'generate.image' && node.config.imageAssetIds.length > 0)) {

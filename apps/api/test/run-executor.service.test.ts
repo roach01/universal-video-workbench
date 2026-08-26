@@ -117,6 +117,68 @@ describe('RunExecutorService diagnostics', () => {
     }));
   });
 
+  it('applies slash-selected Skill templates inside one text generation call', async () => {
+    const graph = {
+      nodes: [{
+        id: 'text-node',
+        type: 'generate.text',
+        name: '分镜文案',
+        position: { x: 0, y: 0 },
+        config: {
+          model: 'deepseek-v4-flash',
+          prompt: '原始主题',
+          content: {
+            html: '<p><span data-type="skillMention" data-id="skill-version-1"></span>原始主题</p>',
+            template: '原始主题',
+            mentions: [],
+            skillVersionIds: ['skill-version-1'],
+          },
+        },
+      }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-skill', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          canvasVersion: { graph },
+          nodeRuns: [{ id: 'text-run', nodeId: 'text-node', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      skillVersion: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'skill-version-1', promptTemplate: '你是分镜专家。\n输入：{{input}}\n上游：{{upstream}}' }]),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const deepSeek = { generate: vi.fn().mockResolvedValue('完成的分镜') };
+    const service = new RunExecutorService(
+      prisma as never,
+      deepSeek as never,
+      {} as never,
+      {} as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-skill', 'worker-1');
+
+    expect(prisma.skillVersion.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: { in: ['skill-version-1'] }, skill: { userId: 'user-1', enabled: true } },
+    }));
+    expect(deepSeek.generate).toHaveBeenCalledTimes(1);
+    expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'deepseek-v4-flash',
+      prompt: '你是分镜专家。\n输入：原始主题\n上游：',
+    }));
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ input: expect.objectContaining({ skillVersionIds: ['skill-version-1'] }) }),
+    }));
+  });
+
   it('renders upstream image mentions as node names instead of private asset JSON', async () => {
     const graph = {
       nodes: [
