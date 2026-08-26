@@ -2,6 +2,55 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunsService } from '../src/runs/runs.service.js';
 
 describe('RunsService detail', () => {
+  it('reuses successful ancestors from the same frozen canvas version and reruns the target', async () => {
+    const now = new Date('2026-08-26T01:00:00.000Z');
+    const graph = {
+      nodes: [
+        { id: 'prompt-node', type: 'generate.text', name: '优化提示词', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '优化' } },
+        { id: 'image-node', type: 'generate.image', name: '文生图', position: { x: 200, y: 0 }, config: { prompt: '{{node:prompt-node}}', size: '16:9', resolution: '1k', imageAssetIds: [] } },
+      ],
+      edges: [{ id: 'prompt-image', source: 'prompt-node', target: 'image-node' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      nodeRun: {
+        findMany: vi.fn()
+          .mockResolvedValueOnce([{
+            id: 'previous-prompt-run', nodeId: 'prompt-node', status: 'SUCCEEDED', input: { prompt: '优化' }, output: { kind: 'text', text: '电影感街景' }, finishedAt: now,
+            artifacts: [{ id: 'old-artifact', assetId: null, kind: 'TEXT', name: '优化提示词.txt', mimeType: 'text/plain', textContent: '电影感街景', jsonContent: null }],
+          }]),
+      },
+      run: {
+        create: vi.fn().mockResolvedValue({
+          id: 'run-2', projectId: 'project-1', mode: 'THROUGH', targetNodeId: 'image-node', status: 'QUEUED', progress: 50, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now,
+          nodeRuns: [
+            { id: 'new-prompt-run', nodeId: 'prompt-node' },
+            { id: 'new-image-run', nodeId: 'image-node' },
+          ],
+        }),
+      },
+      artifact: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      assetReference: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await service.create('user-1', { projectId: 'project-1', mode: 'THROUGH', targetNodeId: 'image-node' });
+
+    const createInput = transaction.run.create.mock.calls[0]![0];
+    expect(createInput.data.nodeRuns.create).toEqual([
+      expect.objectContaining({ nodeId: 'prompt-node', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'text', text: '电影感街景' } }),
+      { nodeId: 'image-node', nodeType: 'generate.image' },
+    ]);
+    expect(createInput.data.progress).toBe(50);
+    expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ runId: 'run-2', nodeRunId: 'new-prompt-run', textContent: '电影感街景' })] });
+  });
+
   it('returns node diagnostics and a signed image artifact URL', async () => {
     const createdAt = new Date('2026-08-25T12:00:00.000Z');
     const prisma = {

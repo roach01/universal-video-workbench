@@ -1,0 +1,61 @@
+import type { ReactElement } from 'react';
+import type { ReferencePreview, WorkflowNode } from '../../types';
+import ProgressiveImage from '../ProgressiveImage';
+import AppTooltip from './AppTooltip';
+
+const objectText = (value: unknown, key: string) => {
+  if (!value || typeof value !== 'object') return '';
+  const current = (value as Record<string, unknown>)[key];
+  return typeof current === 'string' ? current.trim() : '';
+};
+
+export function referencePreviewForNode(node: WorkflowNode): ReferencePreview {
+  const runtime = node.data.runtime;
+  const image = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
+  const text = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT')?.textContent
+    || objectText(runtime?.output, 'text')
+    || objectText(runtime?.input, 'text')
+    || objectText(runtime?.input, 'prompt');
+  const authored = typeof (node.data.config.content as { template?: unknown } | undefined)?.template === 'string'
+    ? String((node.data.config.content as { template: string }).template).trim()
+    : '';
+  const fallbackText = node.data.nodeType === 'input.text' ? String(node.data.config.text ?? '').trim() : '';
+  const imageUrl = image?.url || node.data.previewAsset?.url;
+  return {
+    id: node.id,
+    name: node.data.name,
+    kind: node.data.output?.kind ?? node.data.kind,
+    ...(node.data.output?.file ? { file: node.data.output.file } : {}),
+    ...(text || authored || fallbackText ? { text: text || authored || fallbackText } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+    ...(runtime?.status ? { status: runtime.status } : {}),
+  };
+}
+
+const statusLabel: Partial<Record<NonNullable<ReferencePreview['status']>, string>> = {
+  WAITING: '等待运行',
+  SUBMITTING: '提交中',
+  RUNNING: '运行中',
+  SUCCEEDED: '已完成',
+  FAILED: '失败',
+  BLOCKED: '已阻塞',
+  NEEDS_REVIEW: '需复核',
+  CANCELLED: '已取消',
+};
+
+function ReferencePreviewCard({ source }: { source: ReferencePreview }) {
+  return (
+    <div className="reference-tooltip-card">
+      <header><strong>@{source.name}</strong><span>{source.status ? statusLabel[source.status] : '参考源'}</span></header>
+      {source.imageUrl && <div className="reference-tooltip-image"><ProgressiveImage src={source.imageUrl} alt={`${source.name} 输出预览`} preserveAspectRatio /></div>}
+      {source.text && <p>{source.text}</p>}
+      {!source.imageUrl && !source.text && <p className="reference-tooltip-empty">此节点还没有可预览的输出。</p>}
+      <footer><span>{source.kind}</span>{source.file && <code>{source.file}</code>}</footer>
+    </div>
+  );
+}
+
+export default function ReferenceTooltip({ children, source, side = 'top' }: { children: ReactElement; source?: ReferencePreview | undefined; side?: 'top' | 'right' | 'bottom' | 'left' }) {
+  if (!source) return children;
+  return <AppTooltip content={<ReferencePreviewCard source={source} />} side={side} className="reference-tooltip">{children}</AppTooltip>;
+}

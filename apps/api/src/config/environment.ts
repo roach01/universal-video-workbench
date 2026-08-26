@@ -51,6 +51,7 @@ const schema = z.object({
   APIMART_RESULT_ALLOWED_HOSTS: z.string().default('upload.apimart.ai,getapib.org').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
   WORKER_SCAN_INTERVAL_MS: positiveInteger(1_000),
   WORKER_CONCURRENCY: positiveInteger(2),
+  WORKER_NODE_CONCURRENCY: positiveInteger(4),
   WORKER_HEARTBEAT_MS: positiveInteger(10_000),
   WORKER_STALE_AFTER_MS: positiveInteger(60_000),
   ASSET_IMAGE_MAX_BYTES: positiveInteger(25 * 1024 * 1024),

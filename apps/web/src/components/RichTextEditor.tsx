@@ -1,18 +1,20 @@
 import Mention from '@tiptap/extension-mention';
 import Placeholder from '@tiptap/extension-placeholder';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps } from '@tiptap/react';
 import type { SuggestionKeyDownProps, SuggestionOptions, SuggestionProps } from '@tiptap/suggestion';
 import StarterKit from '@tiptap/starter-kit';
 import type { RichTextContent } from '@uvb/contracts';
 import { AtSign, Bold, Code2, Italic, List, ListOrdered, Redo2, Undo2 } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
-import type { WorkflowNode } from '../types';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import type { ReferencePreview, WorkflowNode } from '../types';
+import ReferenceTooltip, { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 interface MentionItem {
   id: string;
   label: string;
   kind: string;
   file: string;
+  source: ReferencePreview;
 }
 
 interface RichNode {
@@ -115,29 +117,53 @@ export default function RichTextEditor({ value, fallback, upstream, onChange, on
   useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
   useEffect(() => { onHighlightRef.current = onHighlight; }, [onHighlight]);
 
-  const upstreamKey = upstream.map((node) => `${node.id}:${node.data.name}:${node.data.output?.kind ?? ''}:${node.data.output?.file ?? ''}`).join('|');
   const mentionItems = useMemo<MentionItem[]>(() => upstream.flatMap((node) => node.data.output ? [{
     id: node.id,
     label: node.data.name,
     kind: node.data.output.kind,
     file: node.data.output.file,
-  }] : []), [upstreamKey]);
+    source: referencePreviewForNode(node),
+  }] : []), [upstream]);
   const mentionItemsRef = useRef(mentionItems);
-  useEffect(() => { mentionItemsRef.current = mentionItems; }, [mentionItems]);
-  const extensions = useMemo(() => [
-    StarterKit.configure({ blockquote: false, codeBlock: false, heading: false, horizontalRule: false }),
-    Placeholder.configure({ placeholder: '输入内容，键入 @ 引用上游' }),
-    Mention.configure({
-      HTMLAttributes: { class: 'rich-mention' },
-      deleteTriggerWithBackspace: true,
-      renderText: ({ node }) => `@${String(node.attrs.label ?? node.attrs.id)}`,
-      suggestion: {
-        char: '@',
-        items: ({ query }) => mentionItemsRef.current.filter((item) => `${item.label}${item.kind}${item.file}`.toLowerCase().includes(query.toLowerCase())).slice(0, 8),
-        render: suggestionRenderer((id) => onHighlightRef.current(id)),
-      },
-    }),
-  ], []);
+  const mentionUpdatesRef = useRef({ version: 0, listeners: new Set<() => void>() });
+  useEffect(() => {
+    mentionItemsRef.current = mentionItems;
+    mentionUpdatesRef.current.version += 1;
+    mentionUpdatesRef.current.listeners.forEach((listener) => listener());
+  }, [mentionItems]);
+  const extensions = useMemo(() => {
+    function MentionNodeView({ node }: NodeViewProps) {
+      const updates = mentionUpdatesRef.current;
+      useSyncExternalStore(
+        (listener) => { updates.listeners.add(listener); return () => { updates.listeners.delete(listener); }; },
+        () => updates.version,
+        () => updates.version,
+      );
+      const id = String(node.attrs.id ?? '');
+      const item = mentionItemsRef.current.find((candidate) => candidate.id === id);
+      const label = String(node.attrs.label ?? item?.label ?? id);
+      return (
+        <ReferenceTooltip source={item?.source} side="top">
+          <NodeViewWrapper as="span" className="rich-mention" data-node-id={id}>@{label}</NodeViewWrapper>
+        </ReferenceTooltip>
+      );
+    }
+
+    return [
+      StarterKit.configure({ blockquote: false, codeBlock: false, heading: false, horizontalRule: false }),
+      Placeholder.configure({ placeholder: '输入内容，键入 @ 引用上游' }),
+      Mention.configure({
+        HTMLAttributes: { class: 'rich-mention' },
+        deleteTriggerWithBackspace: true,
+        renderText: ({ node }) => `@${String(node.attrs.label ?? node.attrs.id)}`,
+        suggestion: {
+          char: '@',
+          items: ({ query }) => mentionItemsRef.current.filter((item) => `${item.label}${item.kind}${item.file}`.toLowerCase().includes(query.toLowerCase())).slice(0, 8),
+          render: suggestionRenderer((id) => onHighlightRef.current(id)),
+        },
+      }).extend({ addNodeView: () => ReactNodeViewRenderer(MentionNodeView) }),
+    ];
+  }, []);
   const initialContent = value?.html || {
     type: 'doc',
     content: [{ type: 'paragraph', ...(fallback ? { content: [{ type: 'text', text: fallback }] } : {}) }],

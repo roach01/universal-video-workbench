@@ -4,7 +4,9 @@ import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
 import MediaPreview from './MediaPreview';
 import ProgressiveImage from './ProgressiveImage';
+import AppTooltip from './ui/AppTooltip';
 import InlineEdit from './ui/InlineEdit';
+import ReferenceTooltip from './ui/ReferenceTooltip';
 
 const plainText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
@@ -33,6 +35,46 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
   }
 }
 
+function authoredTemplate(data: WorkflowNode['data']): string {
+  const content = data.config.content as { template?: unknown } | undefined;
+  if (typeof content?.template === 'string' && content.template.trim()) return content.template.trim();
+  if (data.nodeType === 'input.text') return plainText(data.config.text);
+  if (data.nodeType === 'skill.prompt') return plainText(data.config.input);
+  if (['generate.text', 'generate.image', 'generate.video'].includes(data.nodeType)) return plainText(data.config.prompt);
+  return '';
+}
+
+function PromptText({ data, value, className = '' }: { data: WorkflowNode['data']; value: string; className?: string }) {
+  const template = authoredTemplate(data);
+  const token = /\{\{node:([^}]+)\}\}/g;
+  const parts: Array<{ text: string; nodeId?: string }> = [];
+  let cursor = 0;
+  for (const match of template.matchAll(token)) {
+    const nodeId = match[1];
+    if (!nodeId) continue;
+    if (match.index > cursor) parts.push({ text: template.slice(cursor, match.index) });
+    parts.push({ text: `@${data.mentionNames?.[nodeId] ?? '已删除节点'}`, nodeId });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < template.length) parts.push({ text: template.slice(cursor) });
+  if (!parts.some((part) => part.nodeId)) {
+    return <AppTooltip content={<div className="full-text-tooltip">{value}</div>}><p className={className}>{value}</p></AppTooltip>;
+  }
+  return (
+    <p className={className} aria-label={value}>
+      {parts.map((part, index) => part.nodeId ? (
+        <ReferenceTooltip key={`${part.nodeId}-${index}`} source={data.mentionSources?.[part.nodeId]}>
+          <span className="flow-reference-token">{part.text}</span>
+        </ReferenceTooltip>
+      ) : <span key={index}>{part.text}</span>)}
+    </p>
+  );
+}
+
+function TruncatedText({ children, className = '' }: { children: string; className?: string }) {
+  return <AppTooltip content={<div className="full-text-tooltip">{children}</div>}><p className={className}>{children}</p></AppTooltip>;
+}
+
 const runtimeLabels = {
   WAITING: '排队',
   SUBMITTING: '提交中',
@@ -57,7 +99,7 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
   const targetOnly = data.kind === 'OUTPUT';
   const preview = nodePreview(data);
   const runtime = data.runtime;
-  const runtimeLabel = runtime ? runtimeLabels[runtime.status] : data.status;
+  const runtimeLabel = runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
   const imageArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
@@ -83,45 +125,44 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         ) : <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />}
         {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
-          {runnable && <button
+          {runnable && <AppTooltip content={data.disabled ? '节点已停用' : running ? '节点正在运行' : '运行到此节点'}><button
             type="button"
             className="flow-node-run nodrag nopan"
             aria-label="运行到此节点"
-            title={data.disabled ? '节点已停用' : running ? '节点正在运行' : '运行到此节点'}
             disabled={Boolean(data.disabled) || running}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
-          >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button>}
+          >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>}
         </div>}
       </header>
       {failed ? (
         <div className="flow-node-runtime flow-node-failure">
-          <p className="flow-node-prompt" title={prompt}>{prompt}</p>
-          <div role="alert"><CircleAlert size={13} /><span>{runtime.errorMessage || '节点执行失败'}</span></div>
+          <PromptText data={data} value={prompt} className="flow-node-prompt" />
+          <div role="alert"><CircleAlert size={13} /><AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><span>{runtime.errorMessage || '节点执行失败'}</span></AppTooltip></div>
         </div>
       ) : imageArtifact ? (
         <div className="flow-node-runtime flow-node-image-result">
-          <p className="flow-node-prompt" title={prompt}>{prompt}</p>
+          <PromptText data={data} value={prompt} className="flow-node-prompt" />
           <div className="flow-node-output-media">
             {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} alt={imageArtifact.name} preserveAspectRatio showStatus /> : <span>{imageArtifact.name}</span>}
           </div>
-          <footer><span title={imageArtifact.name}>{imageArtifact.name}</span><strong>输出</strong></footer>
+          <footer><AppTooltip content={imageArtifact.name}><span>{imageArtifact.name}</span></AppTooltip><strong>输出</strong></footer>
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">
-          <small>输入</small><p>{prompt}</p>
-          <small>输出</small><p>{outputText}</p>
+          <small>输入</small><PromptText data={data} value={prompt} />
+          <small>输出</small><TruncatedText>{outputText}</TruncatedText>
         </div>
       ) : data.previewAsset ? (
         <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading /></div>
       ) : isTextInput ? (
         <div className="flow-text-input-preview" data-empty={characterCount === 0}>
-          <p>{authoredText || '在右侧面板写下正文'}</p>
+          <TruncatedText>{authoredText || '在右侧面板写下正文'}</TruncatedText>
           <footer><span>{characterCount > 0 ? `${characterCount} 字符` : '空白文稿'}</span><strong>可引用输入</strong></footer>
         </div>
       ) : (
         <div className="flow-node-preview">
-          <p>{prompt}</p>
+          <PromptText data={data} value={prompt} />
           {preview.meta && <small>{preview.meta}</small>}
         </div>
       )}

@@ -32,8 +32,11 @@ export class RunsService {
       throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
-    const selected = new Set(selectedIds);
-    const references = this.assetReferences(parsed.data).filter((reference) => selected.has(reference.nodeId));
+    const reusableIds = input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
+      ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
+      : [];
+    const selectedOrDependency = new Set([...selectedIds, ...reusableIds]);
+    const references = this.assetReferences(parsed.data).filter((reference) => selectedOrDependency.has(reference.nodeId));
     const assetIds = uniq(references.map((reference) => reference.assetId));
     if (assetIds.length) {
       const assets = await this.prisma.asset.findMany({ where: { id: { in: assetIds }, userId, status: 'READY', deletedAt: null }, select: { id: true, kind: true } });
@@ -46,6 +49,21 @@ export class RunsService {
         update: {},
         create: { canvasId: canvas.id, version: canvas.revision, graph: parsed.data as Prisma.InputJsonValue },
       });
+      const cachedCandidates = reusableIds.length ? await transaction.nodeRun.findMany({
+        where: {
+          nodeId: { in: reusableIds },
+          status: 'SUCCEEDED',
+          run: { userId, projectId: input.projectId, canvasVersionId: version.id },
+        },
+        include: { artifacts: true },
+        orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
+      }) : [];
+      const cachedByNode = new Map<string, (typeof cachedCandidates)[number]>();
+      for (const candidate of cachedCandidates) {
+        if (candidate.output !== null && !cachedByNode.has(candidate.nodeId)) cachedByNode.set(candidate.nodeId, candidate);
+      }
+      const executionIds = new Set([...selectedIds, ...cachedByNode.keys()]);
+      const reusedCount = cachedByNode.size;
       const created = await transaction.run.create({
         data: {
           userId,
@@ -54,13 +72,40 @@ export class RunsService {
           batchId: batchId ?? null,
           mode: input.mode,
           targetNodeId: input.targetNodeId ?? null,
+          progress: Math.round(reusedCount / executionIds.size * 100),
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
           inputSnapshot: { graph: parsed.data, variables: input.variables ?? {} } as Prisma.InputJsonValue,
           nodeRuns: {
-            create: parsed.data.nodes.filter((node) => selected.has(node.id)).map((node) => ({ nodeId: node.id, nodeType: node.type })),
+            create: parsed.data.nodes.filter((node) => executionIds.has(node.id)).map((node) => {
+              const cached = cachedByNode.get(node.id);
+              if (!cached) return { nodeId: node.id, nodeType: node.type };
+              return {
+                nodeId: node.id,
+                nodeType: node.type,
+                status: 'SUCCEEDED' as const,
+                provider: 'cache',
+                ...(cached.input === null ? {} : { input: cached.input as Prisma.InputJsonValue }),
+                output: cached.output as Prisma.InputJsonValue,
+                startedAt: cached.startedAt ?? cached.finishedAt ?? new Date(),
+                finishedAt: cached.finishedAt ?? new Date(),
+              };
+            }),
           },
         },
+        include: { nodeRuns: { select: { id: true, nodeId: true } } },
       });
+      const createdNodeRunIds = new Map(created.nodeRuns.map((nodeRun) => [nodeRun.nodeId, nodeRun.id]));
+      const reusedArtifacts = [...cachedByNode.values()].flatMap((cached) => cached.artifacts.map((artifact) => ({
+        runId: created.id,
+        nodeRunId: createdNodeRunIds.get(cached.nodeId)!,
+        assetId: artifact.assetId,
+        kind: artifact.kind,
+        name: artifact.name,
+        mimeType: artifact.mimeType,
+        textContent: artifact.textContent,
+        jsonContent: artifact.jsonContent === null ? Prisma.JsonNull : artifact.jsonContent as Prisma.InputJsonValue,
+      })));
+      if (reusedArtifacts.length) await transaction.artifact.createMany({ data: reusedArtifacts });
       if (references.length) {
         await transaction.assetReference.createMany({
           data: references.flatMap((reference) => [
@@ -69,6 +114,8 @@ export class RunsService {
           ]),
         });
       }
+      const reusedAssetReferences = [...cachedByNode.values()].flatMap((cached) => cached.artifacts.flatMap((artifact) => artifact.assetId ? [{ assetId: artifact.assetId, runId: created.id, nodeId: cached.nodeId }] : []));
+      if (reusedAssetReferences.length) await transaction.assetReference.createMany({ data: reusedAssetReferences });
       return created;
     });
     return this.toDto(run);

@@ -26,6 +26,16 @@ export interface NodeRuntime extends NodeRunDto {
   artifacts: RunArtifactDto[];
 }
 
+export interface ReferencePreview {
+  id: string;
+  name: string;
+  kind: string;
+  file?: string;
+  text?: string;
+  imageUrl?: string;
+  status?: NodeRunDto['status'];
+}
+
 export interface WorkflowNodeData extends Record<string, unknown> {
   name: string;
   kind: string;
@@ -42,6 +52,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   nodeType: CanvasNode['type'];
   config: Record<string, unknown>;
   mentionNames?: Record<string, string>;
+  mentionSources?: Record<string, ReferencePreview>;
   onRename?: (nodeId: string, name: string) => void;
   onRun?: (nodeId: string) => void;
 }
@@ -74,4 +85,4 @@ export interface CanvasContextMenu {
   y: number;
 }
 
-export type ContextAction = 'run' | 'through' | 'duplicate' | 'delete' | 'add-text' | 'add-media' | 'fit';
+export type ContextAction = 'run' | 'through' | 'duplicate' | 'remove-from-group' | 'delete' | 'add-text' | 'add-media' | 'fit';

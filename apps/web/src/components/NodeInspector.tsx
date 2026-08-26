@@ -1,15 +1,27 @@
 import { richTextContentSchema, type RichTextContent } from '@uvb/contracts';
-import { Check, Copy, Image, LoaderCircle, Pencil, Play, Trash2, X } from 'lucide-react';
+import { Check, Copy, Image, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { MediaAsset, WorkflowNode, WorkflowNodeData } from '../types';
 import MediaPreview from './MediaPreview';
 import RichTextEditor from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
+import ReferenceTooltip, { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: string) => void }) {
   const output = node.data.output;
   if (!output) return null;
-  return <button className="mention" onClick={() => onHighlight(node.id)}>{output.kind === 'image' && <span className="mention-image"><Image size={13} /></span>}@{node.data.name}.{output.port}<small>{output.file}</small></button>;
+  return <ReferenceTooltip source={referencePreviewForNode(node)} side="left"><button className="mention" onClick={() => onHighlight(node.id)}>{output.kind === 'image' && <span className="mention-image"><Image size={13} /></span>}@{node.data.name}.{output.port}<small>{output.file}</small></button></ReferenceTooltip>;
+}
+
+function NodeNameField({ value, onCommit }: { value: string; onCommit: (value: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    const next = draft.trim();
+    if (next && next !== value) onCommit(next);
+    else setDraft(value);
+  };
+  return <label className="field inspector-name-field"><span>节点名称</span><input aria-label="节点名称" value={draft} maxLength={80} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur(); } }} /></label>;
 }
 
 interface NodeInspectorProps {
@@ -19,6 +31,7 @@ interface NodeInspectorProps {
   onChange: (patch: Partial<WorkflowNodeData>) => void;
   onRun: () => void;
   onDuplicate: () => void;
+  onRemoveFromGroup: () => void;
   onDelete: () => void;
   onChooseAssets: () => void;
   onHighlight: (id: string) => void;
@@ -40,7 +53,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-export default function NodeInspector({ node, upstream, assets, onChange, onRun, onDuplicate, onDelete, onChooseAssets, onHighlight, onRenameAsset, skills = [] }: NodeInspectorProps) {
+export default function NodeInspector({ node, upstream, assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onRenameAsset, skills = [] }: NodeInspectorProps) {
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'skill.prompt'].includes(node.data.nodeType);
@@ -64,6 +77,7 @@ export default function NodeInspector({ node, upstream, assets, onChange, onRun,
     <aside className="node-inspector" data-od-id="node-inspector">
       <div className="panel-title"><strong>节点设置</strong><span className="node-glyph">{node.data.glyph}</span></div>
       <div className="inspector-scroll">
+        <NodeNameField value={node.data.name} onCommit={(name) => onChange({ name })} />
         {isAigc && <button className="button primary full inspector-run-button" onClick={onRun} disabled={isRunning}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{isRunning ? '运行中' : '运行此节点'}</button>}
         {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field"><span>节点内容</span><RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} onChange={updateContent} onHighlight={onHighlight} /></div>
@@ -73,7 +87,7 @@ export default function NodeInspector({ node, upstream, assets, onChange, onRun,
         {node.data.nodeType === 'generate.video' && <div className="form-error">视频生成节点本期禁用；上传的视频素材仍可真实预览。</div>}
         {upstream.length > 0 && <div className="reference-list"><span>可用的上游引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
       </div>
-      <div className="inspector-actions"><button className="button secondary" onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
+      <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
     </aside>
   );
 }

@@ -91,7 +91,8 @@ R2 对象 Key 固定为 `users/{userId}/assets/{assetId}`。上传流程是“�
 ## Worker 语义
 
 - 定时扫描 `QUEUED` Run，并用条件 `updateMany` 从 `QUEUED` 原子切换到 `RUNNING`；
-- 同一运行按拓扑顺序，不同运行由 `p-limit` 并行；
+- 同一运行按依赖图调度：仅等待直接/间接依赖，互不依赖的分支通过 `p-limit` 并行；单 Run 并发由 `WORKER_NODE_CONCURRENCY` 控制，不同 Run 并发由 `WORKER_CONCURRENCY` 控制；
+- “运行到此节点”在同一冻结画布版本内复用已成功的上游输出，只补跑缺失上游并始终重跑目标节点；
 - DeepSeek / APIMart 付费提交固定只调用一次；状态查询和结果下载才使用安全重试；
 - APIMart 已有 `task_id` 的超时任务继续轮询同一任务；
 - 卡在 `SUBMITTING` 且没有任务 ID 时进入 `NEEDS_REVIEW`，禁止自动重提；

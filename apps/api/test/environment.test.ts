@@ -15,6 +15,7 @@ describe('environment', () => {
     expect(env.ASSET_VIDEO_MAX_BYTES).toBe(2_147_483_648);
     expect(env.R2_REGION).toBe('auto');
     expect(env.APIMART_RESULT_ALLOWED_HOSTS).toEqual(['upload.apimart.ai', 'getapib.org']);
+    expect(env.WORKER_NODE_CONCURRENCY).toBe(4);
   });
 
   it('rejects production startup without provider and R2 credentials', () => {

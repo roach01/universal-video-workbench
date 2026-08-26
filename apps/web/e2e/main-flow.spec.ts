@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test('registers, uses history routes, organizes assets and drags nodes and files onto a project canvas', async ({ page, context }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   const now = new Date().toISOString();
   const projects = [{ id: 'project-1', name: '默认项目', deletedAt: null, createdAt: now, updatedAt: now }];
   const folders = [
@@ -289,7 +289,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return Math.abs(inspectorBox.y + inspectorBox.height - actionsBox.y - actionsBox.height);
   }).toBeLessThanOrEqual(1);
   await expect(inspector.getByText('启用节点', { exact: true })).toHaveCount(0);
-  await expect(inspector.getByText('节点名称', { exact: true })).toHaveCount(0);
+  await expect(inspector.getByLabel('节点名称')).toHaveValue('图生图');
   await inspector.getByRole('button', { name: '运行此节点' }).click();
   await expect.poll(() => ({ mode: runs[0]?.mode, targetNodeId: runs[0]?.targetNodeId })).toEqual({ mode: 'NODE', targetNodeId: imageFlowNodeId });
   await expect(page.getByText('参考图片来自上游', { exact: true })).toBeVisible();
@@ -389,6 +389,25 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect.poll(async () => (await group.boundingBox())?.width ?? 0).toBeGreaterThan(groupAfterEdit!.width + 40);
   await expect.poll(async () => (await group.boundingBox())?.height ?? 0).toBeGreaterThan(groupAfterEdit!.height + 30);
 
+  await renamedTextCard.click();
+  await page.keyboard.press('Control+d');
+  const groupedDuplicate = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '镜头描述 副本', exact: true }) });
+  await expect(groupedDuplicate).toBeVisible();
+  const groupedDuplicateId = await groupedDuplicate.locator('xpath=..').getAttribute('data-id');
+  expect(groupedDuplicateId).toBeTruthy();
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; groupId?: string }> } | undefined;
+    return graph?.nodes?.find((node) => node.id === groupedDuplicateId)?.groupId;
+  }).toBeTruthy();
+  await expect(inspector.getByRole('button', { name: '移出分组' })).toBeVisible();
+  await inspector.getByRole('button', { name: '移出分组' }).click();
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; groupId?: string }> } | undefined;
+    return graph?.nodes?.find((node) => node.id === groupedDuplicateId)?.groupId ?? null;
+  }).toBeNull();
+  await inspector.getByRole('button', { name: '删除节点' }).click();
+  await expect(groupedDuplicate).toHaveCount(0);
+
   await page.locator('.node-palette').getByRole('button', { name: /大纲/ }).click();
   const outline = page.getByLabel('画布节点大纲');
   await expect(outline).toContainText('脚本流程');
@@ -418,6 +437,14 @@ test('registers, uses history routes, organizes assets and drags nodes and files
 
   const latestRun = runs[0]!;
   const latestRunDetail = runDetails.get(String(latestRun.id))!;
+  Object.assign(latestRun, { status: 'RUNNING', progress: 25 });
+  Object.assign(latestRunDetail, {
+    status: 'RUNNING', progress: 25,
+    nodeRuns: (latestRunDetail.nodeRuns as Array<Record<string, unknown>>).map((nodeRun) => nodeRun.nodeId === imageFlowNodeId ? { ...nodeRun, status: 'RUNNING', startedAt: now } : nodeRun),
+  });
+  await expect(imageCard).toHaveClass(/runtime-running/, { timeout: 5_000 });
+  await expect(page.locator('.react-flow__edge.edge-running').first()).toBeVisible();
+
   const failedDiagnostic = { reason: 'APIMart 尚未配置', suggestion: '配置 APIMART_API_KEY 后重启 Worker，再重试本次运行。', retryable: true };
   Object.assign(latestRun, { status: 'FAILED', progress: 100, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic });
   Object.assign(latestRunDetail, {
@@ -446,4 +473,19 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
   await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
   await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toHaveCSS('object-fit', 'contain');
+
+  await page.getByLabel('画布节点大纲').getByRole('button', { name: '图生图', exact: true }).click();
+  await imageCard.locator('.flow-reference-token').hover();
+  const referenceTooltip = page.locator('.reference-tooltip');
+  await expect(referenceTooltip).toBeVisible();
+  await expect(referenceTooltip).toContainText('@replacement.png');
+
+  const runCountBeforeRerun = runs.length;
+  await imageCard.getByRole('button', { name: '运行到此节点' }).click();
+  const rerunDialog = page.getByRole('dialog', { name: /重新运行/ });
+  await expect(rerunDialog).toBeVisible();
+  await expect(rerunDialog).toContainText('当前结果会被新结果替换');
+  expect(runs).toHaveLength(runCountBeforeRerun);
+  await rerunDialog.getByRole('button', { name: '覆盖并运行' }).click();
+  await expect.poll(() => runs.length).toBe(runCountBeforeRerun + 1);
 });

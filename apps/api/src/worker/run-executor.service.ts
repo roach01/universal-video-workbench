@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { canvasGraphSchema, renderRichTextTemplate, validateRunnableGraph, type CanvasGraph, type CanvasNode } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import Mustache from 'mustache';
+import pLimit from 'p-limit';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
@@ -21,6 +22,9 @@ interface ExecutionNodeState {
   errorCategory: string | null;
   errorMessage: string | null;
 }
+
+const terminalNodeStatuses = new Set(['SUCCEEDED', 'FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW']);
+const failedDependencyStatuses = new Set(['FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW']);
 
 @Injectable()
 export class RunExecutorService {
@@ -60,72 +64,105 @@ export class RunExecutorService {
       errorCategory: node.errorCategory,
       errorMessage: node.errorMessage,
     }]));
-    let activeNodeRunId: string | undefined;
+    const activeNodeRunIds = new Set<string>();
+    const nodeLimit = pLimit(this.config.getOrThrow('WORKER_NODE_CONCURRENCY'));
     const heartbeat = setInterval(() => {
-      void this.heartbeat(runId, workerId, activeNodeRunId).catch(() => undefined);
+      void this.heartbeat(runId, workerId, [...activeNodeRunIds]).catch(() => undefined);
     }, this.config.getOrThrow('WORKER_HEARTBEAT_MS'));
     heartbeat.unref();
 
     try {
-      for (const nodeId of validation.order) {
-        const state = states.get(nodeId);
-        if (!state || state.status === 'SUCCEEDED') continue;
-        const control = await this.controlState(runId, workerId);
-        if (control === 'cancel') {
-          await this.cancelRun(runId, completeRun.attempt);
-          return;
-        }
-        if (control === 'pause' || control === 'lost') return;
-        const directUpstream = parsed.data.edges.filter((edge) => edge.target === nodeId).map((edge) => states.get(edge.source)).filter((value): value is ExecutionNodeState => Boolean(value));
-        if (directUpstream.some((item) => ['FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW'].includes(item.status))) {
-          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'BLOCKED', finishedAt: new Date(), errorCategory: 'UPSTREAM_NODE_FAILED', errorMessage: '上游节点失败' } });
-          state.status = 'BLOCKED';
-          state.errorCategory = 'UPSTREAM_NODE_FAILED';
-          state.errorMessage = '上游节点失败';
-          continue;
-        }
-        const node = parsed.data.nodes.find((item) => item.id === nodeId);
-        if (!node) continue;
-        activeNodeRunId = state.id;
-        try {
-          const missingUpstreamIds = parsed.data.edges.filter((edge) => edge.target === nodeId && !states.has(edge.source)).map((edge) => edge.source);
-          if (missingUpstreamIds.length) {
-            const names = parsed.data.nodes.filter((item) => missingUpstreamIds.includes(item.id)).map((item) => item.name).join('、');
-            throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `上游节点“${names || '未知节点'}”没有本次运行输出，请改用“运行到此节点”`);
+      const updateProgress = async () => {
+        const done = [...states.values()].filter((item) => terminalNodeStatuses.has(item.status)).length;
+        const progress = Math.round(done / states.size * 100);
+        await this.prisma.run.updateMany({ where: { id: runId, workerId, progress: { lt: progress } }, data: { progress, heartbeatAt: new Date() } });
+      };
+
+      type NodeOutcome = 'done' | 'interrupted' | 'needs-review';
+      const scheduled = new Map<string, Promise<NodeOutcome>>();
+      const scheduleNode = (nodeId: string): Promise<NodeOutcome> => {
+        const existing = scheduled.get(nodeId);
+        if (existing) return existing;
+        const promise = (async (): Promise<NodeOutcome> => {
+          const state = states.get(nodeId)!;
+          if (!state || terminalNodeStatuses.has(state.status)) return 'done';
+          const dependencyIds = parsed.data.edges.filter((edge) => edge.target === nodeId && states.has(edge.source)).map((edge) => edge.source);
+          await Promise.all(dependencyIds.map(scheduleNode));
+          if (terminalNodeStatuses.has(state.status)) return 'done';
+
+          const dependencyControl = await this.controlState(runId, workerId);
+          if (dependencyControl !== 'run') return 'interrupted';
+          const failedDependency = dependencyIds.map((id) => states.get(id)).some((dependency) => dependency && failedDependencyStatuses.has(dependency.status));
+          if (failedDependency) {
+            await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'BLOCKED', finishedAt: new Date(), errorCategory: 'UPSTREAM_NODE_FAILED', errorMessage: '上游节点失败' } });
+            state.status = 'BLOCKED';
+            state.errorCategory = 'UPSTREAM_NODE_FAILED';
+            state.errorMessage = '上游节点失败';
+            await updateProgress();
+            return 'done';
           }
-          const upstream = this.ancestorStates(nodeId, parsed.data, states);
-          const output = await this.executeNode(completeRun, node, state, upstream, parsed.data, workerId);
-          await this.prisma.nodeRun.update({
-            where: { id: state.id },
-            data: { status: 'SUCCEEDED', output: output as Prisma.InputJsonValue, finishedAt: new Date(), heartbeatAt: new Date() },
+
+          return nodeLimit(async (): Promise<NodeOutcome> => {
+            const node = parsed.data.nodes.find((item) => item.id === nodeId);
+            if (!node) return 'done';
+            const taskControl = await this.controlState(runId, workerId);
+            if (taskControl !== 'run') return 'interrupted';
+            activeNodeRunIds.add(state.id);
+            try {
+              const missingUpstreamIds = parsed.data.edges.filter((edge) => edge.target === nodeId && !states.has(edge.source)).map((edge) => edge.source);
+              if (missingUpstreamIds.length) {
+                const names = parsed.data.nodes.filter((item) => missingUpstreamIds.includes(item.id)).map((item) => item.name).join('、');
+                throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `上游节点“${names || '未知节点'}”没有可复用输出，请改用“运行到此节点”`);
+              }
+              const upstream = this.ancestorStates(nodeId, parsed.data, states);
+              const output = await this.executeNode(completeRun, node, state, upstream, parsed.data, workerId);
+              await this.prisma.nodeRun.update({
+                where: { id: state.id },
+                data: { status: 'SUCCEEDED', output: output as Prisma.InputJsonValue, finishedAt: new Date(), heartbeatAt: new Date() },
+              });
+              state.status = 'SUCCEEDED';
+              state.output = output;
+              await this.persistArtifact(completeRun.id, state.id, node, output);
+            } catch (error) {
+              if (error instanceof Error && error.message === 'RUN_INTERRUPTED') return 'interrupted';
+              if (error instanceof ProviderSubmissionUncertainError) {
+                await this.prisma.$transaction([
+                  this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, finishedAt: new Date() } }),
+                  this.prisma.run.update({ where: { id: runId }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, workerId: null, heartbeatAt: null, finishedAt: new Date() } }),
+                ]);
+                state.status = 'NEEDS_REVIEW';
+                return 'needs-review';
+              }
+              const category = error instanceof DomainError ? error.code : 'NODE_EXECUTION_FAILED';
+              const message = error instanceof Error ? error.message : '节点执行失败';
+              await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'FAILED', errorCategory: category, errorMessage: message, finishedAt: new Date() } });
+              state.status = 'FAILED';
+              state.errorCategory = category;
+              state.errorMessage = message;
+            } finally {
+              activeNodeRunIds.delete(state.id);
+              if (terminalNodeStatuses.has(state.status)) await updateProgress();
+            }
+            return 'done';
           });
-          state.status = 'SUCCEEDED';
-          state.output = output;
-          await this.persistArtifact(completeRun.id, state.id, node, output);
-        } catch (error) {
-          if (error instanceof Error && error.message === 'RUN_INTERRUPTED') {
-            const latest = await this.controlState(runId, workerId);
-            if (latest === 'cancel') await this.cancelRun(runId, completeRun.attempt);
-            return;
-          }
-          if (error instanceof ProviderSubmissionUncertainError) {
-            await this.prisma.$transaction([
-              this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, finishedAt: new Date() } }),
-              this.prisma.run.update({ where: { id: runId }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, workerId: null, heartbeatAt: null, finishedAt: new Date() } }),
-            ]);
-            return;
-          }
-          const category = error instanceof DomainError ? error.code : 'NODE_EXECUTION_FAILED';
-          const message = error instanceof Error ? error.message : '节点执行失败';
-          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'FAILED', errorCategory: category, errorMessage: message, finishedAt: new Date() } });
-          state.status = 'FAILED';
-          state.errorCategory = category;
-          state.errorMessage = message;
-        } finally {
-          activeNodeRunId = undefined;
-        }
-        const done = [...states.values()].filter((item) => ['SUCCEEDED', 'FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW'].includes(item.status)).length;
-        await this.prisma.run.updateMany({ where: { id: runId, workerId }, data: { progress: Math.round(done / states.size * 100), heartbeatAt: new Date() } });
+        })();
+        scheduled.set(nodeId, promise);
+        return promise;
+      };
+
+      const initialControl = await this.controlState(runId, workerId);
+      if (initialControl === 'cancel') {
+        await this.cancelRun(runId, completeRun.attempt);
+        return;
+      }
+      if (initialControl === 'pause' || initialControl === 'lost') return;
+
+      const outcomes = await Promise.all(validation.order.filter((nodeId) => states.has(nodeId)).map(scheduleNode));
+      if (outcomes.includes('needs-review')) return;
+      if (outcomes.includes('interrupted')) {
+        const latest = await this.controlState(runId, workerId);
+        if (latest === 'cancel') await this.cancelRun(runId, completeRun.attempt);
+        return;
       }
 
       const failed = [...states.values()].some((state) => state.status === 'FAILED' || state.status === 'BLOCKED');
@@ -271,9 +308,9 @@ export class RunExecutorService {
     await this.prisma.run.updateMany({ where: { id: runId, workerId }, data: { status: 'FAILED', errorCategory: category, errorMessage: message, workerId: null, heartbeatAt: null, finishedAt: new Date() } });
   }
 
-  private async heartbeat(runId: string, workerId: string, nodeRunId?: string): Promise<void> {
+  private async heartbeat(runId: string, workerId: string, nodeRunIds: string[] = []): Promise<void> {
     await this.prisma.run.updateMany({ where: { id: runId, workerId, status: 'RUNNING' }, data: { heartbeatAt: new Date() } });
-    if (nodeRunId) await this.prisma.nodeRun.updateMany({ where: { id: nodeRunId, status: { in: ['SUBMITTING', 'RUNNING'] } }, data: { heartbeatAt: new Date() } });
+    if (nodeRunIds.length) await this.prisma.nodeRun.updateMany({ where: { id: { in: nodeRunIds }, status: { in: ['SUBMITTING', 'RUNNING'] } }, data: { heartbeatAt: new Date() } });
   }
 
   private renderOutput(output: unknown, nodeName?: string): string {

@@ -4,6 +4,66 @@ import { DomainError } from '../src/common/domain-error.js';
 import { RunExecutorService } from '../src/worker/run-executor.service.js';
 
 describe('RunExecutorService diagnostics', () => {
+  it('starts independent nodes together and waits only for their dependencies', async () => {
+    const graph = {
+      nodes: [
+        { id: 'branch-a', type: 'generate.text', name: '分支 A', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: 'A' } },
+        { id: 'branch-b', type: 'generate.text', name: '分支 B', position: { x: 0, y: 100 }, config: { model: 'deepseek-v4-flash', prompt: 'B' } },
+        { id: 'after-b', type: 'generate.text', name: '仅依赖 B', position: { x: 200, y: 100 }, config: { model: 'deepseek-v4-flash', prompt: 'C' } },
+        { id: 'merge', type: 'output', name: '汇总', position: { x: 400, y: 50 }, config: {} },
+      ],
+      edges: [
+        { id: 'a-merge', source: 'branch-a', target: 'merge' },
+        { id: 'b-after-b', source: 'branch-b', target: 'after-b' },
+        { id: 'after-b-merge', source: 'after-b', target: 'merge' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-parallel', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'run-a', nodeId: 'branch-a', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null },
+            { id: 'run-b', nodeId: 'branch-b', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null },
+            { id: 'run-after-b', nodeId: 'after-b', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null },
+            { id: 'run-merge', nodeId: 'merge', nodeType: 'output', attempt: 1, status: 'WAITING', output: null, providerTaskId: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const resolvers = new Map<string, (value: string) => void>();
+    const generate = vi.fn((input: { prompt: string }) => new Promise<string>((resolve) => resolvers.set(input.prompt, resolve)));
+    const service = new RunExecutorService(
+      prisma as never,
+      { generate } as never,
+      {} as never,
+      {} as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+    );
+
+    const execution = service.execute('run-parallel', 'worker-1');
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+    expect(generate.mock.calls.map(([input]) => input.prompt).sort()).toEqual(['A', 'B']);
+
+    resolvers.get('B')?.('B done');
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(3));
+    expect(generate.mock.calls[2]?.[0].prompt).toContain('C');
+    expect(prisma.nodeRun.update.mock.calls.some(([input]) => input.where.id === 'run-merge' && input.data.status === 'SUCCEEDED')).toBe(false);
+
+    resolvers.get(generate.mock.calls[2]![0].prompt)?.('C done');
+    resolvers.get('A')?.('A done');
+    await execution;
+
+    const mergeSuccess = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'run-merge' && input.data.status === 'SUCCEEDED');
+    expect(mergeSuccess).toBeTruthy();
+  });
+
   it('preserves a provider domain error on both the node and the run', async () => {
     const graph = {
       nodes: [{

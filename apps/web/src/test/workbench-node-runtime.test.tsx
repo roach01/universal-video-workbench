@@ -86,7 +86,8 @@ describe('WorkbenchNode runtime result', () => {
       },
     });
 
-    expect(screen.getByText('@人物参考 西装定妆照')).toBeInTheDocument();
+    expect(screen.getByLabelText('@人物参考 西装定妆照')).toBeInTheDocument();
+    expect(screen.getByText('@人物参考')).toHaveClass('flow-reference-token');
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
   });
 

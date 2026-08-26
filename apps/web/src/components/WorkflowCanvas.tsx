@@ -12,6 +12,7 @@ import NodeInspector from './NodeInspector';
 import NodePalette, { ASSET_DRAG_TYPE, NODE_DRAG_TYPE } from './NodePalette';
 import WorkbenchNode from './WorkbenchNode';
 import WorkflowGroupNodeView from './WorkflowGroupNode';
+import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 const nodeTypes: NodeTypes = { workbench: WorkbenchNode, group: WorkflowGroupNodeView };
 const defaultEdgeOptions = { zIndex: 1 };
@@ -124,6 +125,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const [canvasDropActive, setCanvasDropActive] = useState(false);
   const [dropUploading, setDropUploading] = useState(false);
   const [dropUploadProgress, setDropUploadProgress] = useState<MediaUploadProgress | null>(null);
+  const [pendingRun, setPendingRun] = useState<{ mode: 'NODE' | 'THROUGH'; nodeId: string; nodeName: string } | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
   const addSequenceRef = useRef(0);
@@ -157,6 +159,13 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     };
   }), [contentNodes, runtimeByNode]);
   const mentionNames = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name])), [runtimeContentNodes]);
+  const mentionSources = useMemo(() => Object.fromEntries(runtimeContentNodes.map((node) => [node.id, referencePreviewForNode(node)])), [runtimeContentNodes]);
+  const renderEdges = useMemo(() => {
+    const activeNodeIds = new Set(runtimeContentNodes.filter((node) => ['SUBMITTING', 'RUNNING'].includes(node.data.runtime?.status ?? '')).map((node) => node.id));
+    return edges.map((edge) => activeNodeIds.has(edge.source) || activeNodeIds.has(edge.target)
+      ? { ...edge, animated: true, className: `${edge.className ?? ''} edge-running`.trim() }
+      : { ...edge, animated: false, className: (edge.className ?? '').replace(/\bedge-running\b/g, '').trim() });
+  }, [edges, runtimeContentNodes]);
   const selectedNode = contentNodes.find((node) => node.id === selectedId) ?? null;
   const selectedRuntimeNode = runtimeContentNodes.find((node) => node.id === selectedId) ?? null;
   const selectedGroup = groupNodes.find((node) => node.id === selectedId) ?? null;
@@ -169,14 +178,23 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       return { ...node, data: { ...node.data, name } };
     }));
   }, [setNodes]);
-  const runThroughNode = useCallback((id: string) => onRun('THROUGH', id), [onRun]);
+  const requestNodeRun = useCallback((mode: 'NODE' | 'THROUGH', nodeId: string) => {
+    const runtime = runtimeByNode.get(nodeId);
+    const hasCurrentOutput = runtime?.status === 'SUCCEEDED' && (runtime.artifacts.length > 0 || runtime.output !== null);
+    if (hasCurrentOutput) {
+      setPendingRun({ mode, nodeId, nodeName: contentNodes.find((node) => node.id === nodeId)?.data.name ?? '当前节点' });
+      return;
+    }
+    onRun(mode, nodeId);
+  }, [contentNodes, onRun, runtimeByNode]);
+  const runThroughNode = useCallback((id: string) => requestNodeRun('THROUGH', id), [requestNodeRun]);
   const renderNodes = useMemo<CanvasFlowNode[]>(() => nodes.map((node): CanvasFlowNode => {
     if (isWorkflowGroup(node)) {
       return { ...node, data: { ...node.data, childCount: contentNodes.filter((child) => child.parentId === node.id).length, onRename: renameEntity } };
     }
     const runtimeNode = runtimeContentNodes.find((item) => item.id === node.id) ?? node;
-    return { ...runtimeNode, data: { ...runtimeNode.data, mentionNames, onRename: renameEntity, onRun: runThroughNode } };
-  }), [contentNodes, mentionNames, nodes, renameEntity, runThroughNode, runtimeContentNodes]);
+    return { ...runtimeNode, data: { ...runtimeNode.data, mentionNames, mentionSources, onRename: renameEntity, onRun: runThroughNode } };
+  }), [contentNodes, mentionNames, mentionSources, nodes, renameEntity, runThroughNode, runtimeContentNodes]);
 
   const resolveAddPosition = useCallback((explicitPosition?: { x: number; y: number }) => {
     if (explicitPosition) return explicitPosition;
@@ -326,7 +344,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     setNodes((items) => items.map((node) => isWorkflowNode(node) ? { ...node, data: { ...node.data, highlighted: node.id === id } } : node));
     window.setTimeout(() => setNodes((items) => items.map((node) => isWorkflowNode(node) ? { ...node, data: { ...node.data, highlighted: false } } : node)), 1400);
   };
-  const runSelected = useCallback((through = false) => { if (selectedNode) onRun(through ? 'THROUGH' : 'NODE', selectedNode.id); }, [onRun, selectedNode]);
+  const runSelected = useCallback((through = false) => { if (selectedNode) requestNodeRun(through ? 'THROUGH' : 'NODE', selectedNode.id); }, [requestNodeRun, selectedNode]);
 
   const groupSelected = useCallback(() => {
     if (groupableSelected.length < 2) { onToast('请先选择至少两个未分组节点'); return; }
@@ -370,6 +388,22 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     setSelectedIds(childIds);
     onToast(`已解散“${group.data.name}”`);
   }, [nodes, onToast, selectedGroup, setNodes]);
+
+  const removeFromGroup = useCallback((nodeId: string | null = selectedNode?.id ?? null) => {
+    if (!nodeId) return;
+    const node = nodes.find((item): item is WorkflowNode => isWorkflowNode(item) && item.id === nodeId);
+    if (!node?.parentId) return;
+    const group = nodes.find((item): item is WorkflowGroupNode => isWorkflowGroup(item) && item.id === node.parentId);
+    if (!group) return;
+    setNodes((items) => items.map((item): CanvasFlowNode => {
+      if (!isWorkflowNode(item) || item.id !== nodeId) return { ...item, selected: item.id === nodeId };
+      const { parentId: _parentId, extent: _extent, expandParent: _expandParent, ...rest } = item;
+      return { ...rest, selected: true, position: { x: group.position.x + item.position.x, y: group.position.y + item.position.y } };
+    }));
+    setSelectedId(nodeId);
+    setSelectedIds([nodeId]);
+    onToast(`已将“${node.data.name}”移出“${group.data.name}”`);
+  }, [nodes, onToast, selectedNode, setNodes]);
 
   const autoLayout = useCallback(() => {
     if (!contentNodes.length) return;
@@ -432,9 +466,10 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   };
   const contextAction = (action: ContextAction) => {
     const node = nodes.find((item) => item.id === context?.nodeId);
-    if (action === 'run' && node && isWorkflowNode(node)) onRun('NODE', node.id);
-    if (action === 'through' && node && isWorkflowNode(node)) onRun('THROUGH', node.id);
+    if (action === 'run' && node && isWorkflowNode(node)) requestNodeRun('NODE', node.id);
+    if (action === 'through' && node && isWorkflowNode(node)) requestNodeRun('THROUGH', node.id);
     if (action === 'duplicate' && node && isWorkflowNode(node)) duplicateNode(node);
+    if (action === 'remove-from-group' && node && isWorkflowNode(node)) removeFromGroup(node.id);
     if (action === 'delete' && node && isWorkflowNode(node)) deleteNode(node.id);
     if (action === 'add-text') addNodeFromPalette({ name: '文本输入', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text' });
     if (action === 'add-media') addNodeFromPalette({ name: '参考素材', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference' });
@@ -457,7 +492,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       >
         <ReactFlow
           nodes={renderNodes}
-          edges={edges}
+          edges={renderEdges}
           nodeTypes={nodeTypes}
           defaultViewport={initialGraph.viewport}
           onMoveEnd={(_, viewport) => setCanvasViewport(viewport)}
@@ -498,8 +533,9 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
         <DetailDrawer node={selectedRuntimeNode} upstream={upstream} />
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
-      <NodeInspector node={selectedNode} upstream={upstream} assets={assets} skills={skills ?? []} onChange={updateSelected} onRun={() => selectedNode && onRun('NODE', selectedNode.id)} onDuplicate={() => duplicateNode()} onDelete={() => deleteNode()} onChooseAssets={() => setAssetPickerOpen(true)} onHighlight={highlightReference} onRenameAsset={onRenameAsset} />
-      {context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button><button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
+      <NodeInspector node={selectedRuntimeNode} upstream={upstream} assets={assets} skills={skills ?? []} onChange={updateSelected} onRun={() => selectedNode && requestNodeRun('NODE', selectedNode.id)} onDuplicate={() => duplicateNode()} onRemoveFromGroup={() => removeFromGroup()} onDelete={() => deleteNode()} onChooseAssets={() => setAssetPickerOpen(true)} onHighlight={highlightReference} onRenameAsset={onRenameAsset} />
+      {context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button>{contextNode.parentId && <button onClick={() => contextAction('remove-from-group')}>移出分组</button>}<button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
+      {pendingRun && <div className="modal-backdrop" role="presentation"><div className="modal confirm-dialog rerun-confirm" role="dialog" aria-modal="true" aria-labelledby="rerun-confirm-title"><div className="rerun-mark"><RotateCcw size={18} /></div><h2 id="rerun-confirm-title">重新运行“{pendingRun.nodeName}”？</h2><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p><footer><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); onRun(request.mode, request.nodeId); }}>覆盖并运行</button></footer></div></div>}
       {shortcutsOpen && <div className="modal-backdrop"><div className="modal"><header><div><h2>画布快捷键</h2><p>键盘操作不会改变节点内容。</p></div><button className="icon-button" onClick={() => setShortcutsOpen(false)}>×</button></header><div className="shortcut-grid">{[['运行节点','Ctrl/⌘ Enter'],['运行到此','⇧ Ctrl/⌘ Enter'],['复制','Ctrl/⌘ C'],['粘贴','Ctrl/⌘ V'],['快速创建副本','Ctrl/⌘ D'],['打组','Ctrl/⌘ G'],['解组','⇧ Ctrl/⌘ G'],['选择／平移','V / H'],['适应画布','F'],['指针缩放','滚轮']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div></div></div>}
       <AssetPicker key={`${assetPickerOpen}-${selectedId}`} open={assetPickerOpen} assets={assets} initialIds={(selectedNode?.data.assets || []).slice(0, 1)} onImport={onUpload} onCancel={() => setAssetPickerOpen(false)} onConfirm={chooseAsset} {...(selectedNode?.data.previewAsset ? { allowedKinds: [selectedNode.data.previewAsset.kind] } : {})} />
     </div>
