@@ -332,7 +332,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await textCard.click();
   const referenceTextEditor = page.locator('.node-inspector .rich-editor-content');
   await referenceTextEditor.click();
-  await page.keyboard.type('创作参考 @');
+  await page.keyboard.type('15秒视频，@');
   await page.locator('.mention-suggestions button').filter({ hasText: 'reference.png' }).click();
   await expect(textCard).toContainText('@reference.png');
   await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));

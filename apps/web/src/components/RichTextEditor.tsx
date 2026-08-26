@@ -270,6 +270,7 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
         renderText: ({ node }) => `@${String(node.attrs.label ?? node.attrs.id)}`,
         suggestion: {
           char: '@',
+          allowedPrefixes: null,
           items: ({ query }) => mentionItemsRef.current.filter((item) => `${item.label}${item.kind}${item.detail}`.toLowerCase().includes(query.toLowerCase())).slice(0, 8),
           render: suggestionRenderer('没有匹配的引用节点', (item) => onHighlightRef.current(item.id)),
         },
