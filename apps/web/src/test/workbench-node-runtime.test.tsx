@@ -40,6 +40,21 @@ describe('WorkbenchNode runtime result', () => {
     expect(container.querySelector('.react-flow__handle.source')).toBeInTheDocument();
   });
 
+  it('renders text input references with the same token treatment as the editor', () => {
+    renderNode({
+      name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
+      config: {
+        text: '15秒视频，{{node:source-node}}和女孩一起打篮球',
+        content: { html: '<p></p>', template: '15秒视频，{{node:source-node}}和女孩一起打篮球', mentions: ['source-node'] },
+      },
+      mentionNames: { 'source-node': '白白1.png' },
+      summary: 'input.text', onRename: vi.fn(),
+    });
+
+    expect(screen.getByLabelText('15秒视频，@白白1.png和女孩一起打篮球')).toBeInTheDocument();
+    expect(screen.getByText('@白白1.png')).toHaveClass('flow-reference-token');
+  });
+
   it('marks reference images for intrinsic-ratio rendering', () => {
     const { container } = renderNode({
       name: '人物参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: {}, summary: 'asset.reference',

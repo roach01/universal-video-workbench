@@ -166,7 +166,7 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
       ) : isTextInput ? (
         <div className="flow-text-input-preview" data-empty={characterCount === 0}>
-          <TruncatedText>{authoredText || '在右侧面板写下正文'}</TruncatedText>
+          <PromptText data={data} value={authoredText || '在右侧面板写下正文'} />
           <footer><span>{characterCount > 0 ? `${characterCount} 字符` : '空白文稿'}</span><strong>可引用输入</strong></footer>
         </div>
       ) : (

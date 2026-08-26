@@ -335,6 +335,16 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.keyboard.type('15秒视频，@');
   await page.locator('.mention-suggestions button').filter({ hasText: 'reference.png' }).click();
   await expect(textCard).toContainText('@reference.png');
+  await expect(textCard.locator('.flow-reference-token')).toHaveText('@reference.png');
+  const textCardStyle = await textCard.locator('.flow-text-input-preview p').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+  });
+  const textEditorStyle = await referenceTextEditor.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+  });
+  expect(textCardStyle).toEqual(textEditorStyle);
   await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
   await referenceCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
   await imageCard.click();
