@@ -14,7 +14,8 @@ import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { isSafeGitResolutionAddress, parseGitSkillSource } from './git-source.js';
 import { parseSkillMarkdown, type ParsedSkill } from './skill-parser.js';
-import { readSkillMarkdownFromZip } from './zip-reader.js';
+import { decodeSkillResource, isSkillTextResource } from './skill-resources.js';
+import { readSkillPackageFromZip } from './zip-reader.js';
 
 @Injectable()
 export class SkillsService {
@@ -23,8 +24,12 @@ export class SkillsService {
   async installZip(userId: string, archive: Buffer) {
     if (!archive.length || archive.length > this.config.getOrThrow('SKILL_MAX_ARCHIVE_BYTES')) throw new DomainError('SKILL_ARCHIVE_TOO_LARGE', 'Skill ZIP 超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
     try {
-      const source = await readSkillMarkdownFromZip(archive, this.config.getOrThrow('SKILL_MAX_EXTRACTED_BYTES'));
-      return this.persist(userId, parseSkillMarkdown(source), 'ZIP', null, null);
+      const skillPackage = await readSkillPackageFromZip(
+        archive,
+        this.config.getOrThrow('SKILL_MAX_EXTRACTED_BYTES'),
+        this.config.getOrThrow('SKILL_MAX_RESOURCE_BYTES'),
+      );
+      return this.persist(userId, parseSkillMarkdown(skillPackage.markdown, skillPackage.resources), 'ZIP', null, null);
     } catch (error) {
       throw new DomainError('INVALID_SKILL_ARCHIVE', error instanceof Error ? error.message : 'Skill ZIP 无效');
     }
@@ -46,8 +51,9 @@ export class SkillsService {
       const realSkillPath = await fsPromises.realpath(skillPath);
       if (!realSkillPath.startsWith(`${resolvedTemp}${path.sep}`)) throw new DomainError('SKILL_PATH_FORBIDDEN', 'SKILL.md 越过了仓库边界');
       const markdown = await fsPromises.readFile(realSkillPath, 'utf8');
+      const resources = await this.readReferenceResources(skillDirectory, resolvedTemp);
       const revision = await git.resolveRef({ fs, dir: directory, ref: 'HEAD' });
-      return await this.persist(userId, parseSkillMarkdown(markdown), 'GIT', url.toString(), revision);
+      return await this.persist(userId, parseSkillMarkdown(markdown, resources), 'GIT', url.toString(), revision);
     } catch (error) {
       if (error instanceof DomainError) throw error;
       throw new DomainError('SKILL_GIT_INSTALL_FAILED', error instanceof Error ? error.message : 'Git Skill 安装失败');
@@ -77,7 +83,13 @@ export class SkillsService {
   }
 
   private async persist(userId: string, parsed: ParsedSkill, sourceType: 'ZIP' | 'GIT', sourceUri: string | null, sourceRevision: string | null) {
-    const checksum = createHash('sha256').update(JSON.stringify(parsed.manifest)).update('\0').update(parsed.promptTemplate).digest('hex');
+    const checksum = createHash('sha256')
+      .update(JSON.stringify(parsed.manifest))
+      .update('\0')
+      .update(parsed.promptTemplate)
+      .update('\0')
+      .update(JSON.stringify(parsed.resources))
+      .digest('hex');
     return this.prisma.$transaction(async (transaction) => {
       const skill = await transaction.skill.upsert({
         where: { userId_name: { userId, name: parsed.manifest.name } },
@@ -87,6 +99,14 @@ export class SkillsService {
       const existing = await transaction.skillVersion.findUnique({ where: { skillId_version: { skillId: skill.id, version: parsed.manifest.version } } });
       if (existing) {
         if (existing.checksum === checksum) return transaction.skill.findUniqueOrThrow({ where: { id: skill.id }, include: { versions: true } });
+        const hasResourceSnapshot = existing.resources && typeof existing.resources === 'object' && !Array.isArray(existing.resources) && Object.keys(existing.resources).length > 0;
+        if (existing.promptTemplate === parsed.promptTemplate && !hasResourceSnapshot && Object.keys(parsed.resources).length > 0) {
+          await transaction.skillVersion.update({
+            where: { id: existing.id },
+            data: { resources: parsed.resources as Prisma.InputJsonValue, checksum, sourceRevision },
+          });
+          return transaction.skill.findUniqueOrThrow({ where: { id: skill.id }, include: { versions: true } });
+        }
         throw new DomainError('SKILL_VERSION_CONFLICT', '同一 Skill 版本已有不同内容', HttpStatus.CONFLICT);
       }
       await transaction.skillVersion.create({
@@ -98,6 +118,7 @@ export class SkillsService {
           sourceRevision,
           manifest: parsed.manifest as Prisma.InputJsonValue,
           promptTemplate: parsed.promptTemplate,
+          resources: parsed.resources as Prisma.InputJsonValue,
           checksum,
         },
       });
@@ -113,6 +134,39 @@ export class SkillsService {
     const addresses = await dns.lookup(host, { all: true });
     if (!addresses.length || addresses.some(({ address }) => !isSafeGitResolutionAddress(address))) throw new DomainError('SKILL_GIT_PRIVATE_HOST', 'Git 地址解析到了私网或保留地址');
     return url;
+  }
+
+  private async readReferenceResources(skillDirectory: string, repositoryRoot: string): Promise<Record<string, string>> {
+    const resolvedSkillDirectory = await fsPromises.realpath(skillDirectory);
+    if (resolvedSkillDirectory !== repositoryRoot && !resolvedSkillDirectory.startsWith(`${repositoryRoot}${path.sep}`)) throw new DomainError('SKILL_PATH_FORBIDDEN', 'Skill 目录越过了仓库边界');
+    const referencesDirectory = path.join(resolvedSkillDirectory, 'references');
+    if (!(await this.exists(referencesDirectory))) return {};
+    if ((await fsPromises.lstat(referencesDirectory)).isSymbolicLink()) throw new DomainError('SKILL_SYMLINK_FORBIDDEN', 'Skill 引用资源不允许使用符号链接');
+    const realReferencesDirectory = await fsPromises.realpath(referencesDirectory);
+    if (!realReferencesDirectory.startsWith(`${resolvedSkillDirectory}${path.sep}`)) throw new DomainError('SKILL_PATH_FORBIDDEN', 'Skill 引用资源越过了 Skill 目录边界');
+
+    const resources: Record<string, string> = {};
+    let totalBytes = 0;
+    const visit = async (directory: string): Promise<void> => {
+      const entries = await fsPromises.readdir(directory, { withFileTypes: true });
+      entries.sort((left, right) => left.name.localeCompare(right.name));
+      for (const entry of entries) {
+        const filePath = path.join(directory, entry.name);
+        if (entry.isSymbolicLink()) throw new DomainError('SKILL_SYMLINK_FORBIDDEN', 'Skill 引用资源不允许使用符号链接');
+        if (entry.isDirectory()) {
+          await visit(filePath);
+          continue;
+        }
+        if (!entry.isFile() || !isSkillTextResource(entry.name)) continue;
+        const content = await fsPromises.readFile(filePath);
+        totalBytes += content.length;
+        if (totalBytes > this.config.getOrThrow('SKILL_MAX_RESOURCE_BYTES')) throw new DomainError('SKILL_RESOURCES_TOO_LARGE', 'Skill 引用资源超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
+        const relative = path.relative(resolvedSkillDirectory, filePath).split(path.sep).join('/');
+        resources[relative] = decodeSkillResource(content, relative);
+      }
+    };
+    await visit(realReferencesDirectory);
+    return resources;
   }
 
   private async exists(file: string): Promise<boolean> {

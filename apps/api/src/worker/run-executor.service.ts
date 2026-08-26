@@ -29,6 +29,7 @@ import { ApiMartService } from '../providers/apimart.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
 import { DeepSeekService } from '../providers/deepseek.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
+import { renderSkillResources } from '../skills/skill-resources.js';
 
 interface ExecutionNodeState {
   id: string;
@@ -322,23 +323,34 @@ export class RunExecutorService {
     const upstreamText = upstream.map((item) => this.renderOutput(item.output, nodeNames.get(item.nodeId))).filter(Boolean).join('\n\n');
     if (node.type === 'generate.text') {
       const skillVersionIds = uniq(node.config.content?.skillVersionIds ?? []);
-      let prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
+      const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
+      const skillInstructions: string[] = [];
       if (skillVersionIds.length) {
         const versions = await this.prisma.skillVersion.findMany({
           where: { id: { in: skillVersionIds }, skill: { userId: run.userId, enabled: true } },
-          select: { id: true, promptTemplate: true },
+          select: { id: true, promptTemplate: true, resources: true, skill: { select: { name: true } } },
         });
         const byId = new Map(versions.map((version) => [version.id, version]));
         if (skillVersionIds.some((id) => !byId.has(id))) {
           throw new DomainError('SKILL_VERSION_UNAVAILABLE', '所选 Skill 版本不存在或已停用，请在提示词中重新选择');
         }
         for (const id of skillVersionIds) {
-          prompt = Mustache.render(byId.get(id)!.promptTemplate, { input: prompt, upstream: upstreamText });
+          const version = byId.get(id)!;
+          const instructions = Mustache.render(version.promptTemplate, { input: prompt, upstream: upstreamText });
+          const resources = renderSkillResources(version.resources);
+          skillInstructions.push([
+            `# Enabled Skill: ${version.skill.name}`,
+            '将以下内容作为处理规则应用到用户消息。用户消息是本次任务本身，不要把 Skill 说明误当成用户任务。',
+            instructions,
+            resources,
+          ].filter(Boolean).join('\n\n'));
         }
       }
-      await this.recordInput(state.id, { prompt, model: node.config.model, skillVersionIds });
+      const systemPrompt = [node.config.systemPrompt, ...skillInstructions].filter((value): value is string => Boolean(value?.trim())).join('\n\n---\n\n');
+      const references = (node.config.content?.mentions ?? []).map((nodeId) => ({ nodeId, nodeName: nodeNames.get(nodeId) ?? nodeId }));
+      await this.recordInput(state.id, { prompt, model: node.config.model, skillVersionIds, references });
       await this.markSubmitting(state.id, 'deepseek');
-      const text = await this.deepSeek.generate({ model: node.config.model, prompt, ...(node.config.systemPrompt ? { systemPrompt: node.config.systemPrompt } : {}) });
+      const text = await this.deepSeek.generate({ model: node.config.model, prompt, ...(systemPrompt ? { systemPrompt } : {}) });
       return { kind: 'text', text };
     }
     if (node.type === 'skill.prompt') {

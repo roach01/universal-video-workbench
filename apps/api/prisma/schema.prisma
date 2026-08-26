@@ -350,6 +350,7 @@ model SkillVersion {
   sourceRevision String?         @db.VarChar(255)
   manifest       Json
   promptTemplate String          @db.LongText
+  resources      Json?
   checksum       String          @db.VarChar(128)
   createdAt      DateTime        @default(now())
   skill          Skill           @relation(fields: [skillId], references: [id], onDelete: Cascade)

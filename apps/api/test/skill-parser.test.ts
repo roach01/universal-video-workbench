@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseSkillMarkdown } from '../src/skills/skill-parser.js';
+import { renderSkillResources } from '../src/skills/skill-resources.js';
 
 describe('declarative Skill parser', () => {
   it('parses YAML frontmatter and preserves the prompt template', () => {
@@ -20,5 +21,15 @@ describe('declarative Skill parser', () => {
 
     expect(first.manifest.version).toMatch(/^0\.0\.0\+sha\.[a-f0-9]{12}$/);
     expect(second.manifest.version).toBe(first.manifest.version);
+  });
+
+  it('keeps bundled reference files with the installed Skill version', () => {
+    const parsed = parseSkillMarkdown(
+      `---\nname: h3-prompt-writing\ndescription: Write H3 prompts\n---\nRead references/base-en.txt`,
+      { 'references/base-en.txt': 'integrated_multimodal_description: ...' },
+    );
+
+    expect(parsed.resources).toEqual({ 'references/base-en.txt': 'integrated_multimodal_description: ...' });
+    expect(renderSkillResources(parsed.resources)).toContain('## Bundled resource: references/base-en.txt');
   });
 });

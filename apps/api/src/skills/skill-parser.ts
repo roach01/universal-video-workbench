@@ -12,9 +12,10 @@ const manifestSchema = z.object({
 export interface ParsedSkill {
   manifest: z.infer<typeof manifestSchema> & { version: string };
   promptTemplate: string;
+  resources: Record<string, string>;
 }
 
-export function parseSkillMarkdown(source: string): ParsedSkill {
+export function parseSkillMarkdown(source: string, resources: Record<string, string> = {}): ParsedSkill {
   const normalized = source.replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
   const match = /^---\n([\s\S]*?)\n---\n([\s\S]+)$/.exec(normalized);
   if (!match) throw new Error('SKILL.md 必须包含 YAML frontmatter 和提示词模板');
@@ -24,5 +25,5 @@ export function parseSkillMarkdown(source: string): ParsedSkill {
   const promptTemplate = match[2]!.trim();
   if (!promptTemplate) throw new Error('Skill 提示词模板不能为空');
   const manifest = { ...parsedManifest, version };
-  return { manifest, promptTemplate };
+  return { manifest, promptTemplate, resources };
 }

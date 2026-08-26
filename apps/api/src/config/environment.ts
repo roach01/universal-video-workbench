@@ -62,6 +62,7 @@ const schema = z.object({
   ASSET_VIDEO_MAX_BYTES: positiveInteger(2 * 1024 * 1024 * 1024),
   SKILL_MAX_ARCHIVE_BYTES: positiveInteger(10 * 1024 * 1024),
   SKILL_MAX_EXTRACTED_BYTES: positiveInteger(50 * 1024 * 1024),
+  SKILL_MAX_RESOURCE_BYTES: positiveInteger(1024 * 1024),
   SKILL_GIT_ALLOWED_HOSTS: z.string().default('github.com,gitee.com,gitlab.com').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
 }).superRefine((environment, context) => {
   if (environment.NODE_ENV !== 'production') return;

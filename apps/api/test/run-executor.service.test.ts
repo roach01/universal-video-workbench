@@ -117,25 +117,28 @@ describe('RunExecutorService diagnostics', () => {
     }));
   });
 
-  it('applies slash-selected Skill templates inside one text generation call', async () => {
+  it('keeps the authored node request and upstream output when applying a slash-selected Skill', async () => {
     const graph = {
-      nodes: [{
-        id: 'text-node',
-        type: 'generate.text',
-        name: '分镜文案',
-        position: { x: 0, y: 0 },
-        config: {
-          model: 'deepseek-v4-flash',
-          prompt: '原始主题',
-          content: {
-            html: '<p><span data-type="skillMention" data-id="skill-version-1"></span>原始主题</p>',
-            template: '原始主题',
-            mentions: [],
-            skillVersionIds: ['skill-version-1'],
+      nodes: [
+        { id: 'input-node', type: 'input.text', name: '原始需求', position: { x: 0, y: 0 }, config: { text: '15秒视频' } },
+        {
+          id: 'text-node',
+          type: 'generate.text',
+          name: '优化后',
+          position: { x: 200, y: 0 },
+          config: {
+            model: 'deepseek-v4-flash',
+            prompt: '优化 {{node:input-node}} 给出最终提示词',
+            content: {
+              html: '<p><span data-type="skillMention" data-id="skill-version-1"></span>优化 <span data-type="mention" data-id="input-node"></span> 给出最终提示词</p>',
+              template: '优化 {{node:input-node}} 给出最终提示词',
+              mentions: ['input-node'],
+              skillVersionIds: ['skill-version-1'],
+            },
           },
         },
-      }],
-      edges: [],
+      ],
+      edges: [{ id: 'input-text', source: 'input-node', target: 'text-node' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -143,14 +146,22 @@ describe('RunExecutorService diagnostics', () => {
         findFirst: vi.fn().mockResolvedValue({
           id: 'run-skill', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
           canvasVersion: { graph },
-          nodeRuns: [{ id: 'text-run', nodeId: 'text-node', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+          nodeRuns: [
+            { id: 'input-run', nodeId: 'input-node', nodeType: 'input.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'text-run', nodeId: 'text-node', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
         }),
         findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       skillVersion: {
-        findMany: vi.fn().mockResolvedValue([{ id: 'skill-version-1', promptTemplate: '你是分镜专家。\n输入：{{input}}\n上游：{{upstream}}' }]),
+        findMany: vi.fn().mockResolvedValue([{
+          id: 'skill-version-1',
+          promptTemplate: '# H3 Prompt Writing\n按指定结构输出。',
+          resources: { 'references/base-en.txt': 'integrated_multimodal_description: ...' },
+          skill: { name: 'h3-prompt-writing' },
+        }]),
       },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
@@ -172,7 +183,8 @@ describe('RunExecutorService diagnostics', () => {
     expect(deepSeek.generate).toHaveBeenCalledTimes(1);
     expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
       model: 'deepseek-v4-flash',
-      prompt: '你是分镜专家。\n输入：原始主题\n上游：',
+      prompt: '优化 15秒视频 给出最终提示词',
+      systemPrompt: expect.stringMatching(/H3 Prompt Writing[\s\S]*references\/base-en\.txt[\s\S]*integrated_multimodal_description/),
     }));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ input: expect.objectContaining({ skillVersionIds: ['skill-version-1'] }) }),
