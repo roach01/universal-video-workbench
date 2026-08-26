@@ -96,7 +96,7 @@ function runtimeValue(value: unknown, key: string): string {
 }
 
 export default function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
-  const sourceOnly = data.kind === 'INPUT' || data.kind === 'MEDIA';
+  const sourceOnly = data.nodeType === 'asset.reference';
   const targetOnly = data.kind === 'OUTPUT';
   const preview = nodePreview(data);
   const runtime = data.runtime;

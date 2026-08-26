@@ -14,7 +14,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const skills = [{
     id: 'skill-1',
     name: '分镜润色',
-    description: '把输入整理成可执行分镜',
+    description: '把图片、音频、视频和文本引用整理成可执行分镜，并保留创作意图与镜头节奏要求',
     enabled: true,
     versions: [{ id: 'skill-version-1', version: '1.0.0' }],
   }];
@@ -223,6 +223,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(textCard).toBeVisible();
   await expect(textCard).toHaveClass(/node-input-text/);
   await expect(textCard.getByText('文本源', { exact: true })).toBeVisible();
+  await expect(textCard.locator('.react-flow__handle.target')).toBeVisible();
   const textFlowNodeId = await textCard.locator('xpath=..').getAttribute('data-id');
   expect(textFlowNodeId).toBeTruthy();
   const stableTextCard = page.locator(`.react-flow__node[data-id="${textFlowNodeId}"] .flow-card`);
@@ -294,6 +295,9 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.keyboard.type(' /');
   const skillSuggestion = page.locator('.mention-suggestions button').filter({ hasText: '分镜润色' });
   await expect(skillSuggestion).toBeVisible();
+  const skillMenuBox = await page.locator('.mention-suggestions').boundingBox();
+  expect(skillMenuBox?.width).toBeLessThanOrEqual(280);
+  expect(await skillSuggestion.locator('small').evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
   await skillSuggestion.click();
   await expect(editor.locator('.rich-skill-mention')).toHaveText('/分镜润色');
   await expect.poll(() => {
@@ -324,6 +328,13 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(referenceCard.getByRole('img', { name: 'reference.png' })).toHaveCSS('object-fit', 'contain');
   const referenceFlowNodeId = await referenceCard.locator('xpath=..').getAttribute('data-id');
   expect(referenceFlowNodeId).toBeTruthy();
+  await referenceCard.locator('.react-flow__handle.source').dragTo(textCard.locator('.react-flow__handle.target'));
+  await textCard.click();
+  const referenceTextEditor = page.locator('.node-inspector .rich-editor-content');
+  await referenceTextEditor.click();
+  await page.keyboard.type('创作参考 @');
+  await page.locator('.mention-suggestions button').filter({ hasText: 'reference.png' }).click();
+  await expect(textCard).toContainText('@reference.png');
   await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
   await referenceCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
   await imageCard.click();

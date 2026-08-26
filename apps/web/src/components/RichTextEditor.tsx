@@ -90,6 +90,7 @@ function suggestionRenderer(
         const button = document.createElement('button');
         button.type = 'button';
         button.className = index === selectedIndex ? 'active' : '';
+        button.title = `${item.label}\n${item.kind} / ${item.detail}`;
         const label = document.createElement('strong');
         const detail = document.createElement('small');
         label.textContent = item.label;
@@ -262,7 +263,7 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
 
     const baseExtensions = [
       StarterKit.configure({ blockquote: false, codeBlock: false, heading: false, horizontalRule: false }),
-      Placeholder.configure({ placeholder: enableSkills ? '输入内容，键入 @ 引用上游，键入 / 调用 Skill' : '输入内容，键入 @ 引用上游' }),
+      Placeholder.configure({ placeholder: enableSkills ? '输入内容，键入 @ 添加引用，键入 / 调用 Skill' : '输入内容，键入 @ 添加引用' }),
       Mention.configure({
         HTMLAttributes: { class: 'rich-mention' },
         deleteTriggerWithBackspace: true,
@@ -270,7 +271,7 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
         suggestion: {
           char: '@',
           items: ({ query }) => mentionItemsRef.current.filter((item) => `${item.label}${item.kind}${item.detail}`.toLowerCase().includes(query.toLowerCase())).slice(0, 8),
-          render: suggestionRenderer('没有匹配的上游节点', (item) => onHighlightRef.current(item.id)),
+          render: suggestionRenderer('没有匹配的引用节点', (item) => onHighlightRef.current(item.id)),
         },
       }).extend({ addNodeView: () => ReactNodeViewRenderer(MentionNodeView) }),
     ];
@@ -333,8 +334,10 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
         <span />
         <button type="button" onClick={() => editor.chain().focus().undo().run()} disabled={!editor.can().chain().focus().undo().run()} aria-label="撤销"><Undo2 size={13} /></button>
         <button type="button" onClick={() => editor.chain().focus().redo().run()} disabled={!editor.can().chain().focus().redo().run()} aria-label="重做"><Redo2 size={13} /></button>
-        <small><AtSign size={12} />上游</small>
-        {enableSkills && <small><Sparkles size={12} />/ Skill</small>}
+        <div className="rich-editor-shortcuts">
+          <small><AtSign size={12} />引用</small>
+          {enableSkills && <small><Sparkles size={12} />Skill</small>}
+        </div>
       </div>
       <EditorContent editor={editor} />
     </div>

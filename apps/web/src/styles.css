@@ -329,7 +329,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .run-diagnostic button:hover { background: rgba(215, 119, 98, .12); }
 .run-all { min-height: 37px; }
 .canvas-workbench { min-height: 0; flex: 1; }
-.workflow-layout { display: grid; height: 100%; min-height: 0; grid-template-columns: 272px minmax(480px, 1fr) 320px; }
+.workflow-layout { display: grid; height: 100%; min-height: 0; grid-template-columns: 252px minmax(480px, 1fr) 400px; }
 
 /* Node library */
 .node-palette, .node-inspector { min-width: 0; min-height: 0; background: #141817; }
@@ -533,16 +533,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .mention small { max-width: 100px; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .mention-image { display: grid; width: 20px; height: 20px; place-items: center; }
 .rich-editor-field { gap: 7px; }
+.rich-editor-label { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 10px; }
+.field > .rich-editor-label small { overflow: hidden; color: var(--muted); font-size: 9px; font-weight: 450; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .rich-editor { overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); transition: border-color .16s ease, box-shadow .16s ease; }
 .rich-editor:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.rich-editor-toolbar { display: flex; min-height: 34px; align-items: center; gap: 2px; padding: 3px 5px; border-bottom: 1px solid var(--border); background: #151918; }
-.rich-editor-toolbar button { display: grid; width: 27px; height: 27px; place-items: center; border-radius: 5px; background: transparent; color: var(--muted); }
+.rich-editor-toolbar { display: flex; min-width: 0; min-height: 34px; align-items: center; gap: 2px; overflow: hidden; padding: 3px 5px; border-bottom: 1px solid var(--border); background: #151918; }
+.rich-editor-toolbar button { display: grid; width: 27px; height: 27px; flex: 0 0 27px; place-items: center; border-radius: 5px; background: transparent; color: var(--muted); }
 .rich-editor-toolbar button:hover, .rich-editor-toolbar button.active { background: var(--fg-soft); color: var(--fg); }
 .rich-editor-toolbar button.active { box-shadow: inset 0 -1px 0 var(--accent); }
 .rich-editor-toolbar button:disabled { opacity: .3; }
-.rich-editor-toolbar > span { width: 1px; height: 17px; margin: 0 3px; background: var(--border); }
-.rich-editor-toolbar small { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; color: var(--muted); font-size: 9px; }
-.rich-editor-toolbar small + small { margin-left: 4px; }
+.rich-editor-toolbar > span { width: 1px; height: 17px; flex: 0 0 1px; margin: 0 3px; background: var(--border); }
+.rich-editor-shortcuts { display: flex; min-width: 0; align-items: center; gap: 6px; margin-left: auto; overflow: hidden; }
+.rich-editor-shortcuts small { display: inline-flex; min-width: 0; flex: 0 1 auto; align-items: center; gap: 3px; overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.rich-editor-shortcuts svg { flex: 0 0 auto; }
 .rich-editor-content { min-height: 132px; max-height: 280px; overflow: auto; padding: 10px 11px; outline: 0; color: var(--fg); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); }
 .rich-editor-content p { margin: 0 0 7px; }
 .rich-editor-content p:last-child { margin-bottom: 0; }
@@ -552,7 +555,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .rich-mention-shell { position: relative; display: inline-block; white-space: nowrap; }
 .rich-editor-content .rich-mention { appearance: none; cursor: pointer; }
 .rich-mention-shell.invalid .rich-mention { border-color: rgba(224, 104, 91, .55); background: rgba(224, 104, 91, .1); color: #ed8f83; text-decoration: underline dotted; text-underline-offset: 3px; }
-.rich-skill-mention { display: inline-block; padding: 1px 5px; border: 1px solid rgba(121, 178, 255, .36); border-radius: 4px; background: rgba(85, 139, 214, .12); color: #9bc4ff; font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: inherit; vertical-align: baseline; white-space: nowrap; }
+.rich-skill-mention { display: inline-block; max-width: 100%; overflow: hidden; padding: 1px 5px; border: 1px solid rgba(121, 178, 255, .36); border-radius: 4px; background: rgba(85, 139, 214, .12); color: #9bc4ff; font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: inherit; text-overflow: ellipsis; vertical-align: baseline; white-space: nowrap; }
 .rich-skill-mention.unavailable { border-color: rgba(224, 104, 91, .42); color: #ed8f83; }
 .reference-replacement-menu { position: fixed; z-index: 130; display: grid; width: 260px; max-height: 230px; overflow: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: var(--shadow); white-space: normal; }
 .reference-replacement-menu > strong { padding: 7px 8px 5px; color: var(--muted); font: 9px 'Geist Mono Variable', monospace; letter-spacing: .08em; }
@@ -562,10 +565,10 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .reference-replacement-menu > button span { font-size: 11px; font-weight: 600; }
 .reference-replacement-menu > button small, .reference-replacement-menu > small { color: var(--muted); font: 9px 'Geist Mono Variable', monospace; }
 .reference-replacement-menu > small { padding: 10px 8px; }
-.mention-suggestions { z-index: 120; display: grid; width: 250px; max-height: 240px; overflow: auto; padding: 5px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: var(--shadow); }
-.mention-suggestions button { display: grid; min-height: 48px; gap: 3px; padding: 7px 8px; border-radius: 6px; background: transparent; color: var(--fg); text-align: left; }
+.mention-suggestions { z-index: 120; display: grid; width: min(280px, calc(100vw - 24px)) !important; min-width: 0; max-height: 240px; overflow-x: hidden; overflow-y: auto; box-sizing: border-box; padding: 5px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: var(--shadow); }
+.mention-suggestions button { display: grid; width: 100%; min-width: 0; min-height: 48px; gap: 3px; overflow: hidden; padding: 7px 8px; border-radius: 6px; background: transparent; color: var(--fg); text-align: left; }
 .mention-suggestions button:hover, .mention-suggestions button.active { background: var(--fg-soft); }
-.mention-suggestions strong, .mention-suggestions small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-suggestions strong, .mention-suggestions small { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mention-suggestions strong { font-size: 11px; }
 .mention-suggestions small, .mention-suggestion-empty { color: var(--muted); font: 9px 'Geist Mono Variable', monospace; }
 .mention-suggestion-empty { padding: 10px; }
@@ -753,8 +756,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .spin { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+@media (max-width: 1360px) {
+  .workflow-layout { grid-template-columns: 220px minmax(430px, 1fr) 360px; }
+}
+
 @media (max-width: 1260px) {
-  .workflow-layout { grid-template-columns: 240px minmax(430px, 1fr) 285px; }
+  .workflow-layout { grid-template-columns: 220px minmax(430px, 1fr) 330px; }
   .asset-grid { grid-template-columns: repeat(3, minmax(150px, 1fr)); }
   .auth-capabilities { grid-template-columns: 1fr; }
   .auth-capabilities > div { padding: 13px 0; border-top: 1px solid var(--border); }

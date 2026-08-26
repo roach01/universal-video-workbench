@@ -237,6 +237,69 @@ describe('RunExecutorService diagnostics', () => {
     expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: '@人物参考 西装定妆照' }));
   });
 
+  it('resolves media and text references through an input text node', async () => {
+    const graph = {
+      nodes: [
+        { id: 'asset-node', type: 'asset.reference', name: '场景参考', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        {
+          id: 'input-node', type: 'input.text', name: '引用说明', position: { x: 200, y: 0 },
+          config: {
+            text: '{{node:asset-node}} 分析画面构图',
+            content: { html: '<p></p>', template: '{{node:asset-node}} 分析画面构图', mentions: ['asset-node'] },
+          },
+        },
+        {
+          id: 'text-node', type: 'generate.text', name: '优化提示词', position: { x: 400, y: 0 },
+          config: {
+            model: 'deepseek-v4-flash', prompt: '{{node:input-node}} 并优化为生图提示词',
+            content: { html: '<p></p>', template: '{{node:input-node}} 并优化为生图提示词', mentions: ['input-node'] },
+          },
+        },
+      ],
+      edges: [
+        { id: 'asset-input', source: 'asset-node', target: 'input-node' },
+        { id: 'input-text', source: 'input-node', target: 'text-node' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-references', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'asset-run', nodeId: 'asset-node', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['asset-1'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'input-run', nodeId: 'input-node', nodeType: 'input.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'text-run', nodeId: 'text-node', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const deepSeek = { generate: vi.fn().mockResolvedValue('优化结果') };
+    const service = new RunExecutorService(
+      prisma as never,
+      deepSeek as never,
+      {} as never,
+      {} as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-references', 'worker-1');
+
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'input-run' },
+      data: expect.objectContaining({ output: { kind: 'text', text: '@场景参考 分析画面构图' } }),
+    }));
+    expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: '@场景参考 分析画面构图 并优化为生图提示词',
+    }));
+  });
+
   it('submits and resumes a frozen ComfyUI workflow, then stores its video output', async () => {
     const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
     const graph = {

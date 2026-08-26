@@ -26,7 +26,7 @@ function renderNode(data: Record<string, unknown>, selected = false) {
 }
 
 describe('WorkbenchNode runtime result', () => {
-  it('renders text input as a distinct document source card', () => {
+  it('renders text input as a document card that can receive and emit references', () => {
     const { container } = renderNode({
       name: '旁白文稿', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
       config: { text: '镜头从雨后的街道缓慢推进。' }, summary: 'input.text', onRename: vi.fn(),
@@ -36,6 +36,8 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByText('镜头从雨后的街道缓慢推进。')).toBeInTheDocument();
     expect(screen.getByText('13 字符')).toBeInTheDocument();
     expect(container.querySelector('.flow-text-input-preview')).toHaveAttribute('data-empty', 'false');
+    expect(container.querySelector('.react-flow__handle.target')).toBeInTheDocument();
+    expect(container.querySelector('.react-flow__handle.source')).toBeInTheDocument();
   });
 
   it('marks reference images for intrinsic-ratio rendering', () => {
