@@ -197,8 +197,10 @@ describe('RunExecutorService diagnostics', () => {
       prompt: '优化 15秒视频，@白白1.png和女孩一起打篮球 给出最终提示词',
       systemPrompt: expect.stringMatching(/H3 Prompt Writing[\s\S]*references\/base-en\.txt[\s\S]*integrated_multimodal_description/),
     }));
-    expect(deepSeek.generate.mock.calls[0]?.[0].systemPrompt).toMatch(/\{\{node:image-node\}\}[\s\S]*白白1\.png[\s\S]*asset\.reference/);
-    expect(deepSeek.generate.mock.calls[0]?.[0].systemPrompt).toMatch(/\{\{node:input-node\}\}[\s\S]*原始需求[\s\S]*input\.text/);
+    const generatedSystemPrompt = deepSeek.generate.mock.calls[0]?.[0].systemPrompt ?? '';
+    expect(generatedSystemPrompt).toMatch(/\{\{node:image-node\}\}[\s\S]*白白1\.png[\s\S]*asset\.reference/);
+    expect(generatedSystemPrompt).toMatch(/\{\{node:input-node\}\}[\s\S]*原始需求[\s\S]*input\.text/);
+    expect(new Set([...generatedSystemPrompt.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]))).toEqual(new Set(['image-node', 'input-node']));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ input: expect.objectContaining({ skillVersionIds: ['skill-version-1'] }) }),
     }));
