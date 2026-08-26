@@ -1,8 +1,10 @@
 import { ReactFlowProvider } from '@xyflow/react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkbenchNode from '../components/WorkbenchNode';
+
+afterEach(cleanup);
 
 const baseProps = {
   id: 'image-node',
@@ -44,6 +46,48 @@ describe('WorkbenchNode runtime result', () => {
     });
 
     expect(container.querySelector('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+  });
+
+  it('runs an executable node through its upstream dependencies from the card', () => {
+    const onRun = vi.fn();
+    renderNode({
+      name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
+      config: { prompt: '西装定妆照', size: '1:1', resolution: '1k', imageAssetIds: [] }, summary: 'generate.image',
+      onRun,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '运行到此节点' }));
+
+    expect(onRun).toHaveBeenCalledWith('image-node');
+  });
+
+  it('does not show the quick run control on source nodes', () => {
+    renderNode({
+      name: '文本输入', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
+      config: { text: '镜头描述' }, summary: 'input.text', onRun: vi.fn(),
+    });
+
+    expect(screen.queryByRole('button', { name: '运行到此节点' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the authored mention labels visible while a node is running', () => {
+    renderNode({
+      name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
+      config: {
+        prompt: '{{node:source-node}} 西装定妆照',
+        content: { html: '<p></p>', template: '{{node:source-node}} 西装定妆照', mentions: ['source-node'] },
+        size: '1:1', resolution: '1k', imageAssetIds: [],
+      },
+      mentionNames: { 'source-node': '人物参考' },
+      summary: 'generate.image',
+      runtime: {
+        status: 'RUNNING', input: { prompt: '{"kind":"assets","assetIds":["private-id"]} 西装定妆照' }, output: null,
+        errorCategory: null, errorMessage: null, diagnostic: null, artifacts: [],
+      },
+    });
+
+    expect(screen.getByText('@人物参考 西装定妆照')).toBeInTheDocument();
+    expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
   });
 
   it('shows the resolved prompt and generated image as the node output', () => {

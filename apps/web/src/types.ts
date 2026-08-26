@@ -43,6 +43,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   config: Record<string, unknown>;
   mentionNames?: Record<string, string>;
   onRename?: (nodeId: string, name: string) => void;
+  onRun?: (nodeId: string) => void;
 }
 
 export type WorkflowNode = Node<WorkflowNodeData, 'workbench'>;
@@ -73,4 +74,4 @@ export interface CanvasContextMenu {
   y: number;
 }
 
-export type ContextAction = 'run' | 'through' | 'duplicate' | 'toggle' | 'delete' | 'add-text' | 'add-media' | 'fit';
+export type ContextAction = 'run' | 'through' | 'duplicate' | 'delete' | 'add-text' | 'add-media' | 'fit';

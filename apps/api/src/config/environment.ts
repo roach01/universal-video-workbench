@@ -48,7 +48,7 @@ const schema = z.object({
   APIMART_MODEL: z.literal('gpt-image-2').default('gpt-image-2'),
   APIMART_POLL_INTERVAL_MS: positiveInteger(3_000),
   APIMART_JOB_TIMEOUT_MS: positiveInteger(900_000),
-  APIMART_RESULT_ALLOWED_HOSTS: z.string().default('upload.apimart.ai').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
+  APIMART_RESULT_ALLOWED_HOSTS: z.string().default('upload.apimart.ai,getapib.org').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
   WORKER_SCAN_INTERVAL_MS: positiveInteger(1_000),
   WORKER_CONCURRENCY: positiveInteger(2),
   WORKER_HEARTBEAT_MS: positiveInteger(10_000),

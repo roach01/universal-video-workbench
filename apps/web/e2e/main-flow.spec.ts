@@ -262,7 +262,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
   await referenceCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
   await imageCard.click();
-  await page.keyboard.press('Control+d');
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
   const duplicateImageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图 副本', exact: true }) });
   await expect(duplicateImageCard).toBeVisible();
   const duplicateImageNodeId = await duplicateImageCard.locator('xpath=..').getAttribute('data-id');
@@ -278,6 +279,19 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   }).toEqual([generateTextFlowNodeId, referenceFlowNodeId].sort());
   await imageCard.click({ position: { x: 8, y: 8 } });
   await expect(imageCard).toHaveClass(/selected/);
+  const inspector = page.locator('.node-inspector');
+  const inspectorActions = inspector.locator('.inspector-actions');
+  await expect.poll(() => inspectorActions.evaluate((element) => element.parentElement?.classList.contains('node-inspector'))).toBe(true);
+  await expect.poll(async () => {
+    const inspectorBox = await inspector.boundingBox();
+    const actionsBox = await inspectorActions.boundingBox();
+    if (!inspectorBox || !actionsBox) return Number.POSITIVE_INFINITY;
+    return Math.abs(inspectorBox.y + inspectorBox.height - actionsBox.y - actionsBox.height);
+  }).toBeLessThanOrEqual(1);
+  await expect(inspector.getByText('启用节点', { exact: true })).toHaveCount(0);
+  await expect(inspector.getByText('节点名称', { exact: true })).toHaveCount(0);
+  await inspector.getByRole('button', { name: '运行此节点' }).click();
+  await expect.poll(() => ({ mode: runs[0]?.mode, targetNodeId: runs[0]?.targetNodeId })).toEqual({ mode: 'NODE', targetNodeId: imageFlowNodeId });
   await expect(page.getByText('参考图片来自上游', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /选择参考图片/ })).toHaveCount(0);
   const imageEditor = page.locator('.rich-editor-content');
@@ -338,6 +352,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   expect(cardAfterEdit?.height).toBeCloseTo(cardBeforeEdit!.height, 2);
   await expect(generateTextCard).toContainText('@镜头描述');
   await expect(generateTextCard).not.toContainText('{{node:');
+  await generateTextCard.click();
+  await expect(inspector.locator('.rich-mention')).toHaveText('@镜头描述');
 
   const renamedTextNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '镜头描述', exact: true }) });
   const generateTextFlowNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '文字生成', exact: true }) });
@@ -362,6 +378,16 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const groupAfterEdit = await group.boundingBox();
   expect(groupAfterEdit?.width).toBeCloseTo(groupBeforeEdit!.width, 2);
   expect(groupAfterEdit?.height).toBeCloseTo(groupBeforeEdit!.height, 2);
+  const resizeHandle = group.locator('.react-flow__resize-control.handle.bottom.right');
+  await expect(resizeHandle).toBeVisible();
+  const resizeHandleBox = await resizeHandle.boundingBox();
+  expect(resizeHandleBox).toBeTruthy();
+  await page.mouse.move(resizeHandleBox!.x + resizeHandleBox!.width / 2, resizeHandleBox!.y + resizeHandleBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resizeHandleBox!.x + resizeHandleBox!.width / 2 + 64, resizeHandleBox!.y + resizeHandleBox!.height / 2 + 48, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await group.boundingBox())?.width ?? 0).toBeGreaterThan(groupAfterEdit!.width + 40);
+  await expect.poll(async () => (await group.boundingBox())?.height ?? 0).toBeGreaterThan(groupAfterEdit!.height + 30);
 
   await page.locator('.node-palette').getByRole('button', { name: /大纲/ }).click();
   const outline = page.getByLabel('画布节点大纲');
@@ -413,7 +439,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   });
   await runPopover.getByTitle('刷新').click();
   await expect(imageCard).toContainText('完成');
-  await expect(imageCard).toContainText('西装定妆照');
+  await expect(imageCard).toContainText('根据 @replacement.png');
+  await expect(imageCard).not.toContainText('assetIds');
   await expect(imageCard.getByText('图片加载中')).toBeVisible();
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');

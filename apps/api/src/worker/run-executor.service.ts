@@ -158,7 +158,7 @@ export class RunExecutorService {
     graph: CanvasGraph,
     workerId: string,
   ): Promise<Record<string, unknown>> {
-    const content = this.renderNodeContent(node, upstream);
+    const content = this.renderNodeContent(node, upstream, graph);
     if (node.type === 'input.text') {
       await this.recordInput(state.id, { text: content });
       return { kind: 'text', text: content };
@@ -176,7 +176,8 @@ export class RunExecutorService {
       throw new DomainError('VIDEO_PROVIDER_DISABLED', '视频生成 Provider 暂未配置');
     }
 
-    const upstreamText = upstream.map((item) => this.renderOutput(item.output)).filter(Boolean).join('\n\n');
+    const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
+    const upstreamText = upstream.map((item) => this.renderOutput(item.output, nodeNames.get(item.nodeId))).filter(Boolean).join('\n\n');
     if (node.type === 'generate.text') {
       const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
       await this.recordInput(state.id, { prompt, model: node.config.model });
@@ -275,22 +276,24 @@ export class RunExecutorService {
     if (nodeRunId) await this.prisma.nodeRun.updateMany({ where: { id: nodeRunId, status: { in: ['SUBMITTING', 'RUNNING'] } }, data: { heartbeatAt: new Date() } });
   }
 
-  private renderOutput(output: unknown): string {
+  private renderOutput(output: unknown, nodeName?: string): string {
     if (!output || typeof output !== 'object') return '';
     if ('text' in output && typeof output.text === 'string') return output.text;
+    if ('assetIds' in output && Array.isArray(output.assetIds)) return nodeName ? `@${nodeName}` : '图片素材';
     return JSON.stringify(output);
   }
 
-  private renderNodeContent(node: CanvasNode, upstream: ExecutionNodeState[]): string {
+  private renderNodeContent(node: CanvasNode, upstream: ExecutionNodeState[], graph: CanvasGraph): string {
     const legacy = node.type === 'input.text' ? node.config.text
       : node.type === 'skill.prompt' ? node.config.input
         : node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'generate.video' ? node.config.prompt : '';
     if (!node.config.content) return legacy;
     const byId = new Map(upstream.map((state) => [state.nodeId, state]));
+    const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
     return renderRichTextTemplate(node.config.content.template, (nodeId) => {
       const state = byId.get(nodeId);
       if (!state || state.status !== 'SUCCEEDED') throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `引用的上游节点尚无可用输出：${nodeId}`);
-      return this.renderOutput(state.output);
+      return this.renderOutput(state.output, nodeNames.get(nodeId));
     });
   }
 

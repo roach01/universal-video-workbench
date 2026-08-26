@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
-import { CircleAlert, Type } from 'lucide-react';
+import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
 import MediaPreview from './MediaPreview';
 import ProgressiveImage from './ProgressiveImage';
@@ -44,6 +44,8 @@ const runtimeLabels = {
   CANCELLED: '已取消',
 } as const;
 
+const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'skill.prompt', 'output']);
+
 function runtimeValue(value: unknown, key: string): string {
   if (!value || typeof value !== 'object' || !(key in value)) return '';
   const current = (value as Record<string, unknown>)[key];
@@ -56,11 +58,13 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
   const preview = nodePreview(data);
   const runtime = data.runtime;
   const runtimeLabel = runtime ? runtimeLabels[runtime.status] : data.status;
-  const prompt = runtimeValue(runtime?.input, 'prompt') || runtimeValue(runtime?.input, 'text') || preview.body;
+  const prompt = preview.body;
   const imageArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
+  const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
+  const runnable = runnableNodeTypes.has(data.nodeType);
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
   const isTextInput = data.nodeType === 'input.text';
   const authoredText = isTextInput
@@ -77,7 +81,18 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
             <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />
           </div>
         ) : <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />}
-        {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
+        {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
+          {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
+          {runnable && <button
+            type="button"
+            className="flow-node-run nodrag nopan"
+            aria-label="运行到此节点"
+            title={data.disabled ? '节点已停用' : running ? '节点正在运行' : '运行到此节点'}
+            disabled={Boolean(data.disabled) || running}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
+          >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button>}
+        </div>}
       </header>
       {failed ? (
         <div className="flow-node-runtime flow-node-failure">

@@ -3,7 +3,7 @@ import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, 
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import { canvasGraphSchema, type CanvasGraph, type CanvasGroup, type CanvasNode, type RunDetailDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
-import { duplicateConnectedEdges } from '../lib/canvas-duplicate';
+import { copyCanvasSelection, duplicateConnectedEdges, pasteCanvasSelection, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { canvasNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
 import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
@@ -128,6 +128,8 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const dragDepthRef = useRef(0);
   const addSequenceRef = useRef(0);
   const groupSequenceRef = useRef((initialGraph.groups ?? []).length + 1);
+  const clipboardRef = useRef<CanvasClipboard | null>(null);
+  const pasteSequenceRef = useRef(1);
   const { fitView, screenToFlowPosition, zoomTo } = useReactFlow<CanvasFlowNode, Edge>();
   const { zoom } = useViewport();
   const contentNodes = useMemo(() => nodes.filter(isWorkflowNode), [nodes]);
@@ -167,13 +169,14 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       return { ...node, data: { ...node.data, name } };
     }));
   }, [setNodes]);
+  const runThroughNode = useCallback((id: string) => onRun('THROUGH', id), [onRun]);
   const renderNodes = useMemo<CanvasFlowNode[]>(() => nodes.map((node): CanvasFlowNode => {
     if (isWorkflowGroup(node)) {
       return { ...node, data: { ...node.data, childCount: contentNodes.filter((child) => child.parentId === node.id).length, onRename: renameEntity } };
     }
     const runtimeNode = runtimeContentNodes.find((item) => item.id === node.id) ?? node;
-    return { ...runtimeNode, data: { ...runtimeNode.data, mentionNames, onRename: renameEntity } };
-  }), [contentNodes, mentionNames, nodes, renameEntity, runtimeContentNodes]);
+    return { ...runtimeNode, data: { ...runtimeNode.data, mentionNames, onRename: renameEntity, onRun: runThroughNode } };
+  }), [contentNodes, mentionNames, nodes, renameEntity, runThroughNode, runtimeContentNodes]);
 
   const resolveAddPosition = useCallback((explicitPosition?: { x: number; y: number }) => {
     if (explicitPosition) return explicitPosition;
@@ -220,6 +223,30 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     setSelectedIds([id]);
     onToast('节点已复制');
   }, [onToast, selectedNode, setEdges, setNodes]);
+  const copySelection = useCallback(() => {
+    const ids = selectedIds.length ? selectedIds : selectedId ? [selectedId] : [];
+    const clipboard = copyCanvasSelection(nodes, edges, ids);
+    if (!clipboard.nodes.length) return;
+    clipboardRef.current = clipboard;
+    pasteSequenceRef.current = 1;
+    onToast(`已复制 ${clipboard.nodes.length} 个节点`);
+  }, [edges, nodes, onToast, selectedId, selectedIds]);
+  const pasteSelection = useCallback(() => {
+    const clipboard = clipboardRef.current;
+    if (!clipboard?.nodes.length) return;
+    let sequence = 0;
+    const pasted = pasteCanvasSelection(
+      clipboard,
+      () => `p-${Date.now()}-${sequence++}-${Math.random().toString(36).slice(2, 6)}`,
+      Math.min(pasteSequenceRef.current++, 8) * 32,
+    );
+    const pastedIds = pasted.nodes.map((node) => node.id);
+    setNodes((items) => [...items.map((item) => ({ ...item, selected: false })), ...pasted.nodes]);
+    setEdges((items) => [...items, ...pasted.edges]);
+    setSelectedIds(pastedIds);
+    setSelectedId(pastedIds.at(-1) ?? null);
+    onToast(`已粘贴 ${pasted.nodes.length} 个节点`);
+  }, [onToast, setEdges, setNodes]);
   const deleteNode = useCallback((id: string | null = selectedNode?.id ?? null) => {
     if (!id) return;
     setNodes((items) => items.filter((node) => node.id !== id));
@@ -370,6 +397,8 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       if (event.target instanceof Element && event.target.closest('input,textarea,select,[role="combobox"],[contenteditable="true"]')) return;
       const command = event.metaKey || event.ctrlKey;
       if (command && event.key === 'Enter') { event.preventDefault(); runSelected(event.shiftKey); }
+      else if (command && event.key.toLowerCase() === 'c') { event.preventDefault(); copySelection(); }
+      else if (command && event.key.toLowerCase() === 'v') { event.preventDefault(); pasteSelection(); }
       else if (command && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateNode(); }
       else if (command && event.key.toLowerCase() === 'g' && event.shiftKey) { event.preventDefault(); ungroup(); }
       else if (command && event.key.toLowerCase() === 'g') { event.preventDefault(); groupSelected(); }
@@ -383,7 +412,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [deleteNode, duplicateNode, fitView, groupSelected, runSelected, selectedGroup, ungroup, zoom, zoomTo]);
+  }, [copySelection, deleteNode, duplicateNode, fitView, groupSelected, pasteSelection, runSelected, selectedGroup, ungroup, zoom, zoomTo]);
 
   const onConnect = useCallback((connection: Connection) => setEdges((items) => addEdge({ ...connection, animated: false }, items)), [setEdges]);
   const chooseAsset = (id: string) => {
@@ -406,7 +435,6 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     if (action === 'run' && node && isWorkflowNode(node)) onRun('NODE', node.id);
     if (action === 'through' && node && isWorkflowNode(node)) onRun('THROUGH', node.id);
     if (action === 'duplicate' && node && isWorkflowNode(node)) duplicateNode(node);
-    if (action === 'toggle' && node && isWorkflowNode(node)) setNodes((items) => items.map((item) => item.id === node.id && isWorkflowNode(item) ? { ...item, data: { ...item.data, disabled: !item.data.disabled } } : item));
     if (action === 'delete' && node && isWorkflowNode(node)) deleteNode(node.id);
     if (action === 'add-text') addNodeFromPalette({ name: '文本输入', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text' });
     if (action === 'add-media') addNodeFromPalette({ name: '参考素材', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference' });
@@ -470,9 +498,9 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
         <DetailDrawer node={selectedRuntimeNode} upstream={upstream} />
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
-      <NodeInspector node={selectedNode} upstream={upstream} assets={assets} skills={skills ?? []} onChange={updateSelected} onDuplicate={() => duplicateNode()} onDelete={() => deleteNode()} onChooseAssets={() => setAssetPickerOpen(true)} onHighlight={highlightReference} onRenameAsset={onRenameAsset} />
-      {context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button><button onClick={() => contextAction('toggle')}>启用／停用</button><button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
-      {shortcutsOpen && <div className="modal-backdrop"><div className="modal"><header><div><h2>画布快捷键</h2><p>键盘操作不会改变节点内容。</p></div><button className="icon-button" onClick={() => setShortcutsOpen(false)}>×</button></header><div className="shortcut-grid">{[['运行节点','⌘ Enter'],['运行到此','⇧ ⌘ Enter'],['复制节点','⌘ D'],['打组','⌘ G'],['解组','⇧ ⌘ G'],['选择／平移','V / H'],['适应画布','F'],['指针缩放','滚轮']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div></div></div>}
+      <NodeInspector node={selectedNode} upstream={upstream} assets={assets} skills={skills ?? []} onChange={updateSelected} onRun={() => selectedNode && onRun('NODE', selectedNode.id)} onDuplicate={() => duplicateNode()} onDelete={() => deleteNode()} onChooseAssets={() => setAssetPickerOpen(true)} onHighlight={highlightReference} onRenameAsset={onRenameAsset} />
+      {context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button><button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
+      {shortcutsOpen && <div className="modal-backdrop"><div className="modal"><header><div><h2>画布快捷键</h2><p>键盘操作不会改变节点内容。</p></div><button className="icon-button" onClick={() => setShortcutsOpen(false)}>×</button></header><div className="shortcut-grid">{[['运行节点','Ctrl/⌘ Enter'],['运行到此','⇧ Ctrl/⌘ Enter'],['复制','Ctrl/⌘ C'],['粘贴','Ctrl/⌘ V'],['快速创建副本','Ctrl/⌘ D'],['打组','Ctrl/⌘ G'],['解组','⇧ Ctrl/⌘ G'],['选择／平移','V / H'],['适应画布','F'],['指针缩放','滚轮']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div></div></div>}
       <AssetPicker key={`${assetPickerOpen}-${selectedId}`} open={assetPickerOpen} assets={assets} initialIds={(selectedNode?.data.assets || []).slice(0, 1)} onImport={onUpload} onCancel={() => setAssetPickerOpen(false)} onConfirm={chooseAsset} {...(selectedNode?.data.previewAsset ? { allowedKinds: [selectedNode.data.previewAsset.kind] } : {})} />
     </div>
   );

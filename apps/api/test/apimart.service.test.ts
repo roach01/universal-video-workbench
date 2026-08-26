@@ -9,6 +9,10 @@ const server = setupServer(
     submitted = await request.json();
     return HttpResponse.json({ code: 200, data: [{ status: 'submitted', task_id: 'task-1' }] });
   }),
+  http.get('https://getapib.org/f/image/result.png', () => new HttpResponse(
+    Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    { headers: { 'Content-Type': 'image/png' } },
+  )),
 );
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
@@ -24,5 +28,13 @@ describe('ApiMartService', () => {
 
     expect(taskId).toBe('task-1');
     expect(submitted).toEqual({ model: 'gpt-image-2', prompt: 'rainy city', n: 1, size: '16:9', resolution: '2k', image_urls: ['https://r2.test/reference'] });
+  });
+
+  it('downloads results from the exact APIMart storage hosts and rejects other hosts', async () => {
+    const values = { APIMART_RESULT_ALLOWED_HOSTS: ['upload.apimart.ai', 'getapib.org'], ASSET_IMAGE_MAX_BYTES: 1024 * 1024 };
+    const service = new ApiMartService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+
+    await expect(service.downloadResult('https://getapib.org/f/image/result.png')).resolves.toMatchObject({ mimeType: 'image/png' });
+    await expect(service.downloadResult('https://getapib.org.evil.test/f/image/result.png')).rejects.toMatchObject({ code: 'APIMART_RESULT_URL_REJECTED' });
   });
 });

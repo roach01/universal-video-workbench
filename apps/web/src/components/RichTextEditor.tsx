@@ -122,20 +122,22 @@ export default function RichTextEditor({ value, fallback, upstream, onChange, on
     kind: node.data.output.kind,
     file: node.data.output.file,
   }] : []), [upstreamKey]);
+  const mentionItemsRef = useRef(mentionItems);
+  useEffect(() => { mentionItemsRef.current = mentionItems; }, [mentionItems]);
   const extensions = useMemo(() => [
     StarterKit.configure({ blockquote: false, codeBlock: false, heading: false, horizontalRule: false }),
-    Placeholder.configure({ placeholder: mentionItems.length ? '输入内容，键入 @ 引用上游' : '输入节点内容' }),
+    Placeholder.configure({ placeholder: '输入内容，键入 @ 引用上游' }),
     Mention.configure({
       HTMLAttributes: { class: 'rich-mention' },
       deleteTriggerWithBackspace: true,
       renderText: ({ node }) => `@${String(node.attrs.label ?? node.attrs.id)}`,
       suggestion: {
         char: '@',
-        items: ({ query }) => mentionItems.filter((item) => `${item.label}${item.kind}${item.file}`.toLowerCase().includes(query.toLowerCase())).slice(0, 8),
+        items: ({ query }) => mentionItemsRef.current.filter((item) => `${item.label}${item.kind}${item.file}`.toLowerCase().includes(query.toLowerCase())).slice(0, 8),
         render: suggestionRenderer((id) => onHighlightRef.current(id)),
       },
     }),
-  ], [mentionItems]);
+  ], []);
   const initialContent = value?.html || {
     type: 'doc',
     content: [{ type: 'paragraph', ...(fallback ? { content: [{ type: 'text', text: fallback }] } : {}) }],
@@ -149,6 +151,21 @@ export default function RichTextEditor({ value, fallback, upstream, onChange, on
       onChangeRef.current({ html: currentEditor.getHTML(), ...serialized });
     },
   }, [extensions]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const labels = new Map(mentionItems.map((item) => [item.id, item.label]));
+    let transaction = editor.state.tr;
+    editor.state.doc.descendants((node, position) => {
+      if (node.type.name !== 'mention') return;
+      const id = typeof node.attrs.id === 'string' ? node.attrs.id : '';
+      const label = labels.get(id);
+      if (label && label !== node.attrs.label) {
+        transaction = transaction.setNodeMarkup(position, undefined, { ...node.attrs, label });
+      }
+    });
+    if (transaction.docChanged) editor.view.dispatch(transaction);
+  }, [editor, mentionItems]);
 
   if (!editor) return null;
   return (

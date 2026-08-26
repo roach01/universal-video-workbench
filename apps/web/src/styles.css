@@ -304,7 +304,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 /* Node library */
 .node-palette, .node-inspector { min-width: 0; min-height: 0; background: #141817; }
 .node-palette { display: flex; flex-direction: column; border-right: 1px solid var(--border); }
-.node-inspector { border-left: 1px solid var(--border); }
+.node-inspector { display: flex; flex-direction: column; border-left: 1px solid var(--border); }
 .panel-title { display: flex; min-height: 60px; align-items: center; justify-content: space-between; padding: 0 14px; border-bottom: 1px solid var(--border); }
 .panel-title > div strong, .panel-title > div span { display: block; }
 .panel-title > div strong { margin-top: 5px; font-size: 13px; }
@@ -379,6 +379,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .flow-text-heading .inline-edit-value { height: 27px; font-size: 14px; font-weight: 610; line-height: 27px; letter-spacing: -.015em; }
 .flow-text-heading .inline-edit-view, .flow-text-heading .inline-edit-form { grid-template-columns: minmax(0, 1fr) 27px; }
 .flow-text-heading .inline-edit-trigger, .flow-text-heading .inline-edit-confirm { width: 27px; height: 27px; }
+.flow-node-title-actions { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+.flow-node-run { display: grid; width: 26px; height: 26px; flex: 0 0 auto; place-items: center; border: 1px solid rgba(72, 169, 131, .38); border-radius: 6px; background: var(--accent-soft); color: var(--accent-strong); transition: border-color .14s ease, background-color .14s ease, color .14s ease, transform .14s ease; }
+.flow-node-run:hover { border-color: rgba(72, 169, 131, .68); background: rgba(72, 169, 131, .2); color: var(--fg); }
+.flow-node-run:active { transform: translateY(1px); }
+.flow-node-run:focus-visible { outline: 0; box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3px var(--accent); }
+.flow-node-run:disabled { opacity: .38; cursor: not-allowed; transform: none; }
+.flow-node-run:disabled:hover { border-color: rgba(72, 169, 131, .38); background: var(--accent-soft); color: var(--accent-strong); }
 .inline-edit { position: relative; min-width: 0; width: 100%; height: 24px; flex: 1 1 auto; }
 .inline-edit-view, .inline-edit-form { position: absolute; inset: 0; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) 24px; align-items: center; gap: 3px; }
 .inline-edit-value { min-width: 0; height: 24px; overflow: hidden; padding: 0; background: transparent; color: var(--fg); font-size: 12px; font-weight: 620; line-height: 24px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
@@ -430,6 +437,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .flow-group-title { display: grid; height: 40px; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 5px; padding: 0 9px 0 11px; border-bottom: 1px solid rgba(117, 133, 125, .24); color: var(--muted); }
 .flow-group-title > span { padding-left: 5px; color: var(--muted); font: 9px 'Geist Mono Variable', monospace; }
 .flow-group-title .inline-edit-value { font-size: 11px; }
+.flow-group-resize-line { border-color: rgba(72, 169, 131, .62) !important; }
+.flow-group-resize-handle { width: 8px !important; height: 8px !important; border: 1px solid #9ccfbb !important; border-radius: 2px !important; background: #275c48 !important; }
 .canvas-topbar { position: absolute; z-index: 7; top: 13px; right: 13px; left: 13px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
 .tool-group { display: inline-flex; align-items: center; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: rgba(23, 27, 26, .92); box-shadow: 0 9px 28px rgba(0, 0, 0, .22); backdrop-filter: blur(12px); pointer-events: auto; }
 .tool-group button { display: inline-flex; min-height: 31px; align-items: center; gap: 6px; padding: 0 9px; border-radius: 6px; background: transparent; color: var(--muted-strong); font-size: 11px; }
@@ -448,15 +457,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-upload-status strong { color: var(--accent-strong); font: 600 10px 'Geist Mono Variable', monospace; }
 
 /* Inspector */
-.inspector-scroll { height: calc(100% - 60px); overflow: auto; padding: 16px; }
-.inspector-identity { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
-.inspector-identity h2 { margin-bottom: 4px; font-size: 18px; font-weight: 560; letter-spacing: -.02em; }
-.inspector-identity code { color: var(--muted); font-size: 9px; }
-.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 16px; }
-.switch-row strong, .switch-row small { display: block; }
-.switch-row strong { font-size: 12px; }
-.switch-row small { color: var(--muted); font-size: 10px; }
-.switch-row input { width: 36px; height: 20px; accent-color: var(--accent); }
+.inspector-scroll { min-height: 0; flex: 1; overflow: auto; padding: 16px; }
+.inspector-run-button { min-height: 38px; margin-bottom: 16px; }
 .selected-assets { display: grid; gap: 9px; margin-top: 15px; }
 .inspector-asset { overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-raised); }
 .inspector-asset .media-preview { min-height: 100px; }
@@ -472,7 +474,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .inspector-asset > div > span { display: block; margin-top: 5px; overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .asset-replace-button { margin-top: 8px; }
 .asset-replace-hint { display: block; margin-top: 6px; color: var(--muted); font-size: 9px; text-align: center; }
-.inspector-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 20px; }
+.inspector-actions { display: grid; flex: 0 0 auto; grid-template-columns: 1fr 1fr; gap: 7px; padding: 10px 12px 12px; border-top: 1px solid var(--border); background: #141817; }
 .empty-inspector { display: grid; min-height: 220px; place-items: center; padding: 24px; color: var(--muted); text-align: center; }
 .reference-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 16px; }
 .reference-list > span { width: 100%; color: var(--muted); font-size: 11px; }
