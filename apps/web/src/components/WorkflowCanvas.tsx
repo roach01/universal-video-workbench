@@ -170,7 +170,10 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       : { ...edge, animated: false, className: (edge.className ?? '').replace(/\bedge-running\b/g, '').trim() });
   }, [edges, runtimeContentNodes]);
   const selectedNode = contentNodes.find((node) => node.id === selectedId) ?? null;
-  const selectedRuntimeNode = runtimeContentNodes.find((node) => node.id === selectedId) ?? null;
+  const selectedRuntimeNode = useMemo(() => {
+    const node = runtimeContentNodes.find((item) => item.id === selectedId);
+    return node ? { ...node, data: { ...node.data, mentionNames, mentionSources } } : null;
+  }, [mentionNames, mentionSources, runtimeContentNodes, selectedId]);
   const selectedGroup = groupNodes.find((node) => node.id === selectedId) ?? null;
   const groupableSelected = contentNodes.filter((node) => selectedIds.includes(node.id) && !node.parentId);
 
