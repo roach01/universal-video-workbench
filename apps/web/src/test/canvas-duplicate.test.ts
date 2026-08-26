@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Edge } from '@xyflow/react';
 import { copyCanvasSelection, duplicateConnectedEdges, pasteCanvasSelection } from '../lib/canvas-duplicate';
-import type { CanvasFlowNode, WorkflowGroupNode, WorkflowNode } from '../types';
+import { isWorkflowNode, type CanvasFlowNode, type WorkflowGroupNode, type WorkflowNode } from '../types';
 
 const contentNode = (id: string, parentId?: string): WorkflowNode => ({
   id,
@@ -62,5 +62,33 @@ describe('duplicateConnectedEdges', () => {
 
     expect(pasted.nodes).toHaveLength(2);
     expect(pasted.nodes.find((node) => node.id === 'child-copy')?.parentId).toBe('group-copy');
+  });
+
+  it('remaps prompt mentions and reference roles when their source is copied too', () => {
+    const source = contentNode('source');
+    const optimizer: WorkflowNode = {
+      ...contentNode('optimizer'),
+      data: {
+        ...contentNode('optimizer').data,
+        nodeType: 'optimize.prompt',
+        config: {
+          targetModel: 'minimax-h3',
+          model: 'deepseek-v4-flash',
+          prompt: '优化 {{node:source}}',
+          referenceRoles: { source: 'first-frame' },
+          content: { html: '<p><span data-type="mention" data-id="source">@人物</span></p>', template: '优化 {{node:source}}', mentions: ['source'] },
+        },
+      },
+    };
+    const clipboard = copyCanvasSelection([source, optimizer], [{ id: 'source-optimizer', source: 'source', target: 'optimizer' }], ['source', 'optimizer']);
+    const ids = ['source-copy', 'optimizer-copy'];
+    const pasted = pasteCanvasSelection(clipboard, () => ids.shift()!, 32);
+    const optimizerCopy = pasted.nodes.find((node) => node.id === 'optimizer-copy');
+
+    expect(isWorkflowNode(optimizerCopy!) && optimizerCopy.data.config).toMatchObject({
+      prompt: '优化 {{node:source-copy}}',
+      referenceRoles: { 'source-copy': 'first-frame' },
+      content: { template: '优化 {{node:source-copy}}', mentions: ['source-copy'] },
+    });
   });
 });

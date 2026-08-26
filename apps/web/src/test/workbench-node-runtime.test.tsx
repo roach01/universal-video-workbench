@@ -26,6 +26,20 @@ function renderNode(data: Record<string, unknown>, selected = false) {
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('shows the official React Flow resize handles only while selected', () => {
+    const data = {
+      name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
+      config: { text: '15 秒视频需求' }, summary: 'input.text', onRename: vi.fn(),
+    };
+    const { container, unmount } = renderNode(data, true);
+
+    expect(container.querySelectorAll('.flow-node-resize-handle')).toHaveLength(4);
+    unmount();
+
+    const unselected = renderNode(data, false);
+    expect(unselected.container.querySelectorAll('.flow-node-resize-handle')).toHaveLength(0);
+  });
+
   it('renders text input as a document card that can receive and emit references', () => {
     const { container } = renderNode({
       name: '旁白文稿', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
@@ -52,7 +66,7 @@ describe('WorkbenchNode runtime result', () => {
     });
 
     expect(screen.getByLabelText('15秒视频，@白白1.png和女孩一起打篮球')).toBeInTheDocument();
-    expect(screen.getByText('@白白1.png')).toHaveClass('flow-reference-token');
+    expect(screen.getByText('@白白1.png')).toHaveClass('node-reference-token', 'flow-reference-token');
   });
 
   it('marks reference images for intrinsic-ratio rendering', () => {

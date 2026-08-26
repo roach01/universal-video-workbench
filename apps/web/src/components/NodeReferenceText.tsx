@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ReferencePreview } from '../types';
 import AppTooltip from './ui/AppTooltip';
-import ReferenceTooltip from './ui/ReferenceTooltip';
+import { NodeReferenceToken } from './ui/NodeReference';
 
 interface NodeReferenceTextProps {
   value: string;
@@ -35,9 +35,13 @@ export default function NodeReferenceText({
   if (cursor < template.length) parts.push({ text: template.slice(cursor) });
   const hasReferences = parts.some((part) => part.nodeId);
   const content: ReactNode = hasReferences ? parts.map((part, index) => part.nodeId ? (
-    <ReferenceTooltip key={`${part.nodeId}-${index}`} source={mentionSources[part.nodeId]}>
-      <span className="flow-reference-token">{part.text}</span>
-    </ReferenceTooltip>
+    <NodeReferenceToken
+      key={`${part.nodeId}-${index}`}
+      name={mentionNames[part.nodeId] ?? '已删除节点'}
+      source={mentionSources[part.nodeId]}
+      invalid={!mentionNames[part.nodeId]}
+      className="flow-reference-token"
+    />
   ) : <span key={index}>{part.text}</span>) : value;
   const accessibleText = hasReferences
     ? template.replace(token, (_match, nodeId: string) => `@${mentionNames[nodeId] ?? '已删除节点'}`)

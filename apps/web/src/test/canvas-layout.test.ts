@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutCanvasNodes } from '../lib/canvas-layout';
+import { canvasNodeSize, layoutCanvasNodes } from '../lib/canvas-layout';
 import type { CanvasFlowNode, WorkflowNode } from '../types';
 
 const contentNode = (id: string, parentId?: string): WorkflowNode => ({
@@ -18,6 +18,14 @@ const contentNode = (id: string, parentId?: string): WorkflowNode => ({
 });
 
 describe('canvas auto layout', () => {
+  it('uses dimensions emitted by React Flow resizers for content nodes and groups', () => {
+    expect(canvasNodeSize({ ...contentNode('resized'), width: 420, height: 260 })).toEqual({ width: 420, height: 260 });
+    expect(canvasNodeSize({
+      id: 'group-resized', type: 'group', position: { x: 0, y: 0 }, width: 640, height: 420,
+      style: { width: 300, height: 180 }, data: { name: '分组', childCount: 0 },
+    })).toEqual({ width: 640, height: 420 });
+  });
+
   it('lays out grouped children before arranging the group with the remaining graph', () => {
     const nodes: CanvasFlowNode[] = [
       { id: 'group-1', type: 'group', position: { x: 0, y: 0 }, style: { width: 300, height: 180 }, data: { name: '分组', childCount: 2 } },

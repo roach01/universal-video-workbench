@@ -1,6 +1,7 @@
 import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
+import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { RunExecutorService } from '../src/worker/run-executor.service.js';
 
 describe('RunExecutorService diagnostics', () => {
@@ -137,10 +138,10 @@ describe('RunExecutorService diagnostics', () => {
             model: 'deepseek-v4-flash',
             prompt: '优化 {{node:input-node}} 给出最终提示词',
             content: {
-              html: '<p><span data-type="skillMention" data-id="skill-version-1"></span>优化 <span data-type="mention" data-id="input-node"></span> 给出最终提示词</p>',
+              html: `<p><span data-type="skillMention" data-id="${MINIMAX_H3_SYSTEM_SKILL.version.id}"></span>优化 <span data-type="mention" data-id="input-node"></span> 给出最终提示词</p>`,
               template: '优化 {{node:input-node}} 给出最终提示词',
               mentions: ['input-node'],
-              skillVersionIds: ['skill-version-1'],
+              skillVersionIds: [MINIMAX_H3_SYSTEM_SKILL.version.id],
             },
           },
         },
@@ -166,17 +167,11 @@ describe('RunExecutorService diagnostics', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-      skillVersion: {
-        findMany: vi.fn().mockResolvedValue([{
-          id: 'skill-version-1',
-          promptTemplate: '# H3 Prompt Writing\n按指定结构输出。',
-          resources: { 'references/base-en.txt': 'integrated_multimodal_description: ...' },
-          skill: { name: 'h3-prompt-writing' },
-        }]),
-      },
+      skillVersion: { findMany: vi.fn().mockResolvedValue([]) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-1', kind: 'IMAGE' }]) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
-    const deepSeek = { generate: vi.fn().mockResolvedValue('最终提示词：{{node:image-node}} <Picture 1> 在篮球场运球。') };
+    const deepSeek = { generate: vi.fn().mockResolvedValue('### I2VA 最终提示词\n\n```text\n{{node:image-node}} <Subject 1> 在篮球场运球。\n```') };
     const service = new RunExecutorService(
       prisma as never,
       deepSeek as never,
@@ -188,24 +183,94 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-skill', 'worker-1');
 
-    expect(prisma.skillVersion.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: { in: ['skill-version-1'] }, skill: { userId: 'user-1', enabled: true } },
-    }));
+    expect(prisma.skillVersion.findMany).not.toHaveBeenCalled();
     expect(deepSeek.generate).toHaveBeenCalledTimes(1);
     expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
       model: 'deepseek-v4-flash',
       prompt: '优化 15秒视频，@白白1.png和女孩一起打篮球 给出最终提示词',
-      systemPrompt: expect.stringMatching(/H3 Prompt Writing[\s\S]*references\/base-en\.txt[\s\S]*integrated_multimodal_description/),
+      systemPrompt: expect.stringMatching(/MiniMax H3[\s\S]*只输出最终提示词正文/),
     }));
     const generatedSystemPrompt = deepSeek.generate.mock.calls[0]?.[0].systemPrompt ?? '';
     expect(generatedSystemPrompt).toMatch(/\{\{node:image-node\}\}[\s\S]*白白1\.png[\s\S]*asset\.reference/);
     expect(generatedSystemPrompt).toMatch(/\{\{node:input-node\}\}[\s\S]*原始需求[\s\S]*input\.text/);
+    expect(generatedSystemPrompt).toContain('只输出最终提示词正文');
+    expect(generatedSystemPrompt).toContain('不得把它写成首帧');
     expect(new Set([...generatedSystemPrompt.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]))).toEqual(new Set(['image-node', 'input-node']));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ input: expect.objectContaining({ skillVersionIds: ['skill-version-1'] }) }),
+      data: expect.objectContaining({ input: expect.objectContaining({ skillVersionIds: [MINIMAX_H3_SYSTEM_SKILL.version.id] }) }),
     }));
     expect(prisma.artifact.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ textContent: '最终提示词：{{node:image-node}} <Picture 1> 在篮球场运球。' }),
+      data: expect.objectContaining({ textContent: '{{node:image-node}} <Subject 1> 在篮球场运球。' }),
+    }));
+  });
+
+  it('optimizes a MiniMax H3 prompt with explicit subject semantics and stores only the final prompt', async () => {
+    const graph = {
+      nodes: [
+        { id: 'image-node', type: 'asset.reference', name: '人物定妆.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        {
+          id: 'input-node', type: 'input.text', name: '原始需求', position: { x: 200, y: 0 },
+          config: { text: '15 秒视频，{{node:image-node}} 和女孩一起打篮球', content: { html: '<p></p>', template: '15 秒视频，{{node:image-node}} 和女孩一起打篮球', mentions: ['image-node'] } },
+        },
+        {
+          id: 'optimizer-node', type: 'optimize.prompt', name: 'H3 提示词优化', position: { x: 400, y: 0 },
+          config: {
+            targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '优化 {{node:input-node}}', referenceRoles: { 'image-node': 'subject' },
+            content: { html: '<p></p>', template: '优化 {{node:input-node}}', mentions: ['input-node'] },
+          },
+        },
+      ],
+      edges: [
+        { id: 'image-input', source: 'image-node', target: 'input-node' },
+        { id: 'input-optimizer', source: 'input-node', target: 'optimizer-node' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-optimizer', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'image-run', nodeId: 'image-node', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['asset-1'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'input-run', nodeId: 'input-node', nodeType: 'input.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'optimizer-run', nodeId: 'optimizer-node', nodeType: 'optimize.prompt', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-1', kind: 'IMAGE' }]) },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const deepSeek = { generate: vi.fn().mockResolvedValue('## 最终视频提示词\n```text\n{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.\n```') };
+    const service = new RunExecutorService(
+      prisma as never,
+      deepSeek as never,
+      {} as never,
+      {} as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-optimizer', 'worker-1');
+
+    expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'deepseek-v4-flash',
+      prompt: '优化 15 秒视频，@人物定妆.png 和女孩一起打篮球',
+      systemPrompt: expect.stringMatching(/只输出最终提示词正文[\s\S]*人物\/主体参考[\s\S]*不得把它写成首帧/),
+    }));
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'optimizer-run' },
+      data: expect.objectContaining({ input: expect.objectContaining({ references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', role: 'subject' })]) }) }),
+    }));
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'optimizer-run' },
+      data: expect.objectContaining({ output: { kind: 'text', text: '{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.', providerText: '<Subject 1> dribbles while the camera tracks sideways.' } }),
+    }));
+    expect(prisma.artifact.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ textContent: '{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.' }),
     }));
   });
 

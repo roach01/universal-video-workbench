@@ -3,6 +3,11 @@ import { z } from 'zod';
 export const deepseekModelSchema = z.enum(['deepseek-v4-flash', 'deepseek-v4-pro']);
 export type DeepseekModel = z.infer<typeof deepseekModelSchema>;
 
+export const promptOptimizerTargetSchema = z.enum(['minimax-h3']);
+export type PromptOptimizerTarget = z.infer<typeof promptOptimizerTargetSchema>;
+export const promptReferenceRoleSchema = z.enum(['context', 'subject', 'first-frame', 'last-frame', 'style', 'scene', 'motion', 'audio', 'reference']);
+export type PromptReferenceRole = z.infer<typeof promptReferenceRoleSchema>;
+
 export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
@@ -62,6 +67,8 @@ const baseNode = {
   id: z.string().min(1).max(128),
   name: z.string().min(1).max(120),
   position: positionSchema,
+  width: z.number().min(200).max(1_600).optional(),
+  height: z.number().min(96).max(1_600).optional(),
   groupId: idSchema.optional(),
   disabled: z.boolean().optional(),
 };
@@ -69,6 +76,17 @@ const baseNode = {
 export const canvasNodeSchema = z.discriminatedUnion('type', [
   z.object({ ...baseNode, type: z.literal('input.text'), config: z.object({ text: z.string().max(20_000), content: richTextContentSchema.optional() }) }),
   z.object({ ...baseNode, type: z.literal('asset.reference'), config: z.object({ assetIds: z.array(z.string()).max(16), content: richTextContentSchema.optional() }) }),
+  z.object({
+    ...baseNode,
+    type: z.literal('optimize.prompt'),
+    config: z.object({
+      targetModel: promptOptimizerTargetSchema,
+      model: deepseekModelSchema,
+      prompt: z.string().max(20_000),
+      content: richTextContentSchema.optional(),
+      referenceRoles: z.record(idSchema, promptReferenceRoleSchema).default({}),
+    }),
+  }),
   z.object({
     ...baseNode,
     type: z.literal('generate.text'),
@@ -334,6 +352,23 @@ export const installGitSkillInputSchema = z.object({
   ref: z.string().max(255).optional(),
 });
 export type InstallGitSkillInput = z.infer<typeof installGitSkillInputSchema>;
+
+export const skillSourceTypeSchema = z.enum(['ZIP', 'GIT', 'SYSTEM']);
+export const skillVersionSchema = z.object({
+  id: idSchema,
+  version: z.string().min(1).max(64),
+  sourceType: skillSourceTypeSchema,
+  createdAt: z.string().optional(),
+});
+export const skillSchema = z.object({
+  id: idSchema,
+  name: z.string().min(1).max(120),
+  description: z.string(),
+  enabled: z.boolean(),
+  readOnly: z.boolean().default(false),
+  versions: z.array(skillVersionSchema),
+});
+export type SkillDto = z.infer<typeof skillSchema>;
 
 export const comfyUiWorkflowSchema = z.record(z.string(), z.unknown())
   .refine((workflow) => Object.keys(workflow).length > 0, '工作流 JSON 不能为空')
@@ -704,7 +739,7 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
   if (graph.nodes.some((node) => node.type === 'skill.prompt' && !node.disabled && node.config.skillVersionId === 'unconfigured')) {
     errors.push('Skill 节点尚未选择版本');
   }
-  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image') && !node.disabled
+  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'optimize.prompt') && !node.disabled
     && !(node.config.content?.template ?? node.config.prompt).trim()
     && !(node.type === 'generate.text' && node.config.content?.skillVersionIds?.length))) {
     errors.push('生成节点内容不能为空');

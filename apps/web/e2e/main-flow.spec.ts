@@ -1,5 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
+
+const flowNodeId = (card: Locator) => card.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " react-flow__node ")][1]').getAttribute('data-id');
 
 test('registers, uses history routes, organizes assets and drags nodes and files onto a project canvas', async ({ page, context }) => {
   test.setTimeout(150_000);
@@ -224,7 +226,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(textCard).toHaveClass(/node-input-text/);
   await expect(textCard.getByText('文本源', { exact: true })).toBeVisible();
   await expect(textCard.locator('.react-flow__handle.target')).toBeVisible();
-  const textFlowNodeId = await textCard.locator('xpath=..').getAttribute('data-id');
+  const textFlowNodeId = await flowNodeId(textCard);
   expect(textFlowNodeId).toBeTruthy();
   const stableTextCard = page.locator(`.react-flow__node[data-id="${textFlowNodeId}"] .flow-card`);
   const cardBeforeHover = await textCard.boundingBox();
@@ -254,7 +256,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const generateTextNode = page.locator('.palette-item').filter({ hasText: '文字生成' });
   await generateTextNode.dragTo(canvas, { targetPosition: { x: 450, y: 210 } });
   const generateTextCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '文字生成', exact: true }) });
-  const generateTextFlowNodeId = await generateTextCard.locator('xpath=..').getAttribute('data-id');
+  const generateTextFlowNodeId = await flowNodeId(generateTextCard);
   expect(generateTextFlowNodeId).toBeTruthy();
   await textCard.locator('.react-flow__handle.source').dragTo(generateTextCard.locator('.react-flow__handle.target'));
   await generateTextCard.click();
@@ -309,7 +311,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const imageNode = page.locator('.palette-item').filter({ hasText: '图生图' });
   await imageNode.dragTo(canvas, { targetPosition: { x: 450, y: 310 } });
   const imageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图', exact: true }) });
-  const imageFlowNodeId = await imageCard.locator('xpath=..').getAttribute('data-id');
+  const imageFlowNodeId = await flowNodeId(imageCard);
   expect(imageFlowNodeId).toBeTruthy();
   await imageCard.click();
   await expect(imageCard).toHaveClass(/selected/);
@@ -327,7 +329,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(referenceCard).toBeVisible();
   await expect(referenceCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
   await expect(referenceCard.getByRole('img', { name: 'reference.png' })).toHaveCSS('object-fit', 'contain');
-  const referenceFlowNodeId = await referenceCard.locator('xpath=..').getAttribute('data-id');
+  const referenceFlowNodeId = await flowNodeId(referenceCard);
   expect(referenceFlowNodeId).toBeTruthy();
   await referenceCard.locator('.react-flow__handle.source').dragTo(textCard.locator('.react-flow__handle.target'));
   await textCard.click();
@@ -353,7 +355,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.keyboard.press('Control+v');
   const duplicateImageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图 副本', exact: true }) });
   await expect(duplicateImageCard).toBeVisible();
-  const duplicateImageNodeId = await duplicateImageCard.locator('xpath=..').getAttribute('data-id');
+  const duplicateImageNodeId = await flowNodeId(duplicateImageCard);
   expect(duplicateImageNodeId).toBeTruthy();
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as {
@@ -500,7 +502,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.keyboard.press('Control+d');
   const groupedDuplicate = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '镜头描述 副本', exact: true }) });
   await expect(groupedDuplicate).toBeVisible();
-  const groupedDuplicateId = await groupedDuplicate.locator('xpath=..').getAttribute('data-id');
+  const groupedDuplicateId = await flowNodeId(groupedDuplicate);
   expect(groupedDuplicateId).toBeTruthy();
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; groupId?: string }> } | undefined;

@@ -8,7 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
-import type { InstallGitSkillInput } from '@uvb/contracts';
+import type { InstallGitSkillInput, SkillDto } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -16,6 +16,7 @@ import { isSafeGitResolutionAddress, parseGitSkillSource } from './git-source.js
 import { parseSkillMarkdown, type ParsedSkill } from './skill-parser.js';
 import { decodeSkillResource, isSkillTextResource } from './skill-resources.js';
 import { readSkillPackageFromZip } from './zip-reader.js';
+import { isSystemSkillId, isSystemSkillName, systemSkillDtos } from './system-skills.js';
 
 @Injectable()
 export class SkillsService {
@@ -64,6 +65,7 @@ export class SkillsService {
   }
 
   async updateGit(userId: string, skillId: string) {
+    if (isSystemSkillId(skillId)) throw new DomainError('SYSTEM_SKILL_READ_ONLY', '系统内置 Skill 不允许更新', HttpStatus.CONFLICT);
     const version = await this.prisma.skillVersion.findFirst({
       where: { skillId, skill: { userId }, sourceType: 'GIT' },
       orderBy: { createdAt: 'desc' },
@@ -73,16 +75,34 @@ export class SkillsService {
   }
 
   async list(userId: string) {
-    return this.prisma.skill.findMany({ where: { userId }, include: { versions: { orderBy: { createdAt: 'desc' } } }, orderBy: { updatedAt: 'desc' } });
+    const installed = await this.prisma.skill.findMany({ where: { userId }, include: { versions: { orderBy: { createdAt: 'desc' } } }, orderBy: { updatedAt: 'desc' } });
+    const legacySystemVersions = new Map<string, SkillDto['versions']>();
+    const userSkills: SkillDto[] = [];
+    for (const skill of installed) {
+      const versions: SkillDto['versions'] = skill.versions.map((version) => ({
+        id: version.id,
+        version: version.version,
+        sourceType: version.sourceType,
+        createdAt: version.createdAt.toISOString(),
+      }));
+      if (isSystemSkillName(skill.name)) {
+        legacySystemVersions.set(skill.name.toLowerCase(), versions);
+        continue;
+      }
+      userSkills.push({ id: skill.id, name: skill.name, description: skill.description, enabled: skill.enabled, readOnly: false, versions });
+    }
+    return [...systemSkillDtos(legacySystemVersions), ...userSkills];
   }
 
   async setEnabled(userId: string, skillId: string, enabled: boolean) {
+    if (isSystemSkillId(skillId)) throw new DomainError('SYSTEM_SKILL_READ_ONLY', '系统内置 Skill 始终启用', HttpStatus.CONFLICT);
     const result = await this.prisma.skill.updateMany({ where: { id: skillId, userId }, data: { enabled } });
     if (!result.count) throw new DomainError('SKILL_NOT_FOUND', 'Skill 不存在', HttpStatus.NOT_FOUND);
     return this.prisma.skill.findUniqueOrThrow({ where: { id: skillId }, include: { versions: true } });
   }
 
   private async persist(userId: string, parsed: ParsedSkill, sourceType: 'ZIP' | 'GIT', sourceUri: string | null, sourceRevision: string | null) {
+    if (isSystemSkillName(parsed.manifest.name)) throw new DomainError('SYSTEM_SKILL_RESERVED', '该 Skill 已由系统内置维护，无需重复安装', HttpStatus.CONFLICT);
     const checksum = createHash('sha256')
       .update(JSON.stringify(parsed.manifest))
       .update('\0')

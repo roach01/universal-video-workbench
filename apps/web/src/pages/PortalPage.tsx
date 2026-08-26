@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AssetFolderDto, AssetKind, CurrentUser, ProjectDto } from '@uvb/contracts';
+import type { AssetFolderDto, AssetKind, CurrentUser, ProjectDto, SkillDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import {
   ArrowLeft, ArrowUpRight, Box, Check, ChevronRight, CircleAlert, Film, Folder,
   FolderOpen, Grid2X2, Image as ImageIcon, LoaderCircle, LogOut, MoreHorizontal,
-  Music2, Pencil, Plus, Search, Settings as SettingsIcon, Sparkles, Trash2, Upload, X,
+  LockKeyhole, Music2, Pencil, Plus, Search, Settings as SettingsIcon, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
@@ -30,14 +30,6 @@ interface AssetUploadTask {
   percent: number;
   phase: UploadTaskPhase;
   error?: string;
-}
-
-interface SkillDto {
-  id: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  versions: Array<{ id: string; version: string; sourceType: 'ZIP' | 'GIT'; createdAt: string }>;
 }
 
 const navigation: Array<{ view: PortalView; label: string; href: string; icon: typeof Grid2X2 }> = [
@@ -440,7 +432,18 @@ function SkillsView({ skills, onRefresh, notify }: { skills: SkillDto[]; onRefre
     <section className="portal-content skill-view">
       <header className="portal-heading"><h1>Skills</h1><button className="button primary" onClick={() => setInstallerOpen(true)}><Plus size={16} />安装 Skill</button></header>
       <div className="skill-list">
-        {skills.map((skill, index) => <article className="skill-row" key={skill.id}><span className="skill-index">{String(index + 1).padStart(2, '0')}</span><div><span className="eyebrow">{skill.versions[0]?.sourceType ?? 'SKILL'} / {skill.versions[0]?.version ?? 'UNVERSIONED'}</span><h2>{skill.name}</h2><p>{skill.description || '声明式工作流能力'}</p></div><button className={`skill-toggle ${skill.enabled ? 'active' : ''}`} aria-pressed={skill.enabled} onClick={async () => { await apiJson(`skills/${skill.id}`, { method: 'patch', json: { enabled: !skill.enabled } }); await onRefresh(); notify(skill.enabled ? 'Skill 已停用' : 'Skill 已启用'); }}><span />{skill.enabled ? '已启用' : '已停用'}</button><ChevronRight size={18} /></article>)}
+        {skills.map((skill, index) => <article className={`skill-row ${skill.readOnly ? 'system-skill' : ''}`} key={skill.id}>
+          <span className="skill-index">{String(index + 1).padStart(2, '0')}</span>
+          <div>
+            <span className="eyebrow">{skill.versions[0]?.sourceType ?? 'SKILL'} / {skill.versions[0]?.version ?? 'UNVERSIONED'}</span>
+            <h2>{skill.name}{skill.readOnly && <span className="system-skill-badge"><LockKeyhole size={11} />系统内置</span>}</h2>
+            <p>{skill.description || '声明式工作流能力'}</p>
+          </div>
+          {skill.readOnly
+            ? <span className="skill-readonly"><LockKeyhole size={13} />始终启用</span>
+            : <button className={`skill-toggle ${skill.enabled ? 'active' : ''}`} aria-pressed={skill.enabled} onClick={async () => { await apiJson(`skills/${skill.id}`, { method: 'patch', json: { enabled: !skill.enabled } }); await onRefresh(); notify(skill.enabled ? 'Skill 已停用' : 'Skill 已启用'); }}><span />{skill.enabled ? '已启用' : '已停用'}</button>}
+          <ChevronRight size={18} />
+        </article>)}
         {!skills.length && <div className="portal-empty"><Sparkles size={30} /><strong>尚未安装 Skill</strong><p>从 ZIP 或公开 HTTPS Git 仓库安装。</p></div>}
       </div>
       <SkillInstaller open={installerOpen} onClose={() => setInstallerOpen(false)} onInstall={async (source) => { if (source.mode === 'zip') { const body = new FormData(); body.append('file', source.file); await apiJson('skills/zip', { method: 'post', body }); } else { await apiJson('skills/git', { method: 'post', json: { url: source.url } }); } await onRefresh(); setInstallerOpen(false); notify('Skill 已验证并安装'); }} />

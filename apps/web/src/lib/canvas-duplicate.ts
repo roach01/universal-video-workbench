@@ -1,6 +1,6 @@
 import type { Edge } from '@xyflow/react';
 import cloneDeep from 'lodash-es/cloneDeep';
-import { isWorkflowGroup, type CanvasFlowNode } from '../types';
+import { isWorkflowGroup, isWorkflowNode, type CanvasFlowNode } from '../types';
 
 export interface CanvasClipboard {
   nodes: CanvasFlowNode[];
@@ -43,7 +43,7 @@ export function pasteCanvasSelection(clipboard: CanvasClipboard, createId: () =>
     const id = idMap.get(node.id)!;
     const copiedParentId = node.parentId ? idMap.get(node.parentId) : undefined;
     const positionOffset = copiedParentId ? 0 : offset;
-    return {
+    const copy = {
       ...node,
       id,
       position: { x: node.position.x + positionOffset, y: node.position.y + positionOffset },
@@ -51,6 +51,24 @@ export function pasteCanvasSelection(clipboard: CanvasClipboard, createId: () =>
       ...(copiedParentId ? { parentId: copiedParentId } : {}),
       data: { ...node.data, name: `${node.data.name} 副本` },
     } as CanvasFlowNode;
+    if (!isWorkflowNode(copy)) return copy;
+
+    const remapTokenString = (value: unknown) => typeof value === 'string'
+      ? value.replace(/\{\{node:([^{}]+)\}\}/g, (token, nodeId: string) => `{{node:${idMap.get(nodeId) ?? nodeId}}}`)
+      : value;
+    const config = { ...copy.data.config };
+    for (const key of ['text', 'prompt', 'input']) if (key in config) config[key] = remapTokenString(config[key]);
+    if (config.content && typeof config.content === 'object') {
+      const content = { ...(config.content as Record<string, unknown>) };
+      content.template = remapTokenString(content.template);
+      content.html = typeof content.html === 'string' ? content.html.replace(/data-id=(['"])([^'"]+)\1/g, (attribute, quote: string, nodeId: string) => `data-id=${quote}${idMap.get(nodeId) ?? nodeId}${quote}`) : content.html;
+      if (Array.isArray(content.mentions)) content.mentions = content.mentions.map((nodeId) => typeof nodeId === 'string' ? idMap.get(nodeId) ?? nodeId : nodeId);
+      config.content = content;
+    }
+    if (config.referenceRoles && typeof config.referenceRoles === 'object') {
+      config.referenceRoles = Object.fromEntries(Object.entries(config.referenceRoles as Record<string, unknown>).map(([nodeId, role]) => [idMap.get(nodeId) ?? nodeId, role]));
+    }
+    return { ...copy, data: { ...copy.data, config } };
   });
   const edges = cloneDeep(clipboard.edges).map((edge, index) => {
     const source = idMap.get(edge.source) ?? edge.source;

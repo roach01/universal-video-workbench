@@ -114,6 +114,41 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph).errors).toEqual([]);
   });
 
+  it('preserves a model-specific prompt optimizer and explicit reference roles', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'image-1', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        {
+          id: 'optimizer-1',
+          type: 'optimize.prompt',
+          name: 'H3 提示词优化',
+          position: { x: 220, y: 0 },
+          config: {
+            targetModel: 'minimax-h3',
+            model: 'deepseek-v4-flash',
+            prompt: '生成 15 秒篮球视频提示词',
+            referenceRoles: { 'image-1': 'subject' },
+          },
+        },
+      ],
+      edges: [{ id: 'edge-1', source: 'image-1', target: 'optimizer-1' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[1]).toMatchObject({ type: 'optimize.prompt', config: { targetModel: 'minimax-h3', referenceRoles: { 'image-1': 'subject' } } });
+    expect(validateRunnableGraph(graph).errors).toEqual([]);
+  });
+
+  it('preserves user-resized node dimensions', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{ ...textNode, width: 420, height: 260 }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[0]).toMatchObject({ width: 420, height: 260 });
+  });
+
   it('allows rich-text mentions only when they point to an upstream node', () => {
     const content = { html: '<p><span data-type="mention" data-id="input-1">@创意简报</span></p>', template: '{{node:input-1}}', mentions: ['input-1'] };
     const graph = canvasGraphSchema.parse({

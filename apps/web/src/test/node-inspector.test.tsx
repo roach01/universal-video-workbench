@@ -88,6 +88,56 @@ describe('NodeInspector', () => {
     expect(screen.getByText('图片 1 / 10')).toBeInTheDocument();
   });
 
+  it('configures MiniMax H3 reference images as subjects by default', () => {
+    const optimizerNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: 'H3 提示词优化',
+        kind: 'PROMPT',
+        glyph: 'OPT',
+        nodeType: 'optimize.prompt',
+        config: { targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '生成 15 秒视频提示词', referenceRoles: {} },
+        output: { port: 'output', kind: 'text', file: 'H3 提示词优化.txt' },
+      },
+    } as unknown as WorkflowNode;
+    const imageNode = {
+      ...node,
+      id: 'image-node',
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '人物定妆.png',
+        kind: 'MEDIA',
+        glyph: 'REF',
+        nodeType: 'asset.reference',
+        config: { assetIds: ['asset-1'] },
+        output: { port: 'output', kind: 'image', file: '人物定妆.png' },
+      },
+    } as unknown as WorkflowNode;
+
+    render(<NodeInspector
+      node={optimizerNode}
+      upstream={[imageNode]}
+      assets={[]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByRole('combobox', { name: '目标视频模型' })).toHaveTextContent('MiniMax H3');
+    expect(screen.getByRole('combobox', { name: '人物定妆.png 引用用途' })).toHaveTextContent('人物 / 主体');
+    expect(screen.getAllByRole('button', { name: '@人物定妆.png' })[0]).toHaveClass('node-reference-token', 'mention');
+    expect(screen.getByText('图片默认作为人物 / 主体参考；只有“首帧”会约束 0 秒画面')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '运行此节点' }).at(-1)).toBeEnabled();
+  });
+
   it('keeps LibTV configurable while clearly disabling execution', () => {
     const videoNode = {
       ...node,
@@ -119,5 +169,47 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: 'LibTV 模型' })).toHaveTextContent('Wan 3.0');
     expect(screen.getByRole('button', { name: 'LibTV 暂不可运行' })).toBeDisabled();
     expect(screen.getByText('LibTV 当前仅保存节点配置，执行逻辑尚未开放。')).toBeInTheDocument();
+  });
+
+  it('resolves artifact node tokens from the frozen run reference manifest', () => {
+    const generatedNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '优化后',
+        kind: 'TEXT API',
+        glyph: 'LLM',
+        nodeType: 'generate.text',
+        config: { model: 'deepseek-v4-flash', prompt: '优化提示词' },
+        runtime: {
+          id: 'node-run-1', nodeId: 'text-node', nodeType: 'generate.text', status: 'SUCCEEDED', attempt: 1, provider: 'deepseek',
+          input: { references: [{ token: '{{node:image-node}}', nodeId: 'image-node', nodeName: '白白1.png', nodeType: 'asset.reference' }] },
+          output: { kind: 'text', text: '使用 {{node:image-node}} <Subject 1>。' }, errorCategory: null, errorMessage: null, diagnostic: null,
+          startedAt: '2026-08-26T00:00:00Z', finishedAt: '2026-08-26T00:00:01Z', updatedAt: '2026-08-26T00:00:01Z',
+          artifacts: [{
+            id: 'artifact-1', nodeRunId: 'node-run-1', assetId: null, kind: 'TEXT', name: '优化后.txt', mimeType: 'text/plain',
+            textContent: '使用 {{node:image-node}} <Subject 1>。', jsonContent: null, createdAt: '2026-08-26T00:00:01Z',
+          }],
+        },
+      },
+    } as unknown as WorkflowNode;
+
+    render(<NodeInspector
+      node={generatedNode}
+      upstream={[]}
+      assets={[]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByText('@白白1.png')).toHaveClass('flow-reference-token');
+    expect(screen.queryByText('@已删除节点')).not.toBeInTheDocument();
   });
 });

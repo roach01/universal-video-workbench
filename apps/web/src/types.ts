@@ -85,7 +85,8 @@ export interface SkillOption {
   name: string;
   description?: string;
   enabled: boolean;
-  versions: Array<{ id: string; version: string }>;
+  readOnly?: boolean;
+  versions: Array<{ id: string; version: string; sourceType?: 'ZIP' | 'GIT' | 'SYSTEM' }>;
 }
 
 export interface CanvasContextMenu {

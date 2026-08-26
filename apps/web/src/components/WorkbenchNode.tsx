@@ -1,4 +1,4 @@
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
@@ -23,6 +23,8 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
       return { body: authored || plainText(data.config.text) || '输入文本内容' };
     case 'generate.text':
       return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词', meta: plainText(data.config.model) || 'DeepSeek' };
+    case 'optimize.prompt':
+      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写视频提示词需求', meta: data.config.targetModel === 'minimax-h3' ? 'MiniMax H3' : plainText(data.config.targetModel) };
     case 'generate.image':
       return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写图片提示词', meta: `${plainText(data.config.size) || '1:1'} / ${plainText(data.config.resolution) || '1k'}` };
     case 'skill.prompt':
@@ -41,7 +43,7 @@ function authoredTemplate(data: WorkflowNode['data']): string {
   if (typeof content?.template === 'string' && content.template.trim()) return content.template.trim();
   if (data.nodeType === 'input.text') return plainText(data.config.text);
   if (data.nodeType === 'skill.prompt') return plainText(data.config.input);
-  if (['generate.text', 'generate.image', 'generate.video'].includes(data.nodeType)) return plainText(data.config.prompt);
+  if (['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(data.nodeType)) return plainText(data.config.prompt);
   return '';
 }
 
@@ -67,7 +69,7 @@ const runtimeLabels = {
   CANCELLED: '已取消',
 } as const;
 
-const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'generate.video', 'skill.prompt', 'output']);
+const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt', 'output']);
 
 function runtimeValue(value: unknown, key: string): string {
   if (!value || typeof value !== 'object' || !(key in value)) return '';
@@ -97,7 +99,18 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
     : '';
   const characterCount = Array.from(authoredText).length;
   return (
-    <article data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
+    <div className="flow-node-shell">
+      <NodeResizer
+        nodeId={id}
+        isVisible={selected}
+        minWidth={data.previewAsset ? 220 : 200}
+        minHeight={data.previewAsset && data.previewAsset.kind !== 'audio' ? 150 : 96}
+        maxWidth={720}
+        maxHeight={720}
+        lineClassName="flow-node-resize-line"
+        handleClassName="flow-node-resize-handle"
+      />
+      <article data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
       <header className="flow-node-title">
         {isTextInput ? (
@@ -155,7 +168,8 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
           {preview.meta && <small>{preview.meta}</small>}
         </div>
       )}
-      {!targetOnly && <Handle type="source" position={Position.Right} />}
-    </article>
+        {!targetOnly && <Handle type="source" position={Position.Right} />}
+      </article>
+    </div>
   );
 }

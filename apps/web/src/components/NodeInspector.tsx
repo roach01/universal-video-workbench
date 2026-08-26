@@ -1,18 +1,20 @@
 import { richTextContentSchema, type ComfyUiConfigDto, type RichTextContent } from '@uvb/contracts';
-import { Check, Copy, Image, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
+import { Check, Copy, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { referenceNamesForRun } from '../lib/node-references';
 import type { MediaAsset, SkillOption, WorkflowNode, WorkflowNodeData } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
 import MediaPreview from './MediaPreview';
 import RichTextEditor from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
-import ReferenceTooltip, { referencePreviewForNode } from './ui/ReferenceTooltip';
+import { NodeReferenceButton } from './ui/NodeReference';
+import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: string) => void }) {
   const output = node.data.output;
   if (!output) return null;
-  return <ReferenceTooltip source={referencePreviewForNode(node)} side="left"><button className="mention" onClick={() => onHighlight(node.id)}>{output.kind === 'image' && <span className="mention-image"><Image size={13} /></span>}@{node.data.name}.{output.port}<small>{output.file}</small></button></ReferenceTooltip>;
+  return <NodeReferenceButton name={node.data.name} source={referencePreviewForNode(node)} side="left" className="mention" onClick={() => onHighlight(node.id)} />;
 }
 
 function NodeNameField({ value, onCommit }: { value: string; onCommit: (value: string) => void }) {
@@ -62,7 +64,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
 export default function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [] }: NodeInspectorProps) {
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
-  const isAigc = ['generate.text', 'generate.image', 'generate.video', 'skill.prompt'].includes(node.data.nodeType);
+  const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
   const selectedComfyUiConfigId = String(node.data.config.comfyUiConfigId ?? 'unconfigured');
@@ -71,19 +73,30 @@ export default function NodeInspector({ node, upstream, directUpstream = [], rep
   const videoUnavailable = node.data.nodeType === 'generate.video' && (videoProvider === 'libtv' || !hasSelectedComfyUiConfig);
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const selectedAsset = selectedAssets[0];
+  const artifactMentionNames = referenceNamesForRun(node.data.runtime?.input, node.data.mentionNames);
   const updateConfig = (patch: Record<string, unknown>) => onChange({ config: { ...node.data.config, ...patch } });
   const parsedContent = richTextContentSchema.safeParse(node.data.config.content);
   const richContent = parsedContent.success ? parsedContent.data : undefined;
   const fallbackContent = node.data.nodeType === 'input.text' ? String(node.data.config.text ?? '')
     : node.data.nodeType === 'skill.prompt' ? String(node.data.config.input ?? '')
-      : ['generate.text', 'generate.image', 'generate.video'].includes(node.data.nodeType) ? String(node.data.config.prompt ?? '') : '';
+      : ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(node.data.nodeType) ? String(node.data.config.prompt ?? '') : '';
   const updateContent = (content: RichTextContent) => {
     const legacy = node.data.nodeType === 'input.text' ? { text: content.template }
       : node.data.nodeType === 'skill.prompt' ? { input: content.template }
-        : ['generate.text', 'generate.image', 'generate.video'].includes(node.data.nodeType) ? { prompt: content.template } : {};
+        : ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(node.data.nodeType) ? { prompt: content.template } : {};
     updateConfig({ content, ...legacy });
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
+  const optimizerReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, string>;
+  const referenceKind = (item: WorkflowNode) => item.data.previewAsset?.kind ?? item.data.output?.kind;
+  const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
+  const referenceRoleOptions = (item: WorkflowNode) => referenceKind(item) === 'image'
+    ? [{ value: 'subject', label: '人物 / 主体' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
+    : referenceKind(item) === 'video'
+      ? [{ value: 'motion', label: '动作参考' }, { value: 'reference', label: '普通参考' }]
+      : referenceKind(item) === 'audio'
+        ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
+        : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
   const directMediaCounts = directUpstream.reduce((counts, item) => {
     const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind;
     const runtimeOutput = item.data.runtime?.output;
@@ -104,7 +117,8 @@ export default function NodeInspector({ node, upstream, directUpstream = [], rep
           <span className="rich-editor-label">节点内容{node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}</span>
           <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
-        {node.data.nodeType === 'generate.text' && <div className="field"><span>DeepSeek 模型</span><AppSelect ariaLabel="DeepSeek 模型" value={String(node.data.config.model ?? 'deepseek-v4-flash')} onValueChange={(value) => updateConfig({ model: value })} options={[{ value: 'deepseek-v4-flash', label: 'deepseek-v4-flash' }, { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }]} /></div>}
+        {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>目标视频模型</span><AppSelect ariaLabel="目标视频模型" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>图片默认作为人物 / 主体参考；只有“首帧”会约束 0 秒画面</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={optimizerReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => updateConfig({ referenceRoles: { ...optimizerReferenceRoles, [item.id]: value } })} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
+        {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <div className="field"><span>DeepSeek 模型</span><AppSelect ariaLabel="DeepSeek 模型" value={String(node.data.config.model ?? 'deepseek-v4-flash')} onValueChange={(value) => updateConfig({ model: value })} options={[{ value: 'deepseek-v4-flash', label: 'deepseek-v4-flash' }, { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }]} /></div>}
         {node.data.nodeType === 'generate.image' && <><div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div><div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div><div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div></>}
         {node.data.nodeType === 'skill.prompt' && <div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
@@ -122,7 +136,7 @@ export default function NodeInspector({ node, upstream, directUpstream = [], rep
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>
           </>}
         </div>}
-        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mentionNames={node.data.mentionNames} mentionSources={node.data.mentionSources} compact /></section>}
+        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} compact /></section>}
         {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
       </div>
       <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" onClick={onDelete}><Trash2 size={14} />删除节点</button></div>

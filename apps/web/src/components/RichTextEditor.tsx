@@ -9,7 +9,8 @@ import { AtSign, Bold, Code2, Italic, List, ListOrdered, Redo2, Sparkles, Undo2 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReferencePreview, SkillOption, WorkflowNode } from '../types';
-import ReferenceTooltip, { referencePreviewForNode } from './ui/ReferenceTooltip';
+import { NodeReferenceButton } from './ui/NodeReference';
+import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 interface SuggestionItem {
   id: string;
@@ -226,19 +227,18 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
           data-node-id={id}
           contentEditable={false}
         >
-          <ReferenceTooltip source={knownItem?.source} side="top">
-            <button
-              ref={triggerRef}
-              type="button"
-              className="rich-mention"
-              aria-haspopup={invalid ? 'menu' : undefined}
-              aria-expanded={invalid ? Boolean(replacementPosition) : undefined}
-              title={invalid ? '引用已失效，点击更换节点' : `查看 ${label} 的输出`}
-              style={{ whiteSpace: 'nowrap' }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => invalid ? toggleReplacement() : onHighlightRef.current(id)}
-            >@{label}</button>
-          </ReferenceTooltip>
+          <NodeReferenceButton
+            ref={triggerRef}
+            name={label}
+            source={knownItem?.source}
+            invalid={invalid}
+            className="rich-mention"
+            aria-haspopup={invalid ? 'menu' : undefined}
+            aria-expanded={invalid ? Boolean(replacementPosition) : undefined}
+            title={invalid ? '引用已失效，点击更换节点' : `查看 ${label} 的输出`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => invalid ? toggleReplacement() : onHighlightRef.current(id)}
+          />
           {invalid && replacementPosition && createPortal(<div ref={menuRef} className="reference-replacement-menu" style={replacementPosition} role="menu" aria-label="更换引用节点">
             <strong>更换引用节点</strong>
             {replacementItemsRef.current.length ? replacementItemsRef.current.map((candidate) => <button

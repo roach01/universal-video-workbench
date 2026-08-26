@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ProjectDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
+import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -13,13 +13,6 @@ import { ApiClientError, apiJson } from '../lib/api';
 import { fetchMediaAssets, uploadMediaFiles, type MediaUploadProgressHandler } from '../lib/assets';
 import { useSessionStore } from '../store/session';
 import type { MediaAsset } from '../types';
-
-interface SkillDto {
-  id: string;
-  name: string;
-  enabled: boolean;
-  versions: Array<{ id: string; version: string }>;
-}
 
 const runLabels: Record<string, string> = {
   QUEUED: '等待运行', RUNNING: '运行中', PAUSED: '已暂停', SUCCEEDED: '运行完成',

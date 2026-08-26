@@ -26,7 +26,7 @@ describe('ArtifactPreviewList', () => {
       mentionNames={{ 'image-node': '白白1.png' }}
     />);
 
-    expect(screen.getByText('@白白1.png')).toHaveClass('flow-reference-token');
+    expect(screen.getByText('@白白1.png')).toHaveClass('node-reference-token', 'flow-reference-token');
     expect(screen.queryByText(/\{\{node:image-node\}\}/)).not.toBeInTheDocument();
   });
 });

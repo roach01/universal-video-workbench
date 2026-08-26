@@ -10,15 +10,21 @@ const DEFAULT_GROUP_HEIGHT = 220;
 export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: number } {
   if (isWorkflowGroup(node)) {
     return {
-      width: numericDimension(node.style?.width) ?? DEFAULT_GROUP_WIDTH,
-      height: numericDimension(node.style?.height) ?? DEFAULT_GROUP_HEIGHT,
+      width: node.width ?? numericDimension(node.style?.width) ?? DEFAULT_GROUP_WIDTH,
+      height: node.height ?? numericDimension(node.style?.height) ?? DEFAULT_GROUP_HEIGHT,
     };
   }
+  const explicitWidth = node.width ?? numericDimension(node.style?.width);
+  const explicitHeight = node.height ?? numericDimension(node.style?.height);
   const measuredWidth = node.measured?.width;
   const measuredHeight = node.measured?.height;
-  if (measuredWidth && measuredHeight) return { width: measuredWidth, height: measuredHeight };
-  if (node.data.previewAsset) return { width: 232, height: node.data.previewAsset.kind === 'audio' ? 126 : 188 };
-  return { width: 216, height: 98 };
+  const fallback = node.data.previewAsset
+    ? { width: 232, height: node.data.previewAsset.kind === 'audio' ? 126 : 188 }
+    : node.data.nodeType === 'input.text' ? { width: 248, height: 164 } : { width: 216, height: 98 };
+  return {
+    width: explicitWidth ?? measuredWidth ?? fallback.width,
+    height: explicitHeight ?? measuredHeight ?? fallback.height,
+  };
 }
 
 export function layoutCanvasNodes(nodes: CanvasFlowNode[], edges: Edge[]): CanvasFlowNode[] {

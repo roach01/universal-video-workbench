@@ -36,6 +36,7 @@ const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output:
   'input.text': { kind: 'INPUT', glyph: 'TXT', output: 'text' },
   'asset.reference': { kind: 'MEDIA', glyph: 'REF', output: 'media' },
   'generate.text': { kind: 'TEXT API', glyph: 'LLM', output: 'text' },
+  'optimize.prompt': { kind: 'PROMPT', glyph: 'OPT', output: 'text' },
   'generate.image': { kind: 'IMAGE API', glyph: 'T2I', output: 'image' },
   'skill.prompt': { kind: 'SKILL', glyph: 'SKL', output: 'text' },
   output: { kind: 'OUTPUT', glyph: 'OUT', output: 'file' },
@@ -46,11 +47,16 @@ const defaultConfig = (type: CanvasNode['type']): Record<string, unknown> => ({
   'input.text': { text: '' },
   'asset.reference': { assetIds: [] },
   'generate.text': { model: 'deepseek-v4-flash', prompt: '请填写提示词' },
+  'optimize.prompt': { targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '描述希望生成的视频', referenceRoles: {} },
   'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', imageAssetIds: [] },
   'skill.prompt': { skillVersionId: 'unconfigured', input: '' },
   output: {},
   'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5' },
 }[type]);
+
+const defaultNodeWidth = (node: CanvasNode, previewAsset?: MediaAsset) => previewAsset || node.type === 'asset.reference'
+  ? 232
+  : node.type === 'input.text' ? 248 : 216;
 
 const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode => {
   const visual = visuals[node.type];
@@ -64,6 +70,8 @@ const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode
     id: node.id,
     type: 'workbench',
     position: node.position,
+    width: node.width ?? defaultNodeWidth(node, previewAsset),
+    ...(node.height ? { height: node.height } : {}),
     ...(node.groupId ? { parentId: node.groupId, extent: 'parent' as const, expandParent: true } : {}),
     data: {
       name: node.name,
@@ -92,15 +100,20 @@ const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasG
   const content = nodes.filter(isWorkflowNode);
   const groups = nodes.filter(isWorkflowGroup);
   return canvasGraphSchema.parse({
-    nodes: content.map((node) => ({
-      id: node.id,
-      name: node.data.name,
-      type: node.data.nodeType,
-      position: node.position,
-      ...(node.parentId ? { groupId: node.parentId } : {}),
-      disabled: Boolean(node.data.disabled),
-      config: node.data.config,
-    })),
+    nodes: content.map((node) => {
+      const size = canvasNodeSize(node);
+      return {
+        id: node.id,
+        name: node.data.name,
+        type: node.data.nodeType,
+        position: node.position,
+        width: size.width,
+        ...(node.height ? { height: size.height } : {}),
+        ...(node.parentId ? { groupId: node.parentId } : {}),
+        disabled: Boolean(node.data.disabled),
+        config: node.data.config,
+      };
+    }),
     edges: edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target })),
     groups: groups.map((group) => {
       const size = canvasNodeSize(group);
@@ -314,6 +327,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       id,
       type: 'workbench',
       position,
+      width: item.nodeType === 'input.text' ? 248 : item.nodeType === 'asset.reference' ? 232 : 216,
       selected: true,
       data: { ...item, config: defaultConfig(item.nodeType), summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
     };
@@ -331,6 +345,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       id,
       type: 'workbench',
       position,
+      width: 232,
       selected: true,
       data: { name: asset.name, kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: { assetIds: [asset.id] }, assets: [asset.id], previewAsset: asset, summary: asset.meta, output: { port: 'media', kind: asset.kind, file: asset.name } },
     };

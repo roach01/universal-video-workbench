@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp, CircleAlert } from 'lucide-react';
 import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { referenceNamesForRun } from '../lib/node-references';
 import type { WorkflowNode } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
 import NodeReferenceText from './NodeReferenceText';
@@ -37,6 +38,7 @@ export default function DetailDrawer({ node, upstream }: DetailDrawerProps) {
   const toggle = () => { setCollapsed(value => { const next = !value; if (!next) setHeight(previousHeight.current); return next; }); };
   const currentHeight = collapsed ? 44 : height;
   const runtime = node?.data.runtime;
+  const artifactMentionNames = referenceNamesForRun(runtime?.input, node?.data.mentionNames);
   const prompt = objectText(runtime?.input, 'prompt') || objectText(runtime?.input, 'text');
   const cells = [
     ['节点', node ? `${node.data.name} / ${node.data.kind}` : '未选择'],
@@ -51,8 +53,8 @@ export default function DetailDrawer({ node, upstream }: DetailDrawerProps) {
       <div className="detail-head"><div className="detail-tabs"><strong>{node?.data.name || '节点详情'}</strong>{([['detail', '详情'], ['output', '产物'], ['log', '日志']] as Array<[DetailTab, string]>).map(([id, label]) => <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}</div><button className="icon-button" onClick={toggle} aria-label={collapsed ? '展开详情' : '折叠详情'}>{collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}</button></div>
       {!collapsed && tab === 'detail' && <div className="detail-body">{cells.map(([label, value]) => <div className="detail-cell" key={label}><strong>{label}</strong><span title={value}>{value}</span></div>)}</div>}
       {!collapsed && tab === 'output' && <div className="detail-output">
-        {Boolean(runtime?.artifacts.length) && <ArtifactPreviewList artifacts={runtime!.artifacts} mentionNames={node?.data.mentionNames} mentionSources={node?.data.mentionSources} />}
-        {!runtime?.artifacts.length && outputText && <div className="detail-output-text"><strong>文本输出</strong><NodeReferenceText value={outputText} mentionNames={node?.data.mentionNames} mentionSources={node?.data.mentionSources} preformatted /></div>}
+        {Boolean(runtime?.artifacts.length) && <ArtifactPreviewList artifacts={runtime!.artifacts} mentionNames={artifactMentionNames} mentionSources={node?.data.mentionSources} />}
+        {!runtime?.artifacts.length && outputText && <div className="detail-output-text"><strong>文本输出</strong><NodeReferenceText value={outputText} mentionNames={artifactMentionNames} mentionSources={node?.data.mentionSources} preformatted /></div>}
         {!runtime?.artifacts.length && !outputText && <p className="detail-empty">本次运行还没有产物。</p>}
       </div>}
       {!collapsed && tab === 'log' && <div className="detail-log">
