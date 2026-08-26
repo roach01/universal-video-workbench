@@ -1,9 +1,10 @@
 import { Image, ImageOff } from 'lucide-react';
-import { useEffect, useState, type ImgHTMLAttributes } from 'react';
+import { useEffect, useRef, useState, type ImgHTMLAttributes } from 'react';
 
 type ImageState = 'loading' | 'loaded' | 'error';
 
 interface ProgressiveImageProps extends ImgHTMLAttributes<HTMLImageElement> {
+  resourceKey?: string;
   showStatus?: boolean;
   preserveAspectRatio?: boolean;
 }
@@ -15,6 +16,7 @@ export default function ProgressiveImage({
   onError,
   onLoad,
   preserveAspectRatio = false,
+  resourceKey,
   showStatus = false,
   src,
   style,
@@ -22,11 +24,18 @@ export default function ProgressiveImage({
 }: ProgressiveImageProps) {
   const [state, setState] = useState<ImageState>('loading');
   const [aspectRatio, setAspectRatio] = useState('4 / 3');
+  const [displaySource, setDisplaySource] = useState(src);
+  const activeResourceKey = useRef(resourceKey);
+  const latestSource = useRef(src);
 
   useEffect(() => {
+    latestSource.current = src;
+    if (resourceKey !== undefined && resourceKey === activeResourceKey.current) return;
+    activeResourceKey.current = resourceKey;
+    setDisplaySource(src);
     setState('loading');
     setAspectRatio('4 / 3');
-  }, [src]);
+  }, [resourceKey, src]);
 
   return (
     <span
@@ -39,7 +48,7 @@ export default function ProgressiveImage({
       <span className="progressive-image-skeleton" aria-hidden="true" />
       <img
         {...props}
-        src={src}
+        src={displaySource}
         alt={alt}
         loading={loading}
         decoding="async"
@@ -51,6 +60,11 @@ export default function ProgressiveImage({
           onLoad?.(event);
         }}
         onError={(event) => {
+          if (latestSource.current && latestSource.current !== displaySource) {
+            setDisplaySource(latestSource.current);
+            setState('loading');
+            return;
+          }
           setState('error');
           onError?.(event);
         }}

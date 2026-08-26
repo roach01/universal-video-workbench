@@ -144,7 +144,7 @@ export default function RichTextEditor({ value, fallback, upstream, onChange, on
       const label = String(node.attrs.label ?? item?.label ?? id);
       return (
         <ReferenceTooltip source={item?.source} side="top">
-          <NodeViewWrapper as="span" className="rich-mention" data-node-id={id}>@{label}</NodeViewWrapper>
+          <NodeViewWrapper as="span" className="rich-mention" data-node-id={id} style={{ whiteSpace: 'nowrap' }}>@{label}</NodeViewWrapper>
         </ReferenceTooltip>
       );
     }

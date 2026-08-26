@@ -51,7 +51,7 @@ export default function DetailDrawer({ node, upstream }: DetailDrawerProps) {
       {!collapsed && tab === 'detail' && <div className="detail-body">{cells.map(([label, value]) => <div className="detail-cell" key={label}><strong>{label}</strong><span title={value}>{value}</span></div>)}</div>}
       {!collapsed && tab === 'output' && <div className="detail-output">
         {runtime?.artifacts.map((artifact) => artifact.kind === 'IMAGE' ? (
-          <figure key={artifact.id}>{artifact.url ? <ProgressiveImage src={artifact.url} alt={artifact.name} showStatus /> : <div className="detail-output-missing">预览地址暂不可用</div>}<figcaption><strong>{artifact.name}</strong><span>{artifact.mimeType}</span></figcaption></figure>
+          <figure key={artifact.id}>{artifact.url ? <ProgressiveImage src={artifact.url} resourceKey={artifact.assetId ?? artifact.id} alt={artifact.name} showStatus /> : <div className="detail-output-missing">预览地址暂不可用</div>}<figcaption><strong>{artifact.name}</strong><span>{artifact.mimeType}</span></figcaption></figure>
         ) : artifact.kind === 'TEXT' ? <div className="detail-output-text" key={artifact.id}><strong>{artifact.name}</strong><pre>{artifact.textContent}</pre></div>
           : <div className="detail-output-file" key={artifact.id}><strong>{artifact.name}</strong><span>{artifact.mimeType}</span></div>)}
         {!runtime?.artifacts.length && outputText && <div className="detail-output-text"><strong>文本输出</strong><pre>{outputText}</pre></div>}

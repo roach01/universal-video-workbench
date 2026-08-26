@@ -28,6 +28,7 @@ describe('RichTextEditor mention labels', () => {
     const { container, rerender } = render(<RichTextEditor value={value} fallback="" upstream={[upstreamNode('旧名称')]} onChange={vi.fn()} onHighlight={vi.fn()} />);
 
     await waitFor(() => expect(container.querySelector('.rich-mention')).toHaveTextContent('@旧名称'));
+    expect(container.querySelector('.rich-mention')).toHaveStyle({ whiteSpace: 'nowrap' });
     rerender(<RichTextEditor value={value} fallback="" upstream={[upstreamNode('新名称')]} onChange={vi.fn()} onHighlight={vi.fn()} />);
 
     await waitFor(() => expect(container.querySelector('.rich-mention')).toHaveTextContent('@新名称'));

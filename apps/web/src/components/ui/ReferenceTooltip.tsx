@@ -21,6 +21,7 @@ export function referencePreviewForNode(node: WorkflowNode): ReferencePreview {
     : '';
   const fallbackText = node.data.nodeType === 'input.text' ? String(node.data.config.text ?? '').trim() : '';
   const imageUrl = image?.url || node.data.previewAsset?.url;
+  const imageKey = image?.assetId || image?.id || node.data.previewAsset?.id;
   return {
     id: node.id,
     name: node.data.name,
@@ -28,6 +29,7 @@ export function referencePreviewForNode(node: WorkflowNode): ReferencePreview {
     ...(node.data.output?.file ? { file: node.data.output.file } : {}),
     ...(text || authored || fallbackText ? { text: text || authored || fallbackText } : {}),
     ...(imageUrl ? { imageUrl } : {}),
+    ...(imageKey ? { imageKey } : {}),
     ...(runtime?.status ? { status: runtime.status } : {}),
   };
 }
@@ -47,7 +49,7 @@ function ReferencePreviewCard({ source }: { source: ReferencePreview }) {
   return (
     <div className="reference-tooltip-card">
       <header><strong>@{source.name}</strong><span>{source.status ? statusLabel[source.status] : '参考源'}</span></header>
-      {source.imageUrl && <div className="reference-tooltip-image"><ProgressiveImage src={source.imageUrl} alt={`${source.name} 输出预览`} preserveAspectRatio /></div>}
+      {source.imageUrl && <div className="reference-tooltip-image"><ProgressiveImage src={source.imageUrl} resourceKey={source.imageKey ?? source.id} alt={`${source.name} 输出预览`} preserveAspectRatio /></div>}
       {source.text && <p>{source.text}</p>}
       {!source.imageUrl && !source.text && <p className="reference-tooltip-empty">此节点还没有可预览的输出。</p>}
       <footer><span>{source.kind}</span>{source.file && <code>{source.file}</code>}</footer>

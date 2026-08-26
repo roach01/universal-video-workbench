@@ -434,6 +434,9 @@ test('registers, uses history routes, organizes assets and drags nodes and files
 
   await page.getByRole('button', { name: '运行画布' }).click();
   await expect(page.getByText('等待运行', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /等待运行/ }).click();
+  const runPopover = page.locator('.run-popover');
+  await expect(runPopover).toBeVisible();
 
   const latestRun = runs[0]!;
   const latestRunDetail = runDetails.get(String(latestRun.id))!;
@@ -442,6 +445,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     status: 'RUNNING', progress: 25,
     nodeRuns: (latestRunDetail.nodeRuns as Array<Record<string, unknown>>).map((nodeRun) => nodeRun.nodeId === imageFlowNodeId ? { ...nodeRun, status: 'RUNNING', startedAt: now } : nodeRun),
   });
+  await runPopover.getByTitle('刷新').click();
   await expect(imageCard).toHaveClass(/runtime-running/, { timeout: 5_000 });
   await expect(page.locator('.react-flow__edge.edge-running').first()).toBeVisible();
 
@@ -452,9 +456,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     nodeRuns: [{ id: 'node-run-image', nodeId: imageFlowNodeId, nodeType: 'generate.image', status: 'FAILED', attempt: 1, provider: 'apimart', input: { prompt: '西装定妆照' }, output: null, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic, startedAt: now, finishedAt: now, updatedAt: now }],
     artifacts: [],
   });
+  await runPopover.getByTitle('刷新').click();
   await expect(imageCard).toContainText('APIMart 尚未配置', { timeout: 5_000 });
-  await page.getByRole('button', { name: /运行失败/ }).click();
-  const runPopover = page.locator('.run-popover');
   await expect(runPopover).toContainText('配置 APIMART_API_KEY 后重启 Worker');
   await expect(runPopover.getByRole('button', { name: '重试运行' })).toBeVisible();
 
@@ -469,16 +472,40 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard).toContainText('根据 @replacement.png');
   await expect(imageCard).not.toContainText('assetIds');
   await expect(imageCard.getByText('图片加载中')).toBeVisible();
+  const generatedImage = imageCard.locator('.flow-node-output-media img');
+  await generatedImage.scrollIntoViewIfNeeded();
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
   await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
   await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toHaveCSS('object-fit', 'contain');
 
+  const firstGeneratedUrl = await generatedImage.getAttribute('src');
+  const generatedArtifact = (latestRunDetail.artifacts as Array<Record<string, unknown>>)[0]!;
+  generatedArtifact.url = `${String(generatedArtifact.url)}?X-Amz-Signature=refreshed`;
+  generatedArtifact.name = '定妆图-签名已刷新.png';
+  await runPopover.getByTitle('刷新').click();
+  await expect(imageCard).toContainText('定妆图-签名已刷新.png');
+  await expect(generatedImage).toHaveAttribute('src', firstGeneratedUrl!);
+  await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
+
   await page.getByLabel('画布节点大纲').getByRole('button', { name: '图生图', exact: true }).click();
+  const cardPromptStyle = await imageCard.locator('.flow-node-prompt').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+  });
+  const editorPromptStyle = await page.locator('.rich-editor-content').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
+  });
+  expect(cardPromptStyle).toEqual(editorPromptStyle);
+  await expect(imageCard.locator('.flow-reference-token').first()).toHaveCSS('white-space', 'nowrap');
+  await expect(page.locator('.rich-mention').first()).toHaveCSS('white-space', 'nowrap');
+  await expect(page.locator('.detail-cell span').first()).toHaveCSS('font-size', '11px');
   await imageCard.locator('.flow-reference-token').hover();
   const referenceTooltip = page.locator('.reference-tooltip');
   await expect(referenceTooltip).toBeVisible();
   await expect(referenceTooltip).toContainText('@replacement.png');
+  await expect(referenceTooltip).toHaveCSS('font-size', '12px');
 
   const runCountBeforeRerun = runs.length;
   await imageCard.getByRole('button', { name: '运行到此节点' }).click();

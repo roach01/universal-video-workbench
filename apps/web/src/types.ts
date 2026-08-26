@@ -33,6 +33,7 @@ export interface ReferencePreview {
   file?: string;
   text?: string;
   imageUrl?: string;
+  imageKey?: string;
   status?: NodeRunDto['status'];
 }
 

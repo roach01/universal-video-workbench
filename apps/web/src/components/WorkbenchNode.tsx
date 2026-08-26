@@ -144,7 +144,7 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         <div className="flow-node-runtime flow-node-image-result">
           <PromptText data={data} value={prompt} className="flow-node-prompt" />
           <div className="flow-node-output-media">
-            {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} alt={imageArtifact.name} preserveAspectRatio showStatus /> : <span>{imageArtifact.name}</span>}
+            {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} resourceKey={imageArtifact.assetId ?? imageArtifact.id} alt={imageArtifact.name} preserveAspectRatio showStatus /> : <span>{imageArtifact.name}</span>}
           </div>
           <footer><AppTooltip content={imageArtifact.name}><span>{imageArtifact.name}</span></AppTooltip><strong>输出</strong></footer>
         </div>

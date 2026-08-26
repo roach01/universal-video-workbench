@@ -22,7 +22,7 @@ export default function MediaPreview({ asset, compact = false, preserveAspectRat
   if (asset.kind === 'video') return <div className="media-preview video">{asset.url ? <video controls preload="metadata" src={asset.url} aria-label={`${asset.name} 视频预览`} /> : <Video size={24} />}{!compact && <div className="media-filename"><Video size={13} /><span>{asset.name}</span></div>}</div>;
   return (
     <div className="media-preview image">
-      {asset.url ? <ProgressiveImage src={asset.url} alt={asset.name} preserveAspectRatio={preserveAspectRatio} showStatus={showLoading || !compact} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}
+      {asset.url ? <ProgressiveImage src={asset.url} resourceKey={asset.id} alt={asset.name} preserveAspectRatio={preserveAspectRatio} showStatus={showLoading || !compact} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}
       {!compact && <div className="media-filename"><Image size={13} /><span>{asset.name}</span></div>}
     </div>
   );

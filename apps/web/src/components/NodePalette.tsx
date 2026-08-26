@@ -85,7 +85,7 @@ export default function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, o
             onDragStart={(event) => { event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(asset)); event.dataTransfer.effectAllowed = 'copy'; }}
             onClick={() => onAddAsset(asset)}
           >
-            <span className="palette-asset-thumb">{asset.kind === 'image' && asset.url ? <ProgressiveImage src={asset.url} alt="" /> : assetIcon(asset)}</span>
+            <span className="palette-asset-thumb">{asset.kind === 'image' && asset.url ? <ProgressiveImage src={asset.url} resourceKey={asset.id} alt="" /> : assetIcon(asset)}</span>
             <span><strong>{asset.name}</strong><small>{asset.meta}</small></span>
             <GripVertical size={14} />
           </button>

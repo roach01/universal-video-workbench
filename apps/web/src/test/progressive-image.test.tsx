@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 import ProgressiveImage from '../components/ProgressiveImage';
+
+afterEach(cleanup);
 
 describe('ProgressiveImage', () => {
   it('moves from a visible loading state to a decoded image', () => {
@@ -36,5 +38,44 @@ describe('ProgressiveImage', () => {
 
     expect(image.parentElement).toHaveAttribute('data-layout', 'intrinsic');
     expect(image.parentElement).toHaveStyle({ aspectRatio: '900 / 1600' });
+  });
+
+  it('keeps an already decoded image when only its signed URL changes', () => {
+    const firstUrl = 'https://r2.example/assets/person.png?X-Amz-Signature=first';
+    const secondUrl = 'https://r2.example/assets/person.png?X-Amz-Signature=second';
+    const { rerender } = render(<ProgressiveImage src={firstUrl} resourceKey="asset-person" alt="人物素材" showStatus />);
+
+    const image = screen.getByRole('img', { name: '人物素材' });
+    fireEvent.load(image);
+    rerender(<ProgressiveImage src={secondUrl} resourceKey="asset-person" alt="人物素材" showStatus />);
+
+    expect(image).toHaveAttribute('src', firstUrl);
+    expect(image.parentElement).toHaveAttribute('data-state', 'loaded');
+    expect(screen.queryByText('图片加载中')).not.toBeInTheDocument();
+  });
+
+  it('uses the newest signed URL if the retained URL later expires', () => {
+    const firstUrl = 'https://r2.example/assets/person.png?X-Amz-Signature=first';
+    const secondUrl = 'https://r2.example/assets/person.png?X-Amz-Signature=second';
+    const { rerender } = render(<ProgressiveImage src={firstUrl} resourceKey="asset-person" alt="人物素材" showStatus />);
+
+    const image = screen.getByRole('img', { name: '人物素材' });
+    fireEvent.load(image);
+    rerender(<ProgressiveImage src={secondUrl} resourceKey="asset-person" alt="人物素材" showStatus />);
+    fireEvent.error(image);
+
+    expect(image).toHaveAttribute('src', secondUrl);
+    expect(image.parentElement).toHaveAttribute('data-state', 'loading');
+  });
+
+  it('loads again when the underlying resource changes', () => {
+    const { rerender } = render(<ProgressiveImage src="https://r2.example/first.png" resourceKey="asset-first" alt="素材预览" showStatus />);
+
+    const image = screen.getByRole('img', { name: '素材预览' });
+    fireEvent.load(image);
+    rerender(<ProgressiveImage src="https://r2.example/second.png" resourceKey="asset-second" alt="素材预览" showStatus />);
+
+    expect(image).toHaveAttribute('src', 'https://r2.example/second.png');
+    expect(image.parentElement).toHaveAttribute('data-state', 'loading');
   });
 });
