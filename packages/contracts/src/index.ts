@@ -3,6 +3,11 @@ import { z } from 'zod';
 export const deepseekModelSchema = z.enum(['deepseek-v4-flash', 'deepseek-v4-pro']);
 export type DeepseekModel = z.infer<typeof deepseekModelSchema>;
 
+export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
+export type VideoProvider = z.infer<typeof videoProviderSchema>;
+export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
+export type LibTvModel = z.infer<typeof libTvModelSchema>;
+
 export const assetKindSchema = z.enum(['image', 'audio', 'video']);
 export type AssetKind = z.infer<typeof assetKindSchema>;
 
@@ -90,7 +95,17 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
     config: z.object({ skillVersionId: z.string().min(1), input: z.string().max(20_000).default(''), content: richTextContentSchema.optional() }),
   }),
   z.object({ ...baseNode, type: z.literal('output'), config: z.object({ content: richTextContentSchema.optional() }) }),
-  z.object({ ...baseNode, type: z.literal('generate.video'), config: z.object({ prompt: z.string().default(''), content: richTextContentSchema.optional() }) }),
+  z.object({
+    ...baseNode,
+    type: z.literal('generate.video'),
+    config: z.object({
+      prompt: z.string().max(20_000).default(''),
+      content: richTextContentSchema.optional(),
+      provider: videoProviderSchema.default('libtv'),
+      comfyUiConfigId: idSchema.optional(),
+      libtvModel: libTvModelSchema.default('seedance-2.5'),
+    }),
+  }),
 ]);
 export type CanvasNode = z.infer<typeof canvasNodeSchema>;
 
@@ -232,6 +247,12 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     DEEPSEEK_REQUEST_FAILED: { suggestion: '检查 DeepSeek 密钥、账户状态和网络连接后重试。', retryable: true },
     APIMART_TASK_FAILED: { suggestion: '在 APIMart 控制台查看任务原因，调整提示词或参考图后重试。', retryable: true },
     APIMART_TASK_TIMEOUT: { suggestion: '先在 APIMart 控制台确认原任务状态，避免重复提交付费任务。', retryable: false },
+    COMFYUI_REQUEST_FAILED: { suggestion: '检查系统设置中的 ComfyUI Proxy 地址、服务状态和网络可达性后重试。', retryable: true },
+    COMFYUI_TASK_FAILED: { suggestion: '在 ComfyUI 中检查失败节点、模型和自定义节点依赖，修正工作流后重试。', retryable: true },
+    COMFYUI_TASK_TIMEOUT: { suggestion: '先在 ComfyUI 队列中确认原任务状态；任务仍在运行时不要重复提交。', retryable: false },
+    COMFYUI_VIDEO_OUTPUT_MISSING: { suggestion: '确认工作流使用视频保存节点，并以 API Format 重新导出工作流。', retryable: true },
+    COMFYUI_CONFIG_SNAPSHOT_MISSING: { suggestion: '重新保存画布并创建一次新运行，以冻结当前 ComfyUI 配置。', retryable: true },
+    LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
     R2_NOT_CONFIGURED: { suggestion: '补齐 R2 环境变量并重启 API 与 Worker。', retryable: true },
     PROVIDER_RESULT_INVALID: { suggestion: '检查 Provider 返回内容和 R2 存储状态后重试。', retryable: true },
@@ -307,10 +328,41 @@ export const installGitSkillInputSchema = z.object({
 });
 export type InstallGitSkillInput = z.infer<typeof installGitSkillInputSchema>;
 
+export const comfyUiWorkflowSchema = z.record(z.string(), z.unknown())
+  .refine((workflow) => Object.keys(workflow).length > 0, '工作流 JSON 不能为空')
+  .refine((workflow) => !('nodes' in workflow && 'links' in workflow), '请使用 ComfyUI 的 API Format 工作流，而不是界面格式')
+  .refine((workflow) => JSON.stringify(workflow).length <= 1_000_000, '工作流 JSON 不能超过 1 MB');
+
+const comfyUiServerUrlSchema = z.string().trim().url().max(1_000).superRefine((value, context) => {
+  const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    context.addIssue({ code: 'custom', message: '服务器地址必须是无凭据、无查询参数的 HTTP(S) URL' });
+  }
+});
+
+export const createComfyUiConfigInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  serverUrl: comfyUiServerUrlSchema,
+  workflow: comfyUiWorkflowSchema,
+});
+export type CreateComfyUiConfigInput = z.infer<typeof createComfyUiConfigInputSchema>;
+export const updateComfyUiConfigInputSchema = createComfyUiConfigInputSchema;
+export type UpdateComfyUiConfigInput = z.infer<typeof updateComfyUiConfigInputSchema>;
+
+export const comfyUiConfigSchema = createComfyUiConfigInputSchema.extend({
+  id: idSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ComfyUiConfigDto = z.infer<typeof comfyUiConfigSchema>;
+
 export const capabilitiesSchema = z.object({
   textModels: z.array(deepseekModelSchema),
   image: z.object({ model: z.literal('gpt-image-2'), maxReferenceImages: z.literal(16), enabled: z.boolean() }),
-  video: z.object({ enabled: z.literal(false), reason: z.string() }),
+  video: z.object({
+    comfyui: z.object({ enabled: z.boolean(), reason: z.string().nullable() }),
+    libtv: z.object({ enabled: z.literal(false), reason: z.string(), models: z.array(libTvModelSchema) }),
+  }),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 
@@ -327,9 +379,7 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
   const incoming = new Map(graph.nodes.map((node) => [node.id, [] as string[]]));
   const errors: string[] = [];
 
-  if (graph.nodes.some((node) => node.type === 'generate.video' && !node.disabled)) {
-    errors.push('视频生成 Provider 暂未配置');
-  }
+  if (graph.nodes.some((node) => node.type === 'generate.video' && !node.disabled && node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'))) errors.push('ComfyUI 视频节点尚未选择配置');
   if (graph.nodes.some((node) => node.type === 'skill.prompt' && !node.disabled && node.config.skillVersionId === 'unconfigured')) {
     errors.push('Skill 节点尚未选择版本');
   }

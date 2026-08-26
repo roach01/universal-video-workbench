@@ -1,8 +1,12 @@
+import { promises as fsPromises } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
-import { canvasGraphSchema, renderRichTextTemplate, validateRunnableGraph, type CanvasGraph, type CanvasNode } from '@uvb/contracts';
+import { canvasGraphSchema, comfyUiWorkflowSchema, renderRichTextTemplate, validateRunnableGraph, type CanvasGraph, type CanvasNode } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
+import { extension as extensionForMime } from 'mime-types';
 import Mustache from 'mustache';
 import pLimit from 'p-limit';
 import { AssetsService } from '../assets/assets.service.js';
@@ -10,6 +14,7 @@ import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ApiMartService } from '../providers/apimart.service.js';
+import { ComfyUiService } from '../providers/comfyui.service.js';
 import { DeepSeekService } from '../providers/deepseek.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
 
@@ -34,6 +39,7 @@ export class RunExecutorService {
     private readonly apiMart: ApiMartService,
     private readonly assets: AssetsService,
     private readonly config: ConfigService<Environment, true>,
+    private readonly comfyUi: ComfyUiService,
   ) {}
 
   async execute(runId: string, workerId: string): Promise<void> {
@@ -188,7 +194,7 @@ export class RunExecutorService {
   }
 
   private async executeNode(
-    run: { id: string; userId: string; projectId: string },
+    run: { id: string; userId: string; projectId: string; inputSnapshot: unknown },
     node: CanvasNode,
     state: ExecutionNodeState,
     upstream: ExecutionNodeState[],
@@ -209,8 +215,45 @@ export class RunExecutorService {
       return { kind: 'output', values: upstream.map((item) => item.output), ...(content ? { text: content } : {}) };
     }
     if (node.type === 'generate.video') {
-      await this.recordInput(state.id, { prompt: content });
-      throw new DomainError('VIDEO_PROVIDER_DISABLED', '视频生成 Provider 暂未配置');
+      if (node.config.provider === 'libtv') throw new DomainError('LIBTV_PROVIDER_DISABLED', 'LibTV 暂未开放运行；当前配置已保留');
+      const configId = node.config.comfyUiConfigId;
+      if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
+      const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
+      await this.recordInput(state.id, { prompt: content, provider: 'comfyui', configId, configName: snapshot.name, serverUrl: snapshot.serverUrl });
+      let taskId = state.providerTaskId;
+      if (!taskId) {
+        await this.markSubmitting(state.id, 'comfyui');
+        taskId = await this.comfyUi.submit(snapshot.serverUrl, snapshot.workflow);
+        await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
+        state.providerTaskId = taskId;
+      }
+      const outputs = await this.comfyUi.waitForVideos(snapshot.serverUrl, taskId, () => this.controlState(run.id, workerId));
+      const assetIds: string[] = [];
+      const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-output-'));
+      const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+      try {
+        for (const [index, output] of outputs.entries()) {
+          if (output.sizeBytes > this.config.getOrThrow('ASSET_VIDEO_MAX_BYTES')) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'ComfyUI 返回视频超过大小限制');
+          const mimeType = output.mimeType.toLowerCase().startsWith('video/') ? output.mimeType : 'video/mp4';
+          const extension = extensionForMime(mimeType) || path.extname(output.name).slice(1) || 'mp4';
+          const filePath = path.join(temporaryDirectory, `${index + 1}.${extension}`);
+          await output.saveTo(filePath);
+          const asset = await this.assets.storeGeneratedFile({
+            userId: run.userId,
+            projectId: run.projectId,
+            runId: run.id,
+            nodeRunId: state.id,
+            name: outputs.length === 1 ? `${node.name}.${extension}` : `${node.name}-${index + 1}.${extension}`,
+            mimeType,
+            filePath,
+          });
+          assetIds.push(asset.id);
+        }
+      } finally {
+        const checked = path.resolve(temporaryDirectory);
+        if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
+      }
+      return { kind: 'assets', assetIds };
     }
 
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
@@ -350,6 +393,18 @@ export class RunExecutorService {
   private outputAssetIds(output: unknown): string[] {
     if (!output || typeof output !== 'object' || !('assetIds' in output) || !Array.isArray(output.assetIds)) return [];
     return output.assetIds.filter((id): id is string => typeof id === 'string');
+  }
+
+  private comfyUiSnapshot(inputSnapshot: unknown, configId: string): { name: string; serverUrl: string; workflow: Record<string, unknown> } {
+    if (!inputSnapshot || typeof inputSnapshot !== 'object') throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_MISSING', '运行中缺少冻结的 ComfyUI 配置');
+    const configs = (inputSnapshot as Record<string, unknown>).comfyUiConfigs;
+    if (!configs || typeof configs !== 'object' || Array.isArray(configs)) throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_MISSING', '运行中缺少冻结的 ComfyUI 配置');
+    const current = (configs as Record<string, unknown>)[configId];
+    if (!current || typeof current !== 'object' || Array.isArray(current)) throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_MISSING', '运行中找不到视频节点对应的 ComfyUI 配置');
+    const record = current as Record<string, unknown>;
+    const workflow = comfyUiWorkflowSchema.safeParse(record.workflow);
+    if (typeof record.name !== 'string' || typeof record.serverUrl !== 'string' || !workflow.success) throw new DomainError('COMFYUI_CONFIG_SNAPSHOT_INVALID', '冻结的 ComfyUI 配置不合法');
+    return { name: record.name, serverUrl: record.serverUrl, workflow: workflow.data };
   }
 
   private async syncBatch(batchId: string): Promise<void> {

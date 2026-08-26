@@ -1,15 +1,17 @@
 import { Image, Volume2, Video } from 'lucide-react';
 import type { MediaAsset } from '../types';
-import ProgressiveImage from './ProgressiveImage';
+import ImageLightboxPreview from './ImageLightboxPreview';
+import VideoPlayer from './VideoPlayer';
 
 interface MediaPreviewProps {
   asset?: MediaAsset;
   compact?: boolean;
   preserveAspectRatio?: boolean;
   showLoading?: boolean;
+  expandable?: boolean;
 }
 
-export default function MediaPreview({ asset, compact = false, preserveAspectRatio = false, showLoading = false }: MediaPreviewProps) {
+export default function MediaPreview({ asset, compact = false, preserveAspectRatio = false, showLoading = false, expandable = false }: MediaPreviewProps) {
   if (!asset) return <div className="empty-preview">尚未选择素材</div>;
   if (asset.kind === 'audio') {
     return (
@@ -19,10 +21,10 @@ export default function MediaPreview({ asset, compact = false, preserveAspectRat
       </div>
     );
   }
-  if (asset.kind === 'video') return <div className="media-preview video">{asset.url ? <video controls preload="metadata" src={asset.url} aria-label={`${asset.name} 视频预览`} /> : <Video size={24} />}{!compact && <div className="media-filename"><Video size={13} /><span>{asset.name}</span></div>}</div>;
+  if (asset.kind === 'video') return <div className="media-preview video">{asset.url ? <VideoPlayer src={asset.url} title={asset.name} compact={compact} /> : <Video size={24} />}{!compact && <div className="media-filename"><Video size={13} /><span>{asset.name}</span></div>}</div>;
   return (
     <div className="media-preview image">
-      {asset.url ? <ProgressiveImage src={asset.url} resourceKey={asset.id} alt={asset.name} preserveAspectRatio={preserveAspectRatio} showStatus={showLoading || !compact} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}
+      {asset.url ? <ImageLightboxPreview src={asset.url} resourceKey={asset.id} alt={asset.name} preserveAspectRatio={preserveAspectRatio} showStatus={showLoading || !compact} expandable={expandable} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}
       {!compact && <div className="media-filename"><Image size={13} /><span>{asset.name}</span></div>}
     </div>
   );

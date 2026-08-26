@@ -1,0 +1,106 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type WorkflowGraph } from '@comfyorg/sdk';
+import { DomainError } from '../common/domain-error.js';
+import type { Environment } from '../config/environment.js';
+import { ProviderSubmissionUncertainError } from './provider-errors.js';
+
+export type ComfyUiControlState = 'run' | 'pause' | 'cancel' | 'lost';
+
+export interface ComfyUiVideoOutput {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  saveTo: (filePath: string) => Promise<void>;
+}
+
+@Injectable()
+export class ComfyUiService {
+  constructor(private readonly config: ConfigService<Environment, true>) {}
+
+  async submit(serverUrl: string, workflowJson: Record<string, unknown>): Promise<string> {
+    const client = this.createClient(serverUrl);
+    try {
+      const workflow = client.workflows.fromJson(workflowJson as WorkflowGraph);
+      return (await client.submit(workflow)).id;
+    } catch (error) {
+      if (error instanceof ComfyError) throw this.toDomainError(error);
+      throw new ProviderSubmissionUncertainError('ComfyUI', { cause: error });
+    }
+  }
+
+  async waitForVideos(serverUrl: string, jobId: string, control: () => Promise<ComfyUiControlState>): Promise<ComfyUiVideoOutput[]> {
+    const client = this.createClient(serverUrl);
+    let job;
+    try {
+      job = await client.jobs.get(jobId);
+    } catch (error) {
+      throw this.toDomainError(error);
+    }
+
+    const abort = new AbortController();
+    let interrupted: ComfyUiControlState | null = null;
+    let timedOut = false;
+    let checking = false;
+    const controlTimer = setInterval(() => {
+      if (checking || interrupted || timedOut) return;
+      checking = true;
+      void control().then(async (state) => {
+        if (state === 'run') return;
+        interrupted = state;
+        if (state === 'cancel') {
+          try { await job.cancel(); } catch { /* the local run still stops even if remote cancellation races */ }
+        }
+        abort.abort();
+      }).finally(() => { checking = false; });
+    }, this.config.getOrThrow('COMFYUI_CONTROL_INTERVAL_MS'));
+    controlTimer.unref();
+    const timeout = setTimeout(() => { timedOut = true; abort.abort(); }, this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS'));
+    timeout.unref();
+
+    try {
+      await job.result(abort.signal);
+    } catch (error) {
+      if (interrupted) throw new Error('RUN_INTERRUPTED');
+      if (timedOut) throw new DomainError('COMFYUI_TASK_TIMEOUT', 'ComfyUI 视频任务等待超时', HttpStatus.GATEWAY_TIMEOUT);
+      throw this.toDomainError(error);
+    } finally {
+      clearInterval(controlTimer);
+      clearTimeout(timeout);
+    }
+
+    const outputs = job.outputs.filter((output) => output.type === 'video' || output.contentType.toLowerCase().startsWith('video/'));
+    if (!outputs.length) throw new DomainError('COMFYUI_VIDEO_OUTPUT_MISSING', 'ComfyUI 工作流已完成，但没有返回视频产物', HttpStatus.BAD_GATEWAY);
+    return outputs.map((output) => this.toVideoOutput(output));
+  }
+
+  private createClient(serverUrl: string): Comfy {
+    const previous = process.env[BASE_URL_ENV_VAR];
+    try {
+      process.env[BASE_URL_ENV_VAR] = serverUrl;
+      return new Comfy({ clientInfo: 'frameflow/0.2.0' });
+    } finally {
+      if (previous === undefined) delete process.env[BASE_URL_ENV_VAR];
+      else process.env[BASE_URL_ENV_VAR] = previous;
+    }
+  }
+
+  private toVideoOutput(output: Output): ComfyUiVideoOutput {
+    return {
+      name: output.name,
+      mimeType: output.contentType,
+      sizeBytes: output.sizeBytes,
+      saveTo: async (filePath) => { await output.toFile(filePath); },
+    };
+  }
+
+  private toDomainError(error: unknown): DomainError {
+    if (error instanceof JobFailed) {
+      return new DomainError('COMFYUI_TASK_FAILED', error.error?.message || 'ComfyUI 视频任务失败', HttpStatus.BAD_GATEWAY, error.error);
+    }
+    if (error instanceof ComfyError) {
+      return new DomainError('COMFYUI_REQUEST_FAILED', error.message, HttpStatus.BAD_GATEWAY, { code: error.code, httpStatus: error.httpStatus, details: error.details });
+    }
+    return new DomainError('COMFYUI_REQUEST_FAILED', error instanceof Error ? error.message : 'ComfyUI 请求失败', HttpStatus.BAD_GATEWAY);
+  }
+}

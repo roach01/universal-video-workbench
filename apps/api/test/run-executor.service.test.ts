@@ -45,6 +45,7 @@ describe('RunExecutorService diagnostics', () => {
       {} as never,
       {} as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+      {} as never,
     );
 
     const execution = service.execute('run-parallel', 'worker-1');
@@ -103,6 +104,7 @@ describe('RunExecutorService diagnostics', () => {
       apiMart as never,
       {} as never,
       { getOrThrow: () => 10_000 } as never,
+      {} as never,
     );
 
     await service.execute('run-1', 'worker-1');
@@ -165,10 +167,55 @@ describe('RunExecutorService diagnostics', () => {
       apiMart as never,
       assets as never,
       { getOrThrow: () => 10_000 } as never,
+      {} as never,
     );
 
     await service.execute('run-1', 'worker-1');
 
     expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: '@人物参考 西装定妆照' }));
+  });
+
+  it('submits and resumes a frozen ComfyUI workflow, then stores its video output', async () => {
+    const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
+    const graph = {
+      nodes: [{ id: 'video-node', type: 'generate.video', name: '成片', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-video', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { comfyUiConfigs: { 'cfg-1': { name: '本地工作站', serverUrl: 'http://127.0.0.1:8189', workflow } } },
+          canvasVersion: { graph },
+          nodeRuns: [{ id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: { findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-video', kind: 'VIDEO', originalName: '成片.mp4', mimeType: 'video/mp4' }) },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const saveTo = vi.fn().mockResolvedValue(undefined);
+    const comfyUi = {
+      submit: vi.fn().mockResolvedValue('comfy-job-1'),
+      waitForVideos: vi.fn().mockResolvedValue([{ name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo }]),
+    };
+    const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }) };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
+      comfyUi as never,
+    );
+
+    await service.execute('run-video', 'worker-1');
+
+    expect(comfyUi.submit).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow);
+    expect(comfyUi.waitForVideos).toHaveBeenCalledWith('http://127.0.0.1:8189', 'comfy-job-1', expect.any(Function));
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '成片.mp4', mimeType: 'video/mp4' }));
+    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset' }) });
   });
 });

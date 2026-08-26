@@ -37,6 +37,11 @@ export class AssetsController {
     return this.assets.createAccessUrl(user.id, assetId);
   }
 
+  @Get(':assetId/download-url')
+  downloadUrl(@CurrentUser() user: AuthenticatedUser, @Param('assetId') assetId: string) {
+    return this.assets.createDownloadUrl(user.id, assetId);
+  }
+
   @Patch(':assetId')
   update(@CurrentUser() user: AuthenticatedUser, @Param('assetId') assetId: string, @Body(new ZodValidationPipe(updateAssetInputSchema)) input: UpdateAssetInput) {
     return this.assets.updateAsset(user.id, assetId, input);

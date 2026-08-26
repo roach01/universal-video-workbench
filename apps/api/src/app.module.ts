@@ -4,6 +4,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from './auth/auth.module.js';
 import { AssetsModule } from './assets/assets.module.js';
 import { CapabilitiesModule } from './capabilities/capabilities.module.js';
+import { ComfyUiConfigsModule } from './comfyui-configs/comfyui-configs.module.js';
 import { RequestIdMiddleware } from './common/request-id.middleware.js';
 import { parseEnvironment, rootEnvPath } from './config/environment.js';
 import { HealthController } from './health.controller.js';
@@ -22,6 +23,7 @@ import { SkillsModule } from './skills/skills.module.js';
     ProjectsModule,
     RunsModule,
     SkillsModule,
+    ComfyUiConfigsModule,
     CapabilitiesModule,
   ],
   controllers: [HealthController],

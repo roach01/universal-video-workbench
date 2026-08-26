@@ -2,8 +2,9 @@ import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
+import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
-import ProgressiveImage from './ProgressiveImage';
+import VideoPlayer from './VideoPlayer';
 import AppTooltip from './ui/AppTooltip';
 import InlineEdit from './ui/InlineEdit';
 import ReferenceTooltip from './ui/ReferenceTooltip';
@@ -29,7 +30,7 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
     case 'output':
       return { body: data.output?.file || '等待上游输出' };
     case 'generate.video':
-      return { body: '视频生成暂未启用' };
+      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || (data.config.provider === 'libtv' ? '配置 LibTV 视频模型' : '配置 ComfyUI 工作流'), meta: data.config.provider === 'libtv' ? plainText(data.config.libtvModel) || 'Seedance 2.5' : 'ComfyUI' };
     default:
       return { body: data.summary };
   }
@@ -86,7 +87,7 @@ const runtimeLabels = {
   CANCELLED: '已取消',
 } as const;
 
-const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'skill.prompt', 'output']);
+const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'generate.video', 'skill.prompt', 'output']);
 
 function runtimeValue(value: unknown, key: string): string {
   if (!value || typeof value !== 'object' || !(key in value)) return '';
@@ -102,11 +103,13 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
   const runtimeLabel = runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
   const imageArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
+  const videoArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'VIDEO');
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
   const runnable = runnableNodeTypes.has(data.nodeType);
+  const videoUnavailable = data.nodeType === 'generate.video' && (data.config.provider === 'libtv' || !data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured');
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
   const isTextInput = data.nodeType === 'input.text';
   const authoredText = isTextInput
@@ -125,11 +128,11 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         ) : <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />}
         {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
-          {runnable && <AppTooltip content={data.disabled ? '节点已停用' : running ? '节点正在运行' : '运行到此节点'}><button
+          {runnable && <AppTooltip content={data.disabled ? '节点已停用' : running ? '节点正在运行' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
             type="button"
             className="flow-node-run nodrag nopan"
             aria-label="运行到此节点"
-            disabled={Boolean(data.disabled) || running}
+            disabled={Boolean(data.disabled) || running || videoUnavailable}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
           >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>}
@@ -144,9 +147,15 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
         <div className="flow-node-runtime flow-node-image-result">
           <PromptText data={data} value={prompt} className="flow-node-prompt" />
           <div className="flow-node-output-media">
-            {imageArtifact.url ? <ProgressiveImage src={imageArtifact.url} resourceKey={imageArtifact.assetId ?? imageArtifact.id} alt={imageArtifact.name} preserveAspectRatio showStatus /> : <span>{imageArtifact.name}</span>}
+            {imageArtifact.url ? <ImageLightboxPreview src={imageArtifact.url} resourceKey={imageArtifact.assetId ?? imageArtifact.id} alt={imageArtifact.name} preserveAspectRatio showStatus expandable={selected} /> : <span>{imageArtifact.name}</span>}
           </div>
           <footer><AppTooltip content={imageArtifact.name}><span>{imageArtifact.name}</span></AppTooltip><strong>输出</strong></footer>
+        </div>
+      ) : videoArtifact ? (
+        <div className="flow-node-runtime flow-node-video-result">
+          <PromptText data={data} value={prompt} className="flow-node-prompt" />
+          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
+          <footer><AppTooltip content={videoArtifact.name}><span>{videoArtifact.name}</span></AppTooltip><strong>输出</strong></footer>
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">
@@ -154,7 +163,7 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
           <small>输出</small><TruncatedText>{outputText}</TruncatedText>
         </div>
       ) : data.previewAsset ? (
-        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading /></div>
+        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
       ) : isTextInput ? (
         <div className="flow-text-input-preview" data-empty={characterCount === 0}>
           <TruncatedText>{authoredText || '在右侧面板写下正文'}</TruncatedText>

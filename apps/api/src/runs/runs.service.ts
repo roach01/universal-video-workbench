@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
-import { canvasGraphSchema, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CreateRunInput } from '@uvb/contracts';
+import { canvasGraphSchema, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type CreateRunInput } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -32,6 +32,26 @@ export class RunsService {
       throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
+    const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => selectedIds.includes(node.id) && node.type === 'generate.video');
+    const disabledLibTvNode = selectedVideoNodes.find((node) => node.config.provider === 'libtv');
+    if (disabledLibTvNode) {
+      throw new DomainError('LIBTV_PROVIDER_DISABLED', `节点“${disabledLibTvNode.name}”已配置 LibTV，但 LibTV 暂未开放运行`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const comfyConfigIds = uniq(selectedVideoNodes
+      .filter((node) => node.config.provider === 'comfyui')
+      .map((node) => node.config.comfyUiConfigId)
+      .filter((id): id is string => Boolean(id && id !== 'unconfigured')));
+    const comfyConfigs = comfyConfigIds.length ? await this.prisma.comfyUiConfig.findMany({
+      where: { id: { in: comfyConfigIds }, userId },
+      select: { id: true, name: true, serverUrl: true, workflow: true },
+    }) : [];
+    if (comfyConfigs.length !== comfyConfigIds.length) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点引用的 ComfyUI 配置不存在或不属于当前用户');
+    const comfyUiConfigSnapshots = Object.fromEntries(comfyConfigs.map((config) => [config.id, {
+      id: config.id,
+      name: config.name,
+      serverUrl: config.serverUrl,
+      workflow: config.workflow,
+    }]));
     const reusableIds = input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
       ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
       : [];
@@ -74,7 +94,7 @@ export class RunsService {
           targetNodeId: input.targetNodeId ?? null,
           progress: Math.round(reusedCount / executionIds.size * 100),
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
-          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {} } as Prisma.InputJsonValue,
+          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {}, comfyUiConfigs: comfyUiConfigSnapshots } as Prisma.InputJsonValue,
           nodeRuns: {
             create: parsed.data.nodes.filter((node) => executionIds.has(node.id)).map((node) => {
               const cached = cachedByNode.get(node.id);

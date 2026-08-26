@@ -4,12 +4,13 @@ import dayjs from 'dayjs';
 import {
   ArrowLeft, ArrowUpRight, Box, Check, ChevronRight, CircleAlert, Film, Folder,
   FolderOpen, Grid2X2, Image as ImageIcon, LoaderCircle, LogOut, MoreHorizontal,
-  Music2, Pencil, Plus, Search, Sparkles, Trash2, Upload, X,
+  Music2, Pencil, Plus, Search, Settings as SettingsIcon, Sparkles, Trash2, Upload, X,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import MediaPreview from '../components/MediaPreview';
+import ComfyUiSettings from '../components/ComfyUiSettings';
 import SkillInstaller from '../components/SkillInstaller';
 import AppSelect from '../components/ui/AppSelect';
 import { apiJson, apiVoid } from '../lib/api';
@@ -17,7 +18,7 @@ import { assetKindForFile, fetchMediaAssets, formatBytes, uploadMediaFiles, type
 import { useSessionStore } from '../store/session';
 import type { MediaAsset } from '../types';
 
-type PortalView = 'projects' | 'assets' | 'skills';
+type PortalView = 'projects' | 'assets' | 'skills' | 'settings';
 type ConfirmAction = { title: string; message: string; confirmLabel: string; run: () => Promise<void> } | null;
 type UploadTaskPhase = 'queued' | MediaUploadPhase | 'error';
 
@@ -43,6 +44,7 @@ const navigation: Array<{ view: PortalView; label: string; href: string; icon: t
   { view: 'projects', label: '项目', href: '/projects', icon: Grid2X2 },
   { view: 'assets', label: '素材', href: '/assets', icon: Box },
   { view: 'skills', label: 'Skills', href: '/skills', icon: Sparkles },
+  { view: 'settings', label: '设置', href: '/settings', icon: SettingsIcon },
 ];
 
 const assetKinds: Array<{ id: AssetKind; label: string; icon: typeof ImageIcon }> = [
@@ -477,6 +479,7 @@ export default function PortalPage({ view }: { view: PortalView }) {
       {view === 'projects' && <ProjectView projects={projects.data ?? []} onRefresh={() => projects.refetch()} notify={notify} />}
       {view === 'assets' && <AssetView assets={assets.data ?? []} folders={folders.data ?? []} projects={projects.data ?? []} onRefreshAssets={() => assets.refetch()} onRefreshFolders={() => folders.refetch()} notify={notify} />}
       {view === 'skills' && <SkillsView skills={skills.data ?? []} onRefresh={() => skills.refetch()} notify={notify} />}
+      {view === 'settings' && <ComfyUiSettings notify={notify} />}
       {toast && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>{toast}</motion.div>}
     </div>
   );

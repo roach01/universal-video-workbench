@@ -26,6 +26,17 @@ describe('AssetsService', () => {
     expect(storage.createReadUrl).toHaveBeenCalledWith(asset.r2Key, false);
   });
 
+  it('creates an attachment URL using the stored artifact filename', async () => {
+    const asset = { id: 'asset-1', userId: 'user-1', status: 'READY', deletedAt: null, originalName: '最终镜头.mp4', r2Key: 'users/user-1/assets/asset-1' };
+    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset) } };
+    const storage = { createReadUrl: vi.fn().mockResolvedValue('https://r2.example/download') };
+    const config = { getOrThrow: vi.fn().mockReturnValue(900) };
+    const service = new AssetsService(prisma as never, storage as never, config as never);
+
+    await expect(service.createDownloadUrl('user-1', 'asset-1')).resolves.toEqual({ url: 'https://r2.example/download', expiresIn: 900 });
+    expect(storage.createReadUrl).toHaveBeenCalledWith(asset.r2Key, false, asset.originalName);
+  });
+
   it('creates a private user-scoped R2 upload intent', async () => {
     const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ ...data, status: 'UPLOADING', sourceType: 'UPLOAD', createdAt: new Date('2026-08-25T00:00:00Z') }));
     const prisma = {

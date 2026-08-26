@@ -11,4 +11,14 @@ describe('declarative Skill parser', () => {
   it('rejects non-semver versions', () => {
     expect(() => parseSkillMarkdown(`---\nname: broken\nversion: latest\ndescription: broken\n---\nprompt`)).toThrow(/SemVer/);
   });
+
+  it('assigns a deterministic synthetic version when an Agent Skill omits version', () => {
+    const source = `---\nname: h3-prompt-writing\ndescription: Write MiniMax H3 prompts\ncompatibility: Portable Agent Skill\n---\n# H3 Prompt Writing`;
+
+    const first = parseSkillMarkdown(source);
+    const second = parseSkillMarkdown(source);
+
+    expect(first.manifest.version).toMatch(/^0\.0\.0\+sha\.[a-f0-9]{12}$/);
+    expect(second.manifest.version).toBe(first.manifest.version);
+  });
 });

@@ -25,6 +25,17 @@ export type MediaUploadProgressHandler = (progress: MediaUploadProgress) => void
 
 export const supportedAssetKinds: AssetKind[] = ['image', 'audio', 'video'];
 
+export async function requestAssetDownload(assetId: string, name: string): Promise<void> {
+  const response = await apiJson<{ url: string }>(`assets/${assetId}/download-url`);
+  const anchor = document.createElement('a');
+  anchor.href = response.url;
+  anchor.download = name;
+  anchor.rel = 'noopener';
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+}
+
 export function assetKindForFile(file: File): AssetKind | null {
   const kind = file.type.split('/')[0] as AssetKind;
   return supportedAssetKinds.includes(kind) ? kind : null;

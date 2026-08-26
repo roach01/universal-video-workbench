@@ -8,11 +8,11 @@ import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
-import ipaddr from 'ipaddr.js';
 import type { InstallGitSkillInput } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { isSafeGitResolutionAddress, parseGitSkillSource } from './git-source.js';
 import { parseSkillMarkdown, type ParsedSkill } from './skill-parser.js';
 import { readSkillMarkdownFromZip } from './zip-reader.js';
 
@@ -32,16 +32,22 @@ export class SkillsService {
 
   async installGit(userId: string, input: InstallGitSkillInput) {
     const url = await this.validateGitUrl(input.url);
+    const source = parseGitSkillSource(url, input.ref);
     const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-skill-'));
     const resolvedTemp = path.resolve(directory);
     try {
-      await git.clone({ fs, http, dir: directory, url: url.toString(), ...(input.ref ? { ref: input.ref, singleBranch: true } : {}), depth: 1, noTags: true });
+      await git.clone({ fs, http, dir: directory, url: source.repositoryUrl, ...(source.ref ? { ref: source.ref, singleBranch: true } : {}), depth: 1, noTags: true });
       if (await this.exists(path.join(directory, '.gitmodules'))) throw new DomainError('SKILL_SUBMODULES_FORBIDDEN', 'Skill Git 仓库不允许包含子模块');
-      const skillPath = path.join(directory, 'SKILL.md');
+      const skillDirectory = path.resolve(directory, ...source.directorySegments);
+      if (skillDirectory !== resolvedTemp && !skillDirectory.startsWith(`${resolvedTemp}${path.sep}`)) throw new DomainError('SKILL_PATH_FORBIDDEN', 'Skill 目录越过了仓库边界');
+      const skillPath = path.join(skillDirectory, 'SKILL.md');
+      if (!(await this.exists(skillPath))) throw new DomainError('SKILL_FILE_NOT_FOUND', '所选 Git 目录中没有 SKILL.md');
       if ((await fsPromises.lstat(skillPath)).isSymbolicLink()) throw new DomainError('SKILL_SYMLINK_FORBIDDEN', 'SKILL.md 不允许是符号链接');
-      const source = await fsPromises.readFile(skillPath, 'utf8');
+      const realSkillPath = await fsPromises.realpath(skillPath);
+      if (!realSkillPath.startsWith(`${resolvedTemp}${path.sep}`)) throw new DomainError('SKILL_PATH_FORBIDDEN', 'SKILL.md 越过了仓库边界');
+      const markdown = await fsPromises.readFile(realSkillPath, 'utf8');
       const revision = await git.resolveRef({ fs, dir: directory, ref: 'HEAD' });
-      return await this.persist(userId, parseSkillMarkdown(source), 'GIT', url.toString(), revision);
+      return await this.persist(userId, parseSkillMarkdown(markdown), 'GIT', url.toString(), revision);
     } catch (error) {
       if (error instanceof DomainError) throw error;
       throw new DomainError('SKILL_GIT_INSTALL_FAILED', error instanceof Error ? error.message : 'Git Skill 安装失败');
@@ -102,16 +108,11 @@ export class SkillsService {
   private async validateGitUrl(value: string): Promise<URL> {
     const url = new URL(value);
     const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) throw new DomainError('SKILL_GIT_URL_REJECTED', '只允许无凭据的 HTTPS Git 地址');
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.port && url.port !== '443')) throw new DomainError('SKILL_GIT_URL_REJECTED', '只允许无凭据、无查询参数的 HTTPS Git 地址');
     if (!this.config.getOrThrow('SKILL_GIT_ALLOWED_HOSTS').includes(host)) throw new DomainError('SKILL_GIT_HOST_REJECTED', 'Git 域名不在允许列表');
     const addresses = await dns.lookup(host, { all: true });
-    if (!addresses.length || addresses.some(({ address }) => this.isPrivateAddress(address))) throw new DomainError('SKILL_GIT_PRIVATE_HOST', 'Git 地址解析到了私网或保留地址');
+    if (!addresses.length || addresses.some(({ address }) => !isSafeGitResolutionAddress(address))) throw new DomainError('SKILL_GIT_PRIVATE_HOST', 'Git 地址解析到了私网或保留地址');
     return url;
-  }
-
-  private isPrivateAddress(address: string): boolean {
-    const range = ipaddr.parse(address).range();
-    return !['unicast'].includes(range);
   }
 
   private async exists(file: string): Promise<boolean> {

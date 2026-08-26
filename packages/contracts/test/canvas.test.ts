@@ -45,7 +45,7 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph)).toMatchObject({ valid: false, errors: ['画布包含循环依赖'] });
   });
 
-  it('rejects video generation until a provider is configured', () => {
+  it('accepts a configured ComfyUI video node and preserves provider settings', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [
         textNode,
@@ -54,17 +54,33 @@ describe('canvas contract', () => {
           type: 'generate.video',
           name: '视频生成',
           position: { x: 220, y: 0 },
-          config: { prompt: '生成视频' },
+          config: { prompt: '生成视频', provider: 'comfyui', comfyUiConfigId: 'comfy-config-1' },
         },
       ],
       edges: [{ id: 'edge-1', source: 'input-1', target: 'video-1' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     });
 
-    expect(validateRunnableGraph(graph)).toMatchObject({
-      valid: false,
-      errors: ['视频生成 Provider 暂未配置'],
+    expect(validateRunnableGraph(graph).errors).toEqual([]);
+    expect(graph.nodes[1]?.type === 'generate.video' && graph.nodes[1].config.provider).toBe('comfyui');
+  });
+
+  it('allows LibTV configuration on the canvas but leaves execution policy to the API', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{ id: 'video-1', type: 'generate.video', name: '视频生成', position: { x: 0, y: 0 }, config: { provider: 'libtv', libtvModel: 'wan-3.0' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     });
+
+    expect(validateRunnableGraph(graph).errors).toEqual([]);
+  });
+
+  it('requires a selected ComfyUI configuration', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{ id: 'video-1', type: 'generate.video', name: '视频生成', position: { x: 0, y: 0 }, config: { provider: 'comfyui' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(validateRunnableGraph(graph).errors).toContain('ComfyUI 视频节点尚未选择配置');
   });
 
   it('normalizes an account email at the shared API boundary', () => {

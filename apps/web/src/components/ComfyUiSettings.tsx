@@ -1,0 +1,96 @@
+import { zodResolver } from '@hookform/resolvers/zod';
+import { comfyUiWorkflowSchema, createComfyUiConfigInputSchema, type ComfyUiConfigDto } from '@uvb/contracts';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CircleAlert, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { z } from 'zod';
+import { apiJson, apiVoid } from '../lib/api';
+
+const formSchema = z.object({
+  name: z.string().trim().min(1, '请输入配置名称').max(120),
+  serverUrl: z.string().trim().url('请输入完整的 HTTP(S) 地址'),
+  workflowJson: z.string().trim().min(2, '请粘贴 API Format workflow JSON').superRefine((value, context) => {
+    try {
+      const parsed = comfyUiWorkflowSchema.safeParse(JSON.parse(value));
+      if (!parsed.success) context.addIssue({ code: 'custom', message: parsed.error.issues[0]?.message ?? '工作流 JSON 不合法' });
+    } catch {
+      context.addIssue({ code: 'custom', message: '工作流必须是有效 JSON' });
+    }
+  }),
+});
+
+type SettingsForm = z.infer<typeof formSchema>;
+
+const emptyForm: SettingsForm = { name: '', serverUrl: 'http://127.0.0.1:8189', workflowJson: '{\n  \n}' };
+
+export default function ComfyUiSettings({ notify }: { notify: (message: string) => void }) {
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState<ComfyUiConfigDto | null | undefined>(undefined);
+  const [deleting, setDeleting] = useState<ComfyUiConfigDto | null>(null);
+  const configs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs') });
+  const { register, reset, handleSubmit, formState: { errors } } = useForm<SettingsForm>({ resolver: zodResolver(formSchema), defaultValues: emptyForm });
+
+  useEffect(() => {
+    if (editing === undefined) return;
+    reset(editing ? { name: editing.name, serverUrl: editing.serverUrl, workflowJson: JSON.stringify(editing.workflow, null, 2) } : emptyForm);
+  }, [editing, reset]);
+
+  const save = useMutation({
+    mutationFn: async (values: SettingsForm) => {
+      const input = createComfyUiConfigInputSchema.parse({ name: values.name, serverUrl: values.serverUrl, workflow: JSON.parse(values.workflowJson) });
+      return editing
+        ? apiJson<ComfyUiConfigDto>(`comfyui-configs/${editing.id}`, { method: 'patch', json: input })
+        : apiJson<ComfyUiConfigDto>('comfyui-configs', { method: 'post', json: input });
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['comfyui-configs'] });
+      notify(editing ? 'ComfyUI 配置已更新' : 'ComfyUI 配置已创建');
+      setEditing(undefined);
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: (configId: string) => apiVoid(`comfyui-configs/${configId}`, { method: 'delete' }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['comfyui-configs'] });
+      notify('ComfyUI 配置已删除');
+      setDeleting(null);
+    },
+  });
+
+  return (
+    <section className="portal-content settings-view">
+      <header className="portal-heading compact"><h1>系统设置</h1><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增 ComfyUI</button></header>
+      <div className="settings-section-heading"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p></div>
+      <div className="comfy-config-list">
+        {(configs.data ?? []).map((config) => (
+          <article className="comfy-config-card" key={config.id}>
+            <span className="comfy-server-icon"><Server size={19} /></span>
+            <div><h3>{config.name}</h3><code title={config.serverUrl}>{config.serverUrl}</code><small>{Object.keys(config.workflow).length} 个工作流节点</small></div>
+            <button className="icon-button quiet" aria-label={`编辑 ${config.name}`} onClick={() => setEditing(config)}><Pencil size={15} /></button>
+            <button className="icon-button quiet danger" aria-label={`删除 ${config.name}`} onClick={() => setDeleting(config)}><Trash2 size={15} /></button>
+          </article>
+        ))}
+        {!configs.isLoading && !configs.data?.length && <div className="portal-empty settings-empty"><Server size={30} /><strong>尚未配置 ComfyUI</strong><p>新增一台工作站后，视频节点即可选择并运行它。</p></div>}
+      </div>
+
+      {editing !== undefined && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="comfy-config-title">
+          <form className="modal comfy-config-modal" onSubmit={handleSubmit((values) => save.mutate(values))}>
+            <header><div><h2 id="comfy-config-title">{editing ? '编辑 ComfyUI' : '新增 ComfyUI'}</h2><p>地址需指向安装了官方 v2 API 的 <code>comfy-api-proxy</code>。</p></div><button type="button" className="icon-button" onClick={() => setEditing(undefined)} aria-label="关闭"><X size={16} /></button></header>
+            <div className="settings-form-grid">
+              <label className="field"><span>名称</span><input autoFocus placeholder="例如：4090 工作站" {...register('name')} />{errors.name && <small className="field-error">{errors.name.message}</small>}</label>
+              <label className="field"><span>服务器地址</span><input placeholder="http://127.0.0.1:8189" {...register('serverUrl')} />{errors.serverUrl && <small className="field-error">{errors.serverUrl.message}</small>}</label>
+              <label className="field workflow-json-field"><span>Workflow JSON</span><textarea spellCheck={false} rows={18} placeholder="粘贴 ComfyUI 的 Save (API Format) JSON" {...register('workflowJson')} />{errors.workflowJson && <small className="field-error">{errors.workflowJson.message}</small>}</label>
+            </div>
+            {save.error && <div className="form-error"><CircleAlert size={14} />{save.error.message}</div>}
+            <footer><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? '保存中…' : '保存配置'}</button></footer>
+          </form>
+        </div>
+      )}
+
+      {deleting && <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal confirm-dialog"><span className="danger-mark"><Trash2 size={18} /></span><h2>删除 ComfyUI 配置？</h2><p>画布中的节点会保留配置引用，但之后创建运行会提示重新选择。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}<footer><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中…' : '删除配置'}</button></footer></div></div>}
+    </section>
+  );
+}

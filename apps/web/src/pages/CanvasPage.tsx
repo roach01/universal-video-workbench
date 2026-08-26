@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ProjectDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
+import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ProjectDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -50,6 +50,7 @@ export default function CanvasPage() {
   });
   const assets = useQuery({ queryKey: ['assets'], queryFn: () => fetchMediaAssets(), staleTime: 30_000, refetchOnWindowFocus: false });
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => apiJson<SkillDto[]>('skills'), staleTime: 30_000 });
+  const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs'), staleTime: 30_000 });
   const runs = useQuery({
     queryKey: ['runs', projectId],
     queryFn: () => apiJson<RunDto[]>(`runs?projectId=${projectId}`),
@@ -172,6 +173,7 @@ export default function CanvasPage() {
             initialGraph={canvasGraphSchema.parse(canvas.data.graph)}
             assets={assets.data ?? []}
             skills={skills.data ?? []}
+            comfyUiConfigs={comfyUiConfigs.data ?? []}
             onGraphChange={onGraphChange}
             onUpload={uploadAssets}
             onRenameAsset={renameAsset}

@@ -2,6 +2,46 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunsService } from '../src/runs/runs.service.js';
 
 describe('RunsService detail', () => {
+  it('keeps LibTV configurable but rejects execution with a clear provider error', async () => {
+    const graph = {
+      nodes: [{ id: 'video-1', type: 'generate.video', name: 'Seedance', position: { x: 0, y: 0 }, config: { provider: 'libtv', libtvModel: 'seedance-2.5', prompt: '' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const service = new RunsService({
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+    } as never, {} as never);
+
+    await expect(service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' })).rejects.toMatchObject({
+      code: 'LIBTV_PROVIDER_DISABLED',
+    });
+  });
+
+  it('freezes the selected ComfyUI configuration into the run input snapshot', async () => {
+    const now = new Date('2026-08-26T01:00:00.000Z');
+    const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
+    const graph = {
+      nodes: [{ id: 'video-1', type: 'generate.video', name: 'Comfy 视频', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      run: { create: vi.fn().mockResolvedValue({ id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'node-run-1', nodeId: 'video-1' }] }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' });
+
+    expect(transaction.run.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      inputSnapshot: expect.objectContaining({ comfyUiConfigs: { 'cfg-1': { id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow } } }),
+    }) }));
+  });
+
   it('reuses successful ancestors from the same frozen canvas version and reruns the target', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {

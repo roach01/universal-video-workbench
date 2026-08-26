@@ -20,8 +20,8 @@ const baseProps = {
   positionAbsoluteY: 0,
 };
 
-function renderNode(data: Record<string, unknown>) {
-  const props = { ...baseProps, data } as unknown as ComponentProps<typeof WorkbenchNode>;
+function renderNode(data: Record<string, unknown>, selected = false) {
+  const props = { ...baseProps, selected, data } as unknown as ComponentProps<typeof WorkbenchNode>;
   return render(<ReactFlowProvider><WorkbenchNode {...props} /></ReactFlowProvider>);
 }
 
@@ -110,6 +110,41 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByText('完成')).toBeInTheDocument();
     expect(screen.getByText('西装定妆照')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: '定妆图.png' })).toBeInTheDocument();
+  });
+
+  it('offers a large-image action only after the generated image node is selected', () => {
+    const data = {
+      name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
+      config: { prompt: '西装定妆照', size: '1:1', resolution: '1k', imageAssetIds: [] }, summary: 'generate.image',
+      runtime: {
+        status: 'SUCCEEDED', input: { prompt: '西装定妆照' }, output: { kind: 'assets', assetIds: ['asset-output'] },
+        errorCategory: null, errorMessage: null, diagnostic: null,
+        artifacts: [{ id: 'artifact-1', kind: 'IMAGE', name: '定妆图.png', mimeType: 'image/png', assetId: 'asset-output', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
+      },
+      onRename: vi.fn(),
+    };
+    const { unmount } = renderNode(data);
+    expect(screen.queryByRole('button', { name: '查看大图：定妆图.png' })).not.toBeInTheDocument();
+    unmount();
+
+    renderNode(data, true);
+    expect(screen.getByRole('button', { name: '查看大图：定妆图.png' })).toBeInTheDocument();
+  });
+
+  it('renders a completed video artifact with the shared player', () => {
+    const { container } = renderNode({
+      name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+      config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1' }, summary: 'generate.video',
+      runtime: {
+        status: 'SUCCEEDED', input: { prompt: '镜头缓慢推进' }, output: { kind: 'assets', assetIds: ['video-output'] },
+        errorCategory: null, errorMessage: null, diagnostic: null,
+        artifacts: [{ id: 'artifact-video', kind: 'VIDEO', name: '镜头.mp4', mimeType: 'video/mp4', assetId: 'video-output', url: 'https://r2.example/result.mp4' }],
+      },
+      onRename: vi.fn(),
+    });
+
+    expect(container.querySelector('.video-player-shell')).toBeInTheDocument();
+    expect(screen.getByText('镜头.mp4')).toBeInTheDocument();
   });
 
   it('shows the concrete failure reason on the failed node', () => {

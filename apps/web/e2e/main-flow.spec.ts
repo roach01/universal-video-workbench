@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 test('registers, uses history routes, organizes assets and drags nodes and files onto a project canvas', async ({ page, context }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(150_000);
   const now = new Date().toISOString();
   const projects = [{ id: 'project-1', name: '默认项目', deletedAt: null, createdAt: now, updatedAt: now }];
   const folders = [
@@ -9,6 +9,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     { id: 'folder-audio', kind: 'audio', name: '音频', createdAt: now, updatedAt: now },
     { id: 'folder-video', kind: 'video', name: '视频', createdAt: now, updatedAt: now },
   ];
+  const comfyUiConfigs: Array<Record<string, unknown>> = [];
   const assets: Array<Record<string, unknown>> = [];
   const pendingAssets = new Map<string, Record<string, unknown>>();
   const runs: Array<Record<string, unknown>> = [];
@@ -70,6 +71,14 @@ test('registers, uses history routes, organizes assets and drags nodes and files
       return route.fulfill({ json: asset });
     }
     if (/^assets\/asset-\d+\/url$/.test(path)) return route.fulfill({ json: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } });
+    if (/^assets\/[^/]+\/download-url$/.test(path)) return route.fulfill({ json: { url: 'http://127.0.0.1:55100/mock-download/artifact' } });
+    if (path === 'comfyui-configs' && request.method() === 'GET') return route.fulfill({ json: comfyUiConfigs });
+    if (path === 'comfyui-configs' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      const config = { id: `cfg-${comfyUiConfigs.length + 1}`, ...body, createdAt: now, updatedAt: now };
+      comfyUiConfigs.push(config);
+      return route.fulfill({ json: config });
+    }
     if (path === 'skills') return route.fulfill({ json: [] });
     if (path === 'runs' && request.method() === 'GET') return route.fulfill({ json: runs });
     const runDetailMatch = path.match(/^runs\/(run-\d+)$/);
@@ -105,6 +114,9 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     await new Promise((resolve) => setTimeout(resolve, 1_200));
     await route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
   });
+  await page.route('**/mock-download/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Content-Disposition': 'attachment; filename="artifact.png"' }, body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
+  });
 
   await page.goto('/auth/register');
   await page.getByLabel('显示名称').fill('Creator');
@@ -133,6 +145,17 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.reload();
   await expect(page.getByRole('heading', { name: '项目', exact: true })).toBeVisible();
   await expect.poll(() => refreshCalls).toBe(3);
+
+  await page.getByRole('link', { name: '设置' }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole('heading', { name: '系统设置' })).toBeVisible();
+  await page.getByRole('button', { name: '新增 ComfyUI' }).click();
+  await page.getByLabel('名称').fill('4090 工作站');
+  await page.getByLabel('服务器地址').fill('http://127.0.0.1:8189');
+  await page.getByLabel('Workflow JSON').fill('{"1":{"class_type":"SaveVideo","inputs":{}}}');
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await expect(page.locator('.comfy-config-card').filter({ hasText: '4090 工作站' })).toBeVisible();
+  await page.getByRole('link', { name: '项目' }).click();
 
   await page.getByRole('button', { name: '新建项目' }).click();
   await page.getByPlaceholder('例如：秋季品牌短片').fill('第二项目');
@@ -290,6 +313,26 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   }).toBeLessThanOrEqual(1);
   await expect(inspector.getByText('启用节点', { exact: true })).toHaveCount(0);
   await expect(inspector.getByLabel('节点名称')).toHaveValue('图生图');
+
+  await page.locator('.node-palette').getByRole('button', { name: /节点/ }).first().click();
+  const videoNode = page.locator('.palette-item').filter({ hasText: '视频生成' });
+  await videoNode.dragTo(canvas, { targetPosition: { x: 300, y: 95 } });
+  const videoCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '视频生成', exact: true }) });
+  await expect(videoCard).toBeVisible();
+  await videoCard.click();
+  await expect(inspector.getByRole('button', { name: '请选择 ComfyUI 配置' })).toBeDisabled();
+  await inspector.getByRole('combobox', { name: 'ComfyUI 配置' }).click();
+  await page.getByRole('option', { name: /4090 工作站/ }).click();
+  await expect(inspector.getByRole('button', { name: '运行此节点' })).toBeEnabled();
+  await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
+  await page.getByRole('option', { name: 'LibTV' }).click();
+  await expect(inspector.getByRole('button', { name: 'LibTV 暂不可运行' })).toBeDisabled();
+  await expect(inspector.getByRole('combobox', { name: 'LibTV 模型' })).toHaveText('Seedance 2.5');
+  await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
+  await page.getByRole('option', { name: 'ComfyUI' }).click();
+  await imageCard.dispatchEvent('click');
+  await expect(inspector.getByLabel('节点名称')).toHaveValue('图生图');
+
   await inspector.getByRole('button', { name: '运行此节点' }).click();
   await expect.poll(() => ({ mode: runs[0]?.mode, targetNodeId: runs[0]?.targetNodeId })).toEqual({ mode: 'NODE', targetNodeId: imageFlowNodeId });
   await expect(page.getByText('参考图片来自上游', { exact: true })).toBeVisible();
@@ -489,6 +532,13 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
 
   await page.getByLabel('画布节点大纲').getByRole('button', { name: '图生图', exact: true }).click();
+  await imageCard.getByRole('button', { name: '查看大图：定妆图-签名已刷新.png' }).click();
+  await expect(page.getByRole('dialog', { name: 'Lightbox' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Lightbox' })).toHaveCount(0);
+  const downloadRequest = page.waitForRequest((request) => request.url().includes('/api/v1/assets/generated-1/download-url'));
+  await inspector.getByRole('button', { name: '下载' }).click();
+  await downloadRequest;
   const cardPromptStyle = await imageCard.locator('.flow-node-prompt').evaluate((element) => {
     const style = getComputedStyle(element);
     return { fontSize: style.fontSize, lineHeight: style.lineHeight };

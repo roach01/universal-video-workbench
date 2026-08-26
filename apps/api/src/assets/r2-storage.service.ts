@@ -1,7 +1,9 @@
+import { createReadStream } from 'node:fs';
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { create as createContentDisposition } from 'content-disposition';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 
@@ -35,9 +37,13 @@ export class R2StorageService {
     }), { expiresIn: this.config.getOrThrow('R2_UPLOAD_URL_TTL_SECONDS') });
   }
 
-  async createReadUrl(key: string, provider = false): Promise<string> {
+  async createReadUrl(key: string, provider = false, downloadName?: string): Promise<string> {
     this.assertConfigured();
-    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key }), {
+    return getSignedUrl(this.client, new GetObjectCommand({
+      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'),
+      Key: key,
+      ...(downloadName ? { ResponseContentDisposition: createContentDisposition(downloadName) } : {}),
+    }), {
       expiresIn: this.config.getOrThrow(provider ? 'R2_PROVIDER_URL_TTL_SECONDS' : 'R2_READ_URL_TTL_SECONDS'),
     });
   }
@@ -61,6 +67,14 @@ export class R2StorageService {
     this.assertConfigured();
     const result = await this.client.send(new PutObjectCommand({
       Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, Body: body, ContentType: mimeType, ContentLength: body.byteLength,
+    }));
+    return { etag: result.ETag?.replaceAll('"', '') };
+  }
+
+  async putFile(key: string, filePath: string, size: number, mimeType: string): Promise<{ etag: string | undefined }> {
+    this.assertConfigured();
+    const result = await this.client.send(new PutObjectCommand({
+      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, Body: createReadStream(filePath), ContentType: mimeType, ContentLength: size,
     }));
     return { etag: result.ETag?.replaceAll('"', '') };
   }

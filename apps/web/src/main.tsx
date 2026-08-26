@@ -5,6 +5,10 @@ import { BrowserRouter } from 'react-router-dom';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import '@xyflow/react/dist/style.css';
+import '@vidstack/react/player/styles/base.css';
+import '@vidstack/react/player/styles/default/theme.css';
+import '@vidstack/react/player/styles/default/layouts/video.css';
+import 'yet-another-react-lightbox-lite/styles.css';
 import './styles.css';
 import App from './App';
 

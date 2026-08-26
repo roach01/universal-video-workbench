@@ -4,6 +4,7 @@ import { Check, ChevronDown } from 'lucide-react';
 export interface AppSelectOption {
   value: string;
   label: string;
+  description?: string;
   disabled?: boolean;
 }
 
@@ -46,7 +47,7 @@ export default function AppSelect({
                 value={option.value}
                 {...(option.disabled === undefined ? {} : { disabled: option.disabled })}
               >
-                <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                <SelectPrimitive.ItemText><span className="app-select-label"><span>{option.label}</span>{option.description && <small>{option.description}</small>}</span></SelectPrimitive.ItemText>
                 <SelectPrimitive.ItemIndicator className="app-select-indicator"><Check size={13} strokeWidth={2} /></SelectPrimitive.ItemIndicator>
               </SelectPrimitive.Item>
             ))}

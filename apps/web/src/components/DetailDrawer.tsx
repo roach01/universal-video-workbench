@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronUp, CircleAlert } from 'lucide-react';
 import { useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import type { WorkflowNode } from '../types';
-import ProgressiveImage from './ProgressiveImage';
+import ArtifactPreviewList from './ArtifactPreviewList';
 
 type DetailTab = 'detail' | 'output' | 'log';
 
@@ -50,10 +50,7 @@ export default function DetailDrawer({ node, upstream }: DetailDrawerProps) {
       <div className="detail-head"><div className="detail-tabs"><strong>{node?.data.name || '节点详情'}</strong>{([['detail', '详情'], ['output', '产物'], ['log', '日志']] as Array<[DetailTab, string]>).map(([id, label]) => <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{label}</button>)}</div><button className="icon-button" onClick={toggle} aria-label={collapsed ? '展开详情' : '折叠详情'}>{collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}</button></div>
       {!collapsed && tab === 'detail' && <div className="detail-body">{cells.map(([label, value]) => <div className="detail-cell" key={label}><strong>{label}</strong><span title={value}>{value}</span></div>)}</div>}
       {!collapsed && tab === 'output' && <div className="detail-output">
-        {runtime?.artifacts.map((artifact) => artifact.kind === 'IMAGE' ? (
-          <figure key={artifact.id}>{artifact.url ? <ProgressiveImage src={artifact.url} resourceKey={artifact.assetId ?? artifact.id} alt={artifact.name} showStatus /> : <div className="detail-output-missing">预览地址暂不可用</div>}<figcaption><strong>{artifact.name}</strong><span>{artifact.mimeType}</span></figcaption></figure>
-        ) : artifact.kind === 'TEXT' ? <div className="detail-output-text" key={artifact.id}><strong>{artifact.name}</strong><pre>{artifact.textContent}</pre></div>
-          : <div className="detail-output-file" key={artifact.id}><strong>{artifact.name}</strong><span>{artifact.mimeType}</span></div>)}
+        {Boolean(runtime?.artifacts.length) && <ArtifactPreviewList artifacts={runtime!.artifacts} />}
         {!runtime?.artifacts.length && outputText && <div className="detail-output-text"><strong>文本输出</strong><pre>{outputText}</pre></div>}
         {!runtime?.artifacts.length && !outputText && <p className="detail-empty">本次运行还没有产物。</p>}
       </div>}

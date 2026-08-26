@@ -1,3 +1,4 @@
+import { promises as fsPromises } from 'node:fs';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Asset, AssetFolder, AssetKind as PrismaAssetKind } from '@prisma/client';
@@ -144,6 +145,11 @@ export class AssetsService {
     return { url: await this.storage.createReadUrl(asset.r2Key, provider), expiresIn: this.config.getOrThrow(provider ? 'R2_PROVIDER_URL_TTL_SECONDS' : 'R2_READ_URL_TTL_SECONDS') };
   }
 
+  async createDownloadUrl(userId: string, assetId: string) {
+    const asset = await this.requireAsset(userId, assetId, ['READY']);
+    return { url: await this.storage.createReadUrl(asset.r2Key, false, asset.originalName), expiresIn: this.config.getOrThrow('R2_READ_URL_TTL_SECONDS') };
+  }
+
   async permanentDelete(userId: string, assetId: string): Promise<void> {
     const asset = await this.requireAsset(userId, assetId, ['READY', 'FAILED', 'UPLOADING']);
     const references = await this.prisma.assetReference.count({ where: { assetId } });
@@ -177,6 +183,34 @@ export class AssetsService {
       },
     });
     return asset;
+  }
+
+  async storeGeneratedFile(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; filePath: string }) {
+    const stats = await fsPromises.stat(input.filePath);
+    const kind = this.kindForMime(input.mimeType);
+    if (stats.size > this.limitFor(kind)) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
+    const id = nanoid(24);
+    const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${input.userId}/assets/${id}`;
+    const uploaded = await this.storage.putFile(key, input.filePath, stats.size, input.mimeType);
+    const folderId = await this.resolveFolderId(input.userId, kind);
+    return this.prisma.asset.create({
+      data: {
+        id,
+        userId: input.userId,
+        folderId,
+        sourceProjectId: input.projectId,
+        sourceRunId: input.runId,
+        sourceNodeRunId: input.nodeRunId,
+        sourceType: 'GENERATED',
+        kind: prismaKinds[kind],
+        status: 'READY',
+        originalName: sanitizeFilename(input.name) || `generated-${id}`,
+        mimeType: input.mimeType,
+        size: BigInt(stats.size),
+        r2Key: key,
+        etag: uploaded.etag ?? null,
+      },
+    });
   }
 
   private async requireAsset(userId: string, assetId: string, statuses: Array<Asset['status']>): Promise<Asset> {

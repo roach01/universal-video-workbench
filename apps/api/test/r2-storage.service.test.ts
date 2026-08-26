@@ -25,4 +25,20 @@ describe('R2StorageService', () => {
 
     await expect(service.head('users/user-1/assets/asset-1')).resolves.toEqual({ size: 128, mimeType: 'image/png', etag: 'etag-1' });
   });
+
+  it('signs downloads with an attachment content disposition', async () => {
+    const values = {
+      R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+      R2_REGION: 'auto',
+      R2_ACCESS_KEY_ID: 'test-id',
+      R2_SECRET_ACCESS_KEY: 'test-secret',
+      R2_BUCKET_NAME: 'assets',
+      R2_READ_URL_TTL_SECONDS: 900,
+    };
+    const service = new R2StorageService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+
+    const url = new URL(await service.createReadUrl('users/user-1/assets/asset-1', false, 'result.mp4'));
+
+    expect(url.searchParams.get('response-content-disposition')).toBe('attachment; filename=result.mp4');
+  });
 });

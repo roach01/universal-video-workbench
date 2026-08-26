@@ -27,6 +27,7 @@
     "@tiptap/starter-kit": "3.30.3",
     "@tiptap/suggestion": "3.30.3",
     "@uvb/contracts": "workspace:*",
+    "@vidstack/react": "1.15.6",
     "@xyflow/react": "12.11.3",
     "dayjs": "1.11.23",
     "ky": "2.0.2",
@@ -37,6 +38,7 @@
     "react-dom": "19.2.8",
     "react-hook-form": "7.86.0",
     "react-router-dom": "7.18.2",
+    "yet-another-react-lightbox-lite": "2.1.2",
     "zod": "4.4.3",
     "zustand": "5.0.15"
   },
