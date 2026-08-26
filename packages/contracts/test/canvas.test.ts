@@ -63,6 +63,7 @@ describe('canvas contract', () => {
 
     expect(validateRunnableGraph(graph).errors).toEqual([]);
     expect(graph.nodes[1]?.type === 'generate.video' && graph.nodes[1].config.provider).toBe('comfyui');
+    expect(graph.nodes[1]).toMatchObject({ type: 'generate.video', config: { resolution: '480p', durationSeconds: 5 } });
   });
 
   it('allows LibTV configuration on the canvas but leaves execution policy to the API', () => {
@@ -131,11 +132,12 @@ describe('canvas contract', () => {
           },
         },
       ],
-      edges: [{ id: 'edge-1', source: 'image-1', target: 'optimizer-1' }],
+      edges: [{ id: 'edge-1', source: 'image-1', target: 'optimizer-1', referenceRole: 'style' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     });
 
     expect(graph.nodes[1]).toMatchObject({ type: 'optimize.prompt', config: { targetModel: 'minimax-h3', referenceRoles: { 'image-1': 'subject' } } });
+    expect(graph.edges[0]).toMatchObject({ referenceRole: 'style' });
     expect(validateRunnableGraph(graph).errors).toEqual([]);
   });
 

@@ -11,6 +11,10 @@ describe('ComfyUI workflow analysis', () => {
     const template = compileComfyUiWorkflowTemplate(loadFixture());
 
     expect(template.prompt).toMatchObject({ nodeId: '138', inputName: 'value' });
+    expect(template.video).toEqual({
+      duration: expect.objectContaining({ nodeId: '132', inputName: 'value' }),
+      resolution: expect.objectContaining({ nodeId: '115', inputName: 'megapixels' }),
+    });
     expect(template.media.flatMap((group) => group.slots.map((slot) => ({ kind: group.kind, index: slot.index, nodeId: slot.loaderNodeId, inputName: slot.loaderInputName })))).toEqual([
       { kind: 'image', index: 0, nodeId: '137', inputName: 'image' },
       { kind: 'image', index: 1, nodeId: '141', inputName: 'image' },
@@ -21,6 +25,17 @@ describe('ComfyUI workflow analysis', () => {
       { kind: 'video', index: 0, nodeId: '149', inputName: 'video' },
       { kind: 'audio', index: 0, nodeId: '150', inputName: 'audio' },
     ]);
+  });
+
+  it('writes the selected duration and resolution into the workflow invocation', () => {
+    const workflow = loadFixture();
+    const template = compileComfyUiWorkflowTemplate(workflow);
+    const instantiated = instantiateComfyUiWorkflow(workflow, template, {}, { durationSeconds: 12, resolution: '720p' });
+
+    expect((instantiated.workflow['132'] as { inputs: Record<string, unknown> }).inputs.value).toBe(12);
+    expect((instantiated.workflow['115'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
+    expect((workflow['132'] as { inputs: Record<string, unknown> }).inputs.value).toBe(5);
+    expect((workflow['115'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.4);
   });
 
   it('keeps the public input contract stable when internal LoRA nodes change', async () => {

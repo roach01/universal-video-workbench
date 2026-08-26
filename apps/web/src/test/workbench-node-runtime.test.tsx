@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkbenchNode from '../components/WorkbenchNode';
+import VideoPlayer from '../components/VideoPlayer';
 
 afterEach(cleanup);
 
@@ -20,12 +21,21 @@ const baseProps = {
   positionAbsoluteY: 0,
 };
 
-function renderNode(data: Record<string, unknown>, selected = false) {
-  const props = { ...baseProps, selected, data } as unknown as ComponentProps<typeof WorkbenchNode>;
+function renderNode(data: Record<string, unknown>, selected = false, dimensions: { width?: number; height?: number } = {}) {
+  const props = { ...baseProps, ...dimensions, selected, data } as unknown as ComponentProps<typeof WorkbenchNode>;
   return render(<ReactFlowProvider><WorkbenchNode {...props} /></ReactFlowProvider>);
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('keeps the active video source stable when only its signed URL rotates', () => {
+    const { container, rerender } = render(<VideoPlayer src="https://r2.example/first.mp4" resourceKey="asset-1" title="成片" />);
+    const initialPlayer = container.querySelector('.video-player-shell');
+    expect(initialPlayer).toHaveAttribute('data-source', 'https://r2.example/first.mp4');
+
+    rerender(<VideoPlayer src="https://r2.example/renewed.mp4" resourceKey="asset-1" title="成片" />);
+    expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', 'https://r2.example/first.mp4');
+  });
+
   it('shows the official React Flow resize handles only while selected', () => {
     const data = {
       name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
@@ -179,9 +189,10 @@ describe('WorkbenchNode runtime result', () => {
         errorCategory: null, errorMessage: null, diagnostic: null,
         artifacts: [{ id: 'artifact-text', kind: 'TEXT', name: '最终视频提示词.txt', mimeType: 'text/plain', assetId: null, textContent: longText, jsonContent: null }],
       },
-    });
+    }, false, { width: 520, height: 360 });
 
     expect(container.querySelectorAll('.flow-node-text-result .flow-node-text-clamp')).toHaveLength(2);
+    expect(Number((container.querySelector('.flow-card') as HTMLElement).style.getPropertyValue('--node-output-lines'))).toBeGreaterThan(7);
   });
 
   it('offers a large-image action only after the generated image node is selected', () => {

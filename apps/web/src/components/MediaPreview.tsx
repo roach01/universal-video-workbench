@@ -21,7 +21,7 @@ export default function MediaPreview({ asset, compact = false, preserveAspectRat
       </div>
     );
   }
-  if (asset.kind === 'video') return <div className="media-preview video">{asset.url ? <VideoPlayer src={asset.url} title={asset.name} compact={compact} /> : <Video size={24} />}{!compact && <div className="media-filename"><Video size={13} /><span>{asset.name}</span></div>}</div>;
+  if (asset.kind === 'video') return <div className="media-preview video">{asset.url ? <VideoPlayer src={asset.url} resourceKey={asset.id} title={asset.name} compact={compact} /> : <Video size={24} />}{!compact && <div className="media-filename"><Video size={13} /><span>{asset.name}</span></div>}</div>;
   return (
     <div className="media-preview image">
       {asset.url ? <ImageLightboxPreview src={asset.url} resourceKey={asset.id} alt={asset.name} preserveAspectRatio={preserveAspectRatio} showStatus={showLoading || !compact} expandable={expandable} /> : <div className="media-fallback" role="img" aria-label={`${asset.name} 图片预览`}><Image size={24} /><span>IMAGE</span></div>}

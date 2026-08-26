@@ -12,6 +12,10 @@ export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
 export type LibTvModel = z.infer<typeof libTvModelSchema>;
+export const videoResolutionSchema = z.enum(['480p', '720p', '1080p']);
+export type VideoResolution = z.infer<typeof videoResolutionSchema>;
+export const videoDurationSecondsSchema = z.number().int().min(5).max(15);
+export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '1080p': 2.1 };
 
 export const assetKindSchema = z.enum(['image', 'audio', 'video']);
 export type AssetKind = z.infer<typeof assetKindSchema>;
@@ -123,6 +127,8 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       provider: videoProviderSchema.default('libtv'),
       comfyUiConfigId: idSchema.optional(),
       libtvModel: libTvModelSchema.default('seedance-2.5'),
+      resolution: videoResolutionSchema.default('480p'),
+      durationSeconds: videoDurationSecondsSchema.default(5),
     }),
   }),
 ]);
@@ -132,6 +138,7 @@ export const canvasEdgeSchema = z.object({
   id: z.string().min(1).max(128),
   source: z.string().min(1).max(128),
   target: z.string().min(1).max(128),
+  referenceRole: promptReferenceRoleSchema.optional(),
 });
 export type CanvasEdge = z.infer<typeof canvasEdgeSchema>;
 
@@ -415,15 +422,31 @@ export const comfyUiTemplateMediaGroupSchema = z.object({
   slots: z.array(comfyUiTemplateMediaSlotSchema).min(1).max(10),
 });
 export type ComfyUiTemplateMediaGroup = z.infer<typeof comfyUiTemplateMediaGroupSchema>;
+export const comfyUiScalarInputBindingSchema = z.object({
+  nodeId: idSchema,
+  inputName: z.string().min(1).max(200),
+  classType: z.string().min(1).max(200),
+  nodeTitle: z.string().min(1).max(200),
+});
+export type ComfyUiScalarInputBinding = z.infer<typeof comfyUiScalarInputBindingSchema>;
 export const comfyUiWorkflowTemplateSchema = z.object({
   prompt: comfyUiInputBindingSchema.optional(),
   media: z.array(comfyUiTemplateMediaGroupSchema).max(3),
+  video: z.object({
+    duration: comfyUiScalarInputBindingSchema.optional(),
+    resolution: comfyUiScalarInputBindingSchema.optional(),
+  }).optional(),
 });
 export type ComfyUiWorkflowTemplate = z.infer<typeof comfyUiWorkflowTemplateSchema>;
 
 export interface InstantiatedComfyUiWorkflow {
   workflow: Record<string, unknown>;
   mediaBindings: ComfyUiMediaInputBinding[];
+}
+
+export interface ComfyUiVideoParameterValues {
+  durationSeconds?: number;
+  resolution?: VideoResolution;
 }
 
 interface ComfyUiApiNode {
@@ -512,6 +535,35 @@ function findComfyUiPrompt(nodes: Map<string, ComfyUiApiNode>): ComfyUiInputBind
   };
 }
 
+function findComfyUiVideoParameter(nodes: Map<string, ComfyUiApiNode>, kind: 'duration' | 'resolution'): ComfyUiScalarInputBinding | undefined {
+  const candidates = [...nodes.entries()].flatMap(([nodeId, node]) => Object.entries(node.inputs).map(([inputName, value]) => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    const field = inputName.toLowerCase();
+    const title = node.title.toLowerCase();
+    const classType = node.classType.toLowerCase();
+    let score = 0;
+    if (kind === 'duration') {
+      if (/duration|时长/.test(title)) score += 120;
+      if (/duration|seconds?/.test(field)) score += 100;
+      if (field === 'value') score += 25;
+      if (/primitive(?:float|int)/.test(classType)) score += 20;
+    } else {
+      if (/resolution|分辨率/.test(title)) score += 120;
+      if (/resolution/.test(classType)) score += 100;
+      if (field === 'megapixels') score += 160;
+    }
+    return score >= 100 ? { nodeId, node, inputName, score } : null;
+  }).filter((candidate): candidate is { nodeId: string; node: ComfyUiApiNode; inputName: string; score: number } => Boolean(candidate)))
+    .sort((left, right) => right.score - left.score || compareComfyNodeIds(left.nodeId, right.nodeId));
+  const selected = candidates[0];
+  return selected ? {
+    nodeId: selected.nodeId,
+    inputName: selected.inputName,
+    classType: selected.node.classType,
+    nodeTitle: selected.node.title,
+  } : undefined;
+}
+
 interface DynamicComfyTarget {
   kind: AssetKind;
   index: number;
@@ -569,6 +621,8 @@ function findMediaBranch(nodes: Map<string, ComfyUiApiNode>, sourceNodeId: strin
 export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>): ComfyUiWorkflowTemplate {
   const nodes = comfyUiApiNodes(workflow);
   const prompt = findComfyUiPrompt(nodes);
+  const duration = findComfyUiVideoParameter(nodes, 'duration');
+  const resolution = findComfyUiVideoParameter(nodes, 'resolution');
   const targets = [...nodes.entries()].flatMap(([targetNodeId, node]) => Object.entries(node.inputs)
     .map(([inputName, value]) => dynamicComfyTarget(targetNodeId, inputName, value))
     .filter((target): target is DynamicComfyTarget => Boolean(target)));
@@ -606,7 +660,11 @@ export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>
     }
     if (slots.length) media.push({ kind, capacity: COMFYUI_MEDIA_INPUT_LIMITS[kind], slots: slots.slice(0, COMFYUI_MEDIA_INPUT_LIMITS[kind]) });
   }
-  return comfyUiWorkflowTemplateSchema.parse({ ...(prompt ? { prompt } : {}), media });
+  return comfyUiWorkflowTemplateSchema.parse({
+    ...(prompt ? { prompt } : {}),
+    media,
+    ...(duration || resolution ? { video: { ...(duration ? { duration } : {}), ...(resolution ? { resolution } : {}) } } : {}),
+  });
 }
 
 function formatComfyInputName(pattern: string, index: number): string {
@@ -645,6 +703,7 @@ export function instantiateComfyUiWorkflow(
   workflow: Record<string, unknown>,
   template: ComfyUiWorkflowTemplate,
   counts: Partial<Record<AssetKind, number>>,
+  videoParameters: ComfyUiVideoParameterValues = {},
 ): InstantiatedComfyUiWorkflow {
   const graph = structuredClone(workflow);
   const mediaBindings: ComfyUiMediaInputBinding[] = [];
@@ -687,6 +746,16 @@ export function instantiateComfyUiWorkflow(
         required: false,
       });
     }
+  }
+  const scalarValues: Array<[ComfyUiScalarInputBinding | undefined, unknown]> = [
+    [template.video?.duration, videoParameters.durationSeconds === undefined ? undefined : videoDurationSecondsSchema.parse(videoParameters.durationSeconds)],
+    [template.video?.resolution, videoParameters.resolution === undefined ? undefined : VIDEO_RESOLUTION_MEGAPIXELS[videoResolutionSchema.parse(videoParameters.resolution)]],
+  ];
+  for (const [binding, value] of scalarValues) {
+    if (!binding || value === undefined) continue;
+    const target = graph[binding.nodeId] as { inputs?: Record<string, unknown> } | undefined;
+    if (!target?.inputs || !(binding.inputName in target.inputs)) throw new Error(`ComfyUI 参数输入不存在：${binding.nodeTitle}.${binding.inputName}`);
+    target.inputs[binding.inputName] = value;
   }
   return { workflow: graph, mediaBindings };
 }

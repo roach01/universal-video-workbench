@@ -34,7 +34,7 @@ function executionInputs(graph: CanvasGraph, nodeId: string) {
       .sort((left, right) => left.id.localeCompare(right.id)),
     edges: graph.edges
       .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
-      .map((edge) => ({ source: edge.source, target: edge.target }))
+      .map((edge) => ({ source: edge.source, target: edge.target, ...(edge.referenceRole ? { referenceRole: edge.referenceRole } : {}) }))
       .sort((left, right) => `${left.source}\u0000${left.target}`.localeCompare(`${right.source}\u0000${right.target}`)),
   };
 }

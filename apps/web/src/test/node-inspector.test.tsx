@@ -62,7 +62,7 @@ describe('NodeInspector', () => {
         kind: 'VIDEO API',
         glyph: 'VID',
         nodeType: 'generate.video',
-        config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5' },
+        config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', durationSeconds: 5, resolution: '480p' },
         output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
       },
     } as unknown as WorkflowNode;
@@ -86,6 +86,8 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: 'ComfyUI 配置' })).toHaveTextContent('4090 工作站');
     expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();
     expect(screen.getByText('图片 1 / 10')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '视频时长' })).toHaveTextContent('5 秒');
+    expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('480p');
   });
 
   it('configures MiniMax H3 reference images as subjects by default', () => {
@@ -120,6 +122,9 @@ describe('NodeInspector', () => {
     render(<NodeInspector
       node={optimizerNode}
       upstream={[imageNode]}
+      directUpstream={[imageNode]}
+      referenceRoles={{ 'image-node': 'style' }}
+      onChangeReferenceRole={vi.fn()}
       assets={[]}
       onChange={vi.fn()}
       onRun={vi.fn()}
@@ -132,9 +137,9 @@ describe('NodeInspector', () => {
     />);
 
     expect(screen.getByRole('combobox', { name: '目标视频模型' })).toHaveTextContent('MiniMax H3');
-    expect(screen.getByRole('combobox', { name: '人物定妆.png 引用用途' })).toHaveTextContent('人物 / 主体');
+    expect(screen.getByRole('combobox', { name: '人物定妆.png 引用用途' })).toHaveTextContent('风格');
     expect(screen.getAllByRole('button', { name: '@人物定妆.png' })[0]).toHaveClass('node-reference-token', 'mention');
-    expect(screen.getByText('图片默认作为人物 / 主体参考；只有“首帧”会约束 0 秒画面')).toBeInTheDocument();
+    expect(screen.getByText('用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '运行此节点' }).at(-1)).toBeEnabled();
   });
 

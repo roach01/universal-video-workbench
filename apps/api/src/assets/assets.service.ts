@@ -2,7 +2,7 @@ import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { Asset, AssetFolder, AssetKind as PrismaAssetKind } from '@prisma/client';
+import type { Asset, AssetFolder, AssetKind as PrismaAssetKind, Prisma } from '@prisma/client';
 import type { AssetKind, CreateAssetFolderInput, CreateAssetUploadInput, UpdateAssetFolderInput, UpdateAssetInput } from '@uvb/contracts';
 import { fileTypeFromBuffer } from 'file-type';
 import { extension as extensionForMime, lookup as lookupMime } from 'mime-types';
@@ -186,7 +186,7 @@ export class AssetsService {
     return asset;
   }
 
-  async storeGeneratedFile(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; filePath: string }) {
+  async storeGeneratedFile(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; filePath: string; metadata?: Prisma.InputJsonValue }) {
     const stats = await fsPromises.stat(input.filePath);
     const kind = this.kindForMime(input.mimeType);
     if (stats.size > this.limitFor(kind)) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
@@ -210,6 +210,7 @@ export class AssetsService {
         size: BigInt(stats.size),
         r2Key: key,
         etag: uploaded.etag ?? null,
+        ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
       },
     });
   }

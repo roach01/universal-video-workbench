@@ -20,7 +20,7 @@ compose.local.yml      可选本地 MySQL；不包含 Redis
 - 素材和声明式 Skills 属于用户，可跨项目复用；
 - `Run` 本身承担 MySQL 中的待执行状态，不存在 BullMQ、Redis 或通用 Queue 表；
 - `@nestjs/schedule` 单 Worker 扫描并原子认领 Run，默认并发 2；当前明确不支持 Worker 横向扩容；
-- 视频文件可上传和真实预览，视频生成节点保持禁用。
+- 视频文件可上传和真实预览；ComfyUI 视频节点可从工作流 JSON 动态识别提示词、参考媒体、时长和分辨率，LibTV 节点暂只允许配置。
 
 ## 本地启动
 

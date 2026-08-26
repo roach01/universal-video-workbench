@@ -452,7 +452,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .flow-node-status.submitting, .flow-node-status.running { box-shadow: inset 0 0 0 1px rgba(72, 169, 131, .25); color: #8ed7ba; font-weight: 650; }
 .flow-node-status.failed, .flow-node-status.blocked, .flow-node-status.needs_review { color: var(--danger); }
 .flow-node-preview { display: grid; min-height: 0; flex: 1; align-content: start; gap: 6px; overflow: hidden; padding: 10px 11px 11px; }
-.flow-node-preview p { margin: 0; overflow: visible; color: var(--muted-strong); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-node-preview p { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted-strong); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: var(--node-preview-lines, 3); }
 .flow-node-preview small { overflow: hidden; color: var(--muted); font: 9px 'Geist Mono Variable', monospace; text-overflow: ellipsis; white-space: nowrap; }
 .node-reference-token { display: inline-flex; max-width: 100%; min-height: 19px; align-items: center; overflow: hidden; padding: 0 5px; border: 1px solid rgba(72, 169, 131, .32); border-radius: 4px; background: rgba(72, 169, 131, .11); color: var(--accent-strong); font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: 1.35; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
 button.node-reference-token { appearance: none; cursor: pointer; text-align: left; }
@@ -461,7 +461,7 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .node-reference-token.invalid { border-color: rgba(224, 104, 91, .55); background: rgba(224, 104, 91, .1); color: #ed8f83; text-decoration: underline dotted; text-underline-offset: 3px; }
 .flow-text-input-preview { position: relative; display: grid; min-height: 0; flex: 1; align-content: space-between; gap: 18px; overflow: hidden; padding: 14px 14px 10px 40px; border-top: 1px dashed rgba(98, 193, 154, .22); background: repeating-linear-gradient(180deg, transparent 0, transparent 24px, rgba(188, 198, 193, .055) 24px, rgba(188, 198, 193, .055) 25px); }
 .flow-text-input-preview::before { content: '“'; position: absolute; top: 5px; left: 16px; color: rgba(98, 193, 154, .72); font: 34px/1 Georgia, serif; }
-.flow-text-input-preview p { margin: 0; color: #d5ddd8; font-size: var(--node-copy-size); line-height: var(--node-copy-leading); white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-text-input-preview p { display: -webkit-box; margin: 0; overflow: hidden; color: #d5ddd8; font-size: var(--node-copy-size); line-height: var(--node-copy-leading); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: var(--node-preview-lines, 6); }
 .flow-text-input-preview[data-empty='true'] p { color: #79847f; }
 .flow-text-input-preview footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font: 8px 'Geist Mono Variable', monospace; }
 .flow-text-input-preview footer strong { color: #829089; font-weight: 520; }
@@ -488,8 +488,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-node-text-result { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-content: start; gap: 5px 7px; overflow: hidden; padding: 9px 10px 10px; }
 .flow-node-text-result small { color: var(--muted); font: 8px 'Geist Mono Variable', monospace; }
 .flow-node-text-result p { display: -webkit-box; min-width: 0; margin: 0; overflow: hidden; color: var(--muted-strong); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; }
-.flow-node-text-result .flow-node-text-clamp.input { -webkit-line-clamp: 3; }
-.flow-node-text-result .flow-node-text-clamp.output { -webkit-line-clamp: 7; }
+.flow-node-text-result .flow-node-text-clamp.input { -webkit-line-clamp: var(--node-input-lines, 3); }
+.flow-node-text-result .flow-node-text-clamp.output { -webkit-line-clamp: var(--node-output-lines, 7); }
 .flow-group { width: 100%; height: 100%; border: 1px solid rgba(117, 133, 125, .36); border-radius: 11px; background: rgba(32, 42, 38, .2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .025); transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease; }
 .flow-group:hover { border-color: rgba(117, 133, 125, .56); background: rgba(32, 42, 38, .27); }
 .flow-group.selected { border-color: rgba(72, 169, 131, .72); background: rgba(45, 92, 75, .12); box-shadow: 0 0 0 3px rgba(72, 169, 131, .09); }
@@ -533,6 +533,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .asset-replace-button { margin-top: 8px; }
 .asset-replace-hint { display: block; margin-top: 6px; color: var(--muted); font-size: 9px; text-align: center; }
 .video-provider-settings { margin-top: 2px; }
+.video-parameter-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.video-parameter-grid .field { min-width: 0; }
 .provider-note { margin-top: 9px; padding: 9px 10px; border-left: 2px solid rgba(72, 169, 131, .48); background: rgba(72, 169, 131, .07); color: var(--muted-strong); font-size: 10px; line-height: 1.55; }
 .provider-note.muted { border-left-color: var(--border-strong); background: var(--fg-soft); color: var(--muted); }
 .provider-note a { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 2px; }
@@ -617,6 +619,10 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .detail-cell span { margin-top: 5px; color: var(--muted-strong); font: 11px/1.45 'Geist Mono Variable', monospace; }
 .detail-output, .detail-log { height: calc(100% - 44px); overflow: auto; padding: 10px 14px 14px; }
 .detail-output { display: flex; align-items: stretch; gap: 12px; }
+.detail-output > .artifact-preview-list { display: grid; width: 100%; height: 100%; flex: 1; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
+.detail-output > .artifact-preview-list > .artifact-preview { display: grid; width: 100%; min-width: 0; height: 100%; grid-template-rows: minmax(0, 1fr) auto; }
+.detail-output > .artifact-preview-list .artifact-text { min-height: 0; height: 100%; }
+.detail-output > .artifact-preview-list .artifact-text pre { max-height: none; height: 100%; }
 .detail-output figure, .detail-output-text, .detail-output-file { min-width: 220px; margin: 0; border-left: 1px solid var(--border); padding-left: 10px; }
 .detail-output figure { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: center; gap: 9px; }
 .detail-output figure img, .detail-output-missing { width: 104px; height: 78px; object-fit: contain; background: #0c0f0e; }
@@ -701,13 +707,13 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .app-tooltip-arrow { fill: #4a5650; }
 @keyframes tooltip-in { from { opacity: 0; transform: translateY(2px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
 .full-text-tooltip { max-width: 380px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.reference-tooltip { width: min(360px, calc(100vw - 24px)); padding: 0; overflow: hidden; }
+.reference-tooltip { width: min(420px, calc(100vw - 24px)); max-height: min(520px, calc(100vh - 24px)); padding: 0; overflow: hidden; }
 .reference-tooltip-card { display: grid; background: #202624; }
 .reference-tooltip-card header, .reference-tooltip-card footer { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 9px; }
 .reference-tooltip-card header { border-bottom: 1px solid var(--border); }
 .reference-tooltip-card header strong { overflow: hidden; color: var(--fg); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .reference-tooltip-card header span, .reference-tooltip-card footer span { color: var(--accent-strong); font: 10px 'Geist Mono Variable', monospace; }
-.reference-tooltip-card p { display: -webkit-box; max-height: 116px; margin: 0; overflow: hidden; padding: 10px; color: var(--muted-strong); font-size: 12px; line-height: 1.58; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
+.reference-tooltip-card p { max-height: min(300px, 45vh); margin: 0; overflow: auto; padding: 10px; color: var(--muted-strong); font-size: 13px; line-height: 1.58; scrollbar-gutter: stable; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reference-tooltip-card p.reference-tooltip-empty { color: var(--muted); }
 .reference-tooltip-image { display: grid; max-height: 180px; overflow: hidden; place-items: center; background: #0c0f0e; }
 .reference-tooltip-image .progressive-image { width: 100%; max-height: 180px; }

@@ -27,7 +27,7 @@ export default function ArtifactPreviewList({ artifacts, compact = false, mentio
   return <div className={`artifact-preview-list ${compact ? 'compact' : ''}`}>
     {artifacts.map((artifact) => <article className="artifact-preview" key={artifact.id}>
       {artifact.kind === 'IMAGE' && artifact.url ? <ImageLightboxPreview src={artifact.url} resourceKey={artifact.assetId ?? artifact.id} alt={artifact.name} preserveAspectRatio showStatus />
-        : artifact.kind === 'VIDEO' && artifact.url ? <VideoPlayer src={artifact.url} title={artifact.name} compact={compact} />
+        : artifact.kind === 'VIDEO' && artifact.url ? <VideoPlayer src={artifact.url} resourceKey={artifact.assetId ?? artifact.id} title={artifact.name} compact={compact} />
           : artifact.kind === 'TEXT' ? <div className="artifact-text"><FileText size={15} /><NodeReferenceText value={artifact.textContent ?? ''} mentionNames={mentionNames} mentionSources={mentionSources} preformatted /></div>
             : <div className="artifact-file"><FileText size={18} /><span>{artifact.mimeType}</span></div>}
       <footer><span><strong title={artifact.name}>{artifact.name}</strong><small>{artifact.mimeType}</small></span>{artifact.assetId && <button type="button" className="artifact-download" disabled={downloadingId === artifact.id} onClick={() => void download(artifact)}>{downloadingId === artifact.id ? <LoaderCircle className="spin" size={13} /> : <Download size={13} />}下载</button>}</footer>

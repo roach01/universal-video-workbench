@@ -2,7 +2,7 @@ import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
-import { RunExecutorService } from '../src/worker/run-executor.service.js';
+import { resolveVideoInputAssetIds, RunExecutorService } from '../src/worker/run-executor.service.js';
 
 describe('RunExecutorService diagnostics', () => {
   it('starts independent nodes together and waits only for their dependencies', async () => {
@@ -221,7 +221,7 @@ describe('RunExecutorService diagnostics', () => {
         },
       ],
       edges: [
-        { id: 'image-input', source: 'image-node', target: 'input-node' },
+        { id: 'image-input', source: 'image-node', target: 'input-node', referenceRole: 'style' },
         { id: 'input-optimizer', source: 'input-node', target: 'optimizer-node' },
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
@@ -259,11 +259,11 @@ describe('RunExecutorService diagnostics', () => {
     expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
       model: 'deepseek-v4-flash',
       prompt: '优化 15 秒视频，@人物定妆.png 和女孩一起打篮球',
-      systemPrompt: expect.stringMatching(/只输出最终提示词正文[\s\S]*人物\/主体参考[\s\S]*不得把它写成首帧/),
+      systemPrompt: expect.stringMatching(/只输出最终提示词正文[\s\S]*风格参考/),
     }));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'optimizer-run' },
-      data: expect.objectContaining({ input: expect.objectContaining({ references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', role: 'subject' })]) }) }),
+      data: expect.objectContaining({ input: expect.objectContaining({ references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', role: 'style' })]) }) }),
     }));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'optimizer-run' },
@@ -442,6 +442,8 @@ describe('RunExecutorService diagnostics', () => {
   it('expands a media prototype to the connected asset count without mutating the frozen workflow', async () => {
     const workflow = {
       '1': { class_type: 'PrimitiveStringMultiline', inputs: { value: '模板提示词' }, _meta: { title: 'Input Text (Prompt)' } },
+      '2': { class_type: 'PrimitiveFloat', inputs: { value: 5 }, _meta: { title: 'Float (Duration)' } },
+      '3': { class_type: 'ResolutionSelector', inputs: { aspect_ratio: '16:9 (Widescreen)', megapixels: 0.4, multiple: 32 }, _meta: { title: 'Resolution Selector (Size)' } },
       '10': { class_type: 'LoadImage', inputs: { image: 'template.png' }, _meta: { title: '加载图像' } },
       '11': { class_type: 'ResizeImagesByLongerEdge', inputs: { image: ['10', 0], size: 1024 }, _meta: { title: '缩放图像' } },
       '20': { class_type: 'ReferenceVideoModel', inputs: { prompt: ['1', 0], 'ref_images.ref_image_0': ['11', 0] } },
@@ -452,7 +454,7 @@ describe('RunExecutorService diagnostics', () => {
       nodes: [
         { id: 'asset-a', type: 'asset.reference', name: '首图', position: { x: 0, y: 0 }, config: { assetIds: ['image-a'] } },
         { id: 'asset-b', type: 'asset.reference', name: '尾图', position: { x: 0, y: 100 }, config: { assetIds: ['image-b'] } },
-        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进' } },
+        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进', durationSeconds: 12, resolution: '720p' } },
       ],
       edges: [
         { id: 'a-video', source: 'asset-a', target: 'video-node' },
@@ -509,6 +511,8 @@ describe('RunExecutorService diagnostics', () => {
       'ref_images.ref_image_0': ['11', 0],
       'ref_images.ref_image_1': ['uvb_image_1_11', 0],
     });
+    expect((submittedWorkflow['2'] as { inputs: Record<string, unknown> }).inputs.value).toBe(12);
+    expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
     expect(invocation).toMatchObject({
       prompt: '镜头缓慢推进',
       promptBinding: { nodeId: '1', inputName: 'value' },
@@ -518,5 +522,29 @@ describe('RunExecutorService diagnostics', () => {
       ],
     });
     expect(workflow).toEqual(frozenWorkflow);
+  });
+
+  it('passes static media mentioned by a cached prompt node to the video workflow', () => {
+    const graph = {
+      nodes: [
+        { id: 'person-a', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-a'] } },
+        { id: 'person-b', type: 'asset.reference', name: 'Nanka.png', position: { x: 0, y: 100 }, config: { assetIds: ['asset-b'] } },
+        { id: 'optimizer', type: 'optimize.prompt', name: '全能参考', position: { x: 200, y: 50 }, config: { targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '优化', referenceRoles: {} } },
+        { id: 'video', type: 'generate.video', name: '视频生成', position: { x: 400, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:optimizer}}', durationSeconds: 15, resolution: '1080p' } },
+      ],
+      edges: [
+        { id: 'a-optimizer', source: 'person-a', target: 'optimizer', referenceRole: 'subject' },
+        { id: 'b-optimizer', source: 'person-b', target: 'optimizer', referenceRole: 'subject' },
+        { id: 'optimizer-video', source: 'optimizer', target: 'video' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as const;
+
+    expect(resolveVideoInputAssetIds(
+      'video',
+      '{{node:person-a}} <Subject 1> 与 {{node:person-b}} <Subject 2> 打篮球',
+      graph as never,
+      [{ nodeId: 'optimizer', output: { kind: 'text', text: 'cached' } }],
+    )).toEqual(['asset-a', 'asset-b']);
   });
 });

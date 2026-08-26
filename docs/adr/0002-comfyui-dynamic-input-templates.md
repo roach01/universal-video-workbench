@@ -11,11 +11,11 @@ Accepted
 ## Decision
 
 - 系统设置中的 API Format JSON 是只读源模板。API 返回配置、创建 Run 时，均从该 JSON 重新编译一份动态输入描述；Run 冻结 JSON 和描述，保证排队后的可复现性。
-- 编译器识别正向提示词输入，以及 `ref_images.ref_image_N`、`ref_videos.ref_video_N`、`ref_video_audios.ref_video_audio_N`、`ref_audios.ref_audio_N` 对应的媒体分支。
+- 编译器识别正向提示词、时长、分辨率输入，以及 `ref_images.ref_image_N`、`ref_videos.ref_video_N`、`ref_video_audios.ref_video_audio_N`、`ref_audios.ref_audio_N` 对应的媒体分支。
 - JSON 中已有的 6 图、1 视频、1 音频仅是分支原型，不代表固定槽位。平台容量固定为最多 10 图、1 视频、3 音频。
-- 执行时只读取直接连接到视频节点的上游素材，按画布边顺序在各媒体类型内保持顺序。某类为零时移除该类动态目标；数量多于原型时克隆原型分支，少于原型时只恢复需要的分支。
+- 执行时读取直接连接的视频素材，以及最终提示词中仍保留 token 的祖先素材。token 出现顺序决定同类型输入顺序；某类为零时移除该类动态目标，数量多于原型时克隆原型分支，少于原型时只恢复需要的分支。
 - 实例化始终操作冻结 JSON 的深拷贝，并为克隆节点生成不冲突的确定性 ID；保存的配置和 Run 快照都不被修改。
-- 非空节点提示词覆盖识别出的提示词输入；空提示词保留模板默认值。
+- 非空节点提示词覆盖识别出的提示词输入；空提示词保留模板默认值。节点选择的 5–15 秒时长和 480p / 720p / 1080p 分辨率写入自动识别的参数插槽，未识别的插槽沿用模板默认值。
 - Worker 从 R2 流式落到受控临时目录，再通过官方 `@comfyorg/sdk` 的 `assets.fromFile` 和 `Workflow.setInput` 注入。提交完成或失败后清理临时文件。
 - 如果工作流没有某类输入原型、连接数量超限或素材不可用，提交前以明确领域错误终止，不向 ComfyUI 发起任务。
 

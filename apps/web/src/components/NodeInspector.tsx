@@ -1,4 +1,4 @@
-import { richTextContentSchema, type ComfyUiConfigDto, type RichTextContent } from '@uvb/contracts';
+import { richTextContentSchema, type ComfyUiConfigDto, type PromptReferenceRole, type RichTextContent } from '@uvb/contracts';
 import { Check, Copy, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -45,6 +45,8 @@ interface NodeInspectorProps {
   onRenameAsset: (assetId: string, name: string) => Promise<void>;
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
+  referenceRoles?: Record<string, PromptReferenceRole>;
+  onChangeReferenceRole?: (sourceNodeId: string, role: PromptReferenceRole) => void;
 }
 
 function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: (asset: MediaAsset, name: string) => Promise<void> }) {
@@ -61,7 +63,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [] }: NodeInspectorProps) {
+function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], referenceRoles = {}, onChangeReferenceRole }: NodeInspectorProps) {
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
@@ -87,7 +89,7 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
     updateConfig({ content, ...legacy });
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
-  const optimizerReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, string>;
+  const legacyReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, PromptReferenceRole>;
   const referenceKind = (item: WorkflowNode) => item.data.previewAsset?.kind ?? item.data.output?.kind;
   const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
   const referenceRoleOptions = (item: WorkflowNode) => referenceKind(item) === 'image'
@@ -97,7 +99,8 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
       : referenceKind(item) === 'audio'
         ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
         : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
-  const directMediaCounts = directUpstream.reduce((counts, item) => {
+  const referencedInputs = [...new Map([...upstream, ...directUpstream].map((item) => [item.id, item])).values()];
+  const referencedMediaCounts = referencedInputs.reduce((counts, item) => {
     const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind;
     const runtimeOutput = item.data.runtime?.output;
     const outputCount = runtimeOutput && typeof runtimeOutput === 'object' && 'assetIds' in runtimeOutput && Array.isArray(runtimeOutput.assetIds)
@@ -117,20 +120,24 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
           <span className="rich-editor-label">节点内容{node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}</span>
           <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
-        {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>目标视频模型</span><AppSelect ariaLabel="目标视频模型" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>图片默认作为人物 / 主体参考；只有“首帧”会约束 0 秒画面</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={optimizerReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => updateConfig({ referenceRoles: { ...optimizerReferenceRoles, [item.id]: value } })} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
+        {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>目标视频模型</span><AppSelect ariaLabel="目标视频模型" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
         {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <div className="field"><span>DeepSeek 模型</span><AppSelect ariaLabel="DeepSeek 模型" value={String(node.data.config.model ?? 'deepseek-v4-flash')} onValueChange={(value) => updateConfig({ model: value })} options={[{ value: 'deepseek-v4-flash', label: 'deepseek-v4-flash' }, { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }]} /></div>}
         {node.data.nodeType === 'generate.image' && <><div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div><div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div><div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div></>}
         {node.data.nodeType === 'skill.prompt' && <div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
+          <div className="video-parameter-grid">
+            <div className="field"><span>分辨率</span><AppSelect ariaLabel="视频分辨率" value={String(node.data.config.resolution ?? '480p')} onValueChange={(value) => updateConfig({ resolution: value })} options={[{ value: '480p', label: '480p', description: '0.4 MP' }, { value: '720p', label: '720p', description: '0.9 MP' }, { value: '1080p', label: '1080p', description: '2.1 MP' }]} /></div>
+            <div className="field"><span>时长</span><AppSelect ariaLabel="视频时长" value={String(node.data.config.durationSeconds ?? 5)} onValueChange={(value) => updateConfig({ durationSeconds: Number(value) })} options={Array.from({ length: 11 }, (_, index) => ({ value: String(index + 5), label: `${index + 5} 秒` }))} /></div>
+          </div>
           <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig({ provider: value })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'libtv', label: 'LibTV' }]} /></div>
           {videoProvider === 'comfyui' ? <>
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
-            {selectedComfyUiConfig && <div className="comfy-input-capacity"><span>本次直接连入</span>{(['image', 'video', 'audio'] as const).map((kind) => {
+            {selectedComfyUiConfig && <><div className="comfy-input-capacity"><span>本次引用</span>{(['image', 'video', 'audio'] as const).map((kind) => {
               const group = selectedComfyUiConfig.template.media.find((item) => item.kind === kind);
               const label = { image: '图片', video: '视频', audio: '音频' }[kind];
-              return <small className={directMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{label} {directMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
-            })}</div>}
-            <div className="provider-note">系统以设置中的 JSON 为模板，运行时按直接连入的素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
+              return <small className={referencedMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{label} {referencedMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
+            })}</div>{(!selectedComfyUiConfig.template.video?.duration || !selectedComfyUiConfig.template.video?.resolution) && <div className="provider-note muted">当前工作流未完整识别时长或分辨率插槽；未识别的参数会沿用工作流 JSON 默认值。</div>}</>}
+            <div className="provider-note">系统以设置中的 JSON 为模板，运行时写入时长、分辨率，并按提示词引用与连线素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
           </> : <>
             <div className="field"><span>LibTV 模型</span><AppSelect ariaLabel="LibTV 模型" value={String(node.data.config.libtvModel ?? 'seedance-2.5')} onValueChange={(value) => updateConfig({ libtvModel: value })} options={[{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]} /></div>
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>

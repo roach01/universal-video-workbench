@@ -1,7 +1,7 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
-import { memo } from 'react';
+import { memo, type CSSProperties } from 'react';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
@@ -34,7 +34,10 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
     case 'output':
       return { body: data.output?.file || '等待上游输出' };
     case 'generate.video':
-      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || (data.config.provider === 'libtv' ? '配置 LibTV 视频模型' : '配置 ComfyUI 工作流'), meta: data.config.provider === 'libtv' ? plainText(data.config.libtvModel) || 'Seedance 2.5' : 'ComfyUI' };
+      return {
+        body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || (data.config.provider === 'libtv' ? '配置 LibTV 视频模型' : '配置 ComfyUI 工作流'),
+        meta: `${plainText(data.config.resolution) || '480p'} / ${String(data.config.durationSeconds ?? 5)}s · ${data.config.provider === 'libtv' ? plainText(data.config.libtvModel) || 'Seedance 2.5' : 'ComfyUI'}`,
+      };
     default:
       return { body: data.summary };
   }
@@ -79,7 +82,7 @@ function runtimeValue(value: unknown, key: string): string {
   return typeof current === 'string' ? current.trim() : '';
 }
 
-function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
+function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) {
   const sourceOnly = data.nodeType === 'asset.reference';
   const targetOnly = data.kind === 'OUTPUT';
   const preview = nodePreview(data);
@@ -109,6 +112,14 @@ function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
         : data.previewAsset
           ? 188
           : 98;
+  const renderedHeight = typeof height === 'number' && Number.isFinite(height) ? height : minHeight;
+  const totalTextLines = Math.max(3, Math.floor((renderedHeight - 58) / 16));
+  const inputTextLines = Math.min(4, Math.max(1, Math.floor(totalTextLines * 0.28)));
+  const nodeTextStyle = {
+    '--node-preview-lines': Math.max(2, totalTextLines),
+    '--node-input-lines': inputTextLines,
+    '--node-output-lines': Math.max(2, totalTextLines - inputTextLines),
+  } as CSSProperties;
   return (
     <div className="flow-node-shell">
       <NodeResizeHandles
@@ -120,7 +131,7 @@ function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
         maxHeight={720}
         className="flow-node-resize-handle"
       />
-      <article data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
+      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
       <header className="flow-node-title">
         {isTextInput ? (
@@ -157,8 +168,8 @@ function WorkbenchNode({ id, data, selected }: NodeProps<WorkflowNode>) {
       ) : videoArtifact ? (
         <div className="flow-node-runtime flow-node-video-result">
           <PromptText data={data} value={prompt} className="flow-node-prompt" />
-          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
-          <footer><AppTooltip content={videoArtifact.name}><span>{videoArtifact.name}</span></AppTooltip><strong>输出</strong></footer>
+          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
+          <footer><AppTooltip content={videoArtifact.name}><span>{videoArtifact.name}</span></AppTooltip><strong>{String(data.config.resolution ?? '480p')} / {String(data.config.durationSeconds ?? 5)}s</strong></footer>
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">

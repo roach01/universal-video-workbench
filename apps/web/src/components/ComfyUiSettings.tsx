@@ -29,11 +29,13 @@ const mediaLabels = { image: '图片', video: '视频', audio: '音频' } as con
 function TemplateSummary({ template, compact = false }: { template: ComfyUiWorkflowTemplate; compact?: boolean }) {
   const parts = [
     ...(template.prompt ? ['提示词'] : []),
+    ...(template.video?.resolution ? ['分辨率'] : []),
+    ...(template.video?.duration ? ['时长'] : []),
     ...template.media.map((group) => `${mediaLabels[group.kind]} ≤${group.capacity}${compact ? '' : `（已识别 ${group.slots.length} 个原型）`}`),
   ];
   if (compact) return <small>{parts.length ? `动态输入：${parts.join(' · ')}` : '未识别动态输入'}</small>;
   return <div className="workflow-template-preview" role="status">
-    <div><strong>动态模板已解析</strong><span>运行时按画布直接连入数量自动增删分支，不修改这份原始 JSON。</span></div>
+    <div><strong>动态模板已解析</strong><span>运行时写入视频参数，并按画布引用数量自动增删分支，不修改这份原始 JSON。</span></div>
     <div className="workflow-template-capacities">{parts.length ? parts.map((part) => <span key={part}>{part}</span>) : <span className="muted">未识别提示词或媒体输入原型</span>}</div>
   </div>;
 }
