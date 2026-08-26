@@ -4,10 +4,10 @@ import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
+import NodeReferenceText from './NodeReferenceText';
 import VideoPlayer from './VideoPlayer';
 import AppTooltip from './ui/AppTooltip';
 import InlineEdit from './ui/InlineEdit';
-import ReferenceTooltip from './ui/ReferenceTooltip';
 
 const plainText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
@@ -45,35 +45,15 @@ function authoredTemplate(data: WorkflowNode['data']): string {
   return '';
 }
 
-function PromptText({ data, value, className = '' }: { data: WorkflowNode['data']; value: string; className?: string }) {
-  const template = authoredTemplate(data);
-  const token = /\{\{node:([^}]+)\}\}/g;
-  const parts: Array<{ text: string; nodeId?: string }> = [];
-  let cursor = 0;
-  for (const match of template.matchAll(token)) {
-    const nodeId = match[1];
-    if (!nodeId) continue;
-    if (match.index > cursor) parts.push({ text: template.slice(cursor, match.index) });
-    parts.push({ text: `@${data.mentionNames?.[nodeId] ?? '已删除节点'}`, nodeId });
-    cursor = match.index + match[0].length;
-  }
-  if (cursor < template.length) parts.push({ text: template.slice(cursor) });
-  if (!parts.some((part) => part.nodeId)) {
-    return <AppTooltip content={<div className="full-text-tooltip">{value}</div>}><p className={className}>{value}</p></AppTooltip>;
-  }
-  return (
-    <p className={className} aria-label={value}>
-      {parts.map((part, index) => part.nodeId ? (
-        <ReferenceTooltip key={`${part.nodeId}-${index}`} source={data.mentionSources?.[part.nodeId]}>
-          <span className="flow-reference-token">{part.text}</span>
-        </ReferenceTooltip>
-      ) : <span key={index}>{part.text}</span>)}
-    </p>
-  );
-}
-
-function TruncatedText({ children, className = '' }: { children: string; className?: string }) {
-  return <AppTooltip content={<div className="full-text-tooltip">{children}</div>}><p className={className}>{children}</p></AppTooltip>;
+function PromptText({ data, value, template = authoredTemplate(data), className = '' }: { data: WorkflowNode['data']; value: string; template?: string; className?: string }) {
+  return <NodeReferenceText
+    value={value}
+    template={template}
+    mentionNames={data.mentionNames}
+    mentionSources={data.mentionSources}
+    className={className}
+    showFullTextTooltip
+  />;
 }
 
 const runtimeLabels = {
@@ -160,7 +140,7 @@ export default function WorkbenchNode({ id, data, selected }: NodeProps<Workflow
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">
           <small>输入</small><PromptText data={data} value={prompt} />
-          <small>输出</small><TruncatedText>{outputText}</TruncatedText>
+          <small>输出</small><PromptText data={data} value={outputText} template={outputText} />
         </div>
       ) : data.previewAsset ? (
         <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>

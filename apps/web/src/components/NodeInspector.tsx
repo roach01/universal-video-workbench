@@ -122,7 +122,7 @@ export default function NodeInspector({ node, upstream, directUpstream = [], rep
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>
           </>}
         </div>}
-        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} compact /></section>}
+        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mentionNames={node.data.mentionNames} mentionSources={node.data.mentionSources} compact /></section>}
         {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
       </div>
       <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" onClick={onDelete}><Trash2 size={14} />删除节点</button></div>

@@ -120,12 +120,19 @@ describe('RunExecutorService diagnostics', () => {
   it('keeps the authored node request and upstream output when applying a slash-selected Skill', async () => {
     const graph = {
       nodes: [
-        { id: 'input-node', type: 'input.text', name: '原始需求', position: { x: 0, y: 0 }, config: { text: '15秒视频' } },
+        { id: 'image-node', type: 'asset.reference', name: '白白1.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        {
+          id: 'input-node', type: 'input.text', name: '原始需求', position: { x: 200, y: 0 },
+          config: {
+            text: '15秒视频，{{node:image-node}}和女孩一起打篮球',
+            content: { html: '<p></p>', template: '15秒视频，{{node:image-node}}和女孩一起打篮球', mentions: ['image-node'] },
+          },
+        },
         {
           id: 'text-node',
           type: 'generate.text',
           name: '优化后',
-          position: { x: 200, y: 0 },
+          position: { x: 400, y: 0 },
           config: {
             model: 'deepseek-v4-flash',
             prompt: '优化 {{node:input-node}} 给出最终提示词',
@@ -138,7 +145,10 @@ describe('RunExecutorService diagnostics', () => {
           },
         },
       ],
-      edges: [{ id: 'input-text', source: 'input-node', target: 'text-node' }],
+      edges: [
+        { id: 'image-input', source: 'image-node', target: 'input-node' },
+        { id: 'input-text', source: 'input-node', target: 'text-node' },
+      ],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -147,6 +157,7 @@ describe('RunExecutorService diagnostics', () => {
           id: 'run-skill', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
           canvasVersion: { graph },
           nodeRuns: [
+            { id: 'image-run', nodeId: 'image-node', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['asset-1'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
             { id: 'input-run', nodeId: 'input-node', nodeType: 'input.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
             { id: 'text-run', nodeId: 'text-node', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
@@ -165,7 +176,7 @@ describe('RunExecutorService diagnostics', () => {
       },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
-    const deepSeek = { generate: vi.fn().mockResolvedValue('完成的分镜') };
+    const deepSeek = { generate: vi.fn().mockResolvedValue('最终提示词：{{node:image-node}} <Picture 1> 在篮球场运球。') };
     const service = new RunExecutorService(
       prisma as never,
       deepSeek as never,
@@ -183,11 +194,16 @@ describe('RunExecutorService diagnostics', () => {
     expect(deepSeek.generate).toHaveBeenCalledTimes(1);
     expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
       model: 'deepseek-v4-flash',
-      prompt: '优化 15秒视频 给出最终提示词',
+      prompt: '优化 15秒视频，@白白1.png和女孩一起打篮球 给出最终提示词',
       systemPrompt: expect.stringMatching(/H3 Prompt Writing[\s\S]*references\/base-en\.txt[\s\S]*integrated_multimodal_description/),
     }));
+    expect(deepSeek.generate.mock.calls[0]?.[0].systemPrompt).toMatch(/\{\{node:image-node\}\}[\s\S]*白白1\.png[\s\S]*asset\.reference/);
+    expect(deepSeek.generate.mock.calls[0]?.[0].systemPrompt).toMatch(/\{\{node:input-node\}\}[\s\S]*原始需求[\s\S]*input\.text/);
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ input: expect.objectContaining({ skillVersionIds: ['skill-version-1'] }) }),
+    }));
+    expect(prisma.artifact.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ textContent: '最终提示词：{{node:image-node}} <Picture 1> 在篮球场运球。' }),
     }));
   });
 

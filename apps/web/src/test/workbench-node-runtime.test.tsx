@@ -129,6 +129,27 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('img', { name: '定妆图.png' })).toBeInTheDocument();
   });
 
+  it('restores stable node references inside generated text output', () => {
+    renderNode({
+      name: '优化后', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+      config: { prompt: '输出最终视频提示词', model: 'deepseek-v4-flash' }, summary: 'generate.text',
+      mentionNames: { 'image-node': '白白1.png' },
+      runtime: {
+        status: 'SUCCEEDED', input: { prompt: '输出最终视频提示词' },
+        output: { kind: 'text', text: '最终提示词：{{node:image-node}} <Picture 1> 在篮球场运球。' },
+        errorCategory: null, errorMessage: null, diagnostic: null,
+        artifacts: [{
+          id: 'artifact-text', kind: 'TEXT', name: '优化后.txt', mimeType: 'text/plain', assetId: null,
+          textContent: '最终提示词：{{node:image-node}} <Picture 1> 在篮球场运球。', jsonContent: null,
+        }],
+      },
+      onRename: vi.fn(),
+    });
+
+    expect(screen.getByText('@白白1.png')).toHaveClass('flow-reference-token');
+    expect(screen.queryByText(/\{\{node:image-node\}\}/)).not.toBeInTheDocument();
+  });
+
   it('offers a large-image action only after the generated image node is selected', () => {
     const data = {
       name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
