@@ -1,3 +1,4 @@
+import type { RunDetailDto } from '@uvb/contracts';
 import type { ReferencePreview, CanvasFlowNode, NodeRuntime, WorkflowNode } from '../types';
 import { isWorkflowGroup } from '../types';
 
@@ -33,6 +34,33 @@ const artifactOutputKind = {
   FILE: 'file',
 } as const;
 const emptyAssetUrls = new Map<string, string>();
+const runtimeActivityRank: Record<NodeRuntime['status'], number> = {
+  RUNNING: 2,
+  SUBMITTING: 2,
+  WAITING: 1,
+  SUCCEEDED: 0,
+  FAILED: 0,
+  BLOCKED: 0,
+  NEEDS_REVIEW: 0,
+  CANCELLED: 0,
+};
+
+export function runtimeByNodeFromRuns(runs: RunDetailDto[]): Map<string, NodeRuntime> {
+  const candidates = new Map<string, { runtime: NodeRuntime; rank: number; runCreatedAt: string }>();
+  for (const run of runs) {
+    for (const nodeRun of run.nodeRuns.filter((item) => item.attempt === run.attempt)) {
+      const runtime = { ...nodeRun, artifacts: run.artifacts.filter((artifact) => artifact.nodeRunId === nodeRun.id) };
+      const rank = runtimeActivityRank[runtime.status];
+      const current = candidates.get(nodeRun.nodeId);
+      if (current
+        && (current.rank > rank
+          || (current.rank === rank && current.runCreatedAt > run.createdAt)
+          || (current.rank === rank && current.runCreatedAt === run.createdAt && current.runtime.updatedAt >= runtime.updatedAt))) continue;
+      candidates.set(nodeRun.nodeId, { runtime, rank, runCreatedAt: run.createdAt });
+    }
+  }
+  return new Map([...candidates].map(([nodeId, candidate]) => [nodeId, candidate.runtime]));
+}
 
 export function runtimeFromResultSnapshot(
   node: WorkflowNode,

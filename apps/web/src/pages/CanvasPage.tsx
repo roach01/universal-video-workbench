@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
 import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
@@ -18,6 +18,8 @@ const runLabels: Record<string, string> = {
   QUEUED: '等待运行', RUNNING: '运行中', PAUSED: '已暂停', SUCCEEDED: '运行完成',
   FAILED: '运行失败', CANCELLED: '已取消', NEEDS_REVIEW: '需要复核',
 };
+const terminalRunStatuses = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED', 'NEEDS_REVIEW']);
+const combineRunDetails = (queries: Array<{ data: RunDetailDto | undefined }>) => queries.flatMap((query) => query.data ? [query.data] : []);
 
 export default function CanvasPage() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -27,7 +29,7 @@ export default function CanvasPage() {
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [runsOpen, setRunsOpen] = useState(false);
   const canvasRef = useRef<CanvasDto | null>(null);
-  const syncedArtifactRunRef = useRef<string | null>(null);
+  const syncedArtifactRunsRef = useRef(new Set<string>());
   const notify = useCallback((message: string) => setToast(message), []);
 
   useEffect(() => { if (projectId) setCurrentProjectId(projectId); }, [projectId, setCurrentProjectId]);
@@ -53,22 +55,32 @@ export default function CanvasPage() {
     refetchInterval: 2_000,
   });
   const latestRun = runs.data?.[0];
-  const runDetail = useQuery({
-    queryKey: ['run', latestRun?.id],
-    queryFn: () => apiJson<RunDetailDto>(`runs/${latestRun!.id}`),
-    enabled: Boolean(latestRun?.id),
-    refetchInterval: (query) => query.state.data && ['SUCCEEDED', 'FAILED', 'CANCELLED', 'NEEDS_REVIEW'].includes(query.state.data.status) ? false : 2_000,
+  const runtimeRunIds = useMemo(() => (runs.data ?? [])
+    .filter((run, index) => {
+      if (index < 6 || !terminalRunStatuses.has(run.status)) return true;
+      const detail = queryClient.getQueryData<RunDetailDto>(['run', run.id]);
+      return Boolean(detail && !terminalRunStatuses.has(detail.status));
+    })
+    .map((run) => run.id), [queryClient, runs.data]);
+  const runtimeRuns = useQueries({
+    queries: runtimeRunIds.map((runId) => ({
+      queryKey: ['run', runId],
+      queryFn: () => apiJson<RunDetailDto>(`runs/${runId}`),
+      refetchInterval: (query: Query<RunDetailDto>) => query.state.data && terminalRunStatuses.has(query.state.data.status) ? false : 2_000,
+    })),
+    combine: combineRunDetails,
   });
+  const latestRunDetail = runtimeRuns.find((run) => run.id === latestRun?.id);
 
   useEffect(() => {
     if (canvas.data) canvasRef.current = { ...canvas.data, graph: canvasGraphSchema.parse(canvas.data.graph) };
   }, [canvas.data]);
   useEffect(() => {
-    const completed = runDetail.data;
-    if (completed?.status !== 'SUCCEEDED' || syncedArtifactRunRef.current === completed.id) return;
-    syncedArtifactRunRef.current = completed.id;
+    const completed = runtimeRuns.filter((run) => run.status === 'SUCCEEDED' && !syncedArtifactRunsRef.current.has(run.id));
+    if (!completed.length) return;
+    for (const run of completed) syncedArtifactRunsRef.current.add(run.id);
     void queryClient.invalidateQueries({ queryKey: ['assets'] });
-  }, [queryClient, runDetail.data]);
+  }, [queryClient, runtimeRuns]);
 
   const saveCanvas = useMemo(() => debounce(async (graph: CanvasGraph) => {
     const current = canvasRef.current;
@@ -146,9 +158,9 @@ export default function CanvasPage() {
   if (projects.data && !project) return <Navigate to="/projects" replace />;
   if (!canvas.data || !project) return <div className="loading-screen error"><CircleAlert size={24} /><p>画布读取失败，请返回项目列表重试。</p><Link className="button secondary" to="/projects">返回项目</Link></div>;
 
-  const latestFailedNode = runDetail.data?.nodeRuns.find((nodeRun) => nodeRun.attempt === runDetail.data?.attempt && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(nodeRun.status));
-  const latestDiagnostic = latestFailedNode?.diagnostic ?? runDetail.data?.diagnostic;
-  const latestErrorCategory = latestFailedNode?.errorCategory ?? runDetail.data?.errorCategory;
+  const latestFailedNode = latestRunDetail?.nodeRuns.find((nodeRun) => nodeRun.attempt === latestRunDetail.attempt && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(nodeRun.status));
+  const latestDiagnostic = latestFailedNode?.diagnostic ?? latestRunDetail?.diagnostic;
+  const latestErrorCategory = latestFailedNode?.errorCategory ?? latestRunDetail?.errorCategory;
   const saveIcon = saveStatus === 'saving' ? <LoaderCircle className="spin" size={14} /> : saveStatus === 'error' ? <CircleAlert size={14} /> : <Check size={14} />;
 
   return (
@@ -167,7 +179,7 @@ export default function CanvasPage() {
               <span />{latestRun ? runLabels[latestRun.status] ?? latestRun.status : '暂无运行'}<ChevronDown size={14} />
             </button>
             {runsOpen && <div className="run-popover">
-              <header><strong>最近运行</strong><button className="icon-button quiet" onClick={() => { void runs.refetch(); void runDetail.refetch(); }} title="刷新"><RotateCcw size={14} /></button></header>
+              <header><strong>最近运行</strong><button className="icon-button quiet" onClick={() => { void runs.refetch(); void queryClient.invalidateQueries({ queryKey: ['run'] }); }} title="刷新"><RotateCcw size={14} /></button></header>
               {(runs.data ?? []).slice(0, 6).map((run) => <div className="run-popover-row" key={run.id}><span className={`run-dot ${run.status.toLowerCase()}`} /><span><strong>{runLabels[run.status] ?? run.status}</strong><small>{dayjs(run.createdAt).format('MM.DD HH:mm:ss')} / {run.mode}</small></span><code>{run.progress}%</code></div>)}
               {!runs.data?.length && <p>运行后会在这里显示状态。</p>}
               {latestDiagnostic && <div className="run-diagnostic" role="alert"><strong>{latestDiagnostic.reason}</strong><p>{latestDiagnostic.suggestion}</p><footer><code>{latestErrorCategory}</code>{latestDiagnostic.retryable && latestRun && <button type="button" onClick={() => void retryRun(latestRun.id)}>重试运行</button>}</footer></div>}
@@ -192,7 +204,7 @@ export default function CanvasPage() {
             onRenameAsset={renameAsset}
             onRun={(mode, targetNodeId) => void createRun(mode, targetNodeId)}
             onToast={notify}
-            {...(runDetail.data ? { run: runDetail.data } : {})}
+            runs={runtimeRuns}
           />
         </ReactFlowProvider>
       </div>

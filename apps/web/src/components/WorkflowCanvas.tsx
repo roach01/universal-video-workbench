@@ -7,7 +7,7 @@ import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHan
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
 import { canvasNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
-import { decorateCanvasNodes, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
+import { decorateCanvasNodes, runtimeByNodeFromRuns, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
 import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type ReferencePreview, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
 import DetailDrawer from './DetailDrawer';
@@ -23,6 +23,7 @@ const emptySkills: SkillOption[] = [];
 const emptyComfyUiConfigs: ComfyUiConfigDto[] = [];
 const emptyTextProviderConfigs: TextProviderConfigDto[] = [];
 const emptyImageProviderConfigs: ImageProviderConfigDto[] = [];
+const emptyRuns: RunDetailDto[] = [];
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const generatedNodeTitleFromArtifact = (name: string, multiple: boolean) => {
   const withoutExtension = name.replace(/\.[^.]+$/, '');
@@ -67,7 +68,7 @@ interface WorkflowCanvasProps {
   onRenameAsset: (assetId: string, name: string) => Promise<void>;
   onRun: (mode: 'NODE' | 'THROUGH', targetNodeId: string) => void;
   onToast: (message: string) => void;
-  run?: RunDetailDto;
+  runs?: RunDetailDto[];
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
   textProviderConfigs?: TextProviderConfigDto[];
@@ -176,7 +177,7 @@ const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasG
   });
 };
 
-export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, onUpload, onRenameAsset, onRun, onToast, run, skills, comfyUiConfigs, textProviderConfigs, imageProviderConfigs, onOptimizeVideoPrompt }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, onUpload, onRenameAsset, onRun, onToast, runs = emptyRuns, skills, comfyUiConfigs, textProviderConfigs, imageProviderConfigs, onOptimizeVideoPrompt }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -213,14 +214,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const groupNodes = useMemo(() => nodes.filter(isWorkflowGroup), [nodes]);
   const assetUrls = useMemo(() => new Map(assets.flatMap((asset) => asset.url ? [[asset.id, asset.url] as const] : [])), [assets]);
   const selectedEdgeIds = useMemo(() => edges.filter((edge) => edge.selected).map((edge) => edge.id), [edges]);
-  const runtimeByNode = useMemo(() => {
-    const result = new Map<string, NodeRuntime>();
-    if (!run) return result;
-    for (const nodeRun of run.nodeRuns.filter((item) => item.attempt === run.attempt)) {
-      result.set(nodeRun.nodeId, { ...nodeRun, artifacts: run.artifacts.filter((artifact) => artifact.nodeRunId === nodeRun.id) });
-    }
-    return result;
-  }, [run]);
+  const runtimeByNode = useMemo(() => runtimeByNodeFromRuns(runs), [runs]);
   const runtimeContentNodes = useMemo(() => contentNodes.map((node): WorkflowNode => {
     const runtime = runtimeByNode.get(node.id) ?? runtimeFromResultSnapshot(node, assetUrls);
     if (!runtime) return node;
@@ -237,7 +231,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   }), [assetUrls, contentNodes, runtimeByNode]);
 
   useEffect(() => {
-    if (!run) return;
+    if (!runs.length) return;
     setNodes((items) => {
       let changed = false;
       const next = items.map((node): CanvasFlowNode => {
@@ -259,7 +253,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       });
       return changed ? next : items;
     });
-  }, [run, runtimeByNode, setNodes]);
+  }, [runs, runtimeByNode, setNodes]);
   const mentionNames = useMemo(() => {
     const next = Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name]));
     if (shallowObjectEqual(mentionNamesRef.current, next)) return mentionNamesRef.current;
