@@ -84,7 +84,7 @@ const defaultConfig = (type: CanvasNode['type']): Record<string, unknown> => ({
   'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', imageAssetIds: [] },
   'skill.prompt': { skillVersionId: 'unconfigured', input: '' },
   output: {},
-  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', resolution: '480p', durationSeconds: 5 },
+  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 },
 }[type]);
 
 const defaultNodeWidth = (node: CanvasNode, previewAsset?: MediaAsset) => previewAsset || node.type === 'asset.reference'

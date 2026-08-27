@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, instantiateComfyUiWorkflow } from '../src/index.js';
+import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, instantiateComfyUiWorkflow, videoDimensions } from '../src/index.js';
 import fixture from './fixtures/video_minimax_h3_r2v_mix.json' with { type: 'json' };
 
 describe('ComfyUI workflow analysis', () => {
@@ -7,12 +7,19 @@ describe('ComfyUI workflow analysis', () => {
     return comfyUiWorkflowSchema.parse(structuredClone(fixture));
   }
 
+  it('reports the concrete dimensions produced by the official Resolution Selector math', () => {
+    expect(videoDimensions('16:9', '480p')).toEqual({ width: 864, height: 480 });
+    expect(videoDimensions('9:16', '720p')).toEqual({ width: 736, height: 1280 });
+    expect(videoDimensions('1:1', '1080p')).toEqual({ width: 1472, height: 1472 });
+  });
+
   it('discovers the prompt, six ordered images, one video and one audio from the production workflow', async () => {
     const template = compileComfyUiWorkflowTemplate(loadFixture());
 
     expect(template.prompt).toMatchObject({ nodeId: '138', inputName: 'value' });
     expect(template.video).toEqual({
       duration: expect.objectContaining({ nodeId: '132', inputName: 'value' }),
+      aspectRatio: expect.objectContaining({ nodeId: '115', inputName: 'aspect_ratio' }),
       resolution: expect.objectContaining({ nodeId: '115', inputName: 'megapixels' }),
     });
     expect(template.media.flatMap((group) => group.slots.map((slot) => ({ kind: group.kind, index: slot.index, nodeId: slot.loaderNodeId, inputName: slot.loaderInputName })))).toEqual([
@@ -30,11 +37,13 @@ describe('ComfyUI workflow analysis', () => {
   it('writes the selected duration and resolution into the workflow invocation', () => {
     const workflow = loadFixture();
     const template = compileComfyUiWorkflowTemplate(workflow);
-    const instantiated = instantiateComfyUiWorkflow(workflow, template, {}, { durationSeconds: 12, resolution: '720p' });
+    const instantiated = instantiateComfyUiWorkflow(workflow, template, {}, { durationSeconds: 12, aspectRatio: '9:16', resolution: '720p' });
 
     expect((instantiated.workflow['132'] as { inputs: Record<string, unknown> }).inputs.value).toBe(12);
+    expect((instantiated.workflow['115'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('9:16 (Portrait Widescreen)');
     expect((instantiated.workflow['115'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
     expect((workflow['132'] as { inputs: Record<string, unknown> }).inputs.value).toBe(5);
+    expect((workflow['115'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('16:9 (Widescreen)');
     expect((workflow['115'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.4);
   });
 

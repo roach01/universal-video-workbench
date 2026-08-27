@@ -63,7 +63,7 @@ describe('canvas contract', () => {
 
     expect(validateRunnableGraph(graph).errors).toEqual([]);
     expect(graph.nodes[1]?.type === 'generate.video' && graph.nodes[1].config.provider).toBe('comfyui');
-    expect(graph.nodes[1]).toMatchObject({ type: 'generate.video', config: { resolution: '480p', durationSeconds: 5 } });
+    expect(graph.nodes[1]).toMatchObject({ type: 'generate.video', config: { aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 } });
   });
 
   it('allows LibTV configuration on the canvas but leaves execution policy to the API', () => {

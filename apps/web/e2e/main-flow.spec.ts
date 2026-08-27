@@ -386,6 +386,16 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const videoCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '视频生成', exact: true }) });
   await expect(videoCard).toBeVisible();
   await videoCard.click();
+  await expect(inspector.getByRole('combobox', { name: '视频画幅' })).toContainText('16:9 横屏');
+  await expect(inspector.getByRole('combobox', { name: '视频分辨率' })).toContainText('864 × 480');
+  const durationSlider = inspector.getByRole('slider', { name: '视频时长' });
+  await expect(durationSlider).toHaveValue('5');
+  await durationSlider.fill('15');
+  await expect(inspector.locator('.video-duration-heading output')).toHaveText('15 秒');
+  await inspector.getByRole('combobox', { name: '视频画幅' }).click();
+  await page.getByRole('option', { name: /9:16 竖屏/ }).click();
+  await expect(inspector.getByRole('combobox', { name: '视频分辨率' })).toContainText('480 × 864');
+  await expect(videoCard).toContainText('480 × 864 / 15s');
   await expect(inspector.getByRole('button', { name: '请选择 ComfyUI 配置' })).toBeDisabled();
   await inspector.getByRole('combobox', { name: 'ComfyUI 配置' }).click();
   await page.getByRole('option', { name: /4090 工作站/ }).click();

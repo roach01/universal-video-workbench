@@ -535,6 +535,12 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .video-provider-settings { margin-top: 2px; }
 .video-parameter-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .video-parameter-grid .field { min-width: 0; }
+.video-duration-field { gap: 8px; }
+.video-duration-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.video-duration-heading output { color: var(--accent-strong); font: 600 10px 'Geist Mono Variable', monospace; }
+.video-duration-field input[type='range'] { width: 100%; height: 18px; margin: 0; accent-color: var(--accent); cursor: ew-resize; }
+.video-duration-field input[type='range']:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.video-duration-scale { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font: 8px 'Geist Mono Variable', monospace; }
 .provider-note { margin-top: 9px; padding: 9px 10px; border-left: 2px solid rgba(72, 169, 131, .48); background: rgba(72, 169, 131, .07); color: var(--muted-strong); font-size: 10px; line-height: 1.55; }
 .provider-note.muted { border-left-color: var(--border-strong); background: var(--fg-soft); color: var(--muted); }
 .provider-note a { color: var(--accent-strong); text-decoration: underline; text-underline-offset: 2px; }
@@ -684,6 +690,9 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .video-player { width: 100%; height: 100%; min-height: inherit; background: #080a09; color: var(--fg); }
 .video-player video { width: 100%; height: 100%; object-fit: contain; background: #080a09; }
 .video-player-shell .vds-controls { --media-controls-color: #f2f6f3; }
+.video-player-recovery { position: absolute; z-index: 5; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; background: rgba(8, 10, 9, .88); color: var(--muted-strong); font-size: 10px; backdrop-filter: blur(6px); }
+.video-player-recovery button { display: inline-flex; min-height: 30px; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid rgba(72, 169, 131, .42); border-radius: 7px; background: var(--accent-soft); color: var(--accent-strong); font-size: 10px; }
+.video-player-recovery button:hover { border-color: var(--accent); background: rgba(72, 169, 131, .16); }
 .artifact-preview-list { display: flex; min-width: 0; gap: 10px; }
 .artifact-preview-list.compact { display: grid; gap: 8px; }
 .artifact-preview { width: min(360px, 72vw); min-width: 250px; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); }

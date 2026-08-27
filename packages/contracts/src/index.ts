@@ -12,10 +12,42 @@ export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
 export type LibTvModel = z.infer<typeof libTvModelSchema>;
+export const videoAspectRatioSchema = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']);
+export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;
 export const videoResolutionSchema = z.enum(['480p', '720p', '1080p']);
 export type VideoResolution = z.infer<typeof videoResolutionSchema>;
 export const videoDurationSecondsSchema = z.number().int().min(5).max(15);
 export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '1080p': 2.1 };
+export const VIDEO_ASPECT_RATIO_COMFYUI_VALUES: Record<VideoAspectRatio, string> = {
+  '16:9': '16:9 (Widescreen)',
+  '9:16': '9:16 (Portrait Widescreen)',
+  '1:1': '1:1 (Square)',
+  '4:3': '4:3 (Standard)',
+  '3:4': '3:4 (Portrait Standard)',
+  '3:2': '3:2 (Photo)',
+  '2:3': '2:3 (Portrait Photo)',
+  '21:9': '21:9 (Ultrawide)',
+};
+const VIDEO_ASPECT_RATIO_COMPONENTS: Record<VideoAspectRatio, readonly [number, number]> = {
+  '16:9': [16, 9],
+  '9:16': [9, 16],
+  '1:1': [1, 1],
+  '4:3': [4, 3],
+  '3:4': [3, 4],
+  '3:2': [3, 2],
+  '2:3': [2, 3],
+  '21:9': [21, 9],
+};
+
+export function videoDimensions(aspectRatio: VideoAspectRatio, resolution: VideoResolution, multiple = 32): { width: number; height: number } {
+  const [widthRatio, heightRatio] = VIDEO_ASPECT_RATIO_COMPONENTS[videoAspectRatioSchema.parse(aspectRatio)];
+  const totalPixels = VIDEO_RESOLUTION_MEGAPIXELS[videoResolutionSchema.parse(resolution)] * 1024 * 1024;
+  const scale = Math.sqrt(totalPixels / (widthRatio * heightRatio));
+  return {
+    width: Math.round(widthRatio * scale / multiple) * multiple,
+    height: Math.round(heightRatio * scale / multiple) * multiple,
+  };
+}
 
 export const assetKindSchema = z.enum(['image', 'audio', 'video']);
 export type AssetKind = z.infer<typeof assetKindSchema>;
@@ -127,6 +159,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       provider: videoProviderSchema.default('libtv'),
       comfyUiConfigId: idSchema.optional(),
       libtvModel: libTvModelSchema.default('seedance-2.5'),
+      aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
     }),
@@ -434,6 +467,7 @@ export const comfyUiWorkflowTemplateSchema = z.object({
   media: z.array(comfyUiTemplateMediaGroupSchema).max(3),
   video: z.object({
     duration: comfyUiScalarInputBindingSchema.optional(),
+    aspectRatio: comfyUiScalarInputBindingSchema.optional(),
     resolution: comfyUiScalarInputBindingSchema.optional(),
   }).optional(),
 });
@@ -446,6 +480,7 @@ export interface InstantiatedComfyUiWorkflow {
 
 export interface ComfyUiVideoParameterValues {
   durationSeconds?: number;
+  aspectRatio?: VideoAspectRatio;
   resolution?: VideoResolution;
 }
 
@@ -535,9 +570,9 @@ function findComfyUiPrompt(nodes: Map<string, ComfyUiApiNode>): ComfyUiInputBind
   };
 }
 
-function findComfyUiVideoParameter(nodes: Map<string, ComfyUiApiNode>, kind: 'duration' | 'resolution'): ComfyUiScalarInputBinding | undefined {
+function findComfyUiVideoParameter(nodes: Map<string, ComfyUiApiNode>, kind: 'duration' | 'aspectRatio' | 'resolution'): ComfyUiScalarInputBinding | undefined {
   const candidates = [...nodes.entries()].flatMap(([nodeId, node]) => Object.entries(node.inputs).map(([inputName, value]) => {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    if (kind === 'aspectRatio' ? typeof value !== 'string' : typeof value !== 'number' || !Number.isFinite(value)) return null;
     const field = inputName.toLowerCase();
     const title = node.title.toLowerCase();
     const classType = node.classType.toLowerCase();
@@ -547,6 +582,10 @@ function findComfyUiVideoParameter(nodes: Map<string, ComfyUiApiNode>, kind: 'du
       if (/duration|seconds?/.test(field)) score += 100;
       if (field === 'value') score += 25;
       if (/primitive(?:float|int)/.test(classType)) score += 20;
+    } else if (kind === 'aspectRatio') {
+      if (field === 'aspect_ratio') score += 180;
+      if (/aspect|画幅|宽高比/.test(title)) score += 120;
+      if (/resolution/.test(classType)) score += 60;
     } else {
       if (/resolution|分辨率/.test(title)) score += 120;
       if (/resolution/.test(classType)) score += 100;
@@ -622,6 +661,7 @@ export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>
   const nodes = comfyUiApiNodes(workflow);
   const prompt = findComfyUiPrompt(nodes);
   const duration = findComfyUiVideoParameter(nodes, 'duration');
+  const aspectRatio = findComfyUiVideoParameter(nodes, 'aspectRatio');
   const resolution = findComfyUiVideoParameter(nodes, 'resolution');
   const targets = [...nodes.entries()].flatMap(([targetNodeId, node]) => Object.entries(node.inputs)
     .map(([inputName, value]) => dynamicComfyTarget(targetNodeId, inputName, value))
@@ -663,7 +703,7 @@ export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>
   return comfyUiWorkflowTemplateSchema.parse({
     ...(prompt ? { prompt } : {}),
     media,
-    ...(duration || resolution ? { video: { ...(duration ? { duration } : {}), ...(resolution ? { resolution } : {}) } } : {}),
+    ...(duration || aspectRatio || resolution ? { video: { ...(duration ? { duration } : {}), ...(aspectRatio ? { aspectRatio } : {}), ...(resolution ? { resolution } : {}) } } : {}),
   });
 }
 
@@ -749,6 +789,7 @@ export function instantiateComfyUiWorkflow(
   }
   const scalarValues: Array<[ComfyUiScalarInputBinding | undefined, unknown]> = [
     [template.video?.duration, videoParameters.durationSeconds === undefined ? undefined : videoDurationSecondsSchema.parse(videoParameters.durationSeconds)],
+    [template.video?.aspectRatio, videoParameters.aspectRatio === undefined ? undefined : VIDEO_ASPECT_RATIO_COMFYUI_VALUES[videoAspectRatioSchema.parse(videoParameters.aspectRatio)]],
     [template.video?.resolution, videoParameters.resolution === undefined ? undefined : VIDEO_RESOLUTION_MEGAPIXELS[videoResolutionSchema.parse(videoParameters.resolution)]],
   ];
   for (const [binding, value] of scalarValues) {

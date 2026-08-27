@@ -62,7 +62,7 @@ describe('NodeInspector', () => {
         kind: 'VIDEO API',
         glyph: 'VID',
         nodeType: 'generate.video',
-        config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', durationSeconds: 5, resolution: '480p' },
+        config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', durationSeconds: 5, aspectRatio: '16:9', resolution: '480p' },
         output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
       },
     } as unknown as WorkflowNode;
@@ -86,8 +86,10 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: 'ComfyUI 配置' })).toHaveTextContent('4090 工作站');
     expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();
     expect(screen.getByText('图片 1 / 10')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: '视频时长' })).toHaveTextContent('5 秒');
-    expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('480p');
+    expect(screen.getByRole('combobox', { name: '视频画幅' })).toHaveTextContent('16:9 横屏');
+    expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('864 × 480');
+    expect(screen.getByRole('slider', { name: '视频时长' })).toHaveValue('5');
+    expect(screen.getByText('5 秒')).toBeInTheDocument();
   });
 
   it('configures MiniMax H3 reference images as subjects by default', () => {

@@ -12,6 +12,7 @@ import {
   instantiateComfyUiWorkflow,
   renderRichTextTemplate,
   validateRunnableGraph,
+  videoDimensions,
   type AssetKind,
   type CanvasGraph,
   type CanvasNode,
@@ -288,6 +289,7 @@ export class RunExecutorService {
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
       const providerPrompt = stripCanvasReferenceTokens(content);
+      const outputDimensions = videoDimensions(node.config.aspectRatio, node.config.resolution);
       let taskId = state.providerTaskId;
       if (!taskId) {
         if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
@@ -313,6 +315,7 @@ export class RunExecutorService {
           audio: groupedIds.audio.length,
         }, {
           durationSeconds: node.config.durationSeconds,
+          aspectRatio: node.config.aspectRatio,
           resolution: node.config.resolution,
         });
         await this.recordInput(state.id, {
@@ -323,7 +326,9 @@ export class RunExecutorService {
           configName: snapshot.name,
           serverUrl: snapshot.serverUrl,
           durationSeconds: node.config.durationSeconds,
+          aspectRatio: node.config.aspectRatio,
           resolution: node.config.resolution,
+          dimensions: outputDimensions,
           mediaAssetIds: groupedIds,
         });
         const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-input-'));
@@ -371,7 +376,7 @@ export class RunExecutorService {
             name: outputs.length === 1 ? `${node.name}.${extension}` : `${node.name}-${index + 1}.${extension}`,
             mimeType,
             filePath,
-            metadata: { resolution: node.config.resolution, durationSeconds: node.config.durationSeconds },
+            metadata: { aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds },
           });
           assetIds.push(asset.id);
         }
@@ -379,7 +384,7 @@ export class RunExecutorService {
         const checked = path.resolve(temporaryDirectory);
         if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
       }
-      return { kind: 'assets', assetIds, resolution: node.config.resolution, durationSeconds: node.config.durationSeconds };
+      return { kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds };
     }
 
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));

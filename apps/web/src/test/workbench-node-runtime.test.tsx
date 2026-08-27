@@ -36,6 +36,16 @@ describe('WorkbenchNode runtime result', () => {
     expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', 'https://r2.example/first.mp4');
   });
 
+  it('replaces an expired signed video source with the refreshed URL for the same asset', () => {
+    const expired = 'https://r2.example/result.mp4?X-Amz-Date=20200101T000000Z&X-Amz-Expires=900&X-Amz-Signature=old';
+    const renewed = 'https://r2.example/result.mp4?X-Amz-Date=20990101T000000Z&X-Amz-Expires=900&X-Amz-Signature=new';
+    const { container, rerender } = render(<VideoPlayer src={expired} resourceKey="asset-1" title="成片" />);
+
+    rerender(<VideoPlayer src={renewed} resourceKey="asset-1" title="成片" />);
+
+    expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', renewed);
+  });
+
   it('shows the official React Flow resize handles only while selected', () => {
     const data = {
       name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',

@@ -1,4 +1,15 @@
-import { richTextContentSchema, type ComfyUiConfigDto, type PromptReferenceRole, type RichTextContent } from '@uvb/contracts';
+import {
+  VIDEO_RESOLUTION_MEGAPIXELS,
+  richTextContentSchema,
+  videoAspectRatioSchema,
+  videoDimensions,
+  videoResolutionSchema,
+  type ComfyUiConfigDto,
+  type PromptReferenceRole,
+  type RichTextContent,
+  type VideoAspectRatio,
+  type VideoResolution,
+} from '@uvb/contracts';
 import { Check, Copy, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -10,6 +21,17 @@ import RichTextEditor from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
 import { NodeReferenceButton } from './ui/NodeReference';
 import { referencePreviewForNode } from './ui/ReferenceTooltip';
+
+const videoAspectRatioOptions: Array<{ value: VideoAspectRatio; label: string; description: string }> = [
+  { value: '16:9', label: '16:9 横屏', description: '宽银幕' },
+  { value: '9:16', label: '9:16 竖屏', description: '竖版宽银幕' },
+  { value: '1:1', label: '1:1 方形', description: '方形画布' },
+  { value: '4:3', label: '4:3 横屏', description: '标准画幅' },
+  { value: '3:4', label: '3:4 竖屏', description: '竖版标准画幅' },
+  { value: '3:2', label: '3:2 横屏', description: '照片画幅' },
+  { value: '2:3', label: '2:3 竖屏', description: '竖版照片画幅' },
+  { value: '21:9', label: '21:9 超宽屏', description: '电影宽银幕' },
+];
 
 function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: string) => void }) {
   const output = node.data.output;
@@ -73,6 +95,15 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
   const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
   const hasSelectedComfyUiConfig = Boolean(selectedComfyUiConfig);
   const videoUnavailable = node.data.nodeType === 'generate.video' && (videoProvider === 'libtv' || !hasSelectedComfyUiConfig);
+  const parsedVideoAspectRatio = videoAspectRatioSchema.safeParse(node.data.config.aspectRatio);
+  const videoAspectRatio = parsedVideoAspectRatio.success ? parsedVideoAspectRatio.data : '16:9';
+  const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
+  const videoResolution = parsedVideoResolution.success ? parsedVideoResolution.data : '480p';
+  const videoDurationSeconds = Math.min(15, Math.max(5, Number(node.data.config.durationSeconds) || 5));
+  const videoResolutionOptions = (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).map((resolution) => {
+    const dimensions = videoDimensions(videoAspectRatio, resolution);
+    return { value: resolution, label: `${dimensions.width} × ${dimensions.height}`, description: `${resolution} · ${VIDEO_RESOLUTION_MEGAPIXELS[resolution]} MP` };
+  });
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const selectedAsset = selectedAssets[0];
   const artifactMentionNames = referenceNamesForRun(node.data.runtime?.input, node.data.mentionNames);
@@ -126,9 +157,14 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
         {node.data.nodeType === 'skill.prompt' && <div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
           <div className="video-parameter-grid">
-            <div className="field"><span>分辨率</span><AppSelect ariaLabel="视频分辨率" value={String(node.data.config.resolution ?? '480p')} onValueChange={(value) => updateConfig({ resolution: value })} options={[{ value: '480p', label: '480p', description: '0.4 MP' }, { value: '720p', label: '720p', description: '0.9 MP' }, { value: '1080p', label: '1080p', description: '2.1 MP' }]} /></div>
-            <div className="field"><span>时长</span><AppSelect ariaLabel="视频时长" value={String(node.data.config.durationSeconds ?? 5)} onValueChange={(value) => updateConfig({ durationSeconds: Number(value) })} options={Array.from({ length: 11 }, (_, index) => ({ value: String(index + 5), label: `${index + 5} 秒` }))} /></div>
+            <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoAspectRatioOptions} /></div>
+            <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
           </div>
+          <label className="field video-duration-field">
+            <span className="video-duration-heading"><span>时长</span><output>{videoDurationSeconds} 秒</output></span>
+            <input aria-label="视频时长" type="range" min="5" max="15" step="1" value={videoDurationSeconds} onChange={(event) => updateConfig({ durationSeconds: Number(event.target.value) })} />
+            <span className="video-duration-scale" aria-hidden="true"><span>5</span><span>10</span><span>15 秒</span></span>
+          </label>
           <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig({ provider: value })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'libtv', label: 'LibTV' }]} /></div>
           {videoProvider === 'comfyui' ? <>
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
@@ -136,8 +172,8 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
               const group = selectedComfyUiConfig.template.media.find((item) => item.kind === kind);
               const label = { image: '图片', video: '视频', audio: '音频' }[kind];
               return <small className={referencedMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{label} {referencedMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
-            })}</div>{(!selectedComfyUiConfig.template.video?.duration || !selectedComfyUiConfig.template.video?.resolution) && <div className="provider-note muted">当前工作流未完整识别时长或分辨率插槽；未识别的参数会沿用工作流 JSON 默认值。</div>}</>}
-            <div className="provider-note">系统以设置中的 JSON 为模板，运行时写入时长、分辨率，并按提示词引用与连线素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
+            })}</div>{(!selectedComfyUiConfig.template.video?.duration || !selectedComfyUiConfig.template.video?.aspectRatio || !selectedComfyUiConfig.template.video?.resolution) && <div className="provider-note muted">当前工作流未完整识别时长、画幅或分辨率插槽；未识别的参数会沿用工作流 JSON 默认值。</div>}</>}
+            <div className="provider-note">系统以设置中的 JSON 为模板，运行时写入时长、画幅和分辨率，并按提示词引用与连线素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
           </> : <>
             <div className="field"><span>LibTV 模型</span><AppSelect ariaLabel="LibTV 模型" value={String(node.data.config.libtvModel ?? 'seedance-2.5')} onValueChange={(value) => updateConfig({ libtvModel: value })} options={[{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]} /></div>
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>

@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { renderRichTextTemplate } from '@uvb/contracts';
+import { renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import type { WorkflowNode } from '../types';
@@ -12,6 +12,12 @@ import InlineEdit from './ui/InlineEdit';
 import NodeResizeHandles from './ui/NodeResizeHandles';
 
 const plainText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+function videoResolutionLabel(config: Record<string, unknown>): string {
+  const aspectRatio = videoAspectRatioSchema.safeParse(config.aspectRatio);
+  const resolution = videoResolutionSchema.safeParse(config.resolution);
+  const dimensions = videoDimensions(aspectRatio.success ? aspectRatio.data : '16:9', resolution.success ? resolution.data : '480p');
+  return `${dimensions.width} × ${dimensions.height}`;
+}
 export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
   plainText(value),
   (nodeId) => `@${mentionNames[nodeId] ?? '已删除节点'}`,
@@ -36,7 +42,7 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
     case 'generate.video':
       return {
         body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || (data.config.provider === 'libtv' ? '配置 LibTV 视频模型' : '配置 ComfyUI 工作流'),
-        meta: `${plainText(data.config.resolution) || '480p'} / ${String(data.config.durationSeconds ?? 5)}s · ${data.config.provider === 'libtv' ? plainText(data.config.libtvModel) || 'Seedance 2.5' : 'ComfyUI'}`,
+        meta: `${videoResolutionLabel(data.config)} / ${String(data.config.durationSeconds ?? 5)}s · ${data.config.provider === 'libtv' ? plainText(data.config.libtvModel) || 'Seedance 2.5' : 'ComfyUI'}`,
       };
     default:
       return { body: data.summary };
@@ -168,8 +174,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       ) : videoArtifact ? (
         <div className="flow-node-runtime flow-node-video-result">
           <PromptText data={data} value={prompt} className="flow-node-prompt" />
-          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
-          <footer><AppTooltip content={videoArtifact.name}><span>{videoArtifact.name}</span></AppTooltip><strong>{String(data.config.resolution ?? '480p')} / {String(data.config.durationSeconds ?? 5)}s</strong></footer>
+          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
+          <footer><AppTooltip content={videoArtifact.name}><span>{videoArtifact.name}</span></AppTooltip><strong>{videoResolutionLabel(data.config)} / {String(data.config.durationSeconds ?? 5)}s</strong></footer>
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">

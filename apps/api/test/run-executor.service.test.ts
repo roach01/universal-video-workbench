@@ -454,7 +454,7 @@ describe('RunExecutorService diagnostics', () => {
       nodes: [
         { id: 'asset-a', type: 'asset.reference', name: '首图', position: { x: 0, y: 0 }, config: { assetIds: ['image-a'] } },
         { id: 'asset-b', type: 'asset.reference', name: '尾图', position: { x: 0, y: 100 }, config: { assetIds: ['image-b'] } },
-        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进', durationSeconds: 12, resolution: '720p' } },
+        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进', durationSeconds: 12, aspectRatio: '9:16', resolution: '720p' } },
       ],
       edges: [
         { id: 'a-video', source: 'asset-a', target: 'video-node' },
@@ -512,6 +512,7 @@ describe('RunExecutorService diagnostics', () => {
       'ref_images.ref_image_1': ['uvb_image_1_11', 0],
     });
     expect((submittedWorkflow['2'] as { inputs: Record<string, unknown> }).inputs.value).toBe(12);
+    expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('9:16 (Portrait Widescreen)');
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
     expect(invocation).toMatchObject({
       prompt: '镜头缓慢推进',
