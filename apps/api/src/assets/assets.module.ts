@@ -27,6 +27,6 @@ import { AssetStorage } from './storage.driver.js';
       ) => config.getOrThrow('ASSET_STORAGE_DRIVER') === 'local' ? localStorage : r2Storage,
     },
   ],
-  exports: [AssetsService, AssetStorage, R2StorageService, LocalStorageService],
+  exports: [AssetsService, AssetStorage],
 })
 export class AssetsModule {}

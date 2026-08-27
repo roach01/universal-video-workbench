@@ -61,8 +61,20 @@ export class AssetsService {
 
   async completeUpload(userId: string, assetId: string, expectedEtag?: string) {
     const asset = await this.requireAsset(userId, assetId, ['UPLOADING', 'VERIFYING', 'FAILED']);
+    const previousUpdatedAt = asset.updatedAt instanceof Date ? asset.updatedAt : undefined;
+    const verificationTimestamp = new Date(Math.max(Date.now(), (previousUpdatedAt?.getTime() ?? 0) + 1));
+    const claimed = await this.prisma.asset.updateMany({
+      where: {
+        id: asset.id,
+        status: { in: ['UPLOADING', 'VERIFYING', 'FAILED'] },
+        ...(previousUpdatedAt ? { updatedAt: previousUpdatedAt } : {}),
+      },
+      data: { status: 'VERIFYING', failureReason: null, updatedAt: verificationTimestamp },
+    });
+    if (claimed.count === 0) {
+      throw new DomainError('ASSET_STATE_CHANGED', '素材状态已变化，请重新获取上传地址', HttpStatus.CONFLICT);
+    }
     const storage = this.storageFor(asset);
-    await this.prisma.asset.update({ where: { id: asset.id }, data: { status: 'VERIFYING', failureReason: null } });
     try {
       const head = await storage.head(asset.r2Key);
       if (head.size !== Number(asset.size)) throw new DomainError('ASSET_SIZE_MISMATCH', '上传文件大小与声明不一致');

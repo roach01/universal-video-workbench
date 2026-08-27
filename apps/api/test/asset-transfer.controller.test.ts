@@ -21,8 +21,8 @@ function response() {
   };
   result.status.mockImplementation((code: number) => { output.status = code; return result; });
   result.setHeader.mockImplementation((name: string, value: string) => { output[name] = value; return result; });
-  result.json.mockImplementation((body: unknown) => { output.body = body; return result; });
-  result.end.mockImplementation(() => { output.ended = true; return result; });
+  result.json.mockImplementation((body: unknown) => { output.body = body; result.headersSent = true; return result; });
+  result.end.mockImplementation(() => { output.ended = true; result.headersSent = true; return result; });
   result.destroy.mockImplementation(() => { output.destroyed = true; return result; });
   return result;
 }
@@ -34,10 +34,11 @@ async function listIfPresent(directory: string): Promise<string[]> {
   }
 }
 
-async function runUpload(body: Uint8Array, size: bigint, casCount: number, contentLength: number | undefined = body.byteLength) {
+async function runUpload(body: Uint8Array, size: bigint, casCount: number, contentLength: number | null = body.byteLength, renameFails = false) {
   const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-transfer-test-'));
   const storageKey = 'users/user-1/assets/asset-1';
   const target = path.join(root, ...storageKey.split('/'));
+  if (renameFails) await fsPromises.mkdir(target, { recursive: true });
   const prisma = {
     asset: {
       findFirst: vi.fn().mockResolvedValue({ id: 'asset-1', userId: 'user-1', storageDriver: 'local', kind: 'IMAGE', status: 'UPLOADING', size, r2Key: storageKey }),
@@ -56,14 +57,17 @@ async function runUpload(body: Uint8Array, size: bigint, casCount: number, conte
   const res = response();
   const token = signAssetToken(secret, 'upload', 'asset-1', 60);
   const request = Readable.from([Buffer.from(body)]) as unknown as import('express').Request;
+  const originalDestroy = request.destroy.bind(request);
+  const destroy = vi.fn((error?: Error) => originalDestroy(error));
+  Object.defineProperty(request, 'destroy', { configurable: true, writable: true, value: destroy });
   Object.defineProperty(request, 'destroyed', { configurable: true, get: () => false });
-  Object.assign(request, { headers: contentLength === undefined ? {} : { 'content-length': String(contentLength) } });
+  Object.assign(request, { headers: contentLength === null ? {} : { 'content-length': String(contentLength) } });
 
   try {
     await controller.store('asset-1', token, request, res as never);
-    return { root, target, prisma, res };
+    return { root, target, prisma, res, request, destroy };
   } catch (error) {
-    return { root, target, prisma, res, error };
+    return { root, target, prisma, res, request, destroy, error };
   }
 }
 
@@ -79,10 +83,12 @@ describe('AssetTransferController upload guards', () => {
     }
   });
 
-  it('rejects a chunked upload beyond the declared size and removes the temporary file', async () => {
-    const result = await runUpload(Buffer.from('too-large'), 3n, 1, undefined);
+  it('rejects a chunked upload beyond the declared size with 413 JSON before destroying the stream', async () => {
+    const result = await runUpload(Buffer.from('too-large'), 3n, 1, null);
     try {
-      expect(result.res.output.body).toMatchObject({ code: 'ASSET_TOO_LARGE' });
+      expect(result.res.output.body).toMatchObject({ code: 'ASSET_TOO_LARGE', requestId: 'unknown' });
+      expect(result.res.output.status).toBe(413);
+      expect(result.destroy).toHaveBeenCalled();
       expect(result.prisma.asset.updateMany).not.toHaveBeenCalled();
       expect(await listIfPresent(path.dirname(result.target))).toEqual([]);
     } finally {
@@ -104,9 +110,20 @@ describe('AssetTransferController upload guards', () => {
   it('does not rename a completed temporary upload when the status CAS loses', async () => {
     const result = await runUpload(Buffer.from('exact'), 5n, 0);
     try {
-      expect(result.res.output.body).toMatchObject({ code: 'ASSET_STATE_CHANGED' });
+      expect(result.res.output.body).toMatchObject({ code: 'ASSET_STATE_CHANGED', requestId: 'unknown' });
       expect(result.prisma.asset.updateMany).toHaveBeenCalledOnce();
       expect(await listIfPresent(path.dirname(result.target))).toEqual([]);
+    } finally {
+      await fsPromises.rm(result.root, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans the upload temp file when the final rename fails', async () => {
+    const result = await runUpload(Buffer.from('exact'), 5n, 1, 5, true);
+    try {
+      expect(result.res.output.body).toMatchObject({ code: 'ASSET_TRANSFER_FAILED', requestId: 'unknown' });
+      expect(await listIfPresent(path.dirname(result.target))).toEqual(['asset-1']);
+      expect(await listIfPresent(result.target)).toEqual([]);
     } finally {
       await fsPromises.rm(result.root, { recursive: true, force: true });
     }

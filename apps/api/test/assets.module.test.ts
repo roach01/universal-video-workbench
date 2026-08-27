@@ -53,5 +53,6 @@ describe('AssetsModule dependency wiring', () => {
 
     expect(module.get(AssetsService)).toBeInstanceOf(AssetsService);
     expect(module.get(AssetStorage)).toBeInstanceOf(expectedStorage);
+    expect(module.get(AssetStorage)).toBe(driver === 'local' ? module.get(LocalStorageService) : module.get(R2StorageService));
   });
 });

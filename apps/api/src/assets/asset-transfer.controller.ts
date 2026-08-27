@@ -14,6 +14,8 @@ import { LocalStorageService } from './local-storage.service.js';
 import { parseRange } from './range.js';
 import { transferSecret, verifyAssetToken } from './storage-signing.js';
 
+type AssetTransferRequest = Request & { requestId?: string };
+
 /**
  * Token-authenticated byte transfer endpoints for the local storage driver.
  * They exist so browser flows keep the presigned-URL property of the R2
@@ -31,7 +33,9 @@ export class AssetTransferController {
   ) {}
 
   @Put(':assetId/content')
-  async store(@Param('assetId') assetId: string, @Query('token') token: string | undefined, @Req() request: Request, @Res() response: Response): Promise<void> {
+  async store(@Param('assetId') assetId: string, @Query('token') token: string | undefined, @Req() request: AssetTransferRequest, @Res() response: Response): Promise<void> {
+    let temporaryPath: string | undefined;
+    let transferErrorResponded = false;
     try {
       const asset = await this.requireTransferable('upload', assetId, token, ['UPLOADING', 'FAILED']);
       const declaredSize = Number(asset.size);
@@ -41,50 +45,50 @@ export class AssetTransferController {
       if (Number.isFinite(declaredLength) && declaredLength > limit) throw new DomainError('ASSET_TOO_LARGE', '素材超过声明或类型大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
       const target = this.storageKeyPath(asset);
       await fsPromises.mkdir(path.dirname(target), { recursive: true });
-      const temporaryPath = `${target}.upload-${Math.random().toString(36).slice(2)}`;
+      temporaryPath = `${target}.upload-${Math.random().toString(36).slice(2)}`;
       let received = 0;
-      try {
-        await pipeline(request, new Transform({
-          transform: (chunk: Buffer, _encoding, callback) => {
-            received += chunk.byteLength;
-            if (received > limit) {
-              callback(new DomainError('ASSET_TOO_LARGE', '素材超过声明或类型大小限制', HttpStatus.PAYLOAD_TOO_LARGE));
-              request.destroy();
-              return;
+      let overflow: DomainError | undefined;
+      await pipeline(request, new Transform({
+        transform: (chunk: Buffer, _encoding, callback) => {
+          received += chunk.byteLength;
+          if (received > limit) {
+            overflow = new DomainError('ASSET_TOO_LARGE', '素材超过声明或类型大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
+            if (!response.headersSent) {
+              this.respondError(response, overflow, false, request.requestId);
+              transferErrorResponded = true;
             }
-            callback(null, chunk);
-          },
-        }), createWriteStream(temporaryPath, { flags: 'wx' }));
-      } catch (error) {
-        await fsPromises.rm(temporaryPath, { force: true });
-        throw error;
-      }
-      if (received !== declaredSize) {
-        await fsPromises.rm(temporaryPath, { force: true });
-        throw new DomainError('ASSET_SIZE_MISMATCH', '上传文件大小与声明不一致');
-      }
+            // Send the 413 body before terminating the incoming stream. The explicit
+            // destroy is safe after headers are sent and prevents more request bytes.
+            request.destroy();
+            callback(overflow);
+            return;
+          }
+          callback(null, chunk);
+        },
+      }), createWriteStream(temporaryPath, { flags: 'wx' }));
+      if (overflow) throw overflow;
+      if (received !== declaredSize) throw new DomainError('ASSET_SIZE_MISMATCH', '上传文件大小与声明不一致');
       const claimed = await this.prisma.asset.updateMany({
         where: { id: asset.id, status: { in: ['UPLOADING', 'FAILED'] } },
         data: { status: 'VERIFYING', failureReason: null },
       });
-      if (claimed.count === 0) {
-        await fsPromises.rm(temporaryPath, { force: true });
-        throw new DomainError('ASSET_STATE_CHANGED', '素材状态已变化，请重新获取上传地址', HttpStatus.CONFLICT);
-      }
+      if (claimed.count === 0) throw new DomainError('ASSET_STATE_CHANGED', '素材状态已变化，请重新获取上传地址', HttpStatus.CONFLICT);
       try {
         await fsPromises.rename(temporaryPath, target);
       } catch (error) {
         await fsPromises.rm(temporaryPath, { force: true });
         throw error;
       }
+      temporaryPath = undefined;
       response.status(HttpStatus.NO_CONTENT).end();
     } catch (error) {
-      this.respondError(response, error, request.destroyed);
+      if (temporaryPath) await fsPromises.rm(temporaryPath, { force: true });
+      if (!transferErrorResponded) this.respondError(response, error, request.destroyed && response.headersSent, request.requestId);
     }
   }
 
   @Get(':assetId/file')
-  async serve(@Param('assetId') assetId: string, @Query('token') token: string | undefined, @Query('download') download: string | undefined, @Req() request: Request, @Res() response: Response): Promise<void> {
+  async serve(@Param('assetId') assetId: string, @Query('token') token: string | undefined, @Query('download') download: string | undefined, @Req() request: AssetTransferRequest, @Res() response: Response): Promise<void> {
     try {
       const asset = await this.requireTransferable('read', assetId, token, ['READY']);
       const filePath = this.storageKeyPath(asset);
@@ -115,7 +119,7 @@ export class AssetTransferController {
       response.setHeader('Content-Length', String(stats.size));
       await pipeline(createReadStream(filePath), response);
     } catch (error) {
-      this.respondError(response, error, false);
+      this.respondError(response, error, false, request.requestId);
     }
   }
 
@@ -134,7 +138,7 @@ export class AssetTransferController {
     return this.localStorage.filePathFor(asset.r2Key);
   }
 
-  private respondError(response: Response, error: unknown, skipResponse: boolean): void {
+  private respondError(response: Response, error: unknown, skipResponse: boolean, requestId?: string): void {
     if (skipResponse) {
       response.destroy();
       return;
@@ -142,8 +146,15 @@ export class AssetTransferController {
     const status = error instanceof DomainError ? error.getStatus() : HttpStatus.BAD_REQUEST;
     const code = error instanceof DomainError ? error.code : 'ASSET_TRANSFER_FAILED';
     const message = error instanceof Error ? error.message : '素材传输失败';
-    if (!response.headersSent) response.status(status).json({ code, message });
-    else response.destroy();
+    const details = error instanceof DomainError ? error.details : undefined;
+    if (!response.headersSent) {
+      response.status(status).json({
+        code,
+        message,
+        ...(details === undefined ? {} : { details }),
+        requestId: requestId ?? 'unknown',
+      });
+    } else response.destroy();
   }
 
   private limitFor(kind: Asset['kind']): number {

@@ -77,10 +77,10 @@ describe('AssetsService', () => {
     const asset = {
       id: 'asset-1', userId: 'user-1', status: 'VERIFYING', deletedAt: null, kind: 'IMAGE', originalName: 'reference.png',
       mimeType: 'image/png', size: 8n, r2Key: 'users/user-1/assets/asset-1', storageDriver: 'r2', folderId: null,
-      sourceProjectId: null, sourceType: 'UPLOAD', createdAt,
+      sourceProjectId: null, sourceType: 'UPLOAD', createdAt, updatedAt: createdAt,
     };
     const update = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ ...asset, ...data }));
-    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset), update } };
+    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset), updateMany: vi.fn().mockResolvedValue({ count: 1 }), update } };
     const storage = {
       head: vi.fn().mockResolvedValue({ size: 8, etag: 'etag-1', mimeType: 'image/png' }),
       readPrefix: vi.fn().mockResolvedValue(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])),
@@ -89,8 +89,30 @@ describe('AssetsService', () => {
 
     await expect(service.completeUpload('user-1', 'asset-1')).resolves.toMatchObject({ id: 'asset-1', status: 'READY' });
     expect(prisma.asset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: { in: ['UPLOADING', 'VERIFYING', 'FAILED'] } }) }));
+    expect(prisma.asset.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: asset.id, status: { in: ['UPLOADING', 'VERIFYING', 'FAILED'] }, updatedAt: createdAt }),
+      data: expect.objectContaining({ status: 'VERIFYING', failureReason: null }),
+    }));
     expect(storage.head).toHaveBeenCalledWith(asset.r2Key);
     expect(storage.readPrefix).toHaveBeenCalledWith(asset.r2Key);
+  });
+
+  it('rejects completeUpload when its state CAS loses a concurrent update', async () => {
+    const asset = {
+      id: 'asset-1', userId: 'user-1', status: 'UPLOADING', deletedAt: null, kind: 'IMAGE', originalName: 'reference.png',
+      mimeType: 'image/png', size: 8n, r2Key: 'users/user-1/assets/asset-1', storageDriver: 'r2', folderId: null,
+      sourceProjectId: null, sourceType: 'UPLOAD', createdAt: new Date('2026-08-25T00:00:00Z'), updatedAt: new Date('2026-08-25T00:00:00Z'),
+    };
+    const prisma = {
+      asset: {
+        findFirst: vi.fn().mockResolvedValue(asset),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    };
+    const service = new AssetsService(prisma as never, {} as never, {} as never);
+
+    await expect(service.completeUpload('user-1', 'asset-1')).rejects.toMatchObject({ code: 'ASSET_STATE_CHANGED' });
+    expect(prisma.asset.updateMany).toHaveBeenCalledOnce();
   });
 
   it('stamps the selected driver on upload intents', async () => {
