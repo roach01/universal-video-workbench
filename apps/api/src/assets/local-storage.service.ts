@@ -46,7 +46,8 @@ export class LocalStorageService implements AssetStorage {
     try {
       const stats = await fsPromises.stat(target);
       return { size: stats.size, mimeType: undefined, etag: undefined };
-    } catch {
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
       throw new DomainError('ASSET_NOT_FOUND', '素材文件不存在于本地存储', HttpStatus.NOT_FOUND);
     }
   }
