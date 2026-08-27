@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvasGraphSchema, registerInputSchema, renderRichTextTemplate, validateRunnableGraph } from '../src/index.js';
+import { canvasGraphSchema, createTextProviderConfigInputSchema, registerInputSchema, renderRichTextTemplate, validateRunnableGraph } from '../src/index.js';
 
 const textNode = {
   id: 'input-1',
@@ -19,7 +19,7 @@ describe('canvas contract', () => {
           type: 'generate.text',
           name: '脚本扩写',
           position: { x: 220, y: 0 },
-          config: { model: 'deepseek-v4-flash', prompt: '扩写上游内容' },
+          config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '扩写上游内容' },
         },
       ],
       edges: [{ id: 'edge-1', source: 'input-1', target: 'text-1' }],
@@ -97,6 +97,22 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph).errors).toContain('Skill 节点尚未选择版本');
   });
 
+  it('keeps a legacy model as a candidate but blocks it until a provider is selected', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{ id: 'text-1', type: 'generate.text', name: '旧文案', position: { x: 0, y: 0 }, config: { model: 'legacy-model', prompt: '扩写' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[0]).toMatchObject({ config: { model: 'legacy-model' } });
+    expect(validateRunnableGraph(graph).errors).toContain('生文节点尚未选择生文服务和模型');
+  });
+
+  it('rejects credentials and query strings in OpenAI-compatible base URLs', () => {
+    const common = { kind: 'openai-compatible' as const, name: '网关', apiKey: 'secret', manualModelIds: [] };
+    expect(createTextProviderConfigInputSchema.safeParse({ ...common, baseUrl: 'https://user:pass@example.com/v1' }).success).toBe(false);
+    expect(createTextProviderConfigInputSchema.safeParse({ ...common, baseUrl: 'https://example.com/v1?tenant=1' }).success).toBe(false);
+  });
+
   it('allows a text generation node configured only with a Skill', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{
@@ -105,7 +121,8 @@ describe('canvas contract', () => {
         name: '文案生成',
         position: { x: 0, y: 0 },
         config: {
-          model: 'deepseek-v4-flash',
+          textProviderConfigId: 'text-config-1',
+          textModelId: 'deepseek-v4-flash',
           prompt: '',
           content: { html: '<p><span data-type="skillMention" data-id="skill-version-1"></span></p>', template: '', mentions: [], skillVersionIds: ['skill-version-1'] },
         },
@@ -126,7 +143,8 @@ describe('canvas contract', () => {
           position: { x: 220, y: 0 },
           config: {
             targetModel: 'minimax-h3',
-            model: 'deepseek-v4-flash',
+            textProviderConfigId: 'text-config-1',
+            textModelId: 'deepseek-v4-flash',
             prompt: '生成 15 秒篮球视频提示词',
             referenceRoles: { 'image-1': 'subject' },
           },
@@ -154,7 +172,7 @@ describe('canvas contract', () => {
   it('allows rich-text mentions only when they point to an upstream node', () => {
     const content = { html: '<p><span data-type="mention" data-id="input-1">@创意简报</span></p>', template: '{{node:input-1}}', mentions: ['input-1'] };
     const graph = canvasGraphSchema.parse({
-      nodes: [textNode, { id: 'text-1', type: 'generate.text', name: '扩写', position: { x: 220, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '{{node:input-1}}', content } }],
+      nodes: [textNode, { id: 'text-1', type: 'generate.text', name: '扩写', position: { x: 220, y: 0 }, config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '{{node:input-1}}', content } }],
       edges: [{ id: 'edge-1', source: 'input-1', target: 'text-1' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     });

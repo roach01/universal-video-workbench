@@ -5,19 +5,23 @@ import {
   videoDimensions,
   videoResolutionSchema,
   type ComfyUiConfigDto,
+  type ImageProviderConfigDto,
+  type OptimizeVideoPromptInput,
+  type OptimizeVideoPromptResult,
   type PromptReferenceRole,
   type RichTextContent,
+  type TextProviderConfigDto,
   type VideoAspectRatio,
   type VideoResolution,
 } from '@uvb/contracts';
-import { Check, Copy, LoaderCircle, Pencil, Play, Trash2, Ungroup, X } from 'lucide-react';
+import { Check, CircleAlert, Copy, LoaderCircle, Pencil, Play, Sparkles, Trash2, Undo2, Ungroup, X } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { referenceNamesForRun } from '../lib/node-references';
 import type { MediaAsset, SkillOption, WorkflowNode, WorkflowNodeData } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
 import MediaPreview from './MediaPreview';
-import RichTextEditor from './RichTextEditor';
+import RichTextEditor, { richTextContentFromTemplate } from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
 import { NodeReferenceButton } from './ui/NodeReference';
 import { referencePreviewForNode } from './ui/ReferenceTooltip';
@@ -67,8 +71,70 @@ interface NodeInspectorProps {
   onRenameAsset: (assetId: string, name: string) => Promise<void>;
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
+  textProviderConfigs?: TextProviderConfigDto[];
+  imageProviderConfigs?: ImageProviderConfigDto[];
   referenceRoles?: Record<string, PromptReferenceRole>;
   onChangeReferenceRole?: (sourceNodeId: string, role: PromptReferenceRole) => void;
+  onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
+}
+
+function TextModelFields({ configs, providerConfigId, modelId, onChange, prefix = '' }: {
+  configs: TextProviderConfigDto[];
+  providerConfigId: string | undefined;
+  modelId: string | undefined;
+  onChange: (providerConfigId: string | undefined, modelId: string | undefined) => void;
+  prefix?: string;
+}) {
+  const selectedConfig = configs.find((config) => config.id === providerConfigId);
+  const missingConfig = Boolean(providerConfigId && !selectedConfig);
+  const available = selectedConfig?.models.some((model) => model.id === modelId) ?? false;
+  const modelOptions = [
+    { value: 'unconfigured', label: selectedConfig ? '请选择模型' : '请先选择生文服务' },
+    ...(modelId && !available ? [{ value: modelId, label: modelId, description: '当前不可用' }] : []),
+    ...(selectedConfig?.models.map((model) => ({ value: model.id, label: model.id, ...(model.source === 'manual' ? { description: '手动模型' } : {}) })) ?? []),
+  ];
+  const providerOptions = [
+    { value: 'unconfigured', label: '请选择生文服务' },
+    ...(missingConfig ? [{ value: providerConfigId!, label: '待重新配置', description: '原配置已删除' }] : []),
+    ...configs.map((config) => ({ value: config.id, label: config.name, description: config.kind === 'deepseek' ? 'DeepSeek' : 'OpenAI 通用' })),
+  ];
+  return <>
+    <div className="field"><span>{prefix}生文服务</span><AppSelect ariaLabel={`${prefix}生文服务`} value={providerConfigId ?? 'unconfigured'} onValueChange={(value) => {
+      if (value === 'unconfigured') { onChange(undefined, undefined); return; }
+      const next = configs.find((config) => config.id === value);
+      onChange(value, next?.models.length === 1 ? next.models[0]!.id : undefined);
+    }} options={providerOptions} /></div>
+    <div className="field"><span>{prefix}生文模型</span><AppSelect ariaLabel={`${prefix}生文模型`} value={modelId ?? 'unconfigured'} disabled={!selectedConfig} onValueChange={(value) => onChange(selectedConfig?.id, value === 'unconfigured' ? undefined : value)} options={modelOptions} /></div>
+    {!configs.length && <div className="provider-note muted">尚无生文配置，<a href="/settings">前往系统设置</a>。</div>}
+  </>;
+}
+
+function ImageModelFields({ configs, providerConfigId, modelId, onChange }: {
+  configs: ImageProviderConfigDto[];
+  providerConfigId: string | undefined;
+  modelId: string | undefined;
+  onChange: (providerConfigId: string | undefined, modelId: string | undefined) => void;
+}) {
+  const selectedConfig = configs.find((config) => config.id === providerConfigId);
+  const missingConfig = Boolean(providerConfigId && !selectedConfig);
+  const modelAvailable = Boolean(selectedConfig && modelId && selectedConfig.models.includes(modelId));
+  return <>
+    <div className="field"><span>生图服务</span><AppSelect ariaLabel="生图服务" value={providerConfigId ?? 'automatic'} onValueChange={(value) => {
+      if (value === 'automatic') { onChange(undefined, undefined); return; }
+      const next = configs.find((config) => config.id === value);
+      onChange(value, next?.models.length === 1 ? next.models[0] : undefined);
+    }} options={[
+      { value: 'automatic', label: '自动选择', description: '使用首个已启用服务' },
+      ...(missingConfig ? [{ value: providerConfigId!, label: '待重新配置', description: '原配置已删除或停用' }] : []),
+      ...configs.filter((config) => config.enabled).map((config) => ({ value: config.id, label: config.name, description: config.protocol === 'apimart-async' ? 'APIMart 异步任务' : 'OpenAI Images 兼容' })),
+    ]} /></div>
+    <div className="field"><span>生图模型</span><AppSelect ariaLabel="生图模型" value={modelId ?? 'automatic'} disabled={!selectedConfig} onValueChange={(value) => onChange(selectedConfig?.id, value === 'automatic' ? undefined : value)} options={[
+      { value: 'automatic', label: selectedConfig ? '自动选择' : '先选择具体服务', ...(selectedConfig ? { description: '使用该服务的首个模型' } : {}) },
+      ...(modelId && !modelAvailable ? [{ value: modelId, label: modelId, description: '当前不可用' }] : []),
+      ...(selectedConfig?.models.map((model) => ({ value: model, label: model })) ?? []),
+    ]} /></div>
+    {!configs.length && <div className="provider-note muted">尚无服务器生图配置。节点仍会尝试使用兼容旧环境变量的 APIMart 配置；管理员可在 <a href="/settings">系统设置</a> 中添加服务。</div>}
+  </>;
 }
 
 function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: (asset: MediaAsset, name: string) => Promise<void> }) {
@@ -85,7 +151,19 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], referenceRoles = {}, onChangeReferenceRole }: NodeInspectorProps) {
+function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+  const [optimizingPrompt, setOptimizingPrompt] = useState(false);
+  const [optimizationError, setOptimizationError] = useState('');
+  const [optimizationUndo, setOptimizationUndo] = useState<RichTextContent | null>(null);
+  const [optimizedPrompt, setOptimizedPrompt] = useState(false);
+  const [editorRevision, setEditorRevision] = useState(0);
+  useEffect(() => {
+    setOptimizingPrompt(false);
+    setOptimizationError('');
+    setOptimizationUndo(null);
+    setOptimizedPrompt(false);
+    setEditorRevision(0);
+  }, [node?.id]);
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
@@ -95,6 +173,11 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
   const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
   const hasSelectedComfyUiConfig = Boolean(selectedComfyUiConfig);
   const videoUnavailable = node.data.nodeType === 'generate.video' && (videoProvider === 'libtv' || !hasSelectedComfyUiConfig);
+  const isTextNode = node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt' || node.data.nodeType === 'skill.prompt';
+  const selectedTextProviderConfigId = typeof node.data.config.textProviderConfigId === 'string' ? node.data.config.textProviderConfigId : undefined;
+  const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
+  const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
+  const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
   const parsedVideoAspectRatio = videoAspectRatioSchema.safeParse(node.data.config.aspectRatio);
   const videoAspectRatio = parsedVideoAspectRatio.success ? parsedVideoAspectRatio.data : '16:9';
   const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
@@ -114,6 +197,11 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
     : node.data.nodeType === 'skill.prompt' ? String(node.data.config.input ?? '')
       : ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(node.data.nodeType) ? String(node.data.config.prompt ?? '') : '';
   const updateContent = (content: RichTextContent) => {
+    if (optimizationUndo || optimizedPrompt) {
+      setOptimizationUndo(null);
+      setOptimizedPrompt(false);
+    }
+    setOptimizationError('');
     const legacy = node.data.nodeType === 'input.text' ? { text: content.template }
       : node.data.nodeType === 'skill.prompt' ? { input: content.template }
         : ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(node.data.nodeType) ? { prompt: content.template } : {};
@@ -131,6 +219,39 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
         ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
         : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
   const referencedInputs = [...new Map([...upstream, ...directUpstream].map((item) => [item.id, item])).values()];
+  const promptOptimization = (node.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
+    ? node.data.config.promptOptimization
+    : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
+  const optimizationProvider = textProviderConfigs.find((config) => config.id === promptOptimization.textProviderConfigId);
+  const optimizationModelAvailable = Boolean(optimizationProvider && promptOptimization.textModelId && optimizationProvider.models.some((model) => model.id === promptOptimization.textModelId));
+  const currentEditorContent = richContent ?? richTextContentFromTemplate(fallbackContent, [...upstream, ...replacementCandidates]);
+  const applyEditorContent = (content: RichTextContent) => {
+    updateConfig({ content, prompt: content.template });
+    setEditorRevision((revision) => revision + 1);
+  };
+  const optimizeCurrentVideoPrompt = async () => {
+    if (!onOptimizeVideoPrompt || node.data.nodeType !== 'generate.video' || !promptOptimization.textProviderConfigId || !promptOptimization.textModelId) return;
+    setOptimizationUndo(null);
+    setOptimizedPrompt(false);
+    setOptimizingPrompt(true);
+    setOptimizationError('');
+    try {
+      const result = await onOptimizeVideoPrompt({
+        nodeId: node.id,
+        content: currentEditorContent,
+        targetModel: 'minimax-h3',
+        textProviderConfigId: promptOptimization.textProviderConfigId,
+        textModelId: promptOptimization.textModelId,
+      });
+      setOptimizationUndo(currentEditorContent);
+      applyEditorContent(richTextContentFromTemplate(result.text, [...upstream, ...replacementCandidates]));
+      setOptimizedPrompt(true);
+    } catch (error) {
+      setOptimizationError(error instanceof Error ? error.message : '提示词优化失败');
+    } finally {
+      setOptimizingPrompt(false);
+    }
+  };
   const referencedMediaCounts = referencedInputs.reduce((counts, item) => {
     const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind;
     const runtimeOutput = item.data.runtime?.output;
@@ -145,16 +266,26 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
       <div className="panel-title"><strong>节点设置</strong><span className="node-glyph">{node.data.glyph}</span></div>
       <div className="inspector-scroll">
         <NodeNameField value={node.data.name} onCommit={(name) => onChange({ name })} />
-        {isAigc && <button className="button primary full inspector-run-button" onClick={onRun} disabled={isRunning || videoUnavailable}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{isRunning ? '运行中' : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行' : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置' : '运行此节点'}</button>}
+        {isAigc && <button className="button primary full inspector-run-button" onClick={onRun} disabled={isRunning || videoUnavailable || textUnavailable}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{isRunning ? '运行中' : textUnavailable ? '请选择生文服务和模型' : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行' : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置' : '运行此节点'}</button>}
         {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容{node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}</span>
-          <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
+          <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} externalRevision={editorRevision} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
+        {node.data.nodeType === 'generate.video' && <section className="video-prompt-optimizer">
+          <div className="video-prompt-optimizer-actions">
+            <button type="button" className="button secondary optimize-prompt-button" disabled={optimizingPrompt || !currentEditorContent.template.trim() || !optimizationModelAvailable || !onOptimizeVideoPrompt} onClick={() => void optimizeCurrentVideoPrompt()}>{optimizingPrompt ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}{optimizingPrompt ? '优化中…' : '优化提示词'}</button>
+            {optimizedPrompt && optimizationUndo && <span className="optimization-success"><Check size={12} />已优化<button type="button" onClick={() => { applyEditorContent(optimizationUndo); setOptimizationUndo(null); setOptimizedPrompt(false); }}><Undo2 size={12} />撤销</button></span>}
+          </div>
+          {optimizationError && <div className="form-error compact"><CircleAlert size={13} />{optimizationError}</div>}
+          <div className="field"><span>目标视频模型</span><AppSelect ariaLabel="优化目标视频模型" value={String(promptOptimization.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ promptOptimization: { ...promptOptimization, targetModel: value } })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div>
+          <TextModelFields configs={textProviderConfigs} providerConfigId={promptOptimization.textProviderConfigId} modelId={promptOptimization.textModelId} prefix="优化" onChange={(textProviderConfigId, textModelId) => updateConfig({ promptOptimization: { ...promptOptimization, textProviderConfigId, textModelId } })} />
+          <div className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>引用用途</span><small>为当前视频节点的引用指定主体、首帧、风格等用途</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div>
+        </section>}
         {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>目标视频模型</span><AppSelect ariaLabel="目标视频模型" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
-        {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <div className="field"><span>DeepSeek 模型</span><AppSelect ariaLabel="DeepSeek 模型" value={String(node.data.config.model ?? 'deepseek-v4-flash')} onValueChange={(value) => updateConfig({ model: value })} options={[{ value: 'deepseek-v4-flash', label: 'deepseek-v4-flash' }, { value: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }]} /></div>}
-        {node.data.nodeType === 'generate.image' && <><div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div><div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div><div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div></>}
-        {node.data.nodeType === 'skill.prompt' && <div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div>}
+        {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} />}
+        {node.data.nodeType === 'generate.image' && <><ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} /><div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div><div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div><div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div></>}
+        {node.data.nodeType === 'skill.prompt' && <><div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div><TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} /></>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
           <div className="video-parameter-grid">
             <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoAspectRatioOptions} /></div>

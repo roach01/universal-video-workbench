@@ -9,7 +9,7 @@ describe('AuthController', () => {
     const tokens: AuthTokens = {
       accessToken: 'access-token',
       refreshToken: 'refresh-token',
-      user: { id: 'user-1', email: 'user@example.com', displayName: 'User', createdAt: '2026-08-25T00:00:00.000Z' },
+      user: { id: 'user-1', email: 'user@example.com', displayName: 'User', role: 'USER', createdAt: '2026-08-25T00:00:00.000Z' },
     };
     const auth = { login: vi.fn().mockResolvedValue(tokens) };
     const settings = { JWT_REFRESH_TTL: '7d', COOKIE_SECURE: false };

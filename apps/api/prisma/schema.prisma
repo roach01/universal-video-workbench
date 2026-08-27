@@ -77,11 +77,17 @@ enum SkillSourceType {
   GIT
 }
 
+enum UserRole {
+  ADMIN
+  USER
+}
+
 model User {
   id              String           @id @default(cuid()) @db.VarChar(30)
   email           String           @unique @db.VarChar(191)
   displayName     String           @db.VarChar(100)
   passwordHash    String           @db.VarChar(255)
+  role            UserRole         @default(USER)
   queuePausedAt   DateTime?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
@@ -90,6 +96,7 @@ model User {
   assetFolders    AssetFolder[]
   assets          Asset[]
   comfyUiConfigs  ComfyUiConfig[]
+  textProviderConfigs TextProviderConfig[]
   skills          Skill[]
   runs            Run[]
   batches         Batch[]
@@ -105,6 +112,27 @@ model ComfyUiConfig {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+  @@index([userId, updatedAt])
+}
+
+model TextProviderConfig {
+  id               String    @id @default(cuid()) @db.VarChar(30)
+  userId           String    @db.VarChar(30)
+  name             String    @db.VarChar(120)
+  kind             String    @db.VarChar(32)
+  baseUrl          String    @db.VarChar(1000)
+  apiKeyCiphertext String    @db.Text
+  apiKeyIv         String    @db.VarChar(32)
+  apiKeyAuthTag    String    @db.VarChar(32)
+  apiKeyHint       String    @db.VarChar(16)
+  discoveredModels Json
+  manualModels     Json
+  modelsFetchedAt  DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, name])
   @@index([userId, updatedAt])

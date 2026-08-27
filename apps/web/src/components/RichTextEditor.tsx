@@ -35,6 +35,34 @@ interface RichNode {
 const blockNodes = new Set(['paragraph', 'heading', 'blockquote', 'codeBlock', 'listItem']);
 const skillSuggestionPluginKey = new PluginKey('skill-suggestion');
 
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (character) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[character]!));
+
+export function richTextContentFromTemplate(template: string, nodes: WorkflowNode[]): RichTextContent {
+  const names = new Map(nodes.map((node) => [node.id, node.data.name]));
+  const mentions: string[] = [];
+  const renderLine = (line: string) => {
+    let cursor = 0;
+    let html = '';
+    for (const match of line.matchAll(/\{\{node:([^{}]+)\}\}/g)) {
+      html += escapeHtml(line.slice(cursor, match.index));
+      const id = match[1]!;
+      const label = names.get(id);
+      if (label) {
+        mentions.push(id);
+        html += `<span data-type="mention" data-id="${escapeHtml(id)}" data-label="${escapeHtml(label)}"></span>`;
+      } else {
+        html += escapeHtml(match[0]);
+      }
+      cursor = (match.index ?? 0) + match[0].length;
+    }
+    return html + escapeHtml(line.slice(cursor));
+  };
+  const html = template.split('\n').map((line) => `<p>${renderLine(line)}</p>`).join('');
+  return { html, template, mentions: [...new Set(mentions)] };
+}
+
 export function serializeRichTextDocument(document: RichNode): Pick<RichTextContent, 'template' | 'mentions' | 'skillVersionIds'> {
   const mentions: string[] = [];
   const skillVersionIds: string[] = [];
@@ -125,13 +153,14 @@ function suggestionRenderer(
   };
 }
 
-export default function RichTextEditor({ value, fallback, upstream, replacementCandidates = [], skills = [], enableSkills = false, onChange, onHighlight, onReplaceReference }: {
+export default function RichTextEditor({ value, fallback, upstream, replacementCandidates = [], skills = [], enableSkills = false, externalRevision, onChange, onHighlight, onReplaceReference }: {
   value?: RichTextContent;
   fallback: string;
   upstream: WorkflowNode[];
   replacementCandidates?: WorkflowNode[];
   skills?: SkillOption[];
   enableSkills?: boolean;
+  externalRevision?: number;
   onChange: (value: RichTextContent) => void;
   onHighlight: (nodeId: string) => void;
   onReplaceReference?: (previousNodeId: string, nextNodeId: string) => void;
@@ -305,6 +334,14 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
       onChangeRef.current({ html: currentEditor.getHTML(), ...serialized });
     },
   }, [extensions]);
+
+  useEffect(() => {
+    if (!editor || externalRevision === undefined) return;
+    editor.commands.setContent(value?.html || {
+      type: 'doc',
+      content: [{ type: 'paragraph', ...(fallback ? { content: [{ type: 'text', text: fallback }] } : {}) }],
+    }, { emitUpdate: false });
+  }, [editor, externalRevision]);
 
   useEffect(() => {
     if (!editor) return;

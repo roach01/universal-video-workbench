@@ -1,7 +1,7 @@
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import {
@@ -27,13 +27,15 @@ import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ApiMartService } from '../providers/apimart.service.js';
+import { PromptOptimizationsService } from '../prompt-optimizations/prompt-optimizations.service.js';
+import { ImageProviderService } from '../providers/image-provider.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
-import { DeepSeekService } from '../providers/deepseek.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
+import { TextProviderService } from '../providers/text-provider.service.js';
 import { renderSkillResources } from '../skills/skill-resources.js';
 import { isSystemSkillName, systemSkillVersionById } from '../skills/system-skills.js';
 import {
+  buildPromptReferenceManifest,
   buildMinimaxH3SystemPrompt,
   cleanFinalPrompt,
   removeUnknownCanvasReferenceTokens,
@@ -84,19 +86,6 @@ export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string
     }));
 }
 
-function referenceRoleOnPath(sourceNodeId: string, targetNodeId: string, graph: CanvasGraph): PromptReferenceRole | undefined {
-  const findPath = (currentNodeId: string, visited: Set<string>): CanvasGraph['edges'] | null => {
-    if (currentNodeId === targetNodeId) return [];
-    for (const edge of graph.edges.filter((candidate) => candidate.source === currentNodeId)) {
-      if (visited.has(edge.target)) continue;
-      const remainder = findPath(edge.target, new Set(visited).add(edge.target));
-      if (remainder) return [edge, ...remainder];
-    }
-    return null;
-  };
-  return findPath(sourceNodeId, new Set([sourceNodeId]))?.find((edge) => edge.referenceRole)?.referenceRole;
-}
-
 const terminalNodeStatuses = new Set(['SUCCEEDED', 'FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW']);
 const failedDependencyStatuses = new Set(['FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW']);
 
@@ -104,11 +93,12 @@ const failedDependencyStatuses = new Set(['FAILED', 'BLOCKED', 'CANCELLED', 'NEE
 export class RunExecutorService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly deepSeek: DeepSeekService,
-    private readonly apiMart: ApiMartService,
+    private readonly textProviders: TextProviderService,
+    private readonly imageProviders: ImageProviderService,
     private readonly assets: AssetsService,
     private readonly config: ConfigService<Environment, true>,
     private readonly comfyUi: ComfyUiService,
+    @Optional() private readonly promptOptimizations?: PromptOptimizationsService,
   ) {}
 
   async execute(runId: string, workerId: string): Promise<void> {
@@ -390,17 +380,26 @@ export class RunExecutorService {
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
     const upstreamText = upstream.map((item) => this.renderOutput(item.output, nodeNames.get(item.nodeId))).filter(Boolean).join('\n\n');
     if (node.type === 'optimize.prompt') {
+      const textModelId = node.config.textModelId ?? node.config.model;
+      if (!node.config.textProviderConfigId || !textModelId) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '提示词优化节点尚未选择生文服务和模型', HttpStatus.UNPROCESSABLE_ENTITY);
       const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
       const references = await this.promptReferenceManifest(run.userId, upstream, graph, node.config.referenceRoles, node.id);
-      const systemPrompt = buildMinimaxH3SystemPrompt(references);
-      await this.recordInput(state.id, { prompt, model: node.config.model, targetModel: node.config.targetModel, references });
-      await this.markSubmitting(state.id, 'deepseek');
-      const rawText = await this.deepSeek.generate({ model: node.config.model, prompt, systemPrompt });
-      const text = removeUnknownCanvasReferenceTokens(cleanFinalPrompt(rawText), references).trim();
-      if (!text) throw new DomainError('DEEPSEEK_EMPTY_RESULT', 'DeepSeek 未返回最终提示词', HttpStatus.BAD_GATEWAY);
-      return { kind: 'text', text, providerText: stripCanvasReferenceTokens(text) };
+      await this.recordInput(state.id, { prompt, textProviderConfigId: node.config.textProviderConfigId, model: textModelId, targetModel: node.config.targetModel, references });
+      if (!this.promptOptimizations) throw new Error('提示词优化服务不可用');
+      const result = await this.promptOptimizations.optimize({
+        userId: run.userId,
+        textProviderConfigId: node.config.textProviderConfigId,
+        textModelId,
+        targetModel: node.config.targetModel,
+        prompt,
+        references,
+        onSubmitting: (provider) => this.markSubmitting(state.id, provider),
+      });
+      return { kind: 'text', text: result.text, providerText: result.providerText };
     }
     if (node.type === 'generate.text') {
+      const textModelId = node.config.textModelId ?? node.config.model;
+      if (!node.config.textProviderConfigId || !textModelId) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '文字生成节点尚未选择生文服务和模型', HttpStatus.UNPROCESSABLE_ENTITY);
       const skillVersionIds = uniq(node.config.content?.skillVersionIds ?? []);
       const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
       const skillInstructions: string[] = [];
@@ -457,21 +456,34 @@ export class RunExecutorService {
       const h3References = usesMinimaxH3Skill ? await this.promptReferenceManifest(run.userId, upstream, graph, {}, node.id) : [];
       const systemPrompt = [node.config.systemPrompt, ...skillInstructions, referenceInstructions, usesMinimaxH3Skill ? buildMinimaxH3SystemPrompt(h3References) : ''].filter((value): value is string => Boolean(value?.trim())).join('\n\n---\n\n');
       const frozenReferences = usesMinimaxH3Skill ? h3References : references;
-      await this.recordInput(state.id, { prompt, model: node.config.model, skillVersionIds, references: frozenReferences });
-      await this.markSubmitting(state.id, 'deepseek');
-      const rawText = await this.deepSeek.generate({ model: node.config.model, prompt, ...(systemPrompt ? { systemPrompt } : {}) });
+      await this.recordInput(state.id, { prompt, textProviderConfigId: node.config.textProviderConfigId, model: textModelId, skillVersionIds, references: frozenReferences });
+      const { text: rawText } = await this.textProviders.generate({
+        userId: run.userId,
+        configId: node.config.textProviderConfigId,
+        model: textModelId,
+        prompt,
+        ...(systemPrompt ? { systemPrompt } : {}),
+        onSubmitting: (provider) => this.markSubmitting(state.id, provider),
+      });
       const text = usesMinimaxH3Skill ? removeUnknownCanvasReferenceTokens(cleanFinalPrompt(rawText), h3References).trim() : rawText;
-      if (usesMinimaxH3Skill && !text) throw new DomainError('DEEPSEEK_EMPTY_RESULT', 'DeepSeek 未返回最终提示词', HttpStatus.BAD_GATEWAY);
+      if (usesMinimaxH3Skill && !text) throw new DomainError('TEXT_PROVIDER_EMPTY_RESULT', '生文服务未返回最终提示词', HttpStatus.BAD_GATEWAY);
       return { kind: 'text', text, ...(usesMinimaxH3Skill ? { providerText: stripCanvasReferenceTokens(text) } : {}) };
     }
     if (node.type === 'skill.prompt') {
+      const textModelId = node.config.textModelId ?? node.config.model;
+      if (!node.config.textProviderConfigId || !textModelId) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', 'Skill 节点尚未选择生文服务和模型', HttpStatus.UNPROCESSABLE_ENTITY);
       const systemVersion = systemSkillVersionById(node.config.skillVersionId);
       const version = systemVersion ?? await this.prisma.skillVersion.findFirst({ where: { id: node.config.skillVersionId, skill: { userId: run.userId, enabled: true } } });
       if (!version) throw new Error('Skill 版本不存在或已停用');
       const prompt = Mustache.render(version.promptTemplate, { input: content, upstream: node.config.content ? '' : upstreamText });
-      await this.recordInput(state.id, { prompt, skillVersionId: version.id });
-      await this.markSubmitting(state.id, 'deepseek');
-      const rawText = await this.deepSeek.generate({ model: this.config.getOrThrow('DEEPSEEK_DEFAULT_MODEL'), prompt });
+      await this.recordInput(state.id, { prompt, skillVersionId: version.id, textProviderConfigId: node.config.textProviderConfigId, model: textModelId });
+      const { text: rawText } = await this.textProviders.generate({
+        userId: run.userId,
+        configId: node.config.textProviderConfigId,
+        model: textModelId,
+        prompt,
+        onSubmitting: (provider) => this.markSubmitting(state.id, provider),
+      });
       const text = systemVersion?.skill.capability === 'minimax-h3-prompt' ? cleanFinalPrompt(rawText) : rawText;
       return { kind: 'text', text, skillVersionId: version.id };
     }
@@ -481,17 +493,39 @@ export class RunExecutorService {
       const assetIds = images.map((asset) => asset.id).slice(0, 16);
       const providerPrompt = stripCanvasReferenceTokens(content);
       await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, referenceAssetIds: assetIds });
-      const imageUrls = [];
-      for (const assetId of assetIds) imageUrls.push((await this.assets.createAccessUrl(run.userId, assetId, true)).url);
+      const imageReferences = [];
+      for (const assetId of assetIds) imageReferences.push(await this.assets.createProviderReference(run.userId, assetId));
       let taskId = state.providerTaskId;
       if (!taskId) {
-        await this.markSubmitting(state.id, 'apimart');
-        taskId = await this.apiMart.submit({ prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...(imageUrls.length ? { imageUrls } : {}) });
+        const providerSelection = {
+          ...(node.config.imageProviderConfigId ? { providerConfigId: node.config.imageProviderConfigId } : {}),
+          ...(node.config.imageModelId ? { modelId: node.config.imageModelId } : {}),
+        };
+        const submission = await this.imageProviders.submit(
+          { prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...providerSelection, ...(imageReferences.length ? { imageReferences } : {}) },
+          (provider) => this.markSubmitting(state.id, provider),
+        );
+        if (typeof submission !== 'string') {
+          const asset = await this.assets.storeGenerated({
+            userId: run.userId,
+            projectId: run.projectId,
+            runId: run.id,
+            nodeRunId: state.id,
+            name: `${node.name}.png`,
+            mimeType: submission.mimeType,
+            body: submission.body,
+          });
+          return { kind: 'assets', assetIds: [asset.id] };
+        }
+        taskId = submission;
         await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
         state.providerTaskId = taskId;
       }
-      const resultUrl = await this.apiMart.poll(taskId, async () => (await this.controlState(run.id, workerId)) === 'run');
-      const downloaded = await this.apiMart.downloadResult(resultUrl);
+      const resultUrl = await this.imageProviders.poll(taskId, async () => (await this.controlState(run.id, workerId)) === 'run', {
+        ...(node.config.imageProviderConfigId ? { providerConfigId: node.config.imageProviderConfigId } : {}),
+        ...(node.config.imageModelId ? { modelId: node.config.imageModelId } : {}),
+      });
+      const downloaded = await this.imageProviders.downloadResult(resultUrl);
       const asset = await this.assets.storeGenerated({
         userId: run.userId,
         projectId: run.projectId,
@@ -594,44 +628,16 @@ export class RunExecutorService {
     }) : [];
     const kindByAssetId = new Map(assets.map((asset) => [asset.id, asset.kind]));
     const prismaKinds = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
-    let subjectIndex = 0;
-    let pictureIndex = 0;
-    let videoIndex = 0;
-    let audioIndex = 0;
-
-    return successful.flatMap((state) => {
+    const sources = successful.flatMap((state) => {
       const source = graph.nodes.find((candidate) => candidate.id === state.nodeId);
       if (!source) return [];
       const mediaKinds = uniq(this.outputAssetIds(state.output)
         .map((assetId) => kindByAssetId.get(assetId))
         .filter((kind): kind is keyof typeof prismaKinds => Boolean(kind))
         .map((kind) => prismaKinds[kind]));
-      const inferredRole: PromptReferenceRole = mediaKinds.includes('image') || source.type === 'generate.image'
-        ? 'subject'
-        : mediaKinds.includes('video') || source.type === 'generate.video'
-          ? 'motion'
-          : mediaKinds.includes('audio')
-            ? 'audio'
-            : source.type === 'asset.reference'
-              ? 'reference'
-              : 'context';
-      const edgeRole = referenceRoleOnPath(source.id, targetNodeId, graph);
-      const role = edgeRole ?? configuredRoles[source.id] ?? inferredRole;
-      let businessTag: string | undefined;
-      if (role === 'subject') businessTag = `<Subject ${++subjectIndex}>`;
-      else if (mediaKinds.includes('image')) businessTag = `<Picture ${++pictureIndex}>`;
-      else if (mediaKinds.includes('video')) businessTag = `<Video ${++videoIndex}>`;
-      else if (mediaKinds.includes('audio')) businessTag = `<Audio ${++audioIndex}>`;
-      return [{
-        token: `{{node:${source.id}}}`,
-        nodeId: source.id,
-        nodeName: source.name,
-        nodeType: source.type,
-        mediaKinds,
-        role,
-        ...(businessTag ? { businessTag } : {}),
-      }];
+      return [{ nodeId: source.id, mediaKinds }];
     });
+    return buildPromptReferenceManifest(graph, targetNodeId, sources, configuredRoles);
   }
 
   private ancestorStates(nodeId: string, graph: CanvasGraph, states: Map<string, ExecutionNodeState>): ExecutionNodeState[] {

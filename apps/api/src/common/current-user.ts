@@ -4,6 +4,7 @@ import type { Request } from 'express';
 export interface AuthenticatedUser {
   id: string;
   email: string;
+  role: 'ADMIN' | 'USER';
 }
 
 export const CurrentUser = createParamDecorator((_data: unknown, context: ExecutionContext): AuthenticatedUser => {

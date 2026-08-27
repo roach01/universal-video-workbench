@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto } from '@uvb/contracts';
+import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -44,6 +44,8 @@ export default function CanvasPage() {
   const assets = useQuery({ queryKey: ['assets'], queryFn: () => fetchMediaAssets(), staleTime: 30_000, refetchOnWindowFocus: false });
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => apiJson<SkillDto[]>('skills'), staleTime: 30_000 });
   const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs'), staleTime: 30_000 });
+  const textProviderConfigs = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs'), staleTime: 30_000 });
+  const imageProviderConfigs = useQuery({ queryKey: ['image-provider-configs'], queryFn: () => apiJson<ImageProviderConfigDto[]>('image-provider-configs'), staleTime: 30_000 });
   const runs = useQuery({
     queryKey: ['runs', projectId],
     queryFn: () => apiJson<RunDto[]>(`runs?projectId=${projectId}`),
@@ -70,7 +72,7 @@ export default function CanvasPage() {
 
   const saveCanvas = useMemo(() => debounce(async (graph: CanvasGraph) => {
     const current = canvasRef.current;
-    if (!current || isEqual(current.graph, graph)) return;
+    if (!current || isEqual(current.graph, graph)) return true;
     setSaveStatus('saving');
     try {
       const saved = await apiJson<CanvasDto>(`projects/${current.projectId}/canvas`, {
@@ -78,12 +80,14 @@ export default function CanvasPage() {
       });
       canvasRef.current = { ...saved, graph };
       setSaveStatus('saved');
+      return true;
     } catch (error) {
       setSaveStatus('error');
       notify(error instanceof Error ? error.message : '画布保存失败');
       if (error instanceof ApiClientError && error.status === 409) {
         await queryClient.invalidateQueries({ queryKey: ['canvas', current.projectId] });
       }
+      return false;
     }
   }, 700), [projectId, notify, queryClient]);
   useEffect(() => () => saveCanvas.cancel(), [saveCanvas]);
@@ -104,7 +108,10 @@ export default function CanvasPage() {
 
   const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL', targetNodeId?: string) => {
     if (!projectId) return;
-    await saveCanvas.flush();
+    if (await saveCanvas.flush() === false) {
+      notify('画布保存失败，未创建运行');
+      return;
+    }
     try {
       await apiJson<RunDto>('runs', { method: 'post', json: { projectId, mode, ...(targetNodeId ? { targetNodeId } : {}) } });
       await runs.refetch();
@@ -113,6 +120,16 @@ export default function CanvasPage() {
       notify(error instanceof Error ? error.message : '运行创建失败');
     }
   }, [notify, projectId, runs, saveCanvas]);
+
+  const optimizeVideoPrompt = useCallback(async (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => {
+    if (await saveCanvas.flush() === false) throw new Error('画布保存失败，未执行提示词优化');
+    const current = canvasRef.current;
+    if (!current) throw new Error('画布尚未准备完成');
+    return apiJson<OptimizeVideoPromptResult>('prompt-optimizations/video', {
+      method: 'post',
+      json: { ...input, projectId: current.projectId, canvasRevision: current.revision },
+    });
+  }, [saveCanvas]);
 
   const retryRun = useCallback(async (runId: string) => {
     try {
@@ -167,6 +184,9 @@ export default function CanvasPage() {
             assets={assets.data ?? []}
             skills={skills.data ?? []}
             comfyUiConfigs={comfyUiConfigs.data ?? []}
+            textProviderConfigs={textProviderConfigs.data ?? []}
+            imageProviderConfigs={imageProviderConfigs.data ?? []}
+            onOptimizeVideoPrompt={optimizeVideoPrompt}
             onGraphChange={onGraphChange}
             onUpload={uploadAssets}
             onRenameAsset={renameAsset}

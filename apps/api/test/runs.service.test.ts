@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RunsService } from '../src/runs/runs.service.js';
 
+const textProviderConfig = {
+  id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com',
+  discoveredModels: ['deepseek-v4-flash'], manualModels: [],
+};
+const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
+
 describe('RunsService detail', () => {
   it('runs available canvas branches when ComfyUI video is not configured', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {
       nodes: [
-        { id: 'text-1', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '写文案' } },
+        { id: 'text-1', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '写文案' } },
         { id: 'video-1', type: 'generate.video', name: '视频', position: { x: 0, y: 100 }, config: { provider: 'comfyui', prompt: '生成视频' } },
         { id: 'video-output', type: 'output', name: '视频输出', position: { x: 220, y: 100 }, config: {} },
       ],
@@ -22,6 +28,7 @@ describe('RunsService detail', () => {
     };
     const prisma = {
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
@@ -62,6 +69,36 @@ describe('RunsService detail', () => {
     });
   });
 
+  it('rejects a text-provider config that was deleted or belongs to another user', async () => {
+    const graph = {
+      nodes: [{ id: 'text-1', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '写文案' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const service = new RunsService({
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+    } as never, {} as never);
+
+    await expect(service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'text-1' })).rejects.toMatchObject({
+      code: 'TEXT_PROVIDER_CONFIG_NOT_FOUND',
+    });
+  });
+
+  it('rejects a selected text model that disappeared during refresh', async () => {
+    const graph = {
+      nodes: [{ id: 'text-1', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '写文案' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const service = new RunsService({
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([{ ...textProviderConfig, discoveredModels: ['deepseek-chat'] }]) },
+    } as never, {} as never);
+
+    await expect(service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'text-1' })).rejects.toMatchObject({
+      code: 'TEXT_PROVIDER_MODEL_UNAVAILABLE',
+    });
+  });
+
   it('freezes the selected ComfyUI configuration into the run input snapshot', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
@@ -92,7 +129,7 @@ describe('RunsService detail', () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {
       nodes: [
-        { id: 'prompt-node', type: 'generate.text', name: '优化提示词', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '优化' } },
+        { id: 'prompt-node', type: 'generate.text', name: '优化提示词', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '优化' } },
         { id: 'image-node', type: 'generate.image', name: '文生图', position: { x: 200, y: 0 }, config: { prompt: '{{node:prompt-node}}', size: '16:9', resolution: '1k', imageAssetIds: [] } },
       ],
       edges: [{ id: 'prompt-image', source: 'prompt-node', target: 'image-node' }],
@@ -122,6 +159,7 @@ describe('RunsService detail', () => {
     };
     const prisma = {
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
@@ -143,7 +181,7 @@ describe('RunsService detail', () => {
     const previousGraph = {
       nodes: [
         { id: 'input-node', type: 'input.text', name: '需求', position: { x: 0, y: 0 }, config: { text: '15 秒篮球视频' } },
-        { id: 'prompt-node', type: 'generate.text', name: '优化后', position: { x: 240, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '{{node:input-node}}' } },
+        { id: 'prompt-node', type: 'generate.text', name: '优化后', position: { x: 240, y: 0 }, config: { ...textSelection, prompt: '{{node:input-node}}' } },
         { id: 'video-node', type: 'generate.video', name: '视频生成', position: { x: 480, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:prompt-node}}' } },
       ],
       edges: [
@@ -197,6 +235,7 @@ describe('RunsService detail', () => {
     };
     const prisma = {
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 8, graph, project: { id: 'project-1' } }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow: { '1': { class_type: 'SaveVideo', inputs: {} } } }]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),

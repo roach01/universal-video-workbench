@@ -15,8 +15,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  validate(payload: { sub: string; email: string; type: string }): AuthenticatedUser {
+  validate(payload: { sub: string; email: string; role?: 'ADMIN' | 'USER'; type: string }): AuthenticatedUser {
     if (payload.type !== 'access') throw new Error('Invalid token type');
-    return { id: payload.sub, email: payload.email };
+    return { id: payload.sub, email: payload.email, role: payload.role ?? 'USER' };
   }
 }

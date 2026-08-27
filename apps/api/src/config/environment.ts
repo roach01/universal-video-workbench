@@ -1,11 +1,26 @@
 import path from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 const apiDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-export const rootEnvPath = path.resolve(apiDirectory, '../../.env');
+export const workspaceDirectory = path.resolve(apiDirectory, '../..');
+export const rootEnvPath = path.resolve(workspaceDirectory, '.env');
 dotenv.config({ path: rootEnvPath, quiet: true });
+
+export const serverDataDirectory = path.resolve(workspaceDirectory, process.env.SERVER_DATA_DIR || 'data');
+export const runtimeSecretsPath = path.join(serverDataDirectory, 'runtime-secrets.yml');
+if (existsSync(runtimeSecretsPath)) {
+  const secrets = z.object({ jwtAccessSecret: z.string().min(32), jwtRefreshSecret: z.string().min(32), credentialEncryptionKey: z.string().min(1) })
+    .safeParse(parseYaml(readFileSync(runtimeSecretsPath, 'utf8')));
+  if (secrets.success) {
+    process.env.JWT_ACCESS_SECRET ||= secrets.data.jwtAccessSecret;
+    process.env.JWT_REFRESH_SECRET ||= secrets.data.jwtRefreshSecret;
+    process.env.TEXT_PROVIDER_ENCRYPTION_KEY ||= secrets.data.credentialEncryptionKey;
+  }
+}
 
 const emptyToUndefined = (value: unknown) => (value === '' ? undefined : value);
 const positiveInteger = (fallback: number) => z.preprocess(emptyToUndefined, z.coerce.number().int().positive().default(fallback));
@@ -21,8 +36,11 @@ const schema = z.object({
   WEB_PORT: positiveInteger(55000),
   API_HOST: z.string().default('127.0.0.1'),
   API_PORT: positiveInteger(55001),
+  SERVER_DATA_DIR: z.string().default(serverDataDirectory),
+  SERVER_RUNTIME: z.enum(['local', 'docker']).default('local'),
+  TRUST_PROXY: booleanValue,
   CORS_ORIGINS: z.string().default('http://127.0.0.1:55000,http://localhost:55000').transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)),
-  DATABASE_URL: z.string().url(),
+  DATABASE_URL: z.string().default(''),
   JWT_ACCESS_SECRET: z.string().min(32),
   JWT_REFRESH_SECRET: z.string().min(32),
   JWT_ACCESS_TTL: z.string().default('15m'),
@@ -38,11 +56,9 @@ const schema = z.object({
   R2_UPLOAD_URL_TTL_SECONDS: positiveInteger(900),
   R2_READ_URL_TTL_SECONDS: positiveInteger(900),
   R2_PROVIDER_URL_TTL_SECONDS: positiveInteger(3600),
-  DEEPSEEK_BASE_URL: z.string().url().default('https://api.deepseek.com'),
-  DEEPSEEK_API_KEY: z.string().default(''),
-  DEEPSEEK_MODELS: z.string().default('deepseek-v4-flash,deepseek-v4-pro').transform((value) => value.split(',').map((item) => item.trim()).filter(Boolean)).pipe(z.array(z.enum(['deepseek-v4-flash', 'deepseek-v4-pro'])).min(1)),
-  DEEPSEEK_DEFAULT_MODEL: z.enum(['deepseek-v4-flash', 'deepseek-v4-pro']).default('deepseek-v4-flash'),
-  DEEPSEEK_TIMEOUT_MS: positiveInteger(120_000),
+  TEXT_PROVIDER_ENCRYPTION_KEY: z.string().default(''),
+  TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS: z.string().default('localhost,127.0.0.1,host.docker.internal').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
+  TEXT_PROVIDER_TIMEOUT_MS: positiveInteger(120_000),
   APIMART_BASE_URL: z.string().url().default('https://api.apimart.ai/v1'),
   APIMART_API_KEY: z.string().default(''),
   APIMART_MODEL: z.literal('gpt-image-2').default('gpt-image-2'),
@@ -65,11 +81,6 @@ const schema = z.object({
   SKILL_MAX_EXTRACTED_BYTES: positiveInteger(50 * 1024 * 1024),
   SKILL_MAX_RESOURCE_BYTES: positiveInteger(1024 * 1024),
   SKILL_GIT_ALLOWED_HOSTS: z.string().default('github.com,gitee.com,gitlab.com').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
-}).superRefine((environment, context) => {
-  if (environment.NODE_ENV !== 'production') return;
-  for (const key of ['R2_ACCOUNT_ID', 'R2_ENDPOINT', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'DEEPSEEK_API_KEY', 'APIMART_API_KEY'] as const) {
-    if (!environment[key]) context.addIssue({ code: 'custom', path: [key], message: `${key} is required in production` });
-  }
 });
 
 export type Environment = z.infer<typeof schema>;

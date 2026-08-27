@@ -69,6 +69,36 @@ export class RunsService {
       throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
+    type TextCanvasNode = Extract<CanvasNode, { type: 'generate.text' | 'optimize.prompt' | 'skill.prompt' }>;
+    const selectedTextNodes = parsed.data.nodes.filter((node): node is TextCanvasNode => selectedIds.includes(node.id)
+      && !node.disabled
+      && (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt'));
+    const unconfiguredTextNode = selectedTextNodes.find((node) => !node.config.textProviderConfigId || !(node.config.textModelId ?? node.config.model));
+    if (unconfiguredTextNode) {
+      throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', `节点“${unconfiguredTextNode.name}”尚未选择生文服务和模型`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const textConfigIds = uniq(selectedTextNodes.map((node) => node.config.textProviderConfigId).filter((id): id is string => Boolean(id)));
+    const textConfigs = textConfigIds.length ? await this.prisma.textProviderConfig.findMany({
+      where: { id: { in: textConfigIds }, userId },
+      select: { id: true, name: true, kind: true, baseUrl: true, discoveredModels: true, manualModels: true },
+    }) : [];
+    if (textConfigs.length !== textConfigIds.length) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '生文节点引用的配置不存在或不属于当前用户', HttpStatus.UNPROCESSABLE_ENTITY);
+    const textConfigsById = new Map(textConfigs.map((config) => [config.id, config]));
+    const unavailableTextModel = selectedTextNodes.find((node) => {
+      const config = textConfigsById.get(node.config.textProviderConfigId!);
+      const selectedModel = node.config.textModelId ?? node.config.model;
+      const models = [...this.jsonStringArray(config?.discoveredModels), ...this.jsonStringArray(config?.manualModels)];
+      return !selectedModel || !models.includes(selectedModel);
+    });
+    if (unavailableTextModel) {
+      throw new DomainError('TEXT_PROVIDER_MODEL_UNAVAILABLE', `节点“${unavailableTextModel.name}”选择的生文模型当前不可用`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const textProviderConfigSnapshots = Object.fromEntries(textConfigs.map((config) => [config.id, {
+      id: config.id,
+      name: config.name,
+      kind: config.kind,
+      baseUrl: config.baseUrl,
+    }]));
     const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => selectedIds.includes(node.id) && node.type === 'generate.video');
     const unconfiguredComfyNode = selectedVideoNodes.find((node) => node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'));
     if (unconfiguredComfyNode) {
@@ -144,7 +174,7 @@ export class RunsService {
           targetNodeId: input.targetNodeId ?? null,
           progress: Math.round(reusedCount / executionIds.size * 100),
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
-          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {}, comfyUiConfigs: comfyUiConfigSnapshots } as Prisma.InputJsonValue,
+          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {}, comfyUiConfigs: comfyUiConfigSnapshots, textProviderConfigs: textProviderConfigSnapshots } as Prisma.InputJsonValue,
           nodeRuns: {
             create: parsed.data.nodes.filter((node) => executionIds.has(node.id)).map((node) => {
               const cached = cachedByNode.get(node.id);
@@ -370,6 +400,10 @@ export class RunsService {
       if (node.type === 'asset.reference') return node.config.assetIds.map((assetId) => ({ assetId, nodeId: node.id }));
       return [];
     });
+  }
+
+  private jsonStringArray(value: Prisma.JsonValue | undefined): string[] {
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
 
   private toDto(run: Pick<Run, 'id' | 'projectId' | 'mode' | 'targetNodeId' | 'status' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {

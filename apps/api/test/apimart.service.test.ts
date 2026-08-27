@@ -24,7 +24,7 @@ describe('ApiMartService', () => {
     const values = { APIMART_BASE_URL: 'http://provider.test/v1', APIMART_API_KEY: 'test-key', APIMART_MODEL: 'gpt-image-2' };
     const service = new ApiMartService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
 
-    const taskId = await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageUrls: ['https://r2.test/reference'] });
+    const taskId = await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageReferences: ['https://r2.test/reference'] });
 
     expect(taskId).toBe('task-1');
     expect(submitted).toEqual({ model: 'gpt-image-2', prompt: 'rainy city', n: 1, size: '16:9', resolution: '2k', image_urls: ['https://r2.test/reference'] });

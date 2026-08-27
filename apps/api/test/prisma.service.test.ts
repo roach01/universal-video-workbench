@@ -7,8 +7,13 @@ describe('PrismaService', () => {
       .toBe('mariadb://user:p%40ss@127.0.0.1:3306/video_generator');
   });
 
-  it('constructs Prisma 7 with the official MariaDB driver adapter', async () => {
-    const service = new PrismaService({ getOrThrow: () => 'mysql://user:password@127.0.0.1:3306/video_generator' } as never);
+  it('constructs without connecting before server initialization', async () => {
+    const serverConfig = {
+      load: async () => undefined,
+      getConfig: () => null,
+      getStatus: () => ({ state: 'REQUIRED', issue: null }),
+    };
+    const service = new PrismaService(serverConfig as never);
     expect(service).toBeDefined();
     await service.$disconnect();
   });

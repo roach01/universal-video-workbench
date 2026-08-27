@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { apiJson } = vi.hoisted(() => ({ apiJson: vi.fn() }));
 vi.mock('../lib/api', () => ({ apiJson, apiVoid: vi.fn() }));
 
 import ComfyUiSettings from '../components/ComfyUiSettings';
+
+afterEach(cleanup);
 
 describe('ComfyUiSettings', () => {
   it('creates a named API-format workflow configuration', async () => {
@@ -31,6 +33,25 @@ describe('ComfyUiSettings', () => {
     await waitFor(() => expect(apiJson).toHaveBeenCalledWith('comfyui-configs', {
       method: 'post',
       json: { name: '4090 工作站', serverUrl: 'http://127.0.0.1:8189', workflow },
+    }));
+  });
+
+  it('creates a dedicated DeepSeek text provider with only an API key', async () => {
+    apiJson.mockImplementation((path: string, options?: { method?: string }) => {
+      if (!options && (path === 'comfyui-configs' || path === 'text-provider-configs')) return Promise.resolve([]);
+      return Promise.resolve({ id: 'text-config-1' });
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const { container } = render(<QueryClientProvider client={queryClient}><ComfyUiSettings notify={vi.fn()} /></QueryClientProvider>);
+
+    fireEvent.click(within(container).getByRole('button', { name: '新增生文模型' }));
+    expect(screen.getByText('官方自动对接，仅填写 API Key')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'sk-deepseek-1234' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存并获取模型' }));
+
+    await waitFor(() => expect(apiJson).toHaveBeenCalledWith('text-provider-configs', {
+      method: 'post',
+      json: { kind: 'deepseek', apiKey: 'sk-deepseek-1234' },
     }));
   });
 });

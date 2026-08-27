@@ -34,6 +34,7 @@ export class RunWorkerService {
 
   async scan(): Promise<void> {
     if (this.scanning) return;
+    if (!(await this.prisma.refresh())) return;
     const available = this.limit.concurrency - this.limit.activeCount - this.limit.pendingCount;
     if (available <= 0) return;
     this.scanning = true;
@@ -62,6 +63,7 @@ export class RunWorkerService {
 
   @Interval('stale-run-recovery', staleScanInterval)
   async recoverStaleRuns(): Promise<void> {
+    if (!(await this.prisma.refresh())) return;
     const cutoff = new Date(Date.now() - this.config.getOrThrow('WORKER_STALE_AFTER_MS'));
     const staleRuns = await this.prisma.run.findMany({
       where: { status: 'RUNNING', heartbeatAt: { lt: cutoff } },

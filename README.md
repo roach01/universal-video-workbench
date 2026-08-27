@@ -1,78 +1,98 @@
 # 全能视频工作台
 
-pnpm Monorepo 全栈工作流应用：React/Vite 前端、NestJS API、Prisma/MySQL 单 Worker、Cloudflare R2 私有素材库，以及 DeepSeek / APIMart Provider 适配。
+pnpm Monorepo 全栈工作流应用：React/Vite 前端、NestJS API、Prisma、多项目画布、用户级素材库，以及单 Worker 节点执行器。
+
+## 当前部署边界
+
+- Web 监听 `55000`，API 监听 `55001`。
+- 数据库可在首次启动时选择 SQLite、MySQL/MariaDB 或 PostgreSQL。
+- 素材可保存到服务器本地文件夹或 Cloudflare R2。
+- 生图支持多条服务器级配置：APIMart 异步任务协议，以及 OpenAI Images 兼容协议。
+- 生文配置属于用户；ComfyUI 配置属于系统视频能力。
+- Worker 使用 `@nestjs/schedule` 扫描数据库中的 `Run`，不使用 Redis、BullMQ、MinIO 或自研通用队列。
+- 当前只支持一个 Worker 实例。画布内无依赖分支可并发，单个 Run 的并发由 `WORKER_NODE_CONCURRENCY` 控制。
 
 ## 工程结构
 
 ```text
 apps/
-  web/                 React + Vite，端口 55000
-  api/                 NestJS API，端口 55001；同工程独立 Worker 入口
-    prisma/            schema 与可部署 migration
+  web/                  React + Vite
+  api/                  NestJS API 与独立 Worker 入口
+    prisma/             MySQL 主 schema 与各数据库 migration
+    prisma/providers/   SQLite、PostgreSQL provider migration
 packages/
-  contracts/           前后端共享 Zod 画布、节点与 API DTO
-compose.local.yml      可选本地 MySQL；不包含 Redis
+  contracts/            前后端共享 Zod DTO 与画布协议
+data/                   本机运行数据，已被 Git 忽略
+Dockerfile              API/Worker 与 Web 多阶段镜像
+compose.yaml            API + Worker + Caddy Web
 ```
 
-核心边界：
+## 本机首次启动
 
-- 一个用户可拥有多个项目，每个项目只有一个画布；
-- 素材和声明式 Skills 属于用户，可跨项目复用；
-- `Run` 本身承担 MySQL 中的待执行状态，不存在 BullMQ、Redis 或通用 Queue 表；
-- `@nestjs/schedule` 单 Worker 扫描并原子认领 Run，默认并发 2；当前明确不支持 Worker 横向扩容；
-- 视频文件可上传和真实预览；ComfyUI 视频节点可从工作流 JSON 动态识别提示词、参考媒体、时长和分辨率，LibTV 节点暂只允许配置。
+要求 Node.js 22、pnpm 11。使用默认 SQLite 与本地素材目录时，不需要预装数据库、Redis 或对象存储。
 
-## 本地启动
-
-要求 Node.js 20+、pnpm 11+、可访问的 MySQL 8/MariaDB，以及按需配置的 R2 / Provider 凭据。
-
-```bash
+```powershell
+corepack enable
 pnpm install
-copy .env.example .env
-```
-
-在根目录 `.env` 中填写真实值。`.env` 已被 Git 忽略；`.env.example` 只保留占位符。对话、日志或版本库中出现过的正式密钥应在部署前轮换。
-
-执行数据库 migration 并同时启动 Web、API 和单 Worker：
-
-```bash
-pnpm db:deploy
+Copy-Item .env.example .env
 pnpm dev
 ```
 
-- Web：<http://127.0.0.1:55000>
-- API：<http://127.0.0.1:55001/api/v1>
-- 健康检查：<http://127.0.0.1:55001/api/v1/health>
+打开 <http://127.0.0.1:55000>。配置未完成时应用会强制进入服务器初始化页：
 
-如果不使用已有 MySQL，可启动仅供本地测试的 Docker MySQL：
+1. 选择 SQLite、MySQL/MariaDB 或 PostgreSQL；
+2. 选择本地文件夹或 Cloudflare R2；
+3. 分别测试连接；
+4. 完成初始化，系统执行对应数据库 migration；
+5. 注册第一个账号，该账号自动成为管理员。
 
-```bash
-pnpm infra:up
-# DATABASE_URL=mysql://root:local-only-password@127.0.0.1:33060/video-generator
-pnpm db:deploy
+根命令会自动创建 `data/runtime-secrets.yml`，无需手写 JWT 密钥。实际服务器配置保存在 `data/server.yml`。这两个文件及本地素材目录均已被 Git 忽略；请备份整个 `data/`，并限制其文件系统访问权限。
+
+生产式本机启动：
+
+```powershell
+pnpm start
 ```
 
-素材存储只支持 Cloudflare R2，必须在 `.env` 填入真实 `R2_*` 配置；没有本地对象存储替代。项目没有 Redis 服务，也不需要启动 Redis。
+## Docker Compose 一键启动
 
-## 常用命令
+Docker 模式同样不内置 MySQL、PostgreSQL、Redis 或 MinIO。默认可直接选择容器持久卷中的 SQLite 和本地素材目录。
 
-```bash
-pnpm dev              # Web + API + Worker
-pnpm typecheck
-pnpm test             # Vitest / Testing Library / MSW / AWS SDK mock
-pnpm build
-pnpm test:e2e         # Playwright；默认使用本机 Chrome
-pnpm db:generate
-pnpm db:migrate       # 开发 migration
-pnpm db:deploy        # 部署已有 migration
-pnpm db:studio
+```powershell
+docker compose up -d --build
+docker compose logs -f
 ```
 
-真实 DeepSeek / APIMart 付费冒烟测试不属于自动测试，必须另行明确授权。自动测试不会发起付费请求。
+然后打开 <http://127.0.0.1:55000> 完成首次初始化。`uvb_data` 命名卷同时保存运行密钥、服务器配置、SQLite 与本地素材。普通的 `docker compose down` 不会删除该卷。
 
-## Cloudflare R2 配置
+若容器需要连接宿主机上的 MySQL/PostgreSQL，连接地址中的主机名应使用 `host.docker.internal`，不能使用容器自身的 `127.0.0.1`。
 
-R2 对象 Key 固定为 `users/{userId}/assets/{assetId}`。上传流程是“创建上传意图 → 浏览器预签名 PUT → API HEAD 和文件头验证 → READY”。推荐的 Bucket CORS：
+停止服务：
+
+```powershell
+docker compose down
+```
+
+## 数据库兼容方式
+
+Prisma schema 的 provider 在生成阶段分别产生 SQLite、MySQL 和 PostgreSQL 客户端；运行时按 `data/server.yml` 选择官方驱动适配器：
+
+- SQLite：`@prisma/adapter-better-sqlite3`
+- MySQL/MariaDB：`@prisma/adapter-mariadb`
+- PostgreSQL：`@prisma/adapter-pg`
+
+首次初始化会先测试连接，再执行对应 migration，只有迁移成功才写入服务器配置。已有 MySQL 部署仍可使用原连接地址；不要对已有数据库运行 reset、truncate 或手工删表。
+
+## 素材存储
+
+本地存储与 R2 共用同一业务接口：上传意图、签名 PUT、HEAD/文件头验证、签名读取、Range 视频读取、生成产物落库和永久删除保护。
+
+- 本地模式保存到 `data/assets`，访问令牌使用 HMAC 签名并带过期时间。
+- R2 模式使用 AWS S3 SDK 和预签名 URL，不自行实现 S3 协议。
+- 发送参考图给外部生图服务时，本地素材会转为短期请求中的 Base64 Data URL；R2 素材使用短期预签名 URL。
+- 默认限制为图片 25 MiB、音频 200 MiB、视频 2 GiB，可通过环境变量覆盖。
+
+R2 Bucket CORS 示例：
 
 ```json
 [
@@ -86,29 +106,43 @@ R2 对象 Key 固定为 `users/{userId}/assets/{assetId}`。上传流程是“�
 ]
 ```
 
-默认限制为图片 25 MiB、音频 200 MiB、视频 2 GiB，可在环境变量中覆盖。
+## 生图 Provider
 
-## Worker 语义
+管理员可在“系统设置”添加多条服务，并在每个生图节点选择服务与模型。
 
-- 定时扫描 `QUEUED` Run，并用条件 `updateMany` 从 `QUEUED` 原子切换到 `RUNNING`；
-- 同一运行按依赖图调度：仅等待直接/间接依赖，互不依赖的分支通过 `p-limit` 并行；单 Run 并发由 `WORKER_NODE_CONCURRENCY` 控制，不同 Run 并发由 `WORKER_CONCURRENCY` 控制；
-- “运行到此节点”在同一冻结画布版本内复用已成功的上游输出，只补跑缺失上游并始终重跑目标节点；
-- DeepSeek / APIMart 付费提交固定只调用一次；状态查询和结果下载才使用安全重试；
-- APIMart 已有 `task_id` 的超时任务继续轮询同一任务；
-- 卡在 `SUBMITTING` 且没有任务 ID 时进入 `NEEDS_REVIEW`，禁止自动重提；
-- 前端通过 TanStack Query 每 2 秒轮询，不使用 WebSocket。
+- `APIMart 异步任务`：调用 `/images/generations`，保存 `task_id`，再轮询 `/tasks/{task_id}`。支持 APIMart 的 `size`、`resolution` 与最多 16 张 `image_urls`。
+- `OpenAI Images 兼容`：文生图调用 `/images/generations`；存在参考图时调用 `/images/edits`，使用标准 `images[].image_url` 请求结构。
 
-## 主要 API
+APIMart 的提交路径看起来兼容 OpenAI Images，但其异步 `task_id`、任务轮询、分辨率字段和结果结构是额外协议，因此不能只把 APIMart URL 换成任意服务地址。只有实现对应协议的服务才可复用同一配置类型。参考：[APIMart GPT-Image-2](https://docs.apimart.ai/cn/api-reference/images/gpt-image-2/generation)、[OpenAI Images API](https://developers.openai.com/api/reference/resources/images)。
 
-所有业务接口位于 `/api/v1`：
+Provider API Key 在 `server.yml` 中以 AES-256-GCM 密文保存。旧版 `.env` 中的 `APIMART_*` 仍作为兼容回退，但新部署应优先使用系统设置。
 
-- `auth/*`：注册、登录、刷新、退出、当前用户；
-- `projects/*`：创建、切换、重命名、软删除、恢复、revision 画布保存；
-- `assets/*`：分页、预签名上传、完成验证、签名访问、引用保护删除；
-- `runs/*`、`batches`：运行、暂停、恢复、取消和人工重试；
-- `skills/*`：ZIP / 公开 HTTPS Git 安装、更新、启停；
-- `capabilities`：文本和图片模型能力，以及视频节点禁用原因。
+## 常用命令
 
-错误统一为 `{ code, message, details?, requestId }`。
+```powershell
+pnpm dev
+pnpm start
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm test:e2e
+pnpm db:generate
+pnpm db:migrate
+pnpm db:deploy
+pnpm db:studio
+pnpm docker:up
+pnpm docker:down
+pnpm docker:logs
+```
 
-现有视觉规范与产品文档仍见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/PRD.md](docs/PRD.md)。
+自动测试会 mock R2 与付费 Provider，不会调用真实付费接口。真实 DeepSeek、APIMart 或 ComfyUI 冒烟测试必须单独授权。
+
+## 健康检查
+
+- 存活：<http://127.0.0.1:55001/api/v1/health/live>
+- 就绪：<http://127.0.0.1:55001/api/v1/health/ready>
+- 初始化状态：<http://127.0.0.1:55001/api/v1/setup/status>
+
+配置缺失时业务 API 返回 `SETUP_REQUIRED`；配置文件或数据库不可用时返回独立的降级状态，不会把用户送进一个不可工作的画布。
+
+更多产品与视觉说明见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/PRD.md](docs/PRD.md)。

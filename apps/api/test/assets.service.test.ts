@@ -44,7 +44,7 @@ describe('AssetsService', () => {
       assetFolder: { findFirst: vi.fn().mockResolvedValue({ id: 'folder-1' }) },
       asset: { create },
     };
-    const storage = { assertConfigured: vi.fn(), createUploadUrl: vi.fn().mockResolvedValue('https://r2.example/upload') };
+    const storage = { assertConfigured: vi.fn(), keyPrefix: () => 'users', createUploadUrl: vi.fn().mockResolvedValue('https://r2.example/upload') };
     const config = { getOrThrow: (key: keyof typeof settings) => settings[key] };
     const service = new AssetsService(prisma as never, storage as never, config as never);
 

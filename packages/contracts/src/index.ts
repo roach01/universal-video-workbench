@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
-export const deepseekModelSchema = z.enum(['deepseek-v4-flash', 'deepseek-v4-pro']);
-export type DeepseekModel = z.infer<typeof deepseekModelSchema>;
+export const textProviderKindSchema = z.enum(['deepseek', 'openai-compatible']);
+export type TextProviderKind = z.infer<typeof textProviderKindSchema>;
+export const textModelIdSchema = z.string().trim().min(1).max(255);
 
 export const promptOptimizerTargetSchema = z.enum(['minimax-h3']);
 export type PromptOptimizerTarget = z.infer<typeof promptOptimizerTargetSchema>;
@@ -55,6 +56,12 @@ export type AssetKind = z.infer<typeof assetKindSchema>;
 export const idSchema = z.string().min(1).max(128);
 export const emailSchema = z.string().trim().toLowerCase().email().max(191);
 
+const textModelSelectionShape = {
+  textProviderConfigId: idSchema.optional(),
+  textModelId: textModelIdSchema.optional(),
+  model: textModelIdSchema.optional(),
+};
+
 export const apiErrorSchema = z.object({
   code: z.string(),
   message: z.string(),
@@ -80,6 +87,7 @@ export const userSchema = z.object({
   id: idSchema,
   email: emailSchema,
   displayName: z.string(),
+  role: z.enum(['ADMIN', 'USER']),
   createdAt: z.string(),
 });
 export type CurrentUser = z.infer<typeof userSchema>;
@@ -117,7 +125,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
     type: z.literal('optimize.prompt'),
     config: z.object({
       targetModel: promptOptimizerTargetSchema,
-      model: deepseekModelSchema,
+      ...textModelSelectionShape,
       prompt: z.string().max(20_000),
       content: richTextContentSchema.optional(),
       referenceRoles: z.record(idSchema, promptReferenceRoleSchema).default({}),
@@ -127,7 +135,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
     ...baseNode,
     type: z.literal('generate.text'),
     config: z.object({
-      model: deepseekModelSchema,
+      ...textModelSelectionShape,
       prompt: z.string().max(20_000),
       systemPrompt: z.string().max(20_000).optional(),
       content: richTextContentSchema.optional(),
@@ -138,6 +146,8 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
     type: z.literal('generate.image'),
     config: z.object({
       prompt: z.string().max(20_000),
+      imageProviderConfigId: idSchema.optional(),
+      imageModelId: textModelIdSchema.optional(),
       size: z.enum(['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16', '2:1', '1:2', '21:9', '9:21']).default('1:1'),
       resolution: z.enum(['1k', '2k', '4k']).default('1k'),
       imageAssetIds: z.array(z.string()).max(16).default([]),
@@ -147,7 +157,12 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
   z.object({
     ...baseNode,
     type: z.literal('skill.prompt'),
-    config: z.object({ skillVersionId: z.string().min(1), input: z.string().max(20_000).default(''), content: richTextContentSchema.optional() }),
+    config: z.object({
+      skillVersionId: z.string().min(1),
+      input: z.string().max(20_000).default(''),
+      content: richTextContentSchema.optional(),
+      ...textModelSelectionShape,
+    }),
   }),
   z.object({ ...baseNode, type: z.literal('output'), config: z.object({ content: richTextContentSchema.optional() }) }),
   z.object({
@@ -162,6 +177,11 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
+      promptOptimization: z.object({
+        targetModel: promptOptimizerTargetSchema.default('minimax-h3'),
+        textProviderConfigId: idSchema.optional(),
+        textModelId: textModelIdSchema.optional(),
+      }).optional(),
     }),
   }),
 ]);
@@ -300,10 +320,18 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
   const reason = message || '节点执行失败';
   const guidance: Record<string, Omit<RunDiagnostic, 'reason'>> = {
     UPSTREAM_OUTPUT_REQUIRED: { suggestion: '先连接并运行所需上游，或改用“运行到此节点”。', retryable: true },
-    APIMART_NOT_CONFIGURED: { suggestion: '配置 APIMART_API_KEY 后重启 Worker，再重试本次运行。', retryable: true },
-    DEEPSEEK_NOT_CONFIGURED: { suggestion: '配置 DEEPSEEK_API_KEY 后重启 Worker，再重试本次运行。', retryable: true },
+    APIMART_NOT_CONFIGURED: { suggestion: '在系统设置中添加 APIMart 生图服务，或配置兼容旧版的 APIMART_API_KEY 后重启 Worker。', retryable: true },
+    IMAGE_PROVIDER_NOT_CONFIGURED: { suggestion: '在系统设置中添加并启用生图服务，然后在节点中选择服务和模型。', retryable: true },
+    IMAGE_PROVIDER_MODEL_UNAVAILABLE: { suggestion: '在节点设置中重新选择当前生图服务提供的模型。', retryable: true },
+    IMAGE_PROVIDER_SUBMISSION_REJECTED: { suggestion: '检查生图服务地址、API Key、账户额度、模型和请求参数后重试。', retryable: true },
+    IMAGE_PROVIDER_RESULT_MISSING: { suggestion: '生图服务未返回图片 URL 或 Base64 内容，请检查接口兼容性和模型响应。', retryable: true },
+    IMAGE_PROVIDER_RESULT_DOWNLOAD_FAILED: { suggestion: '检查生图结果地址是否可由 Worker 访问，服务恢复后重试。', retryable: true },
+    IMAGE_PROVIDER_RESULT_URL_REJECTED: { suggestion: '生图结果下载地址必须使用 HTTPS；请修正 Provider 配置。', retryable: true },
+    TEXT_PROVIDER_CONFIG_NOT_FOUND: { suggestion: '在系统设置中添加生文服务，并在节点中重新选择服务和模型。', retryable: true },
+    TEXT_PROVIDER_MODEL_UNAVAILABLE: { suggestion: '刷新模型列表，或在节点中重新选择可用模型。', retryable: true },
     APIMART_SUBMISSION_REJECTED: { suggestion: '检查 APIMart 密钥、账户额度、提示词和图片参数后重试。', retryable: true },
-    DEEPSEEK_REQUEST_FAILED: { suggestion: '检查 DeepSeek 密钥、账户状态和网络连接后重试。', retryable: true },
+    TEXT_PROVIDER_REQUEST_FAILED: { suggestion: '检查生文配置的 API Key、账户状态和网络连接后重试。', retryable: true },
+    TEXT_PROVIDER_EMPTY_RESULT: { suggestion: '生文服务没有返回内容，请调整提示词或更换模型后重试。', retryable: true },
     APIMART_TASK_FAILED: { suggestion: '在 APIMart 控制台查看任务原因，调整提示词或参考图后重试。', retryable: true },
     APIMART_TASK_TIMEOUT: { suggestion: '先在 APIMart 控制台确认原任务状态，避免重复提交付费任务。', retryable: false },
     COMFYUI_REQUEST_FAILED: { suggestion: '检查系统设置中的 ComfyUI Proxy 地址、服务状态和网络可达性后重试。', retryable: true },
@@ -825,9 +853,153 @@ export const comfyUiConfigSchema = createComfyUiConfigInputSchema.extend({
 });
 export type ComfyUiConfigDto = z.infer<typeof comfyUiConfigSchema>;
 
+const apiKeySchema = z.string().trim().min(1).max(2_000);
+const textProviderBaseUrlSchema = z.string().trim().url().max(1_000).superRefine((value, context) => {
+  const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    context.addIssue({ code: 'custom', message: 'Base URL 必须是无凭据、无查询参数的 HTTP(S) URL' });
+  }
+});
+const manualModelIdsSchema = z.array(textModelIdSchema).max(100).default([]);
+
+export const createTextProviderConfigInputSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema }),
+  z.object({
+    kind: z.literal('openai-compatible'),
+    name: z.string().trim().min(1).max(120),
+    baseUrl: textProviderBaseUrlSchema,
+    apiKey: apiKeySchema,
+    manualModelIds: manualModelIdsSchema,
+  }),
+]);
+export type CreateTextProviderConfigInput = z.infer<typeof createTextProviderConfigInputSchema>;
+
+export const updateTextProviderConfigInputSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema.optional() }),
+  z.object({
+    kind: z.literal('openai-compatible'),
+    name: z.string().trim().min(1).max(120),
+    baseUrl: textProviderBaseUrlSchema,
+    apiKey: apiKeySchema.optional(),
+    manualModelIds: manualModelIdsSchema,
+  }),
+]);
+export type UpdateTextProviderConfigInput = z.infer<typeof updateTextProviderConfigInputSchema>;
+
+export const textProviderModelSchema = z.object({
+  id: textModelIdSchema,
+  source: z.enum(['discovered', 'manual']),
+});
+export type TextProviderModelDto = z.infer<typeof textProviderModelSchema>;
+
+export const textProviderConfigSchema = z.object({
+  id: idSchema,
+  name: z.string(),
+  kind: textProviderKindSchema,
+  baseUrl: z.string(),
+  apiKeyHint: z.string(),
+  models: z.array(textProviderModelSchema),
+  modelsFetchedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TextProviderConfigDto = z.infer<typeof textProviderConfigSchema>;
+
+export const optimizeVideoPromptInputSchema = z.object({
+  projectId: idSchema,
+  nodeId: idSchema,
+  canvasRevision: z.number().int().nonnegative(),
+  content: richTextContentSchema,
+  targetModel: promptOptimizerTargetSchema,
+  textProviderConfigId: idSchema,
+  textModelId: textModelIdSchema,
+});
+export type OptimizeVideoPromptInput = z.infer<typeof optimizeVideoPromptInputSchema>;
+export const optimizeVideoPromptResultSchema = z.object({ text: z.string(), providerText: z.string() });
+export type OptimizeVideoPromptResult = z.infer<typeof optimizeVideoPromptResultSchema>;
+
+export const serverSetupStateSchema = z.enum(['REQUIRED', 'INITIALIZING', 'READY', 'DEGRADED']);
+export type ServerSetupState = z.infer<typeof serverSetupStateSchema>;
+
+const databaseUrlSchema = z.string().trim().min(1).max(2_000);
+export const serverDatabaseConfigSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('sqlite') }),
+  z.object({ kind: z.literal('mysql'), url: databaseUrlSchema.refine((value) => value.startsWith('mysql://') || value.startsWith('mariadb://'), '请输入 MySQL/MariaDB 连接地址') }),
+  z.object({ kind: z.literal('postgresql'), url: databaseUrlSchema.refine((value) => value.startsWith('postgresql://') || value.startsWith('postgres://'), '请输入 PostgreSQL 连接地址') }),
+]);
+export type ServerDatabaseConfig = z.infer<typeof serverDatabaseConfigSchema>;
+
+export const serverStorageConfigSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('local') }),
+  z.object({
+    kind: z.literal('r2'),
+    accountId: z.string().trim().min(1).max(128),
+    endpoint: z.string().trim().url().max(1_000),
+    region: z.string().trim().min(1).max(64).default('auto'),
+    accessKeyId: z.string().trim().min(1).max(512),
+    secretAccessKey: z.string().trim().min(1).max(2_000),
+    bucketName: z.string().trim().min(1).max(255),
+    keyPrefix: z.string().trim().min(1).max(128).default('users'),
+  }),
+]);
+export type ServerStorageConfig = z.infer<typeof serverStorageConfigSchema>;
+
+export const initializeServerInputSchema = z.object({
+  database: serverDatabaseConfigSchema,
+  storage: serverStorageConfigSchema,
+});
+export type InitializeServerInput = z.infer<typeof initializeServerInputSchema>;
+export const testServerDatabaseInputSchema = z.object({ database: serverDatabaseConfigSchema });
+export type TestServerDatabaseInput = z.infer<typeof testServerDatabaseInputSchema>;
+export const testServerStorageInputSchema = z.object({ storage: serverStorageConfigSchema });
+export type TestServerStorageInput = z.infer<typeof testServerStorageInputSchema>;
+
+export const serverSetupStatusSchema = z.object({
+  state: serverSetupStateSchema,
+  runtime: z.enum(['local', 'docker']),
+  databaseKind: z.enum(['sqlite', 'mysql', 'postgresql']).nullable(),
+  storageKind: z.enum(['local', 'r2']).nullable(),
+  issue: z.string().nullable(),
+});
+export type ServerSetupStatus = z.infer<typeof serverSetupStatusSchema>;
+
+export const serverConnectionTestResultSchema = z.object({ ok: z.literal(true), message: z.string() });
+export type ServerConnectionTestResult = z.infer<typeof serverConnectionTestResultSchema>;
+
+export const imageProviderProtocolSchema = z.enum(['apimart-async', 'openai-images']);
+export type ImageProviderProtocol = z.infer<typeof imageProviderProtocolSchema>;
+export const createImageProviderConfigInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  protocol: imageProviderProtocolSchema,
+  baseUrl: z.string().trim().url().max(1_000),
+  apiKey: z.string().trim().min(1).max(2_000),
+  models: z.array(textModelIdSchema).min(1).max(100),
+  enabled: z.boolean().default(true),
+});
+export type CreateImageProviderConfigInput = z.infer<typeof createImageProviderConfigInputSchema>;
+export const updateImageProviderConfigInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  baseUrl: z.string().trim().url().max(1_000),
+  apiKey: z.string().trim().min(1).max(2_000).optional(),
+  models: z.array(textModelIdSchema).min(1).max(100),
+  enabled: z.boolean(),
+});
+export type UpdateImageProviderConfigInput = z.infer<typeof updateImageProviderConfigInputSchema>;
+export const testImageProviderConnectionInputSchema = createImageProviderConfigInputSchema.pick({ protocol: true, baseUrl: true, apiKey: true });
+export type TestImageProviderConnectionInput = z.infer<typeof testImageProviderConnectionInputSchema>;
+export const imageProviderConfigSchema = z.object({
+  id: idSchema,
+  name: z.string().trim().min(1).max(120),
+  protocol: imageProviderProtocolSchema,
+  baseUrl: z.string().trim().url().max(1_000),
+  apiKeyHint: z.string(),
+  models: z.array(textModelIdSchema).min(1).max(100),
+  enabled: z.boolean(),
+});
+export type ImageProviderConfigDto = z.infer<typeof imageProviderConfigSchema>;
+
 export const capabilitiesSchema = z.object({
-  textModels: z.array(deepseekModelSchema),
-  image: z.object({ model: z.literal('gpt-image-2'), maxReferenceImages: z.literal(16), enabled: z.boolean() }),
+  image: z.object({ model: z.string().nullable(), models: z.array(z.string()), maxReferenceImages: z.literal(16), enabled: z.boolean() }),
   video: z.object({
     comfyui: z.object({ enabled: z.boolean(), reason: z.string().nullable() }),
     libtv: z.object({ enabled: z.literal(false), reason: z.string(), models: z.array(libTvModelSchema) }),
@@ -850,6 +1022,11 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
 
   if (graph.nodes.some((node) => node.type === 'skill.prompt' && !node.disabled && node.config.skillVersionId === 'unconfigured')) {
     errors.push('Skill 节点尚未选择版本');
+  }
+  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt')
+    && !node.disabled
+    && (!node.config.textProviderConfigId || !(node.config.textModelId ?? node.config.model)))) {
+    errors.push('生文节点尚未选择生文服务和模型');
   }
   if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'optimize.prompt') && !node.disabled
     && !(node.config.content?.template ?? node.config.prompt).trim()

@@ -46,6 +46,18 @@ describe('WorkbenchNode runtime result', () => {
     expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', renewed);
   });
 
+  it('does not autoplay or reset video progress on pointer hover', () => {
+    const { container } = render(<VideoPlayer src="https://r2.example/result.mp4" resourceKey="asset-1" title="成片" />);
+    const shell = container.querySelector('.video-player-shell')!;
+    const player = container.querySelector('.video-player') as HTMLElement & { currentTime: number };
+    Object.defineProperty(player, 'currentTime', { value: 7, writable: true });
+
+    fireEvent.pointerEnter(shell);
+    fireEvent.pointerLeave(shell);
+
+    expect(player.currentTime).toBe(7);
+  });
+
   it('shows the official React Flow resize handles only while selected', () => {
     const data = {
       name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
@@ -115,6 +127,17 @@ describe('WorkbenchNode runtime result', () => {
     fireEvent.click(screen.getByRole('button', { name: '运行到此节点' }));
 
     expect(onRun).toHaveBeenCalledWith('image-node');
+  });
+
+  it('blocks an unconfigured text node without falling back to DeepSeek', () => {
+    renderNode({
+      name: '文案生成', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+      config: { prompt: '扩写镜头描述' }, summary: 'generate.text', onRun: vi.fn(),
+    });
+
+    expect(screen.getByText('待选择生文模型')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
+    expect(screen.queryByText('DeepSeek')).not.toBeInTheDocument();
   });
 
   it('does not show the quick run control on source nodes', () => {

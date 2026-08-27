@@ -23,6 +23,7 @@ interface PublicUser {
   id: string;
   email: string;
   displayName: string;
+  role: 'ADMIN' | 'USER';
   createdAt: string;
 }
 
@@ -45,13 +46,15 @@ export class AuthService {
     if (existing) throw new DomainError('EMAIL_ALREADY_REGISTERED', '该邮箱已注册', HttpStatus.CONFLICT);
 
     const passwordHash = await argon2.hash(input.password, { type: argon2.argon2id });
-    let user: Pick<User, 'id' | 'email' | 'displayName' | 'createdAt'>;
+    const userCount = await this.prisma.user.count();
+    let user: Pick<User, 'id' | 'email' | 'displayName' | 'role' | 'createdAt'>;
     try {
       user = await this.prisma.user.create({
         data: {
           email: input.email,
           displayName: input.displayName,
           passwordHash,
+          role: userCount === 0 ? 'ADMIN' : 'USER',
           projects: { create: { name: '默认项目', canvas: { create: { graph: emptyGraph } } } },
           assetFolders: { create: [
             { kind: 'IMAGE', name: '图片' },
@@ -59,7 +62,7 @@ export class AuthService {
             { kind: 'VIDEO', name: '视频' },
           ] },
         },
-        select: { id: true, email: true, displayName: true, createdAt: true },
+        select: { id: true, email: true, displayName: true, role: true, createdAt: true },
       });
     } catch (error) {
       if (this.isUniqueConstraint(error)) throw new DomainError('EMAIL_ALREADY_REGISTERED', '该邮箱已注册', HttpStatus.CONFLICT);
@@ -103,10 +106,10 @@ export class AuthService {
     return this.toPublicUser(user);
   }
 
-  private async issueTokens(user: Pick<User, 'id' | 'email' | 'displayName' | 'createdAt'>): Promise<AuthTokens> {
+  private async issueTokens(user: Pick<User, 'id' | 'email' | 'displayName' | 'role' | 'createdAt'>): Promise<AuthTokens> {
     const sessionId = nanoid(24);
     const accessToken = await this.jwt.signAsync(
-      { sub: user.id, email: user.email, type: 'access' },
+      { sub: user.id, email: user.email, role: user.role, type: 'access' },
       { secret: this.config.getOrThrow('JWT_ACCESS_SECRET'), expiresIn: this.config.getOrThrow('JWT_ACCESS_TTL') as never },
     );
     const refreshTtl = this.config.getOrThrow('JWT_REFRESH_TTL');
@@ -142,8 +145,8 @@ export class AuthService {
     return actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer);
   }
 
-  private toPublicUser(user: Pick<User, 'id' | 'email' | 'displayName' | 'createdAt'>): PublicUser {
-    return { id: user.id, email: user.email, displayName: user.displayName, createdAt: user.createdAt.toISOString() };
+  private toPublicUser(user: Pick<User, 'id' | 'email' | 'displayName' | 'role' | 'createdAt'>): PublicUser {
+    return { id: user.id, email: user.email, displayName: user.displayName, role: user.role, createdAt: user.createdAt.toISOString() };
   }
 
   private isUniqueConstraint(error: unknown): boolean {

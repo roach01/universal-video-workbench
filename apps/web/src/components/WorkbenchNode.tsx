@@ -30,7 +30,7 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
     case 'input.text':
       return { body: authored || plainText(data.config.text) || '输入文本内容' };
     case 'generate.text':
-      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词', meta: plainText(data.config.model) || 'DeepSeek' };
+      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词', meta: plainText(data.config.textModelId) || plainText(data.config.model) || '待选择生文模型' };
     case 'optimize.prompt':
       return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写视频提示词需求', meta: data.config.targetModel === 'minimax-h3' ? 'MiniMax H3' : plainText(data.config.targetModel) };
     case 'generate.image':
@@ -103,6 +103,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
   const runnable = runnableNodeTypes.has(data.nodeType);
   const videoUnavailable = data.nodeType === 'generate.video' && (data.config.provider === 'libtv' || !data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured');
+  const textProviderUnavailable = ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(data.nodeType)
+    && (!plainText(data.config.textProviderConfigId) || !(plainText(data.config.textModelId) || plainText(data.config.model)));
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
   const isTextInput = data.nodeType === 'input.text';
   const authoredText = isTextInput
@@ -148,11 +150,11 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         ) : <InlineEdit value={data.name} label="节点名称" onCommit={(name) => data.onRename?.(id, name)} />}
         {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
-          {runnable && <AppTooltip content={data.disabled ? '节点已停用' : running ? '节点正在运行' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
+          {runnable && <AppTooltip content={data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
             type="button"
             className="flow-node-run nodrag nopan"
             aria-label="运行到此节点"
-            disabled={Boolean(data.disabled) || running || videoUnavailable}
+            disabled={Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
           >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>}

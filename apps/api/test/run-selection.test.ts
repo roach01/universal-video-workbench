@@ -5,7 +5,7 @@ import { selectNodeIds } from '../src/runs/run-selection.js';
 const graph: CanvasGraph = {
   nodes: [
     { id: 'a', type: 'input.text', name: 'A', position: { x: 0, y: 0 }, config: { text: 'a' } },
-    { id: 'b', type: 'generate.text', name: 'B', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: 'b' } },
+    { id: 'b', type: 'generate.text', name: 'B', position: { x: 0, y: 0 }, config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: 'b' } },
     { id: 'c', type: 'output', name: 'C', position: { x: 0, y: 0 }, config: {} },
     { id: 'd', type: 'output', name: 'D', position: { x: 0, y: 0 }, config: {} },
   ],
@@ -39,7 +39,7 @@ describe('run node selection', () => {
   it('skips unavailable video branches while running the rest of the canvas', () => {
     const mixedGraph: CanvasGraph = {
       nodes: [
-        { id: 'text', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: '写文案' } },
+        { id: 'text', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '写文案' } },
         { id: 'video', type: 'generate.video', name: '视频', position: { x: 0, y: 100 }, config: { provider: 'comfyui', libtvModel: 'seedance-2.5', prompt: '生成视频', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 } },
         { id: 'video-output', type: 'output', name: '视频输出', position: { x: 220, y: 100 }, config: {} },
       ],

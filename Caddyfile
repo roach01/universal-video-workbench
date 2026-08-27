@@ -1,0 +1,13 @@
+:55000 {
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy api:55001
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

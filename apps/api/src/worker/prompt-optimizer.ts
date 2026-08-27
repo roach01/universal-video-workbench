@@ -1,4 +1,4 @@
-import type { PromptReferenceRole } from '@uvb/contracts';
+import type { CanvasGraph, PromptReferenceRole } from '@uvb/contracts';
 
 export interface PromptReferenceManifestItem {
   token: string;
@@ -8,6 +8,65 @@ export interface PromptReferenceManifestItem {
   mediaKinds: Array<'image' | 'video' | 'audio'>;
   role: PromptReferenceRole;
   businessTag?: string;
+}
+
+export interface PromptReferenceSource {
+  nodeId: string;
+  mediaKinds: Array<'image' | 'video' | 'audio'>;
+}
+
+function referenceRoleOnPath(sourceNodeId: string, targetNodeId: string, graph: CanvasGraph): PromptReferenceRole | undefined {
+  const findPath = (currentNodeId: string, visited: Set<string>): CanvasGraph['edges'] | null => {
+    if (currentNodeId === targetNodeId) return [];
+    for (const edge of graph.edges.filter((candidate) => candidate.source === currentNodeId)) {
+      if (visited.has(edge.target)) continue;
+      const remainder = findPath(edge.target, new Set(visited).add(edge.target));
+      if (remainder) return [edge, ...remainder];
+    }
+    return null;
+  };
+  return findPath(sourceNodeId, new Set([sourceNodeId]))?.find((edge) => edge.referenceRole)?.referenceRole;
+}
+
+export function buildPromptReferenceManifest(
+  graph: CanvasGraph,
+  targetNodeId: string,
+  sources: PromptReferenceSource[],
+  configuredRoles: Record<string, PromptReferenceRole> = {},
+): PromptReferenceManifestItem[] {
+  const sourceByNodeId = new Map(sources.map((source) => [source.nodeId, source]));
+  let subjectIndex = 0;
+  let pictureIndex = 0;
+  let videoIndex = 0;
+  let audioIndex = 0;
+  return graph.nodes.flatMap((node) => {
+    const source = sourceByNodeId.get(node.id);
+    if (!source) return [];
+    const inferredRole: PromptReferenceRole = source.mediaKinds.includes('image') || node.type === 'generate.image'
+      ? 'subject'
+      : source.mediaKinds.includes('video') || node.type === 'generate.video'
+        ? 'motion'
+        : source.mediaKinds.includes('audio')
+          ? 'audio'
+          : node.type === 'asset.reference'
+            ? 'reference'
+            : 'context';
+    const role = referenceRoleOnPath(node.id, targetNodeId, graph) ?? configuredRoles[node.id] ?? inferredRole;
+    let businessTag: string | undefined;
+    if (role === 'subject') businessTag = `<Subject ${++subjectIndex}>`;
+    else if (source.mediaKinds.includes('image')) businessTag = `<Picture ${++pictureIndex}>`;
+    else if (source.mediaKinds.includes('video')) businessTag = `<Video ${++videoIndex}>`;
+    else if (source.mediaKinds.includes('audio')) businessTag = `<Audio ${++audioIndex}>`;
+    return [{
+      token: `{{node:${node.id}}}`,
+      nodeId: node.id,
+      nodeName: node.name,
+      nodeType: node.type,
+      mediaKinds: source.mediaKinds,
+      role,
+      ...(businessTag ? { businessTag } : {}),
+    }];
+  });
 }
 
 const roleInstructions: Record<PromptReferenceRole, string> = {

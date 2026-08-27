@@ -12,3 +12,6 @@ coverage/
 playwright-report/
 test-results/
 artifacts/
+data/
+apps/api/generated/
+apps/api/prisma/providers/*/schema.prisma

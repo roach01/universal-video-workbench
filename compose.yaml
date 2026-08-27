@@ -1,0 +1,64 @@
+x-api-environment: &api-environment
+  NODE_ENV: production
+  SERVER_RUNTIME: docker
+  SERVER_DATA_DIR: /app/data
+  API_HOST: 0.0.0.0
+  API_PORT: 55001
+  TRUST_PROXY: "true"
+  CORS_ORIGINS: http://127.0.0.1:55000,http://localhost:55000
+
+services:
+  api:
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    command: ["sh", "-c", "node apps/api/dist/bootstrap-runtime.js && node apps/api/dist/main.js"]
+    env_file:
+      - path: .env
+        required: false
+    environment: *api-environment
+    volumes:
+      - uvb_data:/app/data
+    ports:
+      - "0.0.0.0:55001:55001"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:55001/api/v1/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    restart: unless-stopped
+    command: ["sh", "-c", "node apps/api/dist/bootstrap-runtime.js && node apps/api/dist/worker.js"]
+    env_file:
+      - path: .env
+        required: false
+    environment: *api-environment
+    volumes:
+      - uvb_data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:55000:55000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  uvb_data:

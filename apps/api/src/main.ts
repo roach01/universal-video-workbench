@@ -10,6 +10,7 @@ import type { Environment } from './config/environment.js';
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
   const config = app.get(ConfigService<Environment, true>);
+  if (config.getOrThrow('TRUST_PROXY')) app.getHttpAdapter().getInstance().set('trust proxy', 1);
   app.use(helmet());
   app.use(cookieParser());
   app.enableCors({ origin: config.getOrThrow('CORS_ORIGINS'), credentials: true, exposedHeaders: ['X-Request-Id'] });

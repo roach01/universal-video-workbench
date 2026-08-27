@@ -6,6 +6,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { apiJson, apiVoid } from '../lib/api';
+import ImageProviderSettings from './ImageProviderSettings';
+import TextProviderSettings from './TextProviderSettings';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -40,7 +42,7 @@ function TemplateSummary({ template, compact = false }: { template: ComfyUiWorkf
   </div>;
 }
 
-export default function ComfyUiSettings({ notify }: { notify: (message: string) => void }) {
+export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (message: string) => void; isAdmin?: boolean }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<ComfyUiConfigDto | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ComfyUiConfigDto | null>(null);
@@ -86,8 +88,10 @@ export default function ComfyUiSettings({ notify }: { notify: (message: string) 
 
   return (
     <section className="portal-content settings-view">
-      <header className="portal-heading compact"><h1>系统设置</h1><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增 ComfyUI</button></header>
-      <div className="settings-section-heading"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p></div>
+      <header className="portal-heading compact"><h1>系统设置</h1></header>
+      <TextProviderSettings notify={notify} />
+      <ImageProviderSettings notify={notify} isAdmin={isAdmin} />
+      <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增 ComfyUI</button></div>
       <div className="comfy-config-list">
         {(configs.data ?? []).map((config) => (
           <article className="comfy-config-card" key={config.id}>

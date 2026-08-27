@@ -4,8 +4,10 @@
   "version": "0.2.0",
   "packageManager": "pnpm@11.5.2",
   "scripts": {
-    "predev": "pnpm --filter @uvb/contracts build && pnpm --filter @uvb/api build",
+    "predev": "pnpm --filter @uvb/contracts build && pnpm --filter @uvb/api build && pnpm --filter @uvb/api runtime:bootstrap",
     "dev": "concurrently -k -n web,api,worker,api-compile -c cyan,green,magenta,yellow \"pnpm --filter @uvb/web dev\" \"pnpm --filter @uvb/api dev\" \"pnpm --filter @uvb/api dev:worker\" \"pnpm --filter @uvb/api dev:compile\"",
+    "prestart": "pnpm build && pnpm --filter @uvb/api runtime:bootstrap",
+    "start": "cross-env NODE_ENV=production concurrently -k -n web,api,worker -c cyan,green,magenta \"pnpm --filter @uvb/web preview\" \"pnpm --filter @uvb/api start\" \"pnpm --filter @uvb/api start:worker\"",
     "build": "pnpm --filter @uvb/contracts build && pnpm --parallel --filter @uvb/web --filter @uvb/api build",
     "typecheck": "pnpm --filter @uvb/contracts build && pnpm --parallel --filter @uvb/contracts --filter @uvb/web --filter @uvb/api typecheck",
     "test": "pnpm --filter @uvb/contracts build && pnpm --parallel --filter @uvb/contracts --filter @uvb/web --filter @uvb/api test",
@@ -15,11 +17,13 @@
     "db:migrate": "pnpm --filter @uvb/api prisma:migrate",
     "db:deploy": "pnpm --filter @uvb/api prisma:deploy",
     "db:studio": "pnpm --filter @uvb/api prisma:studio",
-    "infra:up": "docker compose -f compose.local.yml up -d",
-    "infra:down": "docker compose -f compose.local.yml down"
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f"
   },
   "devDependencies": {
     "concurrently": "10.0.5",
+    "cross-env": "10.1.0",
     "typescript": "7.0.2"
   }
 }

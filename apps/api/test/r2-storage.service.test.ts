@@ -8,6 +8,23 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { R2StorageService } from '../src/assets/r2-storage.service.js';
 
 const s3 = mockClient(S3Client);
+const r2Config = {
+  version: 1 as const,
+  initializedAt: '2026-08-27T00:00:00.000Z',
+  database: { kind: 'sqlite' as const },
+  storage: {
+    kind: 'r2' as const,
+    accountId: 'account',
+    endpoint: 'https://account.r2.cloudflarestorage.com',
+    region: 'auto',
+    accessKeyId: 'test-id',
+    secretAccessKey: 'test-secret',
+    bucketName: 'assets',
+    keyPrefix: 'users',
+  },
+  imageProviders: [],
+};
+const serverConfig = { getConfig: () => r2Config };
 
 describe('R2StorageService', () => {
   beforeEach(() => s3.reset());
@@ -18,28 +35,13 @@ describe('R2StorageService', () => {
       ContentType: 'image/png',
       ETag: '"etag-1"',
     });
-    const values = {
-      R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
-      R2_REGION: 'auto',
-      R2_ACCESS_KEY_ID: 'test-id',
-      R2_SECRET_ACCESS_KEY: 'test-secret',
-      R2_BUCKET_NAME: 'assets',
-    };
-    const service = new R2StorageService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+    const service = new R2StorageService({ getOrThrow: () => 900 } as never, serverConfig as never);
 
     await expect(service.head('users/user-1/assets/asset-1')).resolves.toEqual({ size: 128, mimeType: 'image/png', etag: 'etag-1' });
   });
 
   it('signs downloads with an attachment content disposition', async () => {
-    const values = {
-      R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
-      R2_REGION: 'auto',
-      R2_ACCESS_KEY_ID: 'test-id',
-      R2_SECRET_ACCESS_KEY: 'test-secret',
-      R2_BUCKET_NAME: 'assets',
-      R2_READ_URL_TTL_SECONDS: 900,
-    };
-    const service = new R2StorageService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+    const service = new R2StorageService({ getOrThrow: () => 900 } as never, serverConfig as never);
 
     const url = new URL(await service.createReadUrl('users/user-1/assets/asset-1', false, 'result.mp4'));
 
@@ -48,14 +50,7 @@ describe('R2StorageService', () => {
 
   it('streams a private R2 object to a worker file', async () => {
     s3.on(GetObjectCommand, { Bucket: 'assets', Key: 'users/user-1/assets/asset-1' }).resolves({ Body: Readable.from(['reference-bytes']) as never });
-    const values = {
-      R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
-      R2_REGION: 'auto',
-      R2_ACCESS_KEY_ID: 'test-id',
-      R2_SECRET_ACCESS_KEY: 'test-secret',
-      R2_BUCKET_NAME: 'assets',
-    };
-    const service = new R2StorageService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+    const service = new R2StorageService({ getOrThrow: () => 900 } as never, serverConfig as never);
     const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-r2-test-'));
     const filePath = path.join(directory, 'reference.bin');
     try {

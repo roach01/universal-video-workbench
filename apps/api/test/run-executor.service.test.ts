@@ -4,13 +4,16 @@ import { DomainError } from '../src/common/domain-error.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { resolveVideoInputAssetIds, RunExecutorService } from '../src/worker/run-executor.service.js';
 
+const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
+const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
+
 describe('RunExecutorService diagnostics', () => {
   it('starts independent nodes together and waits only for their dependencies', async () => {
     const graph = {
       nodes: [
-        { id: 'branch-a', type: 'generate.text', name: '分支 A', position: { x: 0, y: 0 }, config: { model: 'deepseek-v4-flash', prompt: 'A' } },
-        { id: 'branch-b', type: 'generate.text', name: '分支 B', position: { x: 0, y: 100 }, config: { model: 'deepseek-v4-flash', prompt: 'B' } },
-        { id: 'after-b', type: 'generate.text', name: '仅依赖 B', position: { x: 200, y: 100 }, config: { model: 'deepseek-v4-flash', prompt: 'C' } },
+        { id: 'branch-a', type: 'generate.text', name: '分支 A', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: 'A' } },
+        { id: 'branch-b', type: 'generate.text', name: '分支 B', position: { x: 0, y: 100 }, config: { ...textSelection, prompt: 'B' } },
+        { id: 'after-b', type: 'generate.text', name: '仅依赖 B', position: { x: 200, y: 100 }, config: { ...textSelection, prompt: 'C' } },
         { id: 'merge', type: 'output', name: '汇总', position: { x: 400, y: 50 }, config: {} },
       ],
       edges: [
@@ -39,7 +42,7 @@ describe('RunExecutorService diagnostics', () => {
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
     const resolvers = new Map<string, (value: string) => void>();
-    const generate = vi.fn((input: { prompt: string }) => new Promise<string>((resolve) => resolvers.set(input.prompt, resolve)));
+    const generate = vi.fn((input: { prompt: string }) => new Promise<ReturnType<typeof textResult>>((resolve) => resolvers.set(input.prompt, (value) => resolve(textResult(value)))));
     const service = new RunExecutorService(
       prisma as never,
       { generate } as never,
@@ -135,7 +138,7 @@ describe('RunExecutorService diagnostics', () => {
           name: '优化后',
           position: { x: 400, y: 0 },
           config: {
-            model: 'deepseek-v4-flash',
+            ...textSelection,
             prompt: '优化 {{node:input-node}} 给出最终提示词',
             content: {
               html: `<p><span data-type="skillMention" data-id="${MINIMAX_H3_SYSTEM_SKILL.version.id}"></span>优化 <span data-type="mention" data-id="input-node"></span> 给出最终提示词</p>`,
@@ -171,10 +174,10 @@ describe('RunExecutorService diagnostics', () => {
       asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-1', kind: 'IMAGE' }]) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
-    const deepSeek = { generate: vi.fn().mockResolvedValue('### I2VA 最终提示词\n\n```text\n{{node:image-node}} <Subject 1> 在篮球场运球。\n```') };
+    const textProviders = { generate: vi.fn().mockResolvedValue(textResult('### I2VA 最终提示词\n\n```text\n{{node:image-node}} <Subject 1> 在篮球场运球。\n```')) };
     const service = new RunExecutorService(
       prisma as never,
-      deepSeek as never,
+      textProviders as never,
       {} as never,
       {} as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
@@ -184,13 +187,14 @@ describe('RunExecutorService diagnostics', () => {
     await service.execute('run-skill', 'worker-1');
 
     expect(prisma.skillVersion.findMany).not.toHaveBeenCalled();
-    expect(deepSeek.generate).toHaveBeenCalledTimes(1);
-    expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
+    expect(textProviders.generate).toHaveBeenCalledTimes(1);
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({
+      configId: 'text-config-1',
       model: 'deepseek-v4-flash',
       prompt: '优化 15秒视频，@白白1.png和女孩一起打篮球 给出最终提示词',
       systemPrompt: expect.stringMatching(/MiniMax H3[\s\S]*只输出最终提示词正文/),
     }));
-    const generatedSystemPrompt = deepSeek.generate.mock.calls[0]?.[0].systemPrompt ?? '';
+    const generatedSystemPrompt = textProviders.generate.mock.calls[0]?.[0].systemPrompt ?? '';
     expect(generatedSystemPrompt).toMatch(/\{\{node:image-node\}\}[\s\S]*白白1\.png[\s\S]*asset\.reference/);
     expect(generatedSystemPrompt).toMatch(/\{\{node:input-node\}\}[\s\S]*原始需求[\s\S]*input\.text/);
     expect(generatedSystemPrompt).toContain('只输出最终提示词正文');
@@ -215,7 +219,7 @@ describe('RunExecutorService diagnostics', () => {
         {
           id: 'optimizer-node', type: 'optimize.prompt', name: 'H3 提示词优化', position: { x: 400, y: 0 },
           config: {
-            targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '优化 {{node:input-node}}', referenceRoles: { 'image-node': 'subject' },
+            targetModel: 'minimax-h3', ...textSelection, prompt: '优化 {{node:input-node}}', referenceRoles: { 'image-node': 'subject' },
             content: { html: '<p></p>', template: '优化 {{node:input-node}}', mentions: ['input-node'] },
           },
         },
@@ -244,22 +248,28 @@ describe('RunExecutorService diagnostics', () => {
       asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-1', kind: 'IMAGE' }]) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
-    const deepSeek = { generate: vi.fn().mockResolvedValue('## 最终视频提示词\n```text\n{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.\n```') };
+    const promptOptimizations = { optimize: vi.fn().mockResolvedValue({
+      text: '{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.',
+      providerText: '<Subject 1> dribbles while the camera tracks sideways.',
+      provider: 'deepseek',
+    }) };
     const service = new RunExecutorService(
       prisma as never,
-      deepSeek as never,
+      { generate: vi.fn() } as never,
       {} as never,
       {} as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
       {} as never,
+      promptOptimizations as never,
     );
 
     await service.execute('run-optimizer', 'worker-1');
 
-    expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
-      model: 'deepseek-v4-flash',
+    expect(promptOptimizations.optimize).toHaveBeenCalledWith(expect.objectContaining({
+      textProviderConfigId: 'text-config-1',
+      textModelId: 'deepseek-v4-flash',
       prompt: '优化 15 秒视频，@人物定妆.png 和女孩一起打篮球',
-      systemPrompt: expect.stringMatching(/只输出最终提示词正文[\s\S]*风格参考/),
+      references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', role: 'style' })]),
     }));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'optimizer-run' },
@@ -315,7 +325,7 @@ describe('RunExecutorService diagnostics', () => {
       downloadResult: vi.fn().mockResolvedValue({ body: new Uint8Array([1]), mimeType: 'image/png' }),
     };
     const assets = {
-      createAccessUrl: vi.fn().mockResolvedValue({ url: 'https://r2.example/reference.png' }),
+      createProviderReference: vi.fn().mockResolvedValue('https://r2.example/reference.png'),
       storeGenerated: vi.fn().mockResolvedValue({ id: 'generated-1' }),
     };
     const service = new RunExecutorService(
@@ -329,7 +339,7 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-1', 'worker-1');
 
-    expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: '@人物参考 西装定妆照' }));
+    expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: '@人物参考 西装定妆照', imageReferences: ['https://r2.example/reference.png'] }), expect.any(Function));
   });
 
   it('resolves media and text references through an input text node', async () => {
@@ -346,7 +356,7 @@ describe('RunExecutorService diagnostics', () => {
         {
           id: 'text-node', type: 'generate.text', name: '优化提示词', position: { x: 400, y: 0 },
           config: {
-            model: 'deepseek-v4-flash', prompt: '{{node:input-node}} 并优化为生图提示词',
+            ...textSelection, prompt: '{{node:input-node}} 并优化为生图提示词',
             content: { html: '<p></p>', template: '{{node:input-node}} 并优化为生图提示词', mentions: ['input-node'] },
           },
         },
@@ -374,10 +384,10 @@ describe('RunExecutorService diagnostics', () => {
       nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
-    const deepSeek = { generate: vi.fn().mockResolvedValue('优化结果') };
+    const textProviders = { generate: vi.fn().mockResolvedValue(textResult('优化结果')) };
     const service = new RunExecutorService(
       prisma as never,
-      deepSeek as never,
+      textProviders as never,
       {} as never,
       {} as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
@@ -390,7 +400,7 @@ describe('RunExecutorService diagnostics', () => {
       where: { id: 'input-run' },
       data: expect.objectContaining({ output: { kind: 'text', text: '@场景参考 分析画面构图' } }),
     }));
-    expect(deepSeek.generate).toHaveBeenCalledWith(expect.objectContaining({
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({
       prompt: '@场景参考 分析画面构图 并优化为生图提示词',
     }));
   });
@@ -530,7 +540,7 @@ describe('RunExecutorService diagnostics', () => {
       nodes: [
         { id: 'person-a', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-a'] } },
         { id: 'person-b', type: 'asset.reference', name: 'Nanka.png', position: { x: 0, y: 100 }, config: { assetIds: ['asset-b'] } },
-        { id: 'optimizer', type: 'optimize.prompt', name: '全能参考', position: { x: 200, y: 50 }, config: { targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '优化', referenceRoles: {} } },
+        { id: 'optimizer', type: 'optimize.prompt', name: '全能参考', position: { x: 200, y: 50 }, config: { targetModel: 'minimax-h3', ...textSelection, prompt: '优化', referenceRoles: {} } },
         { id: 'video', type: 'generate.video', name: '视频生成', position: { x: 400, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:optimizer}}', durationSeconds: 15, resolution: '1080p' } },
       ],
       edges: [

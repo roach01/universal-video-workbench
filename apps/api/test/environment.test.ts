@@ -18,7 +18,14 @@ describe('environment', () => {
     expect(env.WORKER_NODE_CONCURRENCY).toBe(4);
   });
 
-  it('rejects production startup without provider and R2 credentials', () => {
-    expect(() => parseEnvironment({ ...valid, NODE_ENV: 'production' })).toThrow(/R2_ACCOUNT_ID/);
+  it('allows production bootstrap before database, storage and providers are configured', () => {
+    const env = parseEnvironment({
+      NODE_ENV: 'production',
+      JWT_ACCESS_SECRET: 'a'.repeat(32),
+      JWT_REFRESH_SECRET: 'b'.repeat(32),
+    });
+    expect(env.DATABASE_URL).toBe('');
+    expect(env.R2_BUCKET_NAME).toBe('');
+    expect(env.APIMART_API_KEY).toBe('');
   });
 });

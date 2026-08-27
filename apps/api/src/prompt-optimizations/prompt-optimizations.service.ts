@@ -1,0 +1,123 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { canvasGraphSchema, type OptimizeVideoPromptInput, type PromptOptimizerTarget, type TextProviderKind } from '@uvb/contracts';
+import { uniq } from 'lodash-es';
+import { DomainError } from '../common/domain-error.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { TextProviderService } from '../providers/text-provider.service.js';
+import {
+  buildMinimaxH3SystemPrompt,
+  buildPromptReferenceManifest,
+  cleanFinalPrompt,
+  removeUnknownCanvasReferenceTokens,
+  stripCanvasReferenceTokens,
+  type PromptReferenceManifestItem,
+} from '../worker/prompt-optimizer.js';
+
+function assetIdsFromOutput(output: Prisma.JsonValue | null): string[] {
+  if (!output || typeof output !== 'object' || Array.isArray(output) || !('assetIds' in output) || !Array.isArray(output.assetIds)) return [];
+  return output.assetIds.filter((id): id is string => typeof id === 'string');
+}
+
+function textFromOutput(output: Prisma.JsonValue | null): string {
+  if (!output || typeof output !== 'object' || Array.isArray(output) || !('text' in output) || typeof output.text !== 'string') return '';
+  return output.text.trim();
+}
+
+@Injectable()
+export class PromptOptimizationsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly textProviders: TextProviderService,
+  ) {}
+
+  async optimize(input: {
+    userId: string;
+    textProviderConfigId: string;
+    textModelId: string;
+    targetModel: PromptOptimizerTarget;
+    prompt: string;
+    references: PromptReferenceManifestItem[];
+    onSubmitting?: (provider: TextProviderKind) => Promise<void>;
+  }) {
+    const systemPrompt = buildMinimaxH3SystemPrompt(input.references);
+    const result = await this.textProviders.generate({
+      userId: input.userId,
+      configId: input.textProviderConfigId,
+      model: input.textModelId,
+      prompt: input.prompt,
+      systemPrompt,
+      ...(input.onSubmitting ? { onSubmitting: input.onSubmitting } : {}),
+    });
+    const text = removeUnknownCanvasReferenceTokens(cleanFinalPrompt(result.text), input.references).trim();
+    if (!text) throw new DomainError('TEXT_PROVIDER_EMPTY_RESULT', '生文服务未返回最终提示词', HttpStatus.BAD_GATEWAY);
+    return { text, providerText: stripCanvasReferenceTokens(text), provider: result.provider };
+  }
+
+  async optimizeVideoPrompt(userId: string, input: OptimizeVideoPromptInput) {
+    const canvas = await this.prisma.canvas.findFirst({
+      where: { projectId: input.projectId, project: { userId, deletedAt: null } },
+      select: { revision: true, graph: true },
+    });
+    if (!canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
+    if (canvas.revision !== input.canvasRevision) throw new DomainError('CANVAS_REVISION_CONFLICT', '画布仍在保存，请稍后重试优化', HttpStatus.CONFLICT);
+    const parsed = canvasGraphSchema.safeParse(canvas.graph);
+    if (!parsed.success) throw new DomainError('INVALID_CANVAS', '画布数据不合法', HttpStatus.UNPROCESSABLE_ENTITY);
+    const graph = parsed.data;
+    const target = graph.nodes.find((node) => node.id === input.nodeId);
+    if (!target || target.type !== 'generate.video') throw new DomainError('VIDEO_NODE_NOT_FOUND', '视频生成节点不存在', HttpStatus.NOT_FOUND);
+
+    const ancestorIds = new Set<string>();
+    const visit = (targetId: string) => {
+      for (const edge of graph.edges.filter((candidate) => candidate.target === targetId)) {
+        if (ancestorIds.has(edge.source)) continue;
+        ancestorIds.add(edge.source);
+        visit(edge.source);
+      }
+    };
+    visit(target.id);
+    const ancestors = graph.nodes.filter((node) => ancestorIds.has(node.id));
+    const recentRuns = ancestorIds.size ? await this.prisma.nodeRun.findMany({
+      where: { nodeId: { in: [...ancestorIds] }, status: 'SUCCEEDED', run: { userId, projectId: input.projectId } },
+      select: { nodeId: true, output: true },
+      orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
+      take: Math.max(50, ancestorIds.size * 10),
+    }) : [];
+    const latestOutput = new Map<string, Prisma.JsonValue | null>();
+    for (const run of recentRuns) if (!latestOutput.has(run.nodeId)) latestOutput.set(run.nodeId, run.output);
+
+    const staticAssetIds = ancestors.flatMap((node) => node.type === 'asset.reference' ? node.config.assetIds : []);
+    const outputAssetIds = recentRuns.flatMap((run) => assetIdsFromOutput(run.output));
+    const assetIds = uniq([...staticAssetIds, ...outputAssetIds]);
+    const assets = assetIds.length ? await this.prisma.asset.findMany({
+      where: { id: { in: assetIds }, userId, status: 'READY', deletedAt: null },
+      select: { id: true, kind: true },
+    }) : [];
+    const kindByAssetId = new Map(assets.map((asset) => [asset.id, asset.kind]));
+    const kindMap = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
+    const sources = ancestors.map((node) => {
+      const ids = node.type === 'asset.reference' ? node.config.assetIds : assetIdsFromOutput(latestOutput.get(node.id) ?? null);
+      return {
+        nodeId: node.id,
+        mediaKinds: uniq(ids.map((id) => kindByAssetId.get(id)).filter((kind): kind is keyof typeof kindMap => Boolean(kind)).map((kind) => kindMap[kind])),
+      };
+    });
+    const references = buildPromptReferenceManifest(graph, target.id, sources);
+    const upstreamText = ancestors.map((node) => {
+      const generated = textFromOutput(latestOutput.get(node.id) ?? null);
+      if (generated) return generated;
+      if (node.type === 'input.text') return node.config.content?.template ?? node.config.text;
+      return '';
+    }).filter(Boolean).join('\n\n');
+    const prompt = upstreamText ? `${input.content.template}\n\n上游输入：\n${upstreamText}` : input.content.template;
+    const result = await this.optimize({
+      userId,
+      textProviderConfigId: input.textProviderConfigId,
+      textModelId: input.textModelId,
+      targetModel: input.targetModel,
+      prompt,
+      references,
+    });
+    return { text: result.text, providerText: result.providerText };
+  }
+}

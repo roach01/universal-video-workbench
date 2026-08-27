@@ -1,0 +1,52 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ServerConfigService } from '../src/server-config/server-config.service.js';
+
+const directories: string[] = [];
+
+function environment(dataDirectory: string) {
+  const values: Record<string, string> = {
+    SERVER_DATA_DIR: dataDirectory,
+    SERVER_RUNTIME: 'local',
+    TEXT_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+  };
+  return { getOrThrow: (key: string) => values[key] } as never;
+}
+
+afterEach(async () => {
+  await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+});
+
+describe('ServerConfigService', () => {
+  it('persists first-run configuration and encrypts provider credentials at rest', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-server-config-'));
+    directories.push(directory);
+    const service = new ServerConfigService(environment(directory));
+
+    await service.load();
+    expect(service.getStatus().state).toBe('REQUIRED');
+
+    await service.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
+    const credential = service.encryptCredential('sk-image-provider-secret');
+    await service.replaceImageProviders([{
+      id: 'provider-1',
+      name: 'Studio Images',
+      protocol: 'openai-images',
+      baseUrl: 'https://images.example.test/v1',
+      credential,
+      apiKeyHint: '••••cret',
+      models: ['image-model-1'],
+      enabled: true,
+    }]);
+
+    const serialized = await readFile(service.configPath, 'utf8');
+    expect(serialized).not.toContain('sk-image-provider-secret');
+
+    const reloaded = new ServerConfigService(environment(directory));
+    await reloaded.load();
+    expect(reloaded.getStatus()).toMatchObject({ state: 'READY', databaseKind: 'sqlite', storageKind: 'local' });
+    expect(reloaded.decryptCredential(reloaded.requireConfig().imageProviders[0]!.credential!)).toBe('sk-image-provider-secret');
+  });
+});

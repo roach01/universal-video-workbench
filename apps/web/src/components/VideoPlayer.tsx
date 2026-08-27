@@ -1,4 +1,4 @@
-import { MediaPlayer, MediaProvider, type MediaPlayerInstance, type VideoMimeType } from '@vidstack/react';
+import { MediaPlayer, MediaProvider, type VideoMimeType } from '@vidstack/react';
 import { DefaultVideoLayout, defaultLayoutIcons } from '@vidstack/react/player/layouts/default';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -37,7 +37,6 @@ function shouldAdoptRefreshedSource(current: string, next: string, now = Date.no
 }
 
 export default function VideoPlayer({ src, title, compact = false, mimeType = 'video/mp4', resourceKey }: VideoPlayerProps) {
-  const player = useRef<MediaPlayerInstance>(null);
   const [displaySource, setDisplaySource] = useState(src);
   const [loadState, setLoadState] = useState<VideoLoadState>('loading');
   const [reloadVersion, setReloadVersion] = useState(0);
@@ -77,23 +76,10 @@ export default function VideoPlayer({ src, title, compact = false, mimeType = 'v
     }
     setLoadState(fallbackState);
   };
-  const playPreview = () => {
-    const current = player.current;
-    if (!current) return;
-    current.muted = true;
-    void current.play().catch(() => undefined);
-  };
-  const resetPreview = () => {
-    const current = player.current;
-    if (!current) return;
-    void current.pause().catch(() => undefined);
-    current.currentTime = 0;
-  };
   return (
-    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerEnter={playPreview} onPointerLeave={resetPreview} onPointerDown={(event) => event.stopPropagation()}>
+    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerDown={(event) => event.stopPropagation()}>
       <MediaPlayer
         key={`${displaySource}:${reloadVersion}`}
-        ref={player}
         className="video-player"
         title={title}
         src={{ src: displaySource, type: mimeType as VideoMimeType }}

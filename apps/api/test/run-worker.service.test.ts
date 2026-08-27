@@ -8,6 +8,7 @@ describe('RunWorkerService', () => {
       .mockResolvedValueOnce({ count: 1 })
       .mockResolvedValueOnce({ count: 0 });
     const prisma = {
+      refresh: vi.fn().mockResolvedValue(true),
       run: {
         findMany: vi.fn().mockResolvedValue([{ id: 'run-1' }, { id: 'run-2' }]),
         updateMany,
@@ -28,6 +29,7 @@ describe('RunWorkerService', () => {
     const updateRun = vi.fn();
     const updateNode = vi.fn();
     const prisma = {
+      refresh: vi.fn().mockResolvedValue(true),
       run: {
         findMany: vi.fn().mockResolvedValue([{
           id: 'run-1',
@@ -52,7 +54,7 @@ describe('RunWorkerService', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-08-25T12:00:00.000Z'));
     const findMany = vi.fn().mockResolvedValue([]);
-    const worker = new RunWorkerService({ run: { findMany } } as never, { execute: vi.fn() } as never, {
+    const worker = new RunWorkerService({ refresh: vi.fn().mockResolvedValue(true), run: { findMany } } as never, { execute: vi.fn() } as never, {
       getOrThrow: (key: string) => key === 'WORKER_CONCURRENCY' ? 2 : 60_000,
     } as never);
 

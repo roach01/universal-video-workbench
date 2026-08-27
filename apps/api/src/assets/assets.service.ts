@@ -11,7 +11,7 @@ import sanitizeFilename from 'sanitize-filename';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { R2StorageService } from './r2-storage.service.js';
+import { AssetStorageService } from './asset-storage.service.js';
 
 const prismaKinds: Record<AssetKind, PrismaAssetKind> = { image: 'IMAGE', audio: 'AUDIO', video: 'VIDEO' };
 const apiKinds: Record<PrismaAssetKind, AssetKind> = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' };
@@ -20,7 +20,7 @@ const apiKinds: Record<PrismaAssetKind, AssetKind> = { IMAGE: 'image', AUDIO: 'a
 export class AssetsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly storage: R2StorageService,
+    private readonly storage: AssetStorageService,
     private readonly config: ConfigService<Environment, true>,
   ) {}
 
@@ -35,7 +35,7 @@ export class AssetsService {
     const folderId = await this.resolveFolderId(userId, input.kind, input.folderId);
     this.storage.assertConfigured();
     const id = nanoid(24);
-    const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${userId}/assets/${id}`;
+    const key = `${this.storage.keyPrefix()}/${userId}/assets/${id}`;
     const uploadUrl = await this.storage.createUploadUrl(key, input.mimeType, input.size);
     const asset = await this.prisma.asset.create({
       data: {
@@ -146,6 +146,11 @@ export class AssetsService {
     return { url: await this.storage.createReadUrl(asset.r2Key, provider), expiresIn: this.config.getOrThrow(provider ? 'R2_PROVIDER_URL_TTL_SECONDS' : 'R2_READ_URL_TTL_SECONDS') };
   }
 
+  async createProviderReference(userId: string, assetId: string) {
+    const asset = await this.requireAsset(userId, assetId, ['READY']);
+    return this.storage.createProviderReference(asset.r2Key, asset.mimeType);
+  }
+
   async createDownloadUrl(userId: string, assetId: string) {
     const asset = await this.requireAsset(userId, assetId, ['READY']);
     return { url: await this.storage.createReadUrl(asset.r2Key, false, asset.originalName), expiresIn: this.config.getOrThrow('R2_READ_URL_TTL_SECONDS') };
@@ -161,7 +166,7 @@ export class AssetsService {
 
   async storeGenerated(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; body: Uint8Array }) {
     const id = nanoid(24);
-    const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${input.userId}/assets/${id}`;
+    const key = `${this.storage.keyPrefix()}/${input.userId}/assets/${id}`;
     const uploaded = await this.storage.put(key, input.body, input.mimeType);
     const kind = this.kindForMime(input.mimeType);
     const folderId = await this.resolveFolderId(input.userId, kind);
@@ -191,7 +196,7 @@ export class AssetsService {
     const kind = this.kindForMime(input.mimeType);
     if (stats.size > this.limitFor(kind)) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
     const id = nanoid(24);
-    const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${input.userId}/assets/${id}`;
+    const key = `${this.storage.keyPrefix()}/${input.userId}/assets/${id}`;
     const uploaded = await this.storage.putFile(key, input.filePath, stats.size, input.mimeType);
     const folderId = await this.resolveFolderId(input.userId, kind);
     return this.prisma.asset.create({

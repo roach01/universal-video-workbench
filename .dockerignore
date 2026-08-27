@@ -1,0 +1,11 @@
+.git
+.env
+data
+node_modules
+**/node_modules
+**/dist
+apps/api/generated
+artifacts
+playwright-report
+test-results
+*.log

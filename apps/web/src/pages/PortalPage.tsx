@@ -482,7 +482,7 @@ export default function PortalPage({ view }: { view: PortalView }) {
       {view === 'projects' && <ProjectView projects={projects.data ?? []} onRefresh={() => projects.refetch()} notify={notify} />}
       {view === 'assets' && <AssetView assets={assets.data ?? []} folders={folders.data ?? []} projects={projects.data ?? []} onRefreshAssets={() => assets.refetch()} onRefreshFolders={() => folders.refetch()} notify={notify} />}
       {view === 'skills' && <SkillsView skills={skills.data ?? []} onRefresh={() => skills.refetch()} notify={notify} />}
-      {view === 'settings' && <ComfyUiSettings notify={notify} />}
+      {view === 'settings' && <ComfyUiSettings notify={notify} isAdmin={me.data?.role === 'ADMIN'} />}
       {toast && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>{toast}</motion.div>}
     </div>
   );

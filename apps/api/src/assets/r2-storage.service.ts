@@ -8,41 +8,52 @@ import { ConfigService } from '@nestjs/config';
 import { create as createContentDisposition } from 'content-disposition';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
+import { ServerConfigService } from '../server-config/server-config.service.js';
 
 @Injectable()
 export class R2StorageService {
-  private readonly client: S3Client;
+  private client: S3Client | null = null;
+  private signature = '';
 
-  constructor(private readonly config: ConfigService<Environment, true>) {
+  constructor(
+    private readonly config: ConfigService<Environment, true>,
+    private readonly serverConfig: ServerConfigService,
+  ) {}
+
+  private clientForSettings(): S3Client {
+    const settings = this.settings();
+    const signature = JSON.stringify(settings);
+    if (this.client && signature === this.signature) return this.client;
+    this.client?.destroy();
     this.client = new S3Client({
-      region: config.getOrThrow('R2_REGION'),
-      endpoint: config.getOrThrow('R2_ENDPOINT') || 'https://invalid.r2.local',
+      region: settings.region,
+      endpoint: settings.endpoint,
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: {
-        accessKeyId: config.getOrThrow('R2_ACCESS_KEY_ID') || 'not-configured',
-        secretAccessKey: config.getOrThrow('R2_SECRET_ACCESS_KEY') || 'not-configured',
+        accessKeyId: settings.accessKeyId,
+        secretAccessKey: settings.secretAccessKey,
       },
     });
+    this.signature = signature;
+    return this.client;
   }
 
   assertConfigured(): void {
-    for (const key of ['R2_ENDPOINT', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'] as const) {
-      if (!this.config.getOrThrow(key)) throw new DomainError('R2_NOT_CONFIGURED', 'Cloudflare R2 尚未配置', HttpStatus.SERVICE_UNAVAILABLE, { missing: key });
-    }
+    this.settings();
   }
 
   async createUploadUrl(key: string, mimeType: string, size: number): Promise<string> {
     this.assertConfigured();
-    return getSignedUrl(this.client, new PutObjectCommand({
-      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, ContentType: mimeType, ContentLength: size,
+    return getSignedUrl(this.clientForSettings(), new PutObjectCommand({
+      Bucket: this.settings().bucketName, Key: key, ContentType: mimeType, ContentLength: size,
     }), { expiresIn: this.config.getOrThrow('R2_UPLOAD_URL_TTL_SECONDS') });
   }
 
   async createReadUrl(key: string, provider = false, downloadName?: string): Promise<string> {
     this.assertConfigured();
-    return getSignedUrl(this.client, new GetObjectCommand({
-      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'),
+    return getSignedUrl(this.clientForSettings(), new GetObjectCommand({
+      Bucket: this.settings().bucketName,
       Key: key,
       ...(downloadName ? { ResponseContentDisposition: createContentDisposition(downloadName) } : {}),
     }), {
@@ -52,14 +63,14 @@ export class R2StorageService {
 
   async head(key: string): Promise<{ size: number; mimeType: string | undefined; etag: string | undefined }> {
     this.assertConfigured();
-    const result = await this.client.send(new HeadObjectCommand({ Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key }));
+    const result = await this.clientForSettings().send(new HeadObjectCommand({ Bucket: this.settings().bucketName, Key: key }));
     return { size: result.ContentLength ?? 0, mimeType: result.ContentType, etag: result.ETag?.replaceAll('"', '') };
   }
 
   async readPrefix(key: string, maxBytes = 4_100): Promise<Uint8Array> {
     this.assertConfigured();
-    const result = await this.client.send(new GetObjectCommand({
-      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, Range: `bytes=0-${maxBytes - 1}`,
+    const result = await this.clientForSettings().send(new GetObjectCommand({
+      Bucket: this.settings().bucketName, Key: key, Range: `bytes=0-${maxBytes - 1}`,
     }));
     if (!result.Body) throw new DomainError('ASSET_EMPTY', '素材内容为空');
     return result.Body.transformToByteArray();
@@ -67,16 +78,16 @@ export class R2StorageService {
 
   async put(key: string, body: Uint8Array, mimeType: string): Promise<{ etag: string | undefined }> {
     this.assertConfigured();
-    const result = await this.client.send(new PutObjectCommand({
-      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, Body: body, ContentType: mimeType, ContentLength: body.byteLength,
+    const result = await this.clientForSettings().send(new PutObjectCommand({
+      Bucket: this.settings().bucketName, Key: key, Body: body, ContentType: mimeType, ContentLength: body.byteLength,
     }));
     return { etag: result.ETag?.replaceAll('"', '') };
   }
 
   async putFile(key: string, filePath: string, size: number, mimeType: string): Promise<{ etag: string | undefined }> {
     this.assertConfigured();
-    const result = await this.client.send(new PutObjectCommand({
-      Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key, Body: createReadStream(filePath), ContentType: mimeType, ContentLength: size,
+    const result = await this.clientForSettings().send(new PutObjectCommand({
+      Bucket: this.settings().bucketName, Key: key, Body: createReadStream(filePath), ContentType: mimeType, ContentLength: size,
     }));
     return { etag: result.ETag?.replaceAll('"', '') };
   }
@@ -84,7 +95,7 @@ export class R2StorageService {
   async downloadToFile(key: string, filePath: string): Promise<void> {
     this.assertConfigured();
     try {
-      const result = await this.client.send(new GetObjectCommand({ Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key }));
+      const result = await this.clientForSettings().send(new GetObjectCommand({ Bucket: this.settings().bucketName, Key: key }));
       if (!result.Body || !('pipe' in result.Body)) throw new DomainError('ASSET_DOWNLOAD_FAILED', '素材无法从 R2 流式读取', HttpStatus.BAD_GATEWAY);
       await pipeline(result.Body as Readable, createWriteStream(filePath, { flags: 'wx' }));
     } catch (error) {
@@ -95,6 +106,12 @@ export class R2StorageService {
 
   async delete(key: string): Promise<void> {
     this.assertConfigured();
-    await this.client.send(new DeleteObjectCommand({ Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key }));
+    await this.clientForSettings().send(new DeleteObjectCommand({ Bucket: this.settings().bucketName, Key: key }));
+  }
+
+  private settings() {
+    const storage = this.serverConfig.getConfig()?.storage;
+    if (!storage || storage.kind !== 'r2') throw new DomainError('R2_NOT_CONFIGURED', 'Cloudflare R2 尚未配置', HttpStatus.SERVICE_UNAVAILABLE);
+    return storage;
   }
 }

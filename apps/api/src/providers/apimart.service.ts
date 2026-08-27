@@ -5,6 +5,7 @@ import pRetry, { AbortError } from 'p-retry';
 import { z } from 'zod';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
+import type { ImageProviderConnection } from '../image-provider-configs/image-provider-configs.service.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
 
 const submissionSchema = z.object({
@@ -16,28 +17,28 @@ export interface ImageSubmission {
   prompt: string;
   size: string;
   resolution: string;
-  imageUrls?: string[];
+  imageReferences?: string[];
 }
 
 @Injectable()
 export class ApiMartService {
   constructor(private readonly config: ConfigService<Environment, true>) {}
 
-  async submit(input: ImageSubmission): Promise<string> {
-    const apiKey = this.config.getOrThrow('APIMART_API_KEY');
+  async submit(input: ImageSubmission, connection?: ImageProviderConnection): Promise<string> {
+    const apiKey = connection?.apiKey ?? this.config.getOrThrow('APIMART_API_KEY');
     if (!apiKey) throw new DomainError('APIMART_NOT_CONFIGURED', 'APIMart 尚未配置', HttpStatus.SERVICE_UNAVAILABLE);
-    if (input.imageUrls && input.imageUrls.length > 16) throw new DomainError('TOO_MANY_REFERENCE_IMAGES', '图生图最多支持 16 张参考图');
+    if (input.imageReferences && input.imageReferences.length > 16) throw new DomainError('TOO_MANY_REFERENCE_IMAGES', '图生图最多支持 16 张参考图');
     const body = {
-      model: this.config.getOrThrow('APIMART_MODEL'),
+      model: connection?.model ?? this.config.getOrThrow('APIMART_MODEL'),
       prompt: input.prompt,
       n: 1,
       size: input.size,
       resolution: input.resolution,
-      ...(input.imageUrls?.length ? { image_urls: input.imageUrls } : {}),
+      ...(input.imageReferences?.length ? { image_urls: input.imageReferences } : {}),
     };
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl()}/images/generations`, {
+      response = await fetch(`${connection?.baseUrl ?? this.baseUrl()}/images/generations`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -54,11 +55,11 @@ export class ApiMartService {
     return parsed.data.data[0]!.task_id;
   }
 
-  async poll(taskId: string, shouldContinue?: () => Promise<boolean>): Promise<string> {
+  async poll(taskId: string, shouldContinue?: () => Promise<boolean>, connection?: ImageProviderConnection): Promise<string> {
     const deadline = Date.now() + this.config.getOrThrow('APIMART_JOB_TIMEOUT_MS');
     while (Date.now() < deadline) {
       if (shouldContinue && !(await shouldContinue())) throw new Error('RUN_INTERRUPTED');
-      const payload = await pRetry(() => this.getTask(taskId), { retries: 3, minTimeout: 500, maxTimeout: 4_000 });
+      const payload = await pRetry(() => this.getTask(taskId, connection), { retries: 3, minTimeout: 500, maxTimeout: 4_000 });
       const data = this.taskData(payload);
       const status = String(data.status ?? '').toLowerCase();
       if (status === 'completed') {
@@ -101,9 +102,9 @@ export class ApiMartService {
     return { body, mimeType };
   }
 
-  private async getTask(taskId: string): Promise<unknown> {
-    const response = await fetch(`${this.baseUrl()}/tasks/${encodeURIComponent(taskId)}?language=en`, {
-      headers: { Authorization: `Bearer ${this.config.getOrThrow('APIMART_API_KEY')}` },
+  private async getTask(taskId: string, connection?: ImageProviderConnection): Promise<unknown> {
+    const response = await fetch(`${connection?.baseUrl ?? this.baseUrl()}/tasks/${encodeURIComponent(taskId)}?language=en`, {
+      headers: { Authorization: `Bearer ${connection?.apiKey ?? this.config.getOrThrow('APIMART_API_KEY')}` },
     });
     if (!response.ok) {
       if (response.status >= 400 && response.status < 500) throw new AbortError(`Task query rejected with ${response.status}`);

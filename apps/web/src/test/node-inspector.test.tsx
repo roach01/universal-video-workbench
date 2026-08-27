@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import NodeInspector from '../components/NodeInspector';
 import type { WorkflowNode } from '../types';
 
@@ -19,6 +19,14 @@ const node = {
     output: { port: 'output', kind: 'text', file: '旧名称.txt' },
   },
 } as WorkflowNode;
+
+const textProviderConfig = {
+  id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek' as const, baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
+  models: [{ id: 'deepseek-v4-flash', source: 'discovered' as const }], modelsFetchedAt: '2026-08-27T00:00:00Z',
+  createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z',
+};
+
+afterEach(cleanup);
 
 describe('NodeInspector', () => {
   it('edits the selected node name from the inspector and can remove a grouped node', () => {
@@ -102,7 +110,7 @@ describe('NodeInspector', () => {
         kind: 'PROMPT',
         glyph: 'OPT',
         nodeType: 'optimize.prompt',
-        config: { targetModel: 'minimax-h3', model: 'deepseek-v4-flash', prompt: '生成 15 秒视频提示词', referenceRoles: {} },
+        config: { targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '生成 15 秒视频提示词', referenceRoles: {} },
         output: { port: 'output', kind: 'text', file: 'H3 提示词优化.txt' },
       },
     } as unknown as WorkflowNode;
@@ -128,6 +136,7 @@ describe('NodeInspector', () => {
       referenceRoles={{ 'image-node': 'style' }}
       onChangeReferenceRole={vi.fn()}
       assets={[]}
+      textProviderConfigs={[textProviderConfig]}
       onChange={vi.fn()}
       onRun={vi.fn()}
       onDuplicate={vi.fn()}
@@ -143,6 +152,90 @@ describe('NodeInspector', () => {
     expect(screen.getAllByRole('button', { name: '@人物定妆.png' })[0]).toHaveClass('node-reference-token', 'mention');
     expect(screen.getByText('用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '运行此节点' }).at(-1)).toBeEnabled();
+  });
+
+  it('marks a deleted text-provider reference as pending reconfiguration', () => {
+    const generatedNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '文案生成', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+        config: { textProviderConfigId: 'deleted-config', textModelId: 'old-model', prompt: '扩写文案' },
+      },
+    } as unknown as WorkflowNode;
+
+    render(<NodeInspector
+      node={generatedNode}
+      upstream={[]}
+      assets={[]}
+      textProviderConfigs={[]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByRole('combobox', { name: '生文服务' })).toHaveTextContent('待重新配置');
+    expect(screen.getByRole('button', { name: '请选择生文服务和模型' })).toBeDisabled();
+  });
+
+  it('optimizes a video prompt inline, keeps the compact role row, and supports one-step undo', async () => {
+    const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
+    const videoNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+        config: {
+          prompt: '让人物奔跑',
+          content: { html: '<p>让人物奔跑</p>', template: '让人物奔跑', mentions: [] },
+          provider: 'comfyui', comfyUiConfigId: 'cfg-1',
+          promptOptimization: { targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' },
+        },
+        output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
+      },
+    } as unknown as WorkflowNode;
+    const reference = {
+      ...node, id: 'image-node', parentId: undefined,
+      data: { ...node.data, name: '全能参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: { assetIds: ['asset-1'] }, output: { port: 'output', kind: 'image', file: '全能参考.png' } },
+    } as unknown as WorkflowNode;
+    const onChange = vi.fn();
+    const onOptimizeVideoPrompt = vi.fn().mockResolvedValue({ text: '{{node:image-node}} <Subject 1> runs.', providerText: '<Subject 1> runs.' });
+    const { container } = render(<NodeInspector
+      node={videoNode}
+      upstream={[reference]}
+      directUpstream={[reference]}
+      assets={[]}
+      comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z' }]}
+      textProviderConfigs={[textProviderConfig]}
+      onOptimizeVideoPrompt={onOptimizeVideoPrompt}
+      onChangeReferenceRole={vi.fn()}
+      onChange={onChange}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    const roleRow = container.querySelector('.video-optimizer-reference-roles .optimizer-reference-role');
+    expect(roleRow?.children).toHaveLength(2);
+    expect(roleRow?.querySelector('.mention')).toHaveTextContent('@全能参考');
+    fireEvent.click(within(container).getByRole('button', { name: '优化提示词' }));
+    await waitFor(() => expect(onOptimizeVideoPrompt).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'node-1', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' })));
+    expect(await screen.findByText('已优化')).toBeInTheDocument();
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ prompt: '{{node:image-node}} <Subject 1> runs.' }) }));
+
+    fireEvent.click(within(container.querySelector('.optimization-success') as HTMLElement).getByRole('button', { name: '撤销' }));
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ config: expect.objectContaining({ prompt: '让人物奔跑' }) }));
   });
 
   it('keeps LibTV configurable while clearly disabling execution', () => {
@@ -188,7 +281,7 @@ describe('NodeInspector', () => {
         kind: 'TEXT API',
         glyph: 'LLM',
         nodeType: 'generate.text',
-        config: { model: 'deepseek-v4-flash', prompt: '优化提示词' },
+        config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '优化提示词' },
         runtime: {
           id: 'node-run-1', nodeId: 'text-node', nodeType: 'generate.text', status: 'SUCCEEDED', attempt: 1, provider: 'deepseek',
           input: { references: [{ token: '{{node:image-node}}', nodeId: 'image-node', nodeName: '白白1.png', nodeType: 'asset.reference' }] },
@@ -206,6 +299,7 @@ describe('NodeInspector', () => {
       node={generatedNode}
       upstream={[]}
       assets={[]}
+      textProviderConfigs={[textProviderConfig]}
       onChange={vi.fn()}
       onRun={vi.fn()}
       onDuplicate={vi.fn()}
