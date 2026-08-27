@@ -44,7 +44,7 @@ describe('WorkflowCanvas node reference context', () => {
           <WorkflowCanvas
             assets={[]}
             initialGraph={graph}
-            run={run}
+            runs={[run]}
             onGraphChange={vi.fn()}
             onUpload={vi.fn(async () => [])}
             onRenameAsset={vi.fn(async () => undefined)}
@@ -97,7 +97,7 @@ describe('WorkflowCanvas node reference context', () => {
           <WorkflowCanvas
             assets={[]}
             initialGraph={graph}
-            run={run}
+            runs={[run]}
             onGraphChange={onGraphChange}
             onUpload={vi.fn(async () => [])}
             onRenameAsset={vi.fn(async () => undefined)}

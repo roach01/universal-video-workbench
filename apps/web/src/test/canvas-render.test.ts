@@ -1,6 +1,7 @@
+import type { RunDetailDto } from '@uvb/contracts';
 import type { CanvasFlowNode, WorkflowNode } from '../types';
 import { describe, expect, it, vi } from 'vitest';
-import { decorateCanvasNodes } from '../lib/canvas-render';
+import { decorateCanvasNodes, runtimeByNodeFromRuns } from '../lib/canvas-render';
 
 const makeNode = (id: string, x: number): WorkflowNode => ({
   id,
@@ -16,7 +17,58 @@ const makeNode = (id: string, x: number): WorkflowNode => ({
   },
 });
 
+const makeRun = (id: string, nodeId: string, status: RunDetailDto['nodeRuns'][number]['status'], createdAt: string): RunDetailDto => ({
+  id,
+  projectId: 'project-1',
+  mode: 'NODE',
+  targetNodeId: nodeId,
+  status: status === 'RUNNING' ? 'RUNNING' : 'SUCCEEDED',
+  progress: status === 'RUNNING' ? 50 : 100,
+  attempt: 1,
+  errorCategory: null,
+  errorMessage: null,
+  diagnostic: null,
+  createdAt,
+  updatedAt: createdAt,
+  nodeRuns: [{
+    id: `${id}:${nodeId}`,
+    nodeId,
+    nodeType: 'generate.image',
+    status,
+    attempt: 1,
+    provider: 'test',
+    input: null,
+    output: status === 'SUCCEEDED' ? { assetIds: [] } : null,
+    errorCategory: null,
+    errorMessage: null,
+    diagnostic: null,
+    startedAt: createdAt,
+    finishedAt: status === 'SUCCEEDED' ? createdAt : null,
+    updatedAt: createdAt,
+  }],
+  artifacts: [],
+});
+
 describe('canvas render decoration', () => {
+  it('keeps runtime state for different nodes from concurrent runs', () => {
+    const runtimeByNode = runtimeByNodeFromRuns([
+      makeRun('run-new', 'node-b', 'RUNNING', '2026-08-27T02:00:00.000Z'),
+      makeRun('run-old', 'node-a', 'RUNNING', '2026-08-27T01:00:00.000Z'),
+    ]);
+
+    expect(runtimeByNode.get('node-a')).toMatchObject({ id: 'run-old:node-a', status: 'RUNNING' });
+    expect(runtimeByNode.get('node-b')).toMatchObject({ id: 'run-new:node-b', status: 'RUNNING' });
+  });
+
+  it('does not let a cached terminal result hide an in-flight run for the same node', () => {
+    const runtimeByNode = runtimeByNodeFromRuns([
+      makeRun('run-new', 'node-a', 'SUCCEEDED', '2026-08-27T02:00:00.000Z'),
+      makeRun('run-old', 'node-a', 'RUNNING', '2026-08-27T01:00:00.000Z'),
+    ]);
+
+    expect(runtimeByNode.get('node-a')).toMatchObject({ id: 'run-old:node-a', status: 'RUNNING' });
+  });
+
   it('preserves untouched node objects while one node moves', () => {
     const firstSource: CanvasFlowNode[] = [makeNode('moving', 0), makeNode('still', 240)];
     const options = {

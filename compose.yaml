@@ -36,7 +36,7 @@ services:
       context: .
       target: runtime
     restart: unless-stopped
-    command: ["sh", "-c", "node apps/api/dist/bootstrap-runtime.js && node apps/api/dist/worker.js"]
+    command: ["node", "apps/api/dist/worker.js"]
     env_file:
       - path: .env
         required: false

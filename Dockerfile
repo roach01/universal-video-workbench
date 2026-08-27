@@ -34,7 +34,7 @@ WORKDIR /app
 COPY --from=build /app /app
 EXPOSE 55001
 
-CMD ["node", "apps/api/dist/main.js"]
+CMD ["sh", "-c", "node apps/api/dist/bootstrap-runtime.js && node apps/api/dist/main.js"]
 
 FROM caddy:2.10.2-alpine AS web
 

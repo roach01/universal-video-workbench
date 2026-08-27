@@ -63,7 +63,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-然后打开 <http://127.0.0.1:55000> 完成首次初始化。`uvb_data` 命名卷同时保存运行密钥、服务器配置、SQLite 与本地素材。普通的 `docker compose down` 不会删除该卷。
+然后打开 <http://127.0.0.1:55000> 完成首次初始化。`uvb_data` 命名卷同时保存运行密钥、服务器配置、SQLite 与本地素材。普通的 `docker compose down` 不会删除该卷。后续更新代码并重新启动时，API 会在接收请求前自动部署 pending migrations，Worker 会等待 API 就绪后再启动。
 
 若容器需要连接宿主机上的 MySQL/PostgreSQL，连接地址中的主机名应使用 `host.docker.internal`，不能使用容器自身的 `127.0.0.1`。
 
@@ -144,5 +144,7 @@ pnpm docker:logs
 - 初始化状态：<http://127.0.0.1:55001/api/v1/setup/status>
 
 配置缺失时业务 API 返回 `SETUP_REQUIRED`；配置文件或数据库不可用时返回独立的降级状态，不会把用户送进一个不可工作的画布。
+
+未预期的 HTTP 5xx 会在 API 容器日志中记录请求 ID、方法、路径、异常类型、Prisma 错误码和堆栈，但不会记录请求体、Cookie 或 Token。可用 `pnpm docker:logs` 按响应中的 `requestId` 定位。
 
 更多产品与视觉说明见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/PRD.md](docs/PRD.md)。

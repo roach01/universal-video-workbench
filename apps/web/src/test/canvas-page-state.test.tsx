@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,9 +22,13 @@ vi.mock('../store/session', () => ({
 }));
 
 vi.mock('../components/WorkflowCanvas', () => ({
-  default: () => {
+  default: (props: { runs?: Array<{ id: string }> }) => {
     const [selected, setSelected] = useState(false);
-    return <button type="button" onClick={() => setSelected(true)}>{selected ? '测试节点已选中' : '选择测试节点'}</button>;
+    const runtimeRuns = props.runs ?? [];
+    return <>
+      <button type="button" onClick={() => setSelected(true)}>{selected ? '测试节点已选中' : '选择测试节点'}</button>
+      <output aria-label="画布运行">{runtimeRuns.map((run) => run.id).join(',')}</output>
+    </>;
   },
 }));
 
@@ -66,5 +70,33 @@ describe('CanvasPage state continuity', () => {
     });
 
     expect(screen.getByRole('button', { name: '测试节点已选中' })).toBeVisible();
+  });
+
+  it('keeps concurrent node runs isolated when a newer run is created', async () => {
+    const now = '2026-08-25T00:00:00.000Z';
+    const summaries = [
+      { id: 'run-new', projectId: 'project-1', mode: 'NODE', targetNodeId: 'node-2', status: 'RUNNING', progress: 20, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
+      { id: 'run-old', projectId: 'project-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
+    ];
+    apiJsonMock.mockImplementation((path: string) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
+      if (path === 'skills') return Promise.resolve([]);
+      if (path === 'runs?projectId=project-1') return Promise.resolve(summaries);
+      if (path === 'runs/run-new') return Promise.resolve({ ...summaries[0], nodeRuns: [], artifacts: [] });
+      if (path === 'runs/run-old') return Promise.resolve({ ...summaries[1], nodeRuns: [], artifacts: [] });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
+          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
   });
 });

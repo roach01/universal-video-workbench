@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -12,7 +11,6 @@ import { PrismaService, toMariaDbAdapterUrl } from '../prisma/prisma.service.js'
 import { ServerConfigService } from '../server-config/server-config.service.js';
 
 const apiDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(import.meta.url);
 
 @Injectable()
 export class SetupService {
@@ -86,7 +84,7 @@ export class SetupService {
       ? 'prisma.sqlite.config.ts'
       : database.kind === 'postgresql' ? 'prisma.postgresql.config.ts' : 'prisma.config.ts';
     const configPath = path.join(apiDirectory, configName);
-    const prismaCli = require.resolve('prisma/build/index.js');
+    const prismaCli = path.join(apiDirectory, 'node_modules/prisma/build/index.js');
     const databaseUrl = database.kind === 'mysql' ? toMariaDbAdapterUrl(database.url).replace(/^mariadb:/, 'mysql:') : this.serverConfig.databaseUrl(database);
     const output = await new Promise<{ code: number | null; stderr: string; stdout: string }>((resolve, reject) => {
       const child = spawn(process.execPath, [prismaCli, 'migrate', 'deploy', '--config', configPath], {
