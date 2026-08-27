@@ -53,6 +53,7 @@ describe('NodeInspector', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '移出分组' }));
     expect(onRemoveFromGroup).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: /运行此节点/ })).not.toBeInTheDocument();
   });
 
   it('enables a ComfyUI video node only after selecting a saved configuration', () => {
@@ -74,7 +75,7 @@ describe('NodeInspector', () => {
         output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
       },
     } as unknown as WorkflowNode;
-    render(<NodeInspector
+    const { container } = render(<NodeInspector
       node={videoNode}
       upstream={[]}
       directUpstream={[{ ...node, id: 'image-1', data: { ...node.data, output: { port: 'output', kind: 'image', file: '参考图.png' } } } as WorkflowNode]}
@@ -92,7 +93,11 @@ describe('NodeInspector', () => {
 
     expect(screen.getByRole('combobox', { name: '视频 Provider' })).toHaveTextContent('ComfyUI');
     expect(screen.getByRole('combobox', { name: 'ComfyUI 配置' })).toHaveTextContent('4090 工作站');
-    expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();
+    const runButton = screen.getByRole('button', { name: '运行此节点' });
+    expect(runButton).toBeEnabled();
+    expect(runButton.closest('.panel-title')).toBeInTheDocument();
+    expect(runButton.closest('.inspector-scroll')).toBeNull();
+    expect(screen.getByRole('button', { name: '收起优化设置' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('图片 1 / 10')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '视频画幅' })).toHaveTextContent('16:9 横屏');
     expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('864 × 480');
@@ -181,7 +186,43 @@ describe('NodeInspector', () => {
     />);
 
     expect(screen.getByRole('combobox', { name: '生文服务' })).toHaveTextContent('待重新配置');
-    expect(screen.getByRole('button', { name: '请选择生文服务和模型' })).toBeDisabled();
+    const runButton = screen.getByRole('button', { name: '运行此节点：请选择生文服务和模型' });
+    expect(runButton).toBeDisabled();
+    expect(runButton).toHaveTextContent('运行此节点');
+    expect(runButton.parentElement).toHaveAttribute('title', '请选择生文服务和模型');
+  });
+
+  it('keeps the fixed header action disabled while the node is running', () => {
+    const runningNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '运行中的文案', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+        config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '扩写文案' },
+        runtime: { status: 'RUNNING', artifacts: [] },
+      },
+    } as unknown as WorkflowNode;
+
+    render(<NodeInspector
+      node={runningNode}
+      upstream={[]}
+      assets={[]}
+      textProviderConfigs={[textProviderConfig]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    const runButton = screen.getByRole('button', { name: '运行中' });
+    expect(runButton).toBeDisabled();
+    expect(runButton.closest('.panel-title')).toBeInTheDocument();
+    expect(runButton.parentElement).toHaveAttribute('title', '节点正在运行');
   });
 
   it('optimizes a video prompt inline, keeps the compact role row, and supports one-step undo', async () => {
@@ -229,8 +270,16 @@ describe('NodeInspector', () => {
     const roleRow = container.querySelector('.video-optimizer-reference-roles .optimizer-reference-role');
     expect(roleRow?.children).toHaveLength(2);
     expect(roleRow?.querySelector('.mention')).toHaveTextContent('@全能参考');
-    expect(screen.getByText('仅控制提示词写法，不改变下方实际视频模型')).toBeInTheDocument();
-    expect(screen.getByText(/15 秒 \/ 9:16 \/ \d+ × \d+/)).toBeInTheDocument();
+    expect(screen.getByText('仅改写提示词，不改变视频模型')).toBeInTheDocument();
+    expect(screen.getByText('MiniMax H3 · DeepSeek / deepseek-v4-flash')).toBeInTheDocument();
+    expect(screen.getByText(/15 秒 · 9:16 · \d+ × \d+/)).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '提示词规范' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '展开优化设置' }));
+    expect(screen.getByRole('combobox', { name: '提示词规范' })).toHaveTextContent('MiniMax H3');
+    expect(screen.getByRole('combobox', { name: '生文服务' })).toHaveTextContent('DeepSeek');
+    expect(screen.getByRole('combobox', { name: '生文模型' })).toHaveTextContent('deepseek-v4-flash');
+    fireEvent.click(screen.getByRole('button', { name: '收起优化设置' }));
+    expect(screen.queryByRole('combobox', { name: '提示词规范' })).not.toBeInTheDocument();
     fireEvent.click(within(container).getByRole('button', { name: '优化提示词' }));
     await waitFor(() => expect(onOptimizeVideoPrompt).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'node-1', targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' })));
     expect(await screen.findByText('已优化')).toBeInTheDocument();
@@ -238,6 +287,48 @@ describe('NodeInspector', () => {
 
     fireEvent.click(within(container.querySelector('.optimization-success') as HTMLElement).getByRole('button', { name: '撤销' }));
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ config: expect.objectContaining({ prompt: '让人物奔跑' }) }));
+  });
+
+  it('keeps the original video prompt when inline optimization fails', async () => {
+    const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
+    const videoNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+        config: {
+          prompt: '保留原始提示词',
+          content: { html: '<p>保留原始提示词</p>', template: '保留原始提示词', mentions: [] },
+          provider: 'comfyui', comfyUiConfigId: 'cfg-1',
+          promptOptimization: { targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' },
+        },
+        output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
+      },
+    } as unknown as WorkflowNode;
+    const onChange = vi.fn();
+
+    render(<NodeInspector
+      node={videoNode}
+      upstream={[]}
+      assets={[]}
+      comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z' }]}
+      textProviderConfigs={[textProviderConfig]}
+      onOptimizeVideoPrompt={vi.fn().mockRejectedValue(new Error('优化服务暂不可用'))}
+      onChange={onChange}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: '优化提示词' }));
+    expect(await screen.findByText('优化服务暂不可用')).toBeInTheDocument();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByText('已优化')).not.toBeInTheDocument();
   });
 
   it('keeps LibTV configurable while clearly disabling execution', () => {
@@ -269,7 +360,10 @@ describe('NodeInspector', () => {
     />);
 
     expect(screen.getByRole('combobox', { name: 'LibTV 模型' })).toHaveTextContent('Wan 3.0');
-    expect(screen.getByRole('button', { name: 'LibTV 暂不可运行' })).toBeDisabled();
+    const runButton = screen.getByRole('button', { name: '运行此节点：LibTV 暂不可运行' });
+    expect(runButton).toBeDisabled();
+    expect(runButton).toHaveTextContent('运行此节点');
+    expect(runButton.parentElement).toHaveAttribute('title', 'LibTV 暂不可运行');
     expect(screen.getByText('LibTV 当前仅保存节点配置，执行逻辑尚未开放。')).toBeInTheDocument();
   });
 

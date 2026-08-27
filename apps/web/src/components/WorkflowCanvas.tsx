@@ -6,7 +6,7 @@ import { canvasGraphSchema, resolveCanvasNodeNameMode, type CanvasGraph, type Ca
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
-import { canvasNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
+import { canvasNodeSize, groupDimensions, layoutCanvasNodes, VIDEO_RESULT_NODE_SIZE } from '../lib/canvas-layout';
 import { decorateCanvasNodes, runtimeByNodeFromRuns, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
 import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type ReferencePreview, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
@@ -113,12 +113,14 @@ const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode
           : node.config;
   const assets = configuredAssets;
   const previewAsset = assets?.length ? allAssets.find((asset) => asset.id === assets[0]) : undefined;
+  const hasVideoResult = node.type === 'generate.video' && node.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'VIDEO');
+  const width = node.width ?? defaultNodeWidth(node, previewAsset);
   return {
     id: node.id,
     type: 'workbench',
     position: node.position,
-    width: node.width ?? defaultNodeWidth(node, previewAsset),
-    ...(node.height ? { height: node.height } : {}),
+    width: hasVideoResult ? Math.max(width, VIDEO_RESULT_NODE_SIZE.width) : width,
+    ...(hasVideoResult ? { height: Math.max(node.height ?? 0, VIDEO_RESULT_NODE_SIZE.height) } : node.height ? { height: node.height } : {}),
     ...(node.groupId ? { parentId: node.groupId, extent: 'parent' as const, expandParent: true } : {}),
     data: {
       name: node.name,
@@ -239,6 +241,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
         const runtime = runtimeByNode.get(node.id);
         if (!runtime || runtime.status !== 'SUCCEEDED') return node;
         let data = node.data;
+        const hasVideoResult = node.data.nodeType === 'generate.video' && runtime.artifacts.some((artifact) => artifact.kind === 'VIDEO');
         const resultSnapshot = resultSnapshotFromRuntime(runtime);
         if (resultSnapshot && !isEqual(resultSnapshot, node.data.resultSnapshot)) {
           data = { ...data, resultSnapshot };
@@ -247,9 +250,11 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
           const name = generatedNodeTitleFromArtifact(runtime.artifacts[0]!.name, runtime.artifacts.length > 1);
           if (name && name !== data.name) data = { ...data, name };
         }
-        if (data === node.data) return node;
+        const width = hasVideoResult ? Math.max(node.width ?? node.measured?.width ?? 0, VIDEO_RESULT_NODE_SIZE.width) : node.width;
+        const height = hasVideoResult ? Math.max(node.height ?? node.measured?.height ?? 0, VIDEO_RESULT_NODE_SIZE.height) : node.height;
+        if (data === node.data && width === node.width && height === node.height) return node;
         changed = true;
-        return { ...node, data };
+        return { ...node, data, ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) };
       });
       return changed ? next : items;
     });

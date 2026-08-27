@@ -121,4 +121,91 @@ describe('WorkflowCanvas node reference context', () => {
       expect(savedNode?.resultSnapshot?.artifacts[0]).not.toHaveProperty('url');
     });
   });
+
+  it('expands a completed video node so its prompt, player, and footer do not overlap', async () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'video-node', name: '视频生成', nameMode: 'auto', type: 'generate.video', position: { x: 0, y: 0 },
+        config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const run = runDetailSchema.parse({
+      id: 'run-video', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
+      errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-27T02:00:00Z', updatedAt: '2026-08-27T02:00:01Z',
+      nodeRuns: [{
+        id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', status: 'SUCCEEDED', attempt: 1, provider: 'comfyui',
+        input: { prompt: '镜头缓慢推进' }, output: { kind: 'assets', assetIds: ['asset-video'] },
+        errorCategory: null, errorMessage: null, diagnostic: null, startedAt: '2026-08-27T02:00:00Z', finishedAt: '2026-08-27T02:00:01Z', updatedAt: '2026-08-27T02:00:01Z',
+      }],
+      artifacts: [{
+        id: 'artifact-video', nodeRunId: 'video-run', assetId: 'asset-video', kind: 'VIDEO', name: '镜头推进.mp4', mimeType: 'video/mp4',
+        textContent: null, jsonContent: null, createdAt: '2026-08-27T02:00:01Z',
+      }],
+    });
+    const onGraphChange = vi.fn();
+
+    render(
+      <ReactFlowProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <WorkflowCanvas
+            assets={[]}
+            initialGraph={graph}
+            runs={[run]}
+            onGraphChange={onGraphChange}
+            onUpload={vi.fn(async () => [])}
+            onRenameAsset={vi.fn(async () => undefined)}
+            onRun={vi.fn()}
+            onToast={vi.fn()}
+          />
+        </div>
+      </ReactFlowProvider>,
+    );
+
+    await waitFor(() => {
+      const savedNode = onGraphChange.mock.calls.map(([savedGraph]) => savedGraph.nodes[0]).find((node) => node?.resultSnapshot);
+      expect(savedNode).toMatchObject({ width: 320, height: 288 });
+    });
+  });
+
+  it('upgrades an older saved video result that still has compact text-node dimensions', async () => {
+    const capturedAt = '2026-08-27T02:00:01Z';
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'video-node', name: '镜头推进', type: 'generate.video', position: { x: 0, y: 0 }, width: 216, height: 210,
+        config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 },
+        resultSnapshot: {
+          output: { kind: 'assets', assetIds: ['asset-video'] },
+          artifacts: [{
+            assetId: 'asset-video', kind: 'VIDEO', name: '镜头推进.mp4', mimeType: 'video/mp4',
+            textContent: null, jsonContent: null, createdAt: capturedAt,
+          }],
+          capturedAt,
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const onGraphChange = vi.fn();
+
+    render(
+      <ReactFlowProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <WorkflowCanvas
+            assets={[]}
+            initialGraph={graph}
+            runs={[]}
+            onGraphChange={onGraphChange}
+            onUpload={vi.fn(async () => [])}
+            onRenameAsset={vi.fn(async () => undefined)}
+            onRun={vi.fn()}
+            onToast={vi.fn()}
+          />
+        </div>
+      </ReactFlowProvider>,
+    );
+
+    await waitFor(() => {
+      expect(onGraphChange.mock.calls.at(-1)?.[0].nodes[0]).toMatchObject({ width: 320, height: 288 });
+    });
+  });
 });

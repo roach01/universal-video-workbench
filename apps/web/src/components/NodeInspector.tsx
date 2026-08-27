@@ -15,7 +15,7 @@ import {
   type VideoAspectRatio,
   type VideoResolution,
 } from '@uvb/contracts';
-import { Check, CircleAlert, Copy, LoaderCircle, Pencil, Play, Sparkles, Trash2, Undo2, Ungroup, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Copy, LoaderCircle, Pencil, Play, Sparkles, Trash2, Undo2, Ungroup, X } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { referenceNamesForRun } from '../lib/node-references';
@@ -153,18 +153,28 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
 }
 
 function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+  const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
+    ? node.data.config.promptOptimization
+    : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
+  const optimizationProvider = textProviderConfigs.find((config) => config.id === promptOptimization.textProviderConfigId);
+  const optimizationModelAvailable = Boolean(optimizationProvider && promptOptimization.textModelId && optimizationProvider.models.some((model) => model.id === promptOptimization.textModelId));
   const [optimizingPrompt, setOptimizingPrompt] = useState(false);
   const [optimizationError, setOptimizationError] = useState('');
   const [optimizationUndo, setOptimizationUndo] = useState<RichTextContent | null>(null);
   const [optimizedPrompt, setOptimizedPrompt] = useState(false);
+  const [optimizationSettingsOverride, setOptimizationSettingsOverride] = useState<boolean | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
   useEffect(() => {
     setOptimizingPrompt(false);
     setOptimizationError('');
     setOptimizationUndo(null);
     setOptimizedPrompt(false);
+    setOptimizationSettingsOverride(null);
     setEditorRevision(0);
   }, [node?.id]);
+  useEffect(() => {
+    if (!optimizationModelAvailable) setOptimizationSettingsOverride(null);
+  }, [optimizationModelAvailable]);
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
@@ -173,12 +183,17 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
   const selectedComfyUiConfigId = String(node.data.config.comfyUiConfigId ?? 'unconfigured');
   const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
   const hasSelectedComfyUiConfig = Boolean(selectedComfyUiConfig);
-  const videoUnavailable = node.data.nodeType === 'generate.video' && (videoProvider === 'libtv' || !hasSelectedComfyUiConfig);
   const isTextNode = node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt' || node.data.nodeType === 'skill.prompt';
   const selectedTextProviderConfigId = typeof node.data.config.textProviderConfigId === 'string' ? node.data.config.textProviderConfigId : undefined;
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
   const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
+  const runDisabledReason = isRunning ? '节点正在运行'
+    : textUnavailable ? '请选择生文服务和模型'
+      : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行'
+        : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
+          : '';
+  const runButtonLabel = isRunning ? '运行中' : '运行此节点';
   const parsedVideoAspectRatio = videoAspectRatioSchema.safeParse(node.data.config.aspectRatio);
   const videoAspectRatio = parsedVideoAspectRatio.success ? parsedVideoAspectRatio.data : '16:9';
   const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
@@ -221,13 +236,14 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
         ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
         : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
   const referencedInputs = [...new Map([...upstream, ...directUpstream].map((item) => [item.id, item])).values()];
-  const promptOptimization = (node.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
-    ? node.data.config.promptOptimization
-    : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
   const parsedOptimizationTarget = promptOptimizerTargetSchema.safeParse(promptOptimization.targetModel);
   const optimizationTarget = parsedOptimizationTarget.success ? parsedOptimizationTarget.data : 'minimax-h3';
-  const optimizationProvider = textProviderConfigs.find((config) => config.id === promptOptimization.textProviderConfigId);
-  const optimizationModelAvailable = Boolean(optimizationProvider && promptOptimization.textModelId && optimizationProvider.models.some((model) => model.id === promptOptimization.textModelId));
+  const optimizationSettingsOpen = optimizationSettingsOverride ?? !optimizationModelAvailable;
+  const optimizationSelectionSummary = optimizationModelAvailable
+    ? `MiniMax H3 · ${optimizationProvider!.name} / ${promptOptimization.textModelId}`
+    : !promptOptimization.textProviderConfigId || !promptOptimization.textModelId
+      ? '未配置生文模型'
+      : !optimizationProvider ? '生文服务已失效' : '生文模型不可用';
   const currentEditorContent = richContent ?? richTextContentFromTemplate(fallbackContent, [...upstream, ...replacementCandidates]);
   const applyEditorContent = (content: RichTextContent) => {
     updateConfig({ content, prompt: content.template });
@@ -267,32 +283,44 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
   }, { image: 0, video: 0, audio: 0 });
   return (
     <aside className="node-inspector" data-od-id="node-inspector">
-      <div className="panel-title"><strong>节点设置</strong><span className="node-glyph">{node.data.glyph}</span></div>
+      <div className="panel-title">
+        <strong>节点设置</strong>
+        {isAigc && <span className="inspector-run-action" title={runDisabledReason || undefined}>
+          <button className="button primary inspector-run-button" aria-label={runDisabledReason && !isRunning ? `${runButtonLabel}：${runDisabledReason}` : runButtonLabel} onClick={onRun} disabled={Boolean(runDisabledReason)}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{runButtonLabel}</button>
+        </span>}
+      </div>
       <div className="inspector-scroll">
         <NodeNameField value={node.data.name} onCommit={(name) => onChange({ name })} />
-        {isAigc && <button className="button primary full inspector-run-button" onClick={onRun} disabled={isRunning || videoUnavailable || textUnavailable}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{isRunning ? '运行中' : textUnavailable ? '请选择生文服务和模型' : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行' : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置' : '运行此节点'}</button>}
         {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容{node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}</span>
           <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} externalRevision={editorRevision} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
-        {node.data.nodeType === 'generate.video' && <section className="video-prompt-optimizer">
-          <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅控制提示词写法，不改变下方实际视频模型</small></header>
-          <div className="field"><span>提示词规范</span><AppSelect ariaLabel="提示词规范" value={optimizationTarget} onValueChange={(value) => updateConfig({ promptOptimization: { ...promptOptimization, targetModel: value } })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div>
-          <TextModelFields configs={textProviderConfigs} providerConfigId={promptOptimization.textProviderConfigId} modelId={promptOptimization.textModelId} prefix="优化" onChange={(textProviderConfigId, textModelId) => updateConfig({ promptOptimization: { ...promptOptimization, textProviderConfigId, textModelId } })} />
-          <div className="optimizer-video-constraints"><span>本次约束</span><strong>{videoDurationSeconds} 秒 / {videoAspectRatio} / {currentVideoDimensions.width} × {currentVideoDimensions.height}</strong></div>
+        {node.data.nodeType === 'generate.video' && <>
+        <section className="video-prompt-optimizer">
+          <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅改写提示词，不改变视频模型</small></header>
           <div className="video-prompt-optimizer-actions">
             <button type="button" className="button secondary optimize-prompt-button" disabled={optimizingPrompt || !currentEditorContent.template.trim() || !optimizationModelAvailable || !onOptimizeVideoPrompt} onClick={() => void optimizeCurrentVideoPrompt()}>{optimizingPrompt ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}{optimizingPrompt ? '优化中…' : '优化提示词'}</button>
             {optimizedPrompt && optimizationUndo && <span className="optimization-success"><Check size={12} />已优化<button type="button" onClick={() => { applyEditorContent(optimizationUndo); setOptimizationUndo(null); setOptimizedPrompt(false); }}><Undo2 size={12} />撤销</button></span>}
           </div>
           {optimizationError && <div className="form-error compact"><CircleAlert size={13} />{optimizationError}</div>}
-          <div className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>引用用途</span><small>为当前视频节点的引用指定主体、首帧、风格等用途</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div>
-        </section>}
+          <button type="button" className="video-prompt-settings-toggle" aria-label={optimizationSettingsOpen ? '收起优化设置' : '展开优化设置'} aria-expanded={optimizationSettingsOpen} onClick={() => setOptimizationSettingsOverride(!optimizationSettingsOpen)}>
+            <span>优化设置</span><strong title={optimizationSelectionSummary}>{optimizationSelectionSummary}</strong><ChevronDown size={14} />
+          </button>
+          {optimizationSettingsOpen && <div className="video-prompt-optimizer-fields">
+            <div className="field"><span>提示词规范</span><AppSelect ariaLabel="提示词规范" value={optimizationTarget} onValueChange={(value) => updateConfig({ promptOptimization: { ...promptOptimization, targetModel: value } })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div>
+            <TextModelFields configs={textProviderConfigs} providerConfigId={promptOptimization.textProviderConfigId} modelId={promptOptimization.textModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ promptOptimization: { ...promptOptimization, textProviderConfigId, textModelId } })} />
+          </div>}
+          <div className="optimizer-video-constraints"><span>当前视频</span><strong>{videoDurationSeconds} 秒 · {videoAspectRatio} · {currentVideoDimensions.width} × {currentVideoDimensions.height}</strong></div>
+        </section>
+        <section className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>引用用途</span><small>决定当前视频中的主体、首帧、风格等语义</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</section>
+        </>}
         {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>提示词规范</span><AppSelect ariaLabel="提示词规范" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
         {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} />}
         {node.data.nodeType === 'generate.image' && <><ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} /><div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div><div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div><div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div></>}
         {node.data.nodeType === 'skill.prompt' && <><div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div><TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} /></>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
+          <header className="video-settings-section-header"><span>生成参数</span><small>控制实际视频生成</small></header>
           <div className="video-parameter-grid">
             <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoAspectRatioOptions} /></div>
             <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>

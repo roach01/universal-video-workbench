@@ -58,7 +58,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(player.currentTime).toBe(7);
   });
 
-  it('shows the official React Flow resize handles only while selected', () => {
+  it('shows only corner resize handles while a connectable node is selected', () => {
     const data = {
       name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
       config: { text: '15 秒视频需求' }, summary: 'input.text', onRename: vi.fn(),
@@ -66,11 +66,12 @@ describe('WorkbenchNode runtime result', () => {
     const { container, unmount } = renderNode(data, true);
 
     const handles = container.querySelectorAll('.flow-node-resize-handle');
-    expect(handles).toHaveLength(8);
-    expect(container.querySelector('.flow-node-resize-handle.line.top:not(.left):not(.right)')).toBeInTheDocument();
-    expect(container.querySelector('.flow-node-resize-handle.line.right:not(.top):not(.bottom)')).toBeInTheDocument();
-    expect(container.querySelector('.flow-node-resize-handle.line.bottom:not(.left):not(.right)')).toBeInTheDocument();
-    expect(container.querySelector('.flow-node-resize-handle.line.left:not(.top):not(.bottom)')).toBeInTheDocument();
+    expect(handles).toHaveLength(4);
+    expect(container.querySelector('.flow-node-resize-handle.handle.top.left')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.handle.top.right')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.handle.bottom.right')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.handle.bottom.left')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line')).not.toBeInTheDocument();
     unmount();
 
     const unselected = renderNode(data, false);

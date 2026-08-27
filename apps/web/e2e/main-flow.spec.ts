@@ -13,6 +13,10 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     { id: 'folder-video', kind: 'video', name: '视频', createdAt: now, updatedAt: now },
   ];
   const comfyUiConfigs: Array<Record<string, unknown>> = [];
+  const textProviderConfigs = [{
+    id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
+    models: [{ id: 'deepseek-v4-flash', source: 'discovered' }], modelsFetchedAt: now, createdAt: now, updatedAt: now,
+  }];
   const skills = [{
     id: 'skill-1',
     name: '分镜润色',
@@ -33,19 +37,20 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace('/api/v1/', '');
+    if (path === 'setup/status') return route.fulfill({ json: { state: 'READY', runtime: 'local', databaseKind: 'sqlite', storageKind: 'local', issue: null } });
     if (path === 'auth/register') {
       refreshSessionAvailable = true;
-      return route.fulfill({ json: { accessToken: 'access-token', user: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', createdAt: now } } });
+      return route.fulfill({ json: { accessToken: 'access-token', user: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', role: 'USER', createdAt: now } } });
     }
     if (path === 'auth/refresh') {
       refreshCalls += 1;
       if (!refreshSessionAvailable) return route.fulfill({ status: 401, json: { code: 'REFRESH_TOKEN_REQUIRED', message: '登录状态已失效', requestId: 'request-refresh' } });
-      return route.fulfill({ json: { accessToken: 'refreshed-access-token', user: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', createdAt: now } } });
+      return route.fulfill({ json: { accessToken: 'refreshed-access-token', user: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', role: 'USER', createdAt: now } } });
     }
     if (request.headers()['authorization'] === 'Bearer expired-access-token') {
       return route.fulfill({ status: 401, json: { code: 'INVALID_ACCESS_TOKEN', message: '访问令牌已过期', requestId: 'request-expired' } });
     }
-    if (path === 'auth/me') return route.fulfill({ json: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', createdAt: now } });
+    if (path === 'auth/me') return route.fulfill({ json: { id: 'user-1', email: 'creator@example.com', displayName: 'Creator', role: 'USER', createdAt: now } });
     if (path === 'projects' && request.method() === 'GET') return route.fulfill({ json: projects });
     if (path === 'projects' && request.method() === 'POST') {
       const body = request.postDataJSON();
@@ -83,6 +88,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     if (/^assets\/asset-\d+\/url$/.test(path)) return route.fulfill({ json: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } });
     if (/^assets\/[^/]+\/download-url$/.test(path)) return route.fulfill({ json: { url: 'http://127.0.0.1:55100/mock-download/artifact' } });
     if (path === 'comfyui-configs' && request.method() === 'GET') return route.fulfill({ json: comfyUiConfigs });
+    if (path === 'text-provider-configs' && request.method() === 'GET') return route.fulfill({ json: textProviderConfigs });
+    if (path === 'image-provider-configs' && request.method() === 'GET') return route.fulfill({ json: [] });
     if (path === 'comfyui-configs' && request.method() === 'POST') {
       const body = request.postDataJSON();
       const config = { id: `cfg-${comfyUiConfigs.length + 1}`, ...body, template: compileComfyUiWorkflowTemplate(body.workflow), createdAt: now, updatedAt: now };
@@ -368,6 +375,9 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   }).toEqual([generateTextFlowNodeId, referenceFlowNodeId].sort());
   await imageCard.click({ position: { x: 8, y: 8 } });
   await expect(imageCard).toHaveClass(/selected/);
+  const imageNodeShell = imageCard.locator('xpath=..');
+  await expect(imageNodeShell.locator('.flow-node-resize-handle')).toHaveCount(4);
+  await expect(imageNodeShell.locator('.flow-node-resize-handle.line')).toHaveCount(0);
   const inspector = page.locator('.node-inspector');
   const inspectorActions = inspector.locator('.inspector-actions');
   await expect.poll(() => inspectorActions.evaluate((element) => element.parentElement?.classList.contains('node-inspector'))).toBe(true);
@@ -396,13 +406,56 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.getByRole('option', { name: /9:16 竖屏/ }).click();
   await expect(inspector.getByRole('combobox', { name: '视频分辨率' })).toContainText('480 × 864');
   await expect(videoCard).toContainText('480 × 864 / 15s');
-  await expect(inspector.getByRole('button', { name: '请选择 ComfyUI 配置' })).toBeDisabled();
+  await expect(inspector.getByRole('button', { name: '运行此节点：请选择 ComfyUI 配置' })).toBeDisabled();
   await inspector.getByRole('combobox', { name: 'ComfyUI 配置' }).click();
   await page.getByRole('option', { name: /4090 工作站/ }).click();
   await expect(inspector.getByRole('button', { name: '运行此节点' })).toBeEnabled();
+  const videoEditor = inspector.locator('.rich-editor-content');
+  await videoEditor.click();
+  await page.keyboard.type('15s vlog');
+  await expect(inspector.getByRole('button', { name: '收起优化设置' })).toBeVisible();
+  await inspector.getByRole('combobox', { name: '生文服务' }).click();
+  await page.getByRole('option', { name: /DeepSeek/ }).click();
+  await expect(inspector.getByRole('button', { name: '展开优化设置' })).toBeVisible();
+  await expect(inspector.getByText('MiniMax H3 · DeepSeek / deepseek-v4-flash')).toBeVisible();
+  await expect(inspector.getByRole('button', { name: '优化提示词' })).toBeEnabled();
+  await referenceCard.locator('.react-flow__handle.source').dragTo(videoCard.locator('.react-flow__handle.target'));
+  await videoCard.click();
+  const videoReferenceRow = inspector.locator('.video-optimizer-reference-roles .optimizer-reference-role').first();
+  await expect(videoReferenceRow.getByRole('button', { name: '@reference.png' })).toBeVisible();
+
+  const verifyInspectorWidth = async (viewportWidth: number, inspectorWidth: number) => {
+    await page.setViewportSize({ width: viewportWidth, height: 900 });
+    await expect.poll(async () => Math.round((await inspector.boundingBox())?.width ?? 0)).toBe(inspectorWidth);
+    const inspectorScroll = inspector.locator('.inspector-scroll');
+    const runButton = inspector.getByRole('button', { name: '运行此节点' });
+    const runButtonY = (await runButton.boundingBox())?.y;
+    await inspectorScroll.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    expect((await runButton.boundingBox())?.y).toBe(runButtonY);
+    await expect(runButton).toBeVisible();
+    await inspectorScroll.evaluate((element) => { element.scrollTop = 0; });
+    expect(await inspector.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const mentionBox = await videoReferenceRow.getByRole('button', { name: '@reference.png' }).boundingBox();
+    const roleBox = await videoReferenceRow.getByRole('combobox', { name: 'reference.png 引用用途' }).boundingBox();
+    expect(Math.round(mentionBox?.height ?? 0)).toBe(32);
+    expect(Math.round(roleBox?.height ?? 0)).toBe(34);
+    expect(Math.round(roleBox?.width ?? 0)).toBe(128);
+    expect(Math.round((roleBox?.x ?? 0) - ((mentionBox?.x ?? 0) + (mentionBox?.width ?? 0)))).toBe(10);
+  };
+  await verifyInspectorWidth(1440, 400);
+  await inspector.getByRole('button', { name: '展开优化设置' }).click();
+  await expect(inspector.getByRole('combobox', { name: '生文服务' })).toBeVisible();
+  await expect(inspector.getByRole('combobox', { name: '生文模型' })).toBeVisible();
+  await inspector.getByRole('button', { name: '收起优化设置' }).click();
+  await verifyInspectorWidth(1200, 330);
+  await inspector.getByRole('button', { name: '展开优化设置' }).click();
+  await expect(inspector.getByRole('combobox', { name: '生文服务' })).toBeVisible();
+  await expect(inspector.getByRole('combobox', { name: '生文模型' })).toBeVisible();
+  await inspector.getByRole('button', { name: '收起优化设置' }).click();
+  await page.setViewportSize({ width: 1280, height: 720 });
   await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
   await page.getByRole('option', { name: 'LibTV' }).click();
-  await expect(inspector.getByRole('button', { name: 'LibTV 暂不可运行' })).toBeDisabled();
+  await expect(inspector.getByRole('button', { name: '运行此节点：LibTV 暂不可运行' })).toBeDisabled();
   await expect(inspector.getByRole('combobox', { name: 'LibTV 模型' })).toHaveText('Seedance 2.5');
   await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
   await page.getByRole('option', { name: 'ComfyUI' }).click();
@@ -551,6 +604,14 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     };
   }).toEqual({ groupName: '脚本流程', groupedNodes: 2 });
 
+  for (const staleRun of runs) {
+    Object.assign(staleRun, { status: 'CANCELLED', progress: 100, updatedAt: now });
+    const staleDetail = runDetails.get(String(staleRun.id));
+    if (staleDetail) Object.assign(staleDetail, {
+      status: 'CANCELLED', progress: 100, updatedAt: now,
+      nodeRuns: (staleDetail.nodeRuns as Array<Record<string, unknown>>).map((nodeRun) => ({ ...nodeRun, status: 'CANCELLED', finishedAt: now, updatedAt: now })),
+    });
+  }
   await page.reload();
   await expect(page.locator('.flow-group').filter({ hasText: '脚本流程' })).toBeVisible();
   await page.locator('.node-palette').getByRole('button', { name: /大纲/ }).click();
@@ -584,6 +645,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard).toContainText('APIMart 尚未配置', { timeout: 5_000 });
   await expect(runPopover).toContainText('配置 APIMART_API_KEY 后重启 Worker');
   await expect(runPopover.getByRole('button', { name: '重试运行' })).toBeVisible();
+  await runPopover.getByRole('button', { name: '重试运行' }).click();
 
   Object.assign(latestRun, { status: 'SUCCEEDED', progress: 100, errorCategory: null, errorMessage: null, diagnostic: null });
   Object.assign(latestRunDetail, {
@@ -592,35 +654,36 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     artifacts: [{ id: 'artifact-image', nodeRunId: 'node-run-image', assetId: 'generated-1', kind: 'IMAGE', name: '定妆图.png', mimeType: 'image/png', textContent: null, jsonContent: null, url: 'http://127.0.0.1:55100/mock-image/generated.png', createdAt: now }],
   });
   await runPopover.getByTitle('刷新').click();
-  await expect(imageCard).toContainText('完成');
-  await expect(imageCard).toContainText('根据 @replacement.png');
-  await expect(imageCard).not.toContainText('assetIds');
-  await expect(imageCard.getByText('图片加载中')).toBeVisible();
-  const generatedImage = imageCard.locator('.flow-node-output-media img');
+  const completedImageCard = page.locator(`.react-flow__node[data-id="${imageFlowNodeId}"]`).locator('.flow-card');
+  await expect(completedImageCard).toContainText('完成');
+  await expect(completedImageCard).toContainText('根据 @replacement.png');
+  await expect(completedImageCard).not.toContainText('assetIds');
+  await expect(completedImageCard.getByText('图片加载中')).toBeVisible();
+  const generatedImage = completedImageCard.locator('.flow-node-output-media img');
   await generatedImage.scrollIntoViewIfNeeded();
-  await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
-  await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
-  await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
-  await expect(imageCard.getByRole('img', { name: '定妆图.png' })).toHaveCSS('object-fit', 'contain');
+  await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
+  await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+  await expect(completedImageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
+  await expect(completedImageCard.getByRole('img', { name: '定妆图.png' })).toHaveCSS('object-fit', 'contain');
 
   const firstGeneratedUrl = await generatedImage.getAttribute('src');
   const generatedArtifact = (latestRunDetail.artifacts as Array<Record<string, unknown>>)[0]!;
   generatedArtifact.url = `${String(generatedArtifact.url)}?X-Amz-Signature=refreshed`;
   generatedArtifact.name = '定妆图-签名已刷新.png';
   await runPopover.getByTitle('刷新').click();
-  await expect(imageCard).toContainText('定妆图-签名已刷新.png');
+  await expect(completedImageCard).toContainText('定妆图-签名已刷新.png');
   await expect(generatedImage).toHaveAttribute('src', firstGeneratedUrl!);
-  await expect(imageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
+  await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
 
-  await page.getByLabel('画布节点大纲').getByRole('button', { name: '图生图', exact: true }).click();
-  await imageCard.getByRole('button', { name: '查看大图：定妆图-签名已刷新.png' }).click();
+  await page.getByLabel('画布节点大纲').getByRole('button', { name: '定妆图-签名已刷新', exact: true }).click();
+  await completedImageCard.getByRole('button', { name: '查看大图：定妆图-签名已刷新.png' }).click();
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toHaveCount(0);
   const downloadRequest = page.waitForRequest((request) => request.url().includes('/api/v1/assets/generated-1/download-url'));
   await inspector.getByRole('button', { name: '下载' }).click();
   await downloadRequest;
-  const cardPromptStyle = await imageCard.locator('.flow-node-prompt').evaluate((element) => {
+  const cardPromptStyle = await completedImageCard.locator('.flow-node-prompt').evaluate((element) => {
     const style = getComputedStyle(element);
     return { fontSize: style.fontSize, lineHeight: style.lineHeight };
   });
@@ -629,17 +692,17 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return { fontSize: style.fontSize, lineHeight: style.lineHeight };
   });
   expect(cardPromptStyle).toEqual(editorPromptStyle);
-  await expect(imageCard.locator('.flow-reference-token').first()).toHaveCSS('white-space', 'nowrap');
+  await expect(completedImageCard.locator('.flow-reference-token').first()).toHaveCSS('white-space', 'nowrap');
   await expect(page.locator('.rich-mention').first()).toHaveCSS('white-space', 'nowrap');
   await expect(page.locator('.detail-cell span').first()).toHaveCSS('font-size', '11px');
-  await imageCard.locator('.flow-reference-token').hover();
+  await completedImageCard.locator('.flow-reference-token').hover();
   const referenceTooltip = page.locator('.reference-tooltip');
   await expect(referenceTooltip).toBeVisible();
   await expect(referenceTooltip).toContainText('@replacement.png');
   await expect(referenceTooltip).toHaveCSS('font-size', '12px');
 
   const runCountBeforeRerun = runs.length;
-  await imageCard.getByRole('button', { name: '运行到此节点' }).click();
+  await completedImageCard.getByRole('button', { name: '运行到此节点' }).click();
   const rerunDialog = page.getByRole('dialog', { name: /重新运行/ });
   await expect(rerunDialog).toBeVisible();
   await expect(rerunDialog).toContainText('当前结果会被新结果替换');

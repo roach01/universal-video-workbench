@@ -2,6 +2,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
+import { VIDEO_RESULT_NODE_SIZE } from '../lib/canvas-layout';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
@@ -113,13 +114,15 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const characterCount = Array.from(authoredText).length;
   const minHeight = isTextInput
     ? 164
-    : imageArtifact || videoArtifact
-      ? 210
-      : data.previewAsset?.kind === 'audio'
-        ? 128
-        : data.previewAsset
-          ? 188
-          : 98;
+    : videoArtifact
+      ? VIDEO_RESULT_NODE_SIZE.height
+      : imageArtifact
+        ? 210
+        : data.previewAsset?.kind === 'audio'
+          ? 128
+          : data.previewAsset
+            ? 188
+            : 98;
   const renderedHeight = typeof height === 'number' && Number.isFinite(height) ? height : minHeight;
   const totalTextLines = Math.max(3, Math.floor((renderedHeight - 58) / 16));
   const inputTextLines = Math.min(4, Math.max(1, Math.floor(totalTextLines * 0.28)));
@@ -133,7 +136,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       <NodeResizeHandles
         nodeId={id}
         visible={selected}
-        minWidth={data.previewAsset ? 220 : 200}
+        mode="corners"
+        minWidth={videoArtifact ? VIDEO_RESULT_NODE_SIZE.width : data.previewAsset ? 220 : 200}
         minHeight={minHeight}
         maxWidth={720}
         maxHeight={720}

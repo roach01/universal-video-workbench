@@ -6,6 +6,7 @@ const GROUP_HEADER = 48;
 const GROUP_PADDING = 22;
 const DEFAULT_GROUP_WIDTH = 360;
 const DEFAULT_GROUP_HEIGHT = 220;
+export const VIDEO_RESULT_NODE_SIZE = { width: 320, height: 288 } as const;
 
 export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: number } {
   if (isWorkflowGroup(node)) {
