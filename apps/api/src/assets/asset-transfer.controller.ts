@@ -77,6 +77,12 @@ export class AssetTransferController {
         await fsPromises.rename(temporaryPath, target);
       } catch (error) {
         await fsPromises.rm(temporaryPath, { force: true });
+        temporaryPath = undefined;
+        const failureReason = error instanceof Error ? error.message : '本地素材落盘失败';
+        await this.prisma.asset.updateMany({
+          where: { id: asset.id, status: 'VERIFYING' },
+          data: { status: 'FAILED', failureReason },
+        });
         throw error;
       }
       temporaryPath = undefined;

@@ -49,7 +49,7 @@ async function runUpload(body: Uint8Array, size: bigint, casCount: number, conte
     ASSET_TRANSFER_SECRET: secret,
     JWT_ACCESS_SECRET: 'fallback-access-secret',
     R2_KEY_PREFIX: 'users',
-    ASSET_STORAGE_DRIVER: 'local',
+    ASSET_STORAGE_DRIVER: 'r2',
     ASSET_IMAGE_MAX_BYTES: 25 * 1024 * 1024,
   } as Record<string, unknown>)[key] };
   const localStorage = { filePathFor: vi.fn((key: string) => path.join(root, key)) };
@@ -126,7 +126,7 @@ describe('AssetTransferController upload guards', () => {
         findFirst: vi.fn().mockResolvedValue({ id: 'asset-1', userId: 'user-1', storageDriver: 'local', kind: 'IMAGE', status: 'READY', size: 5n, r2Key: historicalKey, mimeType: 'image/png', originalName: 'legacy.png' }),
       },
     };
-    const config = { getOrThrow: (key: string) => ({ ASSET_TRANSFER_SECRET: secret, JWT_ACCESS_SECRET: 'fallback-access-secret', R2_KEY_PREFIX: 'current-users', R2_READ_URL_TTL_SECONDS: 900 } as Record<string, unknown>)[key] };
+    const config = { getOrThrow: (key: string) => ({ ASSET_TRANSFER_SECRET: secret, JWT_ACCESS_SECRET: 'fallback-access-secret', R2_KEY_PREFIX: 'current-users', ASSET_STORAGE_DRIVER: 'r2', R2_READ_URL_TTL_SECONDS: 900 } as Record<string, unknown>)[key] };
     const localStorage = { filePathFor: vi.fn((key: string) => path.join(root, key)) };
     const controller = new AssetTransferController(prisma as never, config as never, localStorage as never);
     const res = response();
@@ -147,6 +147,11 @@ describe('AssetTransferController upload guards', () => {
     const result = await runUpload(Buffer.from('exact'), 5n, 1, 5, true);
     try {
       expect(result.res.output.body).toMatchObject({ code: 'ASSET_TRANSFER_FAILED', requestId: 'unknown' });
+      expect(result.prisma.asset.updateMany).toHaveBeenCalledTimes(2);
+      expect(result.prisma.asset.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 'asset-1', status: 'VERIFYING' },
+        data: { status: 'FAILED', failureReason: expect.any(String) },
+      });
       expect(await listIfPresent(path.dirname(result.target))).toEqual(['asset-1']);
       expect(await listIfPresent(result.target)).toEqual([]);
     } finally {
