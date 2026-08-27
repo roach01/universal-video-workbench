@@ -1,5 +1,5 @@
 import type { Node } from '@xyflow/react';
-import type { CanvasNode, NodeRunDto, RunArtifactDto } from '@uvb/contracts';
+import type { CanvasNode, CanvasNodeNameMode, CanvasNodeResultSnapshot, NodeRunDto, RunArtifactDto } from '@uvb/contracts';
 
 export type AssetKind = 'image' | 'audio' | 'video';
 
@@ -40,6 +40,8 @@ export interface ReferencePreview {
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   name: string;
+  nameMode?: CanvasNodeNameMode;
+  resultSnapshot?: CanvasNodeResultSnapshot;
   kind: string;
   glyph: string;
   summary: string;

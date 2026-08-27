@@ -1,3 +1,4 @@
+import { videoDimensions, type VideoAspectRatio, type VideoResolution } from '@uvb/contracts';
 import { describe, expect, it } from 'vitest';
 import { buildMinimaxH3SystemPrompt, cleanFinalPrompt, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
 
@@ -24,6 +25,20 @@ describe('MiniMax H3 prompt optimizer', () => {
     expect(systemPrompt).toContain('不得把它写成首帧');
     expect(systemPrompt).toContain('按 Ref2VA 编写');
     expect(systemPrompt).toContain('{{node:image-1}}');
+  });
+
+  it.each([
+    [5, '16:9', '480p'],
+    [15, '9:16', '720p'],
+    [15, '1:1', '1080p'],
+  ] as const)('pins %i-second %s %s video constraints in the optimizer prompt', (durationSeconds, aspectRatio, resolution) => {
+    const dimensions = videoDimensions(aspectRatio as VideoAspectRatio, resolution as VideoResolution);
+    const systemPrompt = buildMinimaxH3SystemPrompt([], { durationSeconds, aspectRatio, resolution, ...dimensions });
+
+    expect(systemPrompt).toContain(`时长：${durationSeconds} 秒`);
+    expect(systemPrompt).toContain(`画幅：${aspectRatio}`);
+    expect(systemPrompt).toContain(`分辨率：${resolution}，实际输出 ${dimensions.width} × ${dimensions.height}`);
+    expect(systemPrompt).toContain('用户文字与以上参数冲突时，必须采用以上参数');
   });
 
   it('removes only internal canvas tokens before provider submission', () => {

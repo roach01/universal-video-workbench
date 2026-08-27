@@ -1,8 +1,10 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import {
   createTextProviderConfigInputSchema,
+  updateMediaNamingModelPreferenceInputSchema,
   updateTextProviderConfigInputSchema,
   type CreateTextProviderConfigInput,
+  type UpdateMediaNamingModelPreferenceInput,
   type UpdateTextProviderConfigInput,
 } from '@uvb/contracts';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
@@ -18,6 +20,19 @@ export class TextProviderConfigsController {
   @Get()
   list(@CurrentUser() user: AuthenticatedUser) {
     return this.configs.list(user.id);
+  }
+
+  @Get('media-naming-preference')
+  mediaNamingPreference(@CurrentUser() user: AuthenticatedUser) {
+    return this.configs.mediaNamingPreference(user.id);
+  }
+
+  @Put('media-naming-preference')
+  updateMediaNamingPreference(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(updateMediaNamingModelPreferenceInputSchema)) input: UpdateMediaNamingModelPreferenceInput,
+  ) {
+    return this.configs.updateMediaNamingPreference(user.id, input);
   }
 
   @Post()

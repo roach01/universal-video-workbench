@@ -78,4 +78,36 @@ describe('TextProviderConfigsService', () => {
     expect(prisma.textProviderConfig.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 'user-2' } }));
     expect(prisma.textProviderConfig.deleteMany).toHaveBeenCalledWith({ where: { id: 'config-1', userId: 'user-2' } });
   });
+
+  it('stores a user-selected media naming model from an owned provider config', async () => {
+    const prisma = {
+      user: {
+        findUnique: vi.fn().mockResolvedValue({ mediaNamingTextProviderConfigId: 'config-1', mediaNamingTextModelId: 'small-model' }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      textProviderConfig: {
+        findFirst: vi.fn().mockResolvedValue({ discoveredModels: ['small-model'], manualModels: [] }),
+      },
+    };
+    const service = new TextProviderConfigsService(prisma as never, {} as never, {} as never);
+
+    await expect(service.mediaNamingPreference('user-1')).resolves.toEqual({ textProviderConfigId: 'config-1', textModelId: 'small-model' });
+    await expect(service.updateMediaNamingPreference('user-1', { textProviderConfigId: 'config-1', textModelId: 'small-model' })).resolves.toEqual({ textProviderConfigId: 'config-1', textModelId: 'small-model' });
+
+    expect(prisma.textProviderConfig.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'config-1', userId: 'user-1' } }));
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      where: { id: 'user-1' },
+      data: { mediaNamingTextProviderConfigId: 'config-1', mediaNamingTextModelId: 'small-model' },
+    });
+  });
+
+  it('falls back to automatic selection when a saved naming model is no longer available', async () => {
+    const prisma = {
+      user: { findUnique: vi.fn().mockResolvedValue({ mediaNamingTextProviderConfigId: 'deleted-config', mediaNamingTextModelId: 'deleted-model' }) },
+      textProviderConfig: { findFirst: vi.fn().mockResolvedValue(null) },
+    };
+    const service = new TextProviderConfigsService(prisma as never, {} as never, {} as never);
+
+    await expect(service.mediaNamingPreference('user-1')).resolves.toEqual({ textProviderConfigId: null, textModelId: null });
+  });
 });

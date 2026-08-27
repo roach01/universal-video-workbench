@@ -52,9 +52,11 @@ export class CanvasService {
 
   private assetReferences(graph: CanvasGraph): Array<{ assetId: string; nodeId: string }> {
     return graph.nodes.flatMap((node) => {
-      if (node.type === 'asset.reference') return node.config.assetIds.map((assetId) => ({ assetId, nodeId: node.id }));
-      if (node.type === 'generate.image') return node.config.imageAssetIds.map((assetId) => ({ assetId, nodeId: node.id }));
-      return [];
+      const configured = node.type === 'asset.reference' ? node.config.assetIds
+        : node.type === 'generate.image' ? node.config.imageAssetIds
+          : [];
+      const resultAssets = node.resultSnapshot?.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []) ?? [];
+      return uniq([...configured, ...resultAssets]).map((assetId) => ({ assetId, nodeId: node.id }));
     });
   }
 

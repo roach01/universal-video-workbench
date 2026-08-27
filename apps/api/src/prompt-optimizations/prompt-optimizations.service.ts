@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { canvasGraphSchema, type OptimizeVideoPromptInput, type PromptOptimizerTarget, type TextProviderKind } from '@uvb/contracts';
+import { canvasGraphSchema, videoDimensions, type OptimizeVideoPromptInput, type PromptOptimizerTarget, type TextProviderKind } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -11,6 +11,7 @@ import {
   cleanFinalPrompt,
   removeUnknownCanvasReferenceTokens,
   stripCanvasReferenceTokens,
+  type PromptOptimizerVideoConstraints,
   type PromptReferenceManifestItem,
 } from '../worker/prompt-optimizer.js';
 
@@ -38,9 +39,10 @@ export class PromptOptimizationsService {
     targetModel: PromptOptimizerTarget;
     prompt: string;
     references: PromptReferenceManifestItem[];
+    constraints?: PromptOptimizerVideoConstraints;
     onSubmitting?: (provider: TextProviderKind) => Promise<void>;
   }) {
-    const systemPrompt = buildMinimaxH3SystemPrompt(input.references);
+    const systemPrompt = buildMinimaxH3SystemPrompt(input.references, input.constraints);
     const result = await this.textProviders.generate({
       userId: input.userId,
       configId: input.textProviderConfigId,
@@ -110,6 +112,7 @@ export class PromptOptimizationsService {
       return '';
     }).filter(Boolean).join('\n\n');
     const prompt = upstreamText ? `${input.content.template}\n\n上游输入：\n${upstreamText}` : input.content.template;
+    const dimensions = videoDimensions(target.config.aspectRatio, target.config.resolution);
     const result = await this.optimize({
       userId,
       textProviderConfigId: input.textProviderConfigId,
@@ -117,6 +120,12 @@ export class PromptOptimizationsService {
       targetModel: input.targetModel,
       prompt,
       references,
+      constraints: {
+        durationSeconds: target.config.durationSeconds,
+        aspectRatio: target.config.aspectRatio,
+        resolution: target.config.resolution,
+        ...dimensions,
+      },
     });
     return { text: result.text, providerText: result.providerText };
   }

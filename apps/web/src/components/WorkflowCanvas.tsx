@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
-import { canvasGraphSchema, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
+import isEqual from 'lodash-es/isEqual';
+import { canvasGraphSchema, resolveCanvasNodeNameMode, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
-import { copyCanvasSelection, duplicateConnectedEdges, pasteCanvasSelection, type CanvasClipboard } from '../lib/canvas-duplicate';
+import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
 import { canvasNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
-import { decorateCanvasNodes, type CanvasRenderCache } from '../lib/canvas-render';
+import { decorateCanvasNodes, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
 import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type ReferencePreview, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
 import DetailDrawer from './DetailDrawer';
@@ -23,6 +24,10 @@ const emptyComfyUiConfigs: ComfyUiConfigDto[] = [];
 const emptyTextProviderConfigs: TextProviderConfigDto[] = [];
 const emptyImageProviderConfigs: ImageProviderConfigDto[] = [];
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+const generatedNodeTitleFromArtifact = (name: string, multiple: boolean) => {
+  const withoutExtension = name.replace(/\.[^.]+$/, '');
+  return multiple ? withoutExtension.replace(/-1$/, '') : withoutExtension;
+};
 const shallowObjectEqual = (left: object, right: object) => {
   const leftKeys = Object.keys(left);
   const rightKeys = Object.keys(right);
@@ -116,6 +121,8 @@ const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode
     ...(node.groupId ? { parentId: node.groupId, extent: 'parent' as const, expandParent: true } : {}),
     data: {
       name: node.name,
+      nameMode: resolveCanvasNodeNameMode(node),
+      ...(node.resultSnapshot ? { resultSnapshot: node.resultSnapshot } : {}),
       kind: visual.kind,
       glyph: visual.glyph,
       nodeType: node.type,
@@ -146,6 +153,8 @@ const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasG
       return {
         id: node.id,
         name: node.data.name,
+        ...(node.data.nameMode ? { nameMode: node.data.nameMode } : {}),
+        ...(node.data.resultSnapshot ? { resultSnapshot: node.data.resultSnapshot } : {}),
         type: node.data.nodeType,
         position: node.position,
         width: size.width,
@@ -202,6 +211,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const { zoom } = useViewport();
   const contentNodes = useMemo(() => nodes.filter(isWorkflowNode), [nodes]);
   const groupNodes = useMemo(() => nodes.filter(isWorkflowGroup), [nodes]);
+  const assetUrls = useMemo(() => new Map(assets.flatMap((asset) => asset.url ? [[asset.id, asset.url] as const] : [])), [assets]);
   const selectedEdgeIds = useMemo(() => edges.filter((edge) => edge.selected).map((edge) => edge.id), [edges]);
   const runtimeByNode = useMemo(() => {
     const result = new Map<string, NodeRuntime>();
@@ -212,10 +222,10 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     return result;
   }, [run]);
   const runtimeContentNodes = useMemo(() => contentNodes.map((node): WorkflowNode => {
-    const runtime = runtimeByNode.get(node.id);
+    const runtime = runtimeByNode.get(node.id) ?? runtimeFromResultSnapshot(node, assetUrls);
     if (!runtime) return node;
     const artifact = runtime.artifacts[0];
-    const outputKind = artifact ? ({ TEXT: 'text', JSON: 'json', IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const)[artifact.kind] : undefined;
+    const outputKind = artifact ? ({ TEXT: 'text', JSON: 'json', IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video', FILE: 'file' } as const)[artifact.kind] : undefined;
     return {
       ...node,
       data: {
@@ -224,7 +234,32 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
         ...(artifact && outputKind ? { output: { port: 'output', kind: outputKind, file: artifact.name } } : {}),
       },
     };
-  }), [contentNodes, runtimeByNode]);
+  }), [assetUrls, contentNodes, runtimeByNode]);
+
+  useEffect(() => {
+    if (!run) return;
+    setNodes((items) => {
+      let changed = false;
+      const next = items.map((node): CanvasFlowNode => {
+        if (!isWorkflowNode(node)) return node;
+        const runtime = runtimeByNode.get(node.id);
+        if (!runtime || runtime.status !== 'SUCCEEDED') return node;
+        let data = node.data;
+        const resultSnapshot = resultSnapshotFromRuntime(runtime);
+        if (resultSnapshot && !isEqual(resultSnapshot, node.data.resultSnapshot)) {
+          data = { ...data, resultSnapshot };
+        }
+        if ((node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video') && node.data.nameMode === 'auto' && runtime.artifacts.length) {
+          const name = generatedNodeTitleFromArtifact(runtime.artifacts[0]!.name, runtime.artifacts.length > 1);
+          if (name && name !== data.name) data = { ...data, name };
+        }
+        if (data === node.data) return node;
+        changed = true;
+        return { ...node, data };
+      });
+      return changed ? next : items;
+    });
+  }, [run, runtimeByNode, setNodes]);
   const mentionNames = useMemo(() => {
     const next = Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name]));
     if (shallowObjectEqual(mentionNamesRef.current, next)) return mentionNamesRef.current;
@@ -265,14 +300,15 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     setNodes((items) => items.map((node): CanvasFlowNode => {
       if (node.id !== id) return node;
       if (isWorkflowGroup(node)) return { ...node, data: { ...node.data, name } };
-      return { ...node, data: { ...node.data, name } };
+      return { ...node, data: { ...node.data, name, nameMode: 'manual' } };
     }));
   }, [setNodes]);
   const requestNodeRun = useCallback((mode: 'NODE' | 'THROUGH', nodeId: string) => {
     const runtime = runtimeByNodeRef.current.get(nodeId);
-    const hasCurrentOutput = runtime?.status === 'SUCCEEDED' && (runtime.artifacts.length > 0 || runtime.output !== null);
+    const node = contentNodesRef.current.find((item) => item.id === nodeId);
+    const hasCurrentOutput = (runtime?.status === 'SUCCEEDED' && (runtime.artifacts.length > 0 || runtime.output !== null)) || Boolean(node?.data.resultSnapshot);
     if (hasCurrentOutput) {
-      setPendingRun({ mode, nodeId, nodeName: contentNodesRef.current.find((node) => node.id === nodeId)?.data.name ?? '当前节点' });
+      setPendingRun({ mode, nodeId, nodeName: node?.data.name ?? '当前节点' });
       return;
     }
     onRunRef.current(mode, nodeId);
@@ -281,6 +317,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const renderNodes = useMemo<CanvasFlowNode[]>(() => {
     const result = decorateCanvasNodes(nodes, renderNodeCacheRef.current, {
       runtimeByNode,
+      assetUrls,
       mentionNames,
       mentionSources,
       onRename: renameEntity,
@@ -288,7 +325,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
     });
     renderNodeCacheRef.current = result.cache;
     return result.nodes;
-  }, [mentionNames, mentionSources, nodes, renameEntity, runThroughNode, runtimeByNode]);
+  }, [assetUrls, mentionNames, mentionSources, nodes, renameEntity, runThroughNode, runtimeByNode]);
   const renderedContentNodes = useMemo(() => renderNodes.filter(isWorkflowNode), [renderNodes]);
   const selectedRuntimeNodes = useStableNodeList(renderedContentNodes.filter((node) => node.id === selectedId));
   const selectedRuntimeNode = selectedRuntimeNodes[0] ?? null;
@@ -362,7 +399,9 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const updateSelected = useCallback((patch: Partial<WorkflowNodeData>) => {
     const id = selectedIdRef.current;
     if (!id) return;
-    setNodes((items) => items.map((node) => isWorkflowNode(node) && node.id === id ? { ...node, data: { ...node.data, ...patch } } : node));
+    setNodes((items) => items.map((node) => isWorkflowNode(node) && node.id === id
+      ? { ...node, data: { ...node.data, ...patch, ...('name' in patch ? { nameMode: 'manual' as const } : {}) } }
+      : node));
   }, [setNodes]);
   const updateSelectedReferenceRole = useCallback((sourceNodeId: string, role: PromptReferenceRole) => {
     const targetNodeId = selectedIdRef.current;
@@ -381,21 +420,22 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
   const duplicateNode = useCallback((node: WorkflowNode | null = selectedNode) => {
     if (!node) return;
     const id = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const duplicate: WorkflowNode = { ...node, id, position: { x: node.position.x + 35, y: node.position.y + 35 }, selected: true, data: { ...node.data, name: `${node.data.name} 副本` } };
-    setNodes((items) => [...items.map((item) => ({ ...item, selected: false })), duplicate]);
-    setEdges((items) => [...items, ...duplicateConnectedEdges(items, node.id, id)]);
+    const clipboard = copyCanvasSelection(nodes, edges, [node.id], runtimeByNodeRef.current);
+    const duplicate = pasteCanvasSelection(clipboard, () => id, 35);
+    setNodes((items) => [...items.map((item) => ({ ...item, selected: false })), ...duplicate.nodes]);
+    setEdges((items) => [...items, ...duplicate.edges]);
     setSelectedId(id);
     setSelectedIds([id]);
     onToast('节点已复制');
-  }, [onToast, selectedNode, setEdges, setNodes]);
+  }, [edges, nodes, onToast, selectedNode, setEdges, setNodes]);
   const copySelection = useCallback(() => {
     const ids = selectedIds.length ? selectedIds : selectedId ? [selectedId] : [];
-    const clipboard = copyCanvasSelection(nodes, edges, ids);
+    const clipboard = copyCanvasSelection(nodes, edges, ids, runtimeByNode);
     if (!clipboard.nodes.length) return;
     clipboardRef.current = clipboard;
     pasteSequenceRef.current = 1;
     onToast(`已复制 ${clipboard.nodes.length} 个节点`);
-  }, [edges, nodes, onToast, selectedId, selectedIds]);
+  }, [edges, nodes, onToast, runtimeByNode, selectedId, selectedIds]);
   const pasteSelection = useCallback(() => {
     const clipboard = clipboardRef.current;
     if (!clipboard?.nodes.length) return;
@@ -437,7 +477,7 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       position,
       width: item.nodeType === 'input.text' ? 248 : item.nodeType === 'asset.reference' ? 232 : 216,
       selected: true,
-      data: { ...item, config: defaultConfig(item.nodeType), summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
+      data: { ...item, nameMode: item.nodeType === 'generate.image' || item.nodeType === 'generate.video' ? 'auto' : 'manual', config: defaultConfig(item.nodeType), summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
     };
     setNodes((items) => [...items.map((current) => ({ ...current, selected: false })), node]);
     setSelectedId(id);

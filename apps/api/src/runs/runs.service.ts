@@ -1,47 +1,31 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
 import { canvasGraphSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type CreateRunInput } from '@uvb/contracts';
-import { isEqual, uniq } from 'lodash-es';
+import { uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { selectNodeIds } from './run-selection.js';
 
-const isTextOutput = (output: Prisma.JsonValue | null): output is Prisma.JsonObject => Boolean(
-  output
-  && typeof output === 'object'
-  && !Array.isArray(output)
-  && output.kind === 'text'
-  && typeof output.text === 'string',
-);
-
-function executionInputs(graph: CanvasGraph, nodeId: string) {
-  const nodeIds = new Set([nodeId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const edge of graph.edges) {
-      if (nodeIds.has(edge.target) && !nodeIds.has(edge.source)) {
-        nodeIds.add(edge.source);
-        changed = true;
-      }
-    }
-  }
-  return {
-    nodes: graph.nodes
-      .filter((node) => nodeIds.has(node.id))
-      .map((node) => ({ id: node.id, type: node.type, disabled: Boolean(node.disabled), config: node.config }))
-      .sort((left, right) => left.id.localeCompare(right.id)),
-    edges: graph.edges
-      .filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target))
-      .map((edge) => ({ source: edge.source, target: edge.target, ...(edge.referenceRole ? { referenceRole: edge.referenceRole } : {}) }))
-      .sort((left, right) => `${left.source}\u0000${left.target}`.localeCompare(`${right.source}\u0000${right.target}`)),
-  };
+function outputAssetIds(output: Prisma.JsonValue | null): string[] {
+  if (!output || typeof output !== 'object' || Array.isArray(output) || !Array.isArray(output.assetIds)) return [];
+  return output.assetIds.filter((assetId): assetId is string => typeof assetId === 'string');
 }
 
-function hasSameExecutionInputs(current: CanvasGraph, frozen: Prisma.JsonValue, nodeId: string) {
-  const parsed = canvasGraphSchema.safeParse(frozen);
-  return parsed.success && isEqual(executionInputs(current, nodeId), executionInputs(parsed.data, nodeId));
+interface ReusableNodeResult {
+  nodeId: string;
+  input: Prisma.JsonValue | null;
+  output: Prisma.JsonValue;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  artifacts: Array<{
+    assetId: string | null;
+    kind: 'TEXT' | 'JSON' | 'IMAGE' | 'AUDIO' | 'VIDEO' | 'FILE';
+    name: string;
+    mimeType: string;
+    textContent: string | null;
+    jsonContent: Prisma.JsonValue | null;
+  }>;
 }
 
 @Injectable()
@@ -147,20 +131,58 @@ export class RunsService {
           status: 'SUCCEEDED',
           run: { userId, projectId: input.projectId },
         },
-        include: {
-          artifacts: true,
-          run: { select: { canvasVersionId: true, canvasVersion: { select: { graph: true } } } },
-        },
+        include: { artifacts: true },
         orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
-        take: Math.max(50, reusableIds.length * 20),
+        distinct: ['nodeId'],
       }) : [];
-      const cachedByNode = new Map<string, (typeof cachedCandidates)[number]>();
+      const cachedByNode = new Map<string, ReusableNodeResult>();
       for (const candidate of cachedCandidates) {
         if (candidate.output === null || cachedByNode.has(candidate.nodeId)) continue;
-        const sameVersion = candidate.run.canvasVersionId === version.id;
-        const compatibleText = isTextOutput(candidate.output)
-          && hasSameExecutionInputs(parsed.data, candidate.run.canvasVersion.graph, candidate.nodeId);
-        if (sameVersion || compatibleText) cachedByNode.set(candidate.nodeId, candidate);
+        cachedByNode.set(candidate.nodeId, {
+          nodeId: candidate.nodeId,
+          input: candidate.input,
+          output: candidate.output,
+          startedAt: candidate.startedAt,
+          finishedAt: candidate.finishedAt,
+          artifacts: candidate.artifacts,
+        });
+      }
+      for (const nodeId of reusableIds) {
+        if (cachedByNode.has(nodeId)) continue;
+        const snapshot = parsed.data.nodes.find((node) => node.id === nodeId)?.resultSnapshot;
+        if (!snapshot) continue;
+        const capturedAt = new Date(snapshot.capturedAt);
+        cachedByNode.set(nodeId, {
+          nodeId,
+          input: null,
+          output: snapshot.output as Prisma.JsonValue,
+          startedAt: Number.isNaN(capturedAt.valueOf()) ? null : capturedAt,
+          finishedAt: Number.isNaN(capturedAt.valueOf()) ? null : capturedAt,
+          artifacts: snapshot.artifacts.map((artifact) => ({
+            assetId: artifact.assetId,
+            kind: artifact.kind,
+            name: artifact.name,
+            mimeType: artifact.mimeType,
+            textContent: artifact.textContent,
+            jsonContent: artifact.jsonContent as Prisma.JsonValue | null,
+          })),
+        });
+      }
+      const reusedAssetIds = uniq([...cachedByNode.values()].flatMap((cached) => [
+        ...outputAssetIds(cached.output),
+        ...cached.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []),
+      ]));
+      if (reusedAssetIds.length) {
+        const reusableAssets = await transaction.asset.findMany({
+          where: { id: { in: reusedAssetIds }, userId, status: 'READY', deletedAt: null },
+          select: { id: true },
+        });
+        if (reusableAssets.length !== reusedAssetIds.length) {
+          const available = new Set(reusableAssets.map((asset) => asset.id));
+          throw new DomainError('UPSTREAM_OUTPUT_UNAVAILABLE', '上游产物不可用，请重新运行对应节点', HttpStatus.UNPROCESSABLE_ENTITY, {
+            assetIds: reusedAssetIds.filter((assetId) => !available.has(assetId)),
+          });
+        }
       }
       const executionIds = new Set([...selectedIds, ...cachedByNode.keys()]);
       const reusedCount = cachedByNode.size;
@@ -214,7 +236,12 @@ export class RunsService {
           ]),
         });
       }
-      const reusedAssetReferences = [...cachedByNode.values()].flatMap((cached) => cached.artifacts.flatMap((artifact) => artifact.assetId ? [{ assetId: artifact.assetId, runId: created.id, nodeId: cached.nodeId }] : []));
+      const inputReferenceKeys = new Set(references.map((reference) => `${reference.nodeId}\u0000${reference.assetId}`));
+      const reusedAssetReferences = [...cachedByNode.values()].flatMap((cached) => uniq([
+        ...outputAssetIds(cached.output),
+        ...cached.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []),
+      ]).filter((assetId) => !inputReferenceKeys.has(`${cached.nodeId}\u0000${assetId}`))
+        .map((assetId) => ({ assetId, runId: created.id, nodeId: cached.nodeId })));
       if (reusedAssetReferences.length) await transaction.assetReference.createMany({ data: reusedAssetReferences });
       return created;
     });

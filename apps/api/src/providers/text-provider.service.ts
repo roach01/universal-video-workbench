@@ -52,6 +52,7 @@ export class TextProviderService {
     model: string;
     prompt: string;
     systemPrompt?: string;
+    timeoutMs?: number;
     onSubmitting?: (provider: TextProviderKind) => Promise<void>;
   }): Promise<{ text: string; provider: TextProviderKind; configName: string }> {
     const config = await this.requireConfig(input.userId, input.configId);
@@ -63,7 +64,7 @@ export class TextProviderService {
     await this.assertSafeBaseUrl(connection);
     try {
       await input.onSubmitting?.(connection.kind);
-      const result = await this.client(connection).chat.completions.create({
+      const result = await this.client(connection, input.timeoutMs).chat.completions.create({
         model: input.model,
         messages: [
           ...(input.systemPrompt ? [{ role: 'system' as const, content: input.systemPrompt }] : []),
@@ -91,11 +92,11 @@ export class TextProviderService {
     };
   }
 
-  private client(connection: TextProviderConnection): OpenAI {
+  private client(connection: TextProviderConnection, timeoutMs?: number): OpenAI {
     return new OpenAI({
       apiKey: connection.apiKey,
       baseURL: connection.baseUrl,
-      timeout: this.config.getOrThrow('TEXT_PROVIDER_TIMEOUT_MS'),
+      timeout: timeoutMs ?? this.config.getOrThrow('TEXT_PROVIDER_TIMEOUT_MS'),
       maxRetries: 0,
     });
   }

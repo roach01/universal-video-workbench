@@ -1,6 +1,8 @@
 import {
   createTextProviderConfigInputSchema,
+  updateMediaNamingModelPreferenceInputSchema,
   updateTextProviderConfigInputSchema,
+  type MediaNamingModelPreference,
   type TextProviderConfigDto,
   type TextProviderKind,
 } from '@uvb/contracts';
@@ -8,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, CircleAlert, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiJson, apiVoid } from '../lib/api';
+import AppSelect from './ui/AppSelect';
 
 interface TextProviderForm {
   kind: TextProviderKind;
@@ -32,9 +35,16 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
   const [editing, setEditing] = useState<TextProviderConfigDto | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<TextProviderConfigDto | null>(null);
   const [form, setForm] = useState<TextProviderForm>(emptyForm);
+  const [namingProviderId, setNamingProviderId] = useState('automatic');
+  const [namingModelId, setNamingModelId] = useState('automatic');
   const configs = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs') });
+  const namingPreference = useQuery({
+    queryKey: ['media-naming-model-preference'],
+    queryFn: () => apiJson<MediaNamingModelPreference>('text-provider-configs/media-naming-preference'),
+  });
   const configList = Array.isArray(configs.data) ? configs.data : [];
   const hasDeepSeek = configList.some((config) => config.kind === 'deepseek');
+  const selectedNamingConfig = configList.find((config) => config.id === namingProviderId);
 
   useEffect(() => {
     if (editing === undefined) return;
@@ -46,6 +56,12 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
       manualModels: editing.models.filter((model) => model.source === 'manual').map((model) => model.id).join('\n'),
     } : { ...emptyForm, kind: hasDeepSeek ? 'openai-compatible' : 'deepseek' });
   }, [editing, hasDeepSeek]);
+
+  useEffect(() => {
+    if (!namingPreference.data) return;
+    setNamingProviderId(namingPreference.data.textProviderConfigId ?? 'automatic');
+    setNamingModelId(namingPreference.data.textModelId ?? 'automatic');
+  }, [namingPreference.data]);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -63,6 +79,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['text-provider-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
       notify(editing ? '生文配置已更新' : '生文配置已创建');
       setEditing(undefined);
     },
@@ -71,6 +88,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     mutationFn: (configId: string) => apiJson<TextProviderConfigDto>(`text-provider-configs/${configId}/refresh-models`, { method: 'post' }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['text-provider-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
       notify('模型列表已刷新');
     },
   });
@@ -78,13 +96,42 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     mutationFn: (configId: string) => apiVoid(`text-provider-configs/${configId}`, { method: 'delete' }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['text-provider-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
       notify('生文配置及凭据已删除');
       setDeleting(null);
     },
   });
+  const saveNamingPreference = useMutation({
+    mutationFn: () => {
+      const input = updateMediaNamingModelPreferenceInputSchema.parse(namingProviderId === 'automatic'
+        ? { textProviderConfigId: null, textModelId: null }
+        : { textProviderConfigId: namingProviderId, textModelId: namingModelId === 'automatic' ? null : namingModelId });
+      return apiJson<MediaNamingModelPreference>('text-provider-configs/media-naming-preference', { method: 'put', json: input });
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
+      notify('自动命名模型已保存');
+    },
+  });
+  const savedNamingProviderId = namingPreference.data?.textProviderConfigId ?? 'automatic';
+  const savedNamingModelId = namingPreference.data?.textModelId ?? 'automatic';
+  const namingSelectionInvalid = namingProviderId !== 'automatic' && (!selectedNamingConfig || namingModelId === 'automatic');
+  const namingSelectionChanged = namingProviderId !== savedNamingProviderId || namingModelId !== savedNamingModelId;
 
   return <>
     <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">TEXT PROVIDER</span><h2>生文模型</h2></div><p>按用户保存供应商与模型；API Key 加密存储，不会写入画布和运行快照。</p><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增生文模型</button></div>
+    <div className="media-naming-preference">
+      <div className="media-naming-preference-copy"><span className="comfy-server-icon"><Bot size={19} /></span><div><strong>自动命名小模型</strong><p>图片或视频生成成功后，用最终提示词生成简短名称；默认自动选择并优先 Flash 模型。</p></div></div>
+      <div className="media-naming-preference-fields">
+        <label className="field"><span>供应商</span><AppSelect ariaLabel="自动命名供应商" value={namingProviderId} disabled={configs.isLoading || namingPreference.isLoading} onValueChange={(value) => {
+          setNamingProviderId(value);
+          setNamingModelId(value === 'automatic' ? 'automatic' : configList.find((config) => config.id === value)?.models[0]?.id ?? 'automatic');
+        }} options={[{ value: 'automatic', label: '自动选择', description: '优先使用 Flash 模型' }, ...configList.map((config) => ({ value: config.id, label: config.name, description: `${config.models.length} 个模型`, disabled: !config.models.length }))]} /></label>
+        <label className="field"><span>模型</span><AppSelect ariaLabel="自动命名模型" value={namingModelId} disabled={!selectedNamingConfig} onValueChange={setNamingModelId} options={[{ value: 'automatic', label: selectedNamingConfig ? '请选择模型' : '跟随自动选择' }, ...(selectedNamingConfig?.models.map((model) => ({ value: model.id, label: model.id, description: model.source === 'manual' ? '手动添加' : '已发现' })) ?? [])]} /></label>
+        <button className="button secondary" disabled={!namingPreference.data || namingSelectionInvalid || !namingSelectionChanged || saveNamingPreference.isPending} onClick={() => saveNamingPreference.mutate()}>{saveNamingPreference.isPending ? '保存中…' : '保存'}</button>
+      </div>
+      {(namingPreference.error || saveNamingPreference.error) && <div className="form-error"><CircleAlert size={14} />{(namingPreference.error ?? saveNamingPreference.error)?.message}</div>}
+    </div>
     <div className="comfy-config-list text-provider-list">
       {configList.map((config) => <article className="comfy-config-card text-provider-card" key={config.id}>
         <span className="comfy-server-icon"><Bot size={19} /></span>

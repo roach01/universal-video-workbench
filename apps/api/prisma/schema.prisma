@@ -83,14 +83,16 @@ enum UserRole {
 }
 
 model User {
-  id              String           @id @default(cuid()) @db.VarChar(30)
-  email           String           @unique @db.VarChar(191)
-  displayName     String           @db.VarChar(100)
-  passwordHash    String           @db.VarChar(255)
-  role            UserRole         @default(USER)
-  queuePausedAt   DateTime?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  id                                  String           @id @default(cuid()) @db.VarChar(30)
+  email                               String           @unique @db.VarChar(191)
+  displayName                         String           @db.VarChar(100)
+  passwordHash                        String           @db.VarChar(255)
+  role                                UserRole         @default(USER)
+  queuePausedAt                       DateTime?
+  mediaNamingTextProviderConfigId     String?          @db.VarChar(30)
+  mediaNamingTextModelId              String?          @db.VarChar(255)
+  createdAt                           DateTime         @default(now())
+  updatedAt                           DateTime         @updatedAt
   refreshSessions RefreshSession[]
   projects        Project[]
   assetFolders    AssetFolder[]

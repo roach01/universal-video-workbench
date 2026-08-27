@@ -3,6 +3,7 @@ import { isWorkflowGroup } from '../types';
 
 interface CanvasRenderOptions {
   runtimeByNode: ReadonlyMap<string, NodeRuntime>;
+  assetUrls?: ReadonlyMap<string, string>;
   mentionNames: Record<string, string>;
   mentionSources: Record<string, ReferencePreview>;
   onRename: (nodeId: string, name: string) => void;
@@ -12,6 +13,7 @@ interface CanvasRenderOptions {
 interface CanvasRenderCacheEntry {
   source: CanvasFlowNode;
   runtime?: NodeRuntime | undefined;
+  assetUrls?: ReadonlyMap<string, string>;
   mentionNames?: Record<string, string>;
   mentionSources?: Record<string, ReferencePreview>;
   onRename: (nodeId: string, name: string) => void;
@@ -28,13 +30,53 @@ const artifactOutputKind = {
   IMAGE: 'image',
   AUDIO: 'audio',
   VIDEO: 'video',
+  FILE: 'file',
 } as const;
+const emptyAssetUrls = new Map<string, string>();
+
+export function runtimeFromResultSnapshot(
+  node: WorkflowNode,
+  assetUrls: ReadonlyMap<string, string>,
+): NodeRuntime | undefined {
+  const snapshot = node.data.resultSnapshot;
+  if (!snapshot) return undefined;
+  const nodeRunId = `snapshot:${node.id}`;
+  return {
+    id: nodeRunId,
+    nodeId: node.id,
+    nodeType: node.data.nodeType,
+    status: 'SUCCEEDED',
+    attempt: 0,
+    provider: 'cache',
+    input: null,
+    output: snapshot.output,
+    errorCategory: null,
+    errorMessage: null,
+    diagnostic: null,
+    startedAt: snapshot.capturedAt,
+    finishedAt: snapshot.capturedAt,
+    updatedAt: snapshot.capturedAt,
+    artifacts: snapshot.artifacts.map((artifact, index) => ({
+      id: `${nodeRunId}:${index}`,
+      nodeRunId,
+      assetId: artifact.assetId,
+      kind: artifact.kind,
+      name: artifact.name,
+      mimeType: artifact.mimeType,
+      textContent: artifact.textContent,
+      jsonContent: artifact.jsonContent,
+      ...(artifact.assetId && assetUrls.get(artifact.assetId) ? { url: assetUrls.get(artifact.assetId)! } : {}),
+      createdAt: artifact.createdAt,
+    })),
+  };
+}
 
 export function decorateCanvasNodes(
   nodes: CanvasFlowNode[],
   previousCache: CanvasRenderCache,
   options: CanvasRenderOptions,
 ): { nodes: CanvasFlowNode[]; cache: CanvasRenderCache } {
+  const assetUrls = options.assetUrls ?? emptyAssetUrls;
   const childCounts = new Map<string, number>();
   for (const node of nodes) {
     if (node.parentId) childCounts.set(node.parentId, (childCounts.get(node.parentId) ?? 0) + 1);
@@ -66,11 +108,17 @@ export function decorateCanvasNodes(
       return rendered;
     }
 
-    const runtime = options.runtimeByNode.get(node.id);
     const previousWorkflow = previous && !isWorkflowGroup(previous.rendered) ? previous : undefined;
+    const liveRuntime = options.runtimeByNode.get(node.id);
+    const runtime = liveRuntime ?? (previousWorkflow
+      && previousWorkflow.source.data.resultSnapshot === node.data.resultSnapshot
+      && previousWorkflow.assetUrls === assetUrls
+      ? previousWorkflow.runtime
+      : runtimeFromResultSnapshot(node, assetUrls));
     if (previous
       && previous.source === node
       && previous.runtime === runtime
+      && previous.assetUrls === assetUrls
       && previous.mentionNames === options.mentionNames
       && previous.mentionSources === options.mentionSources
       && previous.onRename === options.onRename
@@ -84,6 +132,7 @@ export function decorateCanvasNodes(
     const canReuseData = previousWorkflow
       && previousWorkflow.source.data === node.data
       && previousWorkflow.runtime === runtime
+      && previousWorkflow.assetUrls === assetUrls
       && previousWorkflow.mentionNames === options.mentionNames
       && previousWorkflow.mentionSources === options.mentionSources
       && previousWorkflow.onRename === options.onRename
@@ -104,6 +153,7 @@ export function decorateCanvasNodes(
     cache.set(node.id, {
       source: node,
       runtime,
+      assetUrls,
       mentionNames: options.mentionNames,
       mentionSources: options.mentionSources,
       onRename: options.onRename,

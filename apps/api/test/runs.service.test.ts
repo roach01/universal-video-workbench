@@ -6,6 +6,22 @@ const textProviderConfig = {
   discoveredModels: ['deepseek-v4-flash'], manualModels: [],
 };
 const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
+const copiedImageGraph = {
+  nodes: [
+    {
+      id: 'image-copy', type: 'generate.image', name: '篮球少年 副本', nameMode: 'auto' as const, position: { x: 0, y: 0 },
+      config: { prompt: '篮球少年', size: '1:1', resolution: '1k', imageAssetIds: [] },
+      resultSnapshot: {
+        output: { kind: 'assets', assetIds: ['asset-copy'] },
+        artifacts: [{ assetId: 'asset-copy', kind: 'IMAGE' as const, name: '篮球少年.png', mimeType: 'image/png', textContent: null, jsonContent: null, createdAt: '2026-08-26T08:00:00.000Z' }],
+        capturedAt: '2026-08-26T08:00:00.000Z',
+      },
+    },
+    { id: 'output-node', type: 'output' as const, name: '输出', position: { x: 240, y: 0 }, config: {} },
+  ],
+  edges: [{ id: 'image-output', source: 'image-copy', target: 'output-node' }],
+  viewport: { x: 0, y: 0, zoom: 1 },
+};
 
 describe('RunsService detail', () => {
   it('runs available canvas branches when ComfyUI video is not configured', async () => {
@@ -176,7 +192,7 @@ describe('RunsService detail', () => {
     expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ runId: 'run-2', nodeRunId: 'new-prompt-run', textContent: '电影感街景' })] });
   });
 
-  it('reuses an unchanged text ancestor after geometry or display-name edits create a new canvas version', async () => {
+  it('reuses the newest successful ancestor across canvas versions', async () => {
     const now = new Date('2026-08-26T08:30:00.000Z');
     const previousGraph = {
       nodes: [
@@ -202,10 +218,10 @@ describe('RunsService detail', () => {
       artifacts: [{ id: 'old-artifact', assetId: null, kind: 'TEXT', name: '优化后.txt', mimeType: 'text/plain', textContent: '最终提示词正文', jsonContent: null }],
       run: { canvasVersionId: 'version-old', canvasVersion: { graph: previousGraph } },
     };
-    const incompatible = {
+    const newest = {
       ...cached,
-      id: 'newer-but-incompatible-prompt-run',
-      output: { kind: 'text', text: '不应复用的旧提示词' },
+      id: 'newest-prompt-run',
+      output: { kind: 'text', text: '最近一次成功提示词' },
       run: {
         canvasVersionId: 'version-changed-input',
         canvasVersion: {
@@ -221,7 +237,7 @@ describe('RunsService detail', () => {
     const transaction = {
       canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-new' }) },
       nodeRun: {
-        findMany: vi.fn((query: { where?: { run?: { canvasVersionId?: string } } }) => Promise.resolve(query.where?.run?.canvasVersionId ? [] : [incompatible, cached])),
+        findMany: vi.fn().mockResolvedValue([newest, cached]),
       },
       run: {
         create: vi.fn().mockResolvedValue({
@@ -245,9 +261,109 @@ describe('RunsService detail', () => {
     await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-node' });
 
     expect(transaction.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
-      expect.objectContaining({ nodeId: 'prompt-node', provider: 'cache', status: 'SUCCEEDED', output: { kind: 'text', text: '最终提示词正文' } }),
+      expect.objectContaining({ nodeId: 'prompt-node', provider: 'cache', status: 'SUCCEEDED', output: { kind: 'text', text: '最近一次成功提示词' } }),
       { nodeId: 'video-node', nodeType: 'generate.video' },
     ]);
+  });
+
+  it('reuses the latest text, image and video ancestors while only scheduling the downstream target', async () => {
+    const now = new Date('2026-08-26T09:00:00.000Z');
+    const graph = {
+      nodes: [
+        { id: 'text-node', type: 'generate.text', name: '提示词', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '优化' } },
+        { id: 'image-node', type: 'generate.image', name: '画面', position: { x: 220, y: 0 }, config: { prompt: '{{node:text-node}}', size: '16:9', resolution: '1k', imageAssetIds: [] } },
+        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 440, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:image-node}}', durationSeconds: 15, aspectRatio: '16:9', resolution: '1080p' } },
+        { id: 'output-node', type: 'output', name: '输出', position: { x: 660, y: 0 }, config: {} },
+      ],
+      edges: [
+        { id: 'text-image', source: 'text-node', target: 'image-node' },
+        { id: 'image-video', source: 'image-node', target: 'video-node' },
+        { id: 'video-output', source: 'video-node', target: 'output-node' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const candidates = [
+      { id: 'old-text', nodeId: 'text-node', input: null, output: { kind: 'text', text: '电影感球场' }, startedAt: now, finishedAt: now, artifacts: [{ assetId: null, kind: 'TEXT', name: '提示词.txt', mimeType: 'text/plain', textContent: '电影感球场', jsonContent: null }] },
+      { id: 'old-image', nodeId: 'image-node', input: null, output: { kind: 'assets', assetIds: ['asset-image'] }, startedAt: now, finishedAt: now, artifacts: [{ assetId: 'asset-image', kind: 'IMAGE', name: '篮球画面.png', mimeType: 'image/png', textContent: null, jsonContent: null }] },
+      { id: 'old-video', nodeId: 'video-node', input: null, output: { kind: 'assets', assetIds: ['asset-video'], durationSeconds: 15 }, startedAt: now, finishedAt: now, artifacts: [{ assetId: 'asset-video', kind: 'VIDEO', name: '篮球成片.mp4', mimeType: 'video/mp4', textContent: null, jsonContent: null }] },
+    ];
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-new' }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue(candidates) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-image' }, { id: 'asset-video' }]) },
+      run: { create: vi.fn().mockResolvedValue({
+        id: 'run-output', projectId: 'project-1', mode: 'NODE', targetNodeId: 'output-node', status: 'QUEUED', progress: 75, attempt: 1,
+        errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now,
+        nodeRuns: [{ id: 'new-text', nodeId: 'text-node' }, { id: 'new-image', nodeId: 'image-node' }, { id: 'new-video', nodeId: 'video-node' }, { id: 'new-output', nodeId: 'output-node' }],
+      }) },
+      artifact: { createMany: vi.fn().mockResolvedValue({ count: 3 }) },
+      assetReference: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 9, graph, project: { id: 'project-1' } }) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await new RunsService(prisma as never, {} as never).create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'output-node' });
+
+    const creates = transaction.run.create.mock.calls[0]![0].data.nodeRuns.create;
+    expect(creates).toEqual([
+      expect.objectContaining({ nodeId: 'text-node', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'text', text: '电影感球场' } }),
+      expect.objectContaining({ nodeId: 'image-node', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-image'] } }),
+      expect.objectContaining({ nodeId: 'video-node', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-video'], durationSeconds: 15 } }),
+      { nodeId: 'output-node', nodeType: 'output' },
+    ]);
+    expect(transaction.run.create.mock.calls[0]![0].data.progress).toBe(75);
+    expect(transaction.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: { in: ['asset-image', 'asset-video'] }, status: 'READY' }) }));
+  });
+
+  it('materializes a copied result snapshot as a cached upstream run without duplicating its asset', async () => {
+    const now = new Date('2026-08-26T10:00:00.000Z');
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-copy' }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-copy' }]) },
+      run: { create: vi.fn().mockResolvedValue({
+        id: 'run-copy', projectId: 'project-1', mode: 'NODE', targetNodeId: 'output-node', status: 'QUEUED', progress: 50, attempt: 1,
+        errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now,
+        nodeRuns: [{ id: 'copy-cache-run', nodeId: 'image-copy' }, { id: 'output-run', nodeId: 'output-node' }],
+      }) },
+      artifact: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      assetReference: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await new RunsService(prisma as never, {} as never).create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'output-node' });
+
+    expect(transaction.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
+      expect.objectContaining({ nodeId: 'image-copy', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-copy'] } }),
+      { nodeId: 'output-node', nodeType: 'output' },
+    ]);
+    expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ nodeRunId: 'copy-cache-run', assetId: 'asset-copy', name: '篮球少年.png' })] });
+    expect(transaction.assetReference.createMany).toHaveBeenCalledWith({ data: [{ assetId: 'asset-copy', runId: 'run-copy', nodeId: 'image-copy' }] });
+  });
+
+  it('reports an unavailable copied upstream asset instead of rerunning a paid node', async () => {
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-copy' }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      run: { create: vi.fn() },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'output-node' })).rejects.toMatchObject({
+      code: 'UPSTREAM_OUTPUT_UNAVAILABLE',
+      message: '上游产物不可用，请重新运行对应节点',
+      details: { assetIds: ['asset-copy'] },
+    });
+    expect(transaction.run.create).not.toHaveBeenCalled();
   });
 
   it('returns node diagnostics and a signed image artifact URL', async () => {

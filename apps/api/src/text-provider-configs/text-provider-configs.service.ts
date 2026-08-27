@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type TextProviderConfig } from '@prisma/client';
-import type { CreateTextProviderConfigInput, TextProviderKind, UpdateTextProviderConfigInput } from '@uvb/contracts';
+import type { CreateTextProviderConfigInput, TextProviderKind, UpdateMediaNamingModelPreferenceInput, UpdateTextProviderConfigInput } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TextProviderCredentialsService } from '../providers/text-provider-credentials.service.js';
@@ -25,6 +25,44 @@ export class TextProviderConfigsService {
   async list(userId: string) {
     const configs = await this.prisma.textProviderConfig.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' } });
     return configs.map((config) => this.toDto(config));
+  }
+
+  async mediaNamingPreference(userId: string) {
+    const preference = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { mediaNamingTextProviderConfigId: true, mediaNamingTextModelId: true },
+    });
+    if (!preference) throw new DomainError('USER_NOT_FOUND', '用户不存在', HttpStatus.NOT_FOUND);
+    const textProviderConfigId = preference.mediaNamingTextProviderConfigId;
+    const textModelId = preference.mediaNamingTextModelId;
+    if (!textProviderConfigId || !textModelId) return { textProviderConfigId: null, textModelId: null };
+    const config = await this.prisma.textProviderConfig.findFirst({
+      where: { id: textProviderConfigId, userId },
+      select: { discoveredModels: true, manualModels: true },
+    });
+    if (!config || !this.modelIds(config).includes(textModelId)) return { textProviderConfigId: null, textModelId: null };
+    return { textProviderConfigId, textModelId };
+  }
+
+  async updateMediaNamingPreference(userId: string, input: UpdateMediaNamingModelPreferenceInput) {
+    if (input.textProviderConfigId && input.textModelId) {
+      const config = await this.prisma.textProviderConfig.findFirst({
+        where: { id: input.textProviderConfigId, userId },
+        select: { discoveredModels: true, manualModels: true },
+      });
+      if (!config) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '生文配置不存在', HttpStatus.NOT_FOUND);
+      if (!this.modelIds(config).includes(input.textModelId)) {
+        throw new DomainError('TEXT_PROVIDER_MODEL_UNAVAILABLE', '所选自动命名模型已不在该供应商的模型列表中', HttpStatus.UNPROCESSABLE_ENTITY);
+      }
+    }
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        mediaNamingTextProviderConfigId: input.textProviderConfigId,
+        mediaNamingTextModelId: input.textModelId,
+      },
+    });
+    return input;
   }
 
   async create(userId: string, input: CreateTextProviderConfigInput) {
@@ -120,6 +158,10 @@ export class TextProviderConfigsService {
     const config = await this.prisma.textProviderConfig.findFirst({ where: { id: configId, userId } });
     if (!config) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '生文配置不存在', HttpStatus.NOT_FOUND);
     return config;
+  }
+
+  private modelIds(config: Pick<TextProviderConfig, 'discoveredModels' | 'manualModels'>): string[] {
+    return uniqueModels([...jsonStringArray(config.discoveredModels), ...jsonStringArray(config.manualModels)]);
   }
 
   private normalizeBaseUrl(value: string): string {

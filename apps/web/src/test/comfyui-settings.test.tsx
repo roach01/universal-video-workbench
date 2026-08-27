@@ -54,4 +54,21 @@ describe('ComfyUiSettings', () => {
       json: { kind: 'deepseek', apiKey: 'sk-deepseek-1234' },
     }));
   });
+
+  it('shows the saved provider and model used for automatic media naming', async () => {
+    apiJson.mockImplementation((path: string) => {
+      if (path === 'text-provider-configs') return Promise.resolve([{
+        id: 'text-config-1', name: '内部小模型', kind: 'openai-compatible', baseUrl: 'https://llm.example.com/v1', apiKeyHint: '••••1234',
+        models: [{ id: 'naming-small', source: 'discovered' }], modelsFetchedAt: null, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
+      }]);
+      if (path === 'text-provider-configs/media-naming-preference') return Promise.resolve({ textProviderConfigId: 'text-config-1', textModelId: 'naming-small' });
+      if (path === 'comfyui-configs') return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><ComfyUiSettings notify={vi.fn()} /></QueryClientProvider>);
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '自动命名供应商' })).toHaveTextContent('内部小模型'));
+    expect(screen.getByRole('combobox', { name: '自动命名模型' })).toHaveTextContent('naming-small');
+  });
 });

@@ -147,7 +147,7 @@ describe('NodeInspector', () => {
       onRenameAsset={vi.fn(async () => undefined)}
     />);
 
-    expect(screen.getByRole('combobox', { name: '目标视频模型' })).toHaveTextContent('MiniMax H3');
+    expect(screen.getByRole('combobox', { name: '提示词规范' })).toHaveTextContent('MiniMax H3');
     expect(screen.getByRole('combobox', { name: '人物定妆.png 引用用途' })).toHaveTextContent('风格');
     expect(screen.getAllByRole('button', { name: '@人物定妆.png' })[0]).toHaveClass('node-reference-token', 'mention');
     expect(screen.getByText('用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考')).toBeInTheDocument();
@@ -195,7 +195,7 @@ describe('NodeInspector', () => {
         config: {
           prompt: '让人物奔跑',
           content: { html: '<p>让人物奔跑</p>', template: '让人物奔跑', mentions: [] },
-          provider: 'comfyui', comfyUiConfigId: 'cfg-1',
+          provider: 'comfyui', comfyUiConfigId: 'cfg-1', durationSeconds: 15, aspectRatio: '9:16', resolution: '1080p',
           promptOptimization: { targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' },
         },
         output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
@@ -229,8 +229,10 @@ describe('NodeInspector', () => {
     const roleRow = container.querySelector('.video-optimizer-reference-roles .optimizer-reference-role');
     expect(roleRow?.children).toHaveLength(2);
     expect(roleRow?.querySelector('.mention')).toHaveTextContent('@全能参考');
+    expect(screen.getByText('仅控制提示词写法，不改变下方实际视频模型')).toBeInTheDocument();
+    expect(screen.getByText(/15 秒 \/ 9:16 \/ \d+ × \d+/)).toBeInTheDocument();
     fireEvent.click(within(container).getByRole('button', { name: '优化提示词' }));
-    await waitFor(() => expect(onOptimizeVideoPrompt).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'node-1', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' })));
+    await waitFor(() => expect(onOptimizeVideoPrompt).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'node-1', targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' })));
     expect(await screen.findByText('已优化')).toBeInTheDocument();
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ prompt: '{{node:image-node}} <Subject 1> runs.' }) }));
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { videoDimensions } from '@uvb/contracts';
 import { PromptOptimizationsService } from '../src/prompt-optimizations/prompt-optimizations.service.js';
 
 describe('PromptOptimizationsService', () => {
@@ -25,5 +26,38 @@ describe('PromptOptimizationsService', () => {
       systemPrompt: expect.stringMatching(/MiniMax H3[\s\S]*不得把它写成首帧/),
     }));
     expect(result).toMatchObject({ text: '{{node:person}} <Subject 1> runs.', providerText: '<Subject 1> runs.' });
+  });
+
+  it('reads duration, aspect ratio and concrete dimensions from the saved video node', async () => {
+    const graph = {
+      nodes: [
+        { id: 'request', type: 'input.text', name: '需求', position: { x: 0, y: 0 }, config: { text: '请做 5 秒横屏视频' } },
+        {
+          id: 'video', type: 'generate.video', name: '视频生成', position: { x: 240, y: 0 },
+          config: { provider: 'comfyui', comfyUiConfigId: 'production-comfy', prompt: '{{node:request}}', durationSeconds: 15, aspectRatio: '9:16', resolution: '1080p' },
+        },
+      ],
+      edges: [{ id: 'request-video', source: 'request', target: 'video' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ revision: 4, graph }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const textProviders = { generate: vi.fn().mockResolvedValue({ text: '竖屏人物短片最终提示词', provider: 'deepseek', configName: 'DeepSeek' }) };
+    const service = new PromptOptimizationsService(prisma as never, textProviders as never);
+
+    await service.optimizeVideoPrompt('user-1', {
+      projectId: 'project-1', canvasRevision: 4, nodeId: 'video', targetModel: 'minimax-h3',
+      textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash',
+      content: { html: '<p>优化需求</p>', template: '优化 {{node:request}}', mentions: ['request'] },
+    });
+
+    const dimensions = videoDimensions('9:16', '1080p');
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: expect.stringMatching(/优化 \{\{node:request\}\}[\s\S]*请做 5 秒横屏视频/),
+      systemPrompt: expect.stringMatching(new RegExp(`时长：15 秒[\\s\\S]*画幅：9:16[\\s\\S]*1080p，实际输出 ${dimensions.width} × ${dimensions.height}`)),
+    }));
+    expect(graph.nodes[1]?.config).toMatchObject({ provider: 'comfyui', comfyUiConfigId: 'production-comfy', durationSeconds: 15, aspectRatio: '9:16', resolution: '1080p' });
   });
 });

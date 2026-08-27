@@ -67,4 +67,58 @@ describe('WorkflowCanvas node reference context', () => {
     expect(within(artifacts).getByText('@白白1.png')).toHaveClass('flow-reference-token');
     expect(within(artifacts).queryByText('@已删除节点')).not.toBeInTheDocument();
   });
+
+  it('persists the first successful result snapshot and synchronizes an automatic media name', async () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'image-node', name: '图生图', nameMode: 'auto', type: 'generate.image', position: { x: 0, y: 0 },
+        config: { prompt: '篮球少年', size: '1:1', resolution: '1k', imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const run = runDetailSchema.parse({
+      id: 'run-image', projectId: 'project-1', mode: 'NODE', targetNodeId: 'image-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
+      errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-27T01:00:00Z', updatedAt: '2026-08-27T01:00:01Z',
+      nodeRuns: [{
+        id: 'image-run', nodeId: 'image-node', nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart',
+        input: { prompt: '篮球少年' }, output: { kind: 'assets', assetIds: ['asset-image'] },
+        errorCategory: null, errorMessage: null, diagnostic: null, startedAt: '2026-08-27T01:00:00Z', finishedAt: '2026-08-27T01:00:01Z', updatedAt: '2026-08-27T01:00:01Z',
+      }],
+      artifacts: [{
+        id: 'artifact-image', nodeRunId: 'image-run', assetId: 'asset-image', kind: 'IMAGE', name: '街头篮球少年.png', mimeType: 'image/png',
+        textContent: null, jsonContent: null, createdAt: '2026-08-27T01:00:01Z', url: 'https://signed.example/image.png',
+      }],
+    });
+    const onGraphChange = vi.fn();
+
+    render(
+      <ReactFlowProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <WorkflowCanvas
+            assets={[]}
+            initialGraph={graph}
+            run={run}
+            onGraphChange={onGraphChange}
+            onUpload={vi.fn(async () => [])}
+            onRenameAsset={vi.fn(async () => undefined)}
+            onRun={vi.fn()}
+            onToast={vi.fn()}
+          />
+        </div>
+      </ReactFlowProvider>,
+    );
+
+    await waitFor(() => {
+      const savedNode = onGraphChange.mock.calls.map(([savedGraph]) => savedGraph.nodes[0]).find((savedNode) => savedNode?.resultSnapshot);
+      expect(savedNode).toMatchObject({
+        name: '街头篮球少年',
+        nameMode: 'auto',
+        resultSnapshot: {
+          output: { kind: 'assets', assetIds: ['asset-image'] },
+          artifacts: [{ assetId: 'asset-image', name: '街头篮球少年.png', kind: 'IMAGE' }],
+        },
+      });
+      expect(savedNode?.resultSnapshot?.artifacts[0]).not.toHaveProperty('url');
+    });
+  });
 });

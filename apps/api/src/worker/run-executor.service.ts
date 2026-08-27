@@ -11,6 +11,7 @@ import {
   compileComfyUiWorkflowTemplate,
   instantiateComfyUiWorkflow,
   renderRichTextTemplate,
+  resolveCanvasNodeNameMode,
   validateRunnableGraph,
   videoDimensions,
   type AssetKind,
@@ -23,6 +24,7 @@ import { uniq } from 'lodash-es';
 import { extension as extensionForMime } from 'mime-types';
 import Mustache from 'mustache';
 import pLimit from 'p-limit';
+import sanitizeFilename from 'sanitize-filename';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
@@ -61,6 +63,18 @@ interface VideoInputState {
 function assetIdsFromOutput(output: unknown): string[] {
   if (!output || typeof output !== 'object' || !('assetIds' in output) || !Array.isArray(output.assetIds)) return [];
   return output.assetIds.filter((id): id is string => typeof id === 'string');
+}
+
+export function normalizeGeneratedAssetTitle(value: string): string | null {
+  const firstLine = value.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
+  const withoutPrefix = firstLine.replace(/^(?:名称|标题|文件名)\s*[:：]\s*/i, '');
+  const normalized = sanitizeFilename(withoutPrefix)
+    .replace(/\.(?:png|jpe?g|webp|gif|mp4|mov|webm)$/i, '')
+    .replace(/^[\s"'“”‘’《》【】]+|[\s"'“”‘’《》【】]+$/g, '')
+    .trim();
+  const characters = [...normalized];
+  if (characters.length < 4 || characters.length > 16 || !/\p{Script=Han}/u.test(normalized) || !/^[\p{L}\p{N} _-]+$/u.test(normalized)) return null;
+  return normalized;
 }
 
 export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string, graph: CanvasGraph, upstream: VideoInputState[]): string[] {
@@ -348,6 +362,7 @@ export class RunExecutorService {
         }
       }
       const outputs = await this.comfyUi.waitForVideos(snapshot.serverUrl, taskId, () => this.controlState(run.id, workerId));
+      const assetBaseName = await this.generatedAssetBaseName(run.userId, node, providerPrompt);
       const assetIds: string[] = [];
       const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-output-'));
       const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
@@ -363,7 +378,7 @@ export class RunExecutorService {
             projectId: run.projectId,
             runId: run.id,
             nodeRunId: state.id,
-            name: outputs.length === 1 ? `${node.name}.${extension}` : `${node.name}-${index + 1}.${extension}`,
+            name: outputs.length === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${index + 1}.${extension}`,
             mimeType,
             filePath,
             metadata: { aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds },
@@ -506,12 +521,14 @@ export class RunExecutorService {
           (provider) => this.markSubmitting(state.id, provider),
         );
         if (typeof submission !== 'string') {
+          const assetBaseName = await this.generatedAssetBaseName(run.userId, node, providerPrompt);
+          const extension = extensionForMime(submission.mimeType) || 'png';
           const asset = await this.assets.storeGenerated({
             userId: run.userId,
             projectId: run.projectId,
             runId: run.id,
             nodeRunId: state.id,
-            name: `${node.name}.png`,
+            name: `${assetBaseName}.${extension}`,
             mimeType: submission.mimeType,
             body: submission.body,
           });
@@ -526,18 +543,67 @@ export class RunExecutorService {
         ...(node.config.imageModelId ? { modelId: node.config.imageModelId } : {}),
       });
       const downloaded = await this.imageProviders.downloadResult(resultUrl);
+      const assetBaseName = await this.generatedAssetBaseName(run.userId, node, providerPrompt);
+      const extension = extensionForMime(downloaded.mimeType) || 'png';
       const asset = await this.assets.storeGenerated({
         userId: run.userId,
         projectId: run.projectId,
         runId: run.id,
         nodeRunId: state.id,
-        name: `${node.name}.png`,
+        name: `${assetBaseName}.${extension}`,
         mimeType: downloaded.mimeType,
         body: downloaded.body,
       });
       return { kind: 'assets', assetIds: [asset.id] };
     }
     throw new Error(`不支持的节点类型：${(node as CanvasNode).type}`);
+  }
+
+  private async generatedAssetBaseName(
+    userId: string,
+    node: Extract<CanvasNode, { type: 'generate.image' | 'generate.video' }>,
+    providerPrompt: string,
+  ): Promise<string> {
+    if (resolveCanvasNodeNameMode(node) !== 'auto' || !providerPrompt.trim()) return node.name;
+    try {
+      const configs = await this.prisma.textProviderConfig.findMany({
+        where: { userId },
+        select: {
+          id: true,
+          discoveredModels: true,
+          manualModels: true,
+          user: { select: { mediaNamingTextProviderConfigId: true, mediaNamingTextModelId: true } },
+        },
+        orderBy: { updatedAt: 'desc' },
+      });
+      const candidates = configs.flatMap((config, configIndex) => uniq([
+        ...this.jsonStringArray(config.discoveredModels),
+        ...this.jsonStringArray(config.manualModels),
+      ]).map((model, modelIndex) => ({ configId: config.id, model, configIndex, modelIndex })));
+      candidates.sort((left, right) => {
+        const flash = Number(!/flash/i.test(left.model)) - Number(!/flash/i.test(right.model));
+        return flash || left.configIndex - right.configIndex || left.modelIndex - right.modelIndex;
+      });
+      const preference = configs[0]?.user;
+      const selected = candidates.find((candidate) => candidate.configId === preference?.mediaNamingTextProviderConfigId
+        && candidate.model === preference.mediaNamingTextModelId) ?? candidates[0];
+      if (!selected) return node.name;
+      const result = await this.textProviders.generate({
+        userId,
+        configId: selected.configId,
+        model: selected.model,
+        timeoutMs: 30_000,
+        systemPrompt: '你只负责给生成媒体命名。只输出一个 4 到 16 个中文字符的简短标题，不要引号、扩展名、标点、解释或换行。',
+        prompt: `${node.type === 'generate.image' ? '图片' : '视频'}实际生成提示词：\n${providerPrompt}`,
+      });
+      return normalizeGeneratedAssetTitle(result.text) ?? node.name;
+    } catch {
+      return node.name;
+    }
+  }
+
+  private jsonStringArray(value: Prisma.JsonValue): string[] {
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
 
   private async markSubmitting(nodeRunId: string, provider: string): Promise<void> {

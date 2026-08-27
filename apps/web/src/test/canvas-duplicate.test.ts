@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Edge } from '@xyflow/react';
 import { copyCanvasSelection, duplicateConnectedEdges, pasteCanvasSelection } from '../lib/canvas-duplicate';
-import { isWorkflowNode, type CanvasFlowNode, type WorkflowGroupNode, type WorkflowNode } from '../types';
+import { isWorkflowNode, type CanvasFlowNode, type NodeRuntime, type WorkflowGroupNode, type WorkflowNode } from '../types';
 
 const contentNode = (id: string, parentId?: string): WorkflowNode => ({
   id,
@@ -90,5 +90,43 @@ describe('duplicateConnectedEdges', () => {
       referenceRoles: { 'source-copy': 'first-frame' },
       content: { template: '优化 {{node:source-copy}}', mentions: ['source-copy'] },
     });
+  });
+
+  it('copies dimensions, group membership, name mode and the latest product without duplicating the asset', () => {
+    const node: WorkflowNode = {
+      ...contentNode('image-node', 'group'),
+      width: 420,
+      height: 260,
+      data: {
+        ...contentNode('image-node').data,
+        name: '图生图',
+        nameMode: 'auto',
+        nodeType: 'generate.image',
+        config: { prompt: '{{node:source}} 篮球海报', size: '16:9', resolution: '4k', imageAssetIds: [] },
+      },
+    };
+    const runtime: NodeRuntime = {
+      id: 'node-run-1', nodeId: node.id, nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart',
+      input: { prompt: '{{node:source}} 篮球海报' }, output: { kind: 'assets', assetIds: ['asset-output'] },
+      errorCategory: null, errorMessage: null, diagnostic: null, startedAt: '2026-08-27T01:00:00.000Z', finishedAt: '2026-08-27T01:01:00.000Z', updatedAt: '2026-08-27T01:01:00.000Z',
+      artifacts: [{ id: 'artifact-1', nodeRunId: 'node-run-1', assetId: 'asset-output', kind: 'IMAGE', name: '篮球少年.png', mimeType: 'image/png', textContent: null, jsonContent: null, url: 'https://signed.example/output', createdAt: '2026-08-27T01:01:00.000Z' }],
+    };
+
+    const clipboard = copyCanvasSelection([node], [{ id: 'incoming', source: 'source', target: node.id, data: { referenceRole: 'subject' } }], [node.id], new Map([[node.id, runtime]]));
+    const pasted = pasteCanvasSelection(clipboard, () => 'image-copy', 35);
+    const copy = pasted.nodes[0];
+
+    expect(copy).toMatchObject({ id: 'image-copy', width: 420, height: 260, parentId: 'group' });
+    expect(isWorkflowNode(copy!) && copy.data).toMatchObject({
+      name: '图生图 副本',
+      nameMode: 'auto',
+      config: { prompt: '{{node:source}} 篮球海报', size: '16:9', resolution: '4k' },
+      resultSnapshot: {
+        output: { kind: 'assets', assetIds: ['asset-output'] },
+        artifacts: [{ assetId: 'asset-output', name: '篮球少年.png', kind: 'IMAGE' }],
+      },
+    });
+    expect(isWorkflowNode(copy!) && copy.data.resultSnapshot?.artifacts[0]).not.toHaveProperty('url');
+    expect(pasted.edges[0]).toMatchObject({ source: 'source', target: 'image-copy', data: { referenceRole: 'subject' } });
   });
 });

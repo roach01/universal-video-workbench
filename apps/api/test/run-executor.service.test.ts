@@ -2,12 +2,19 @@ import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
-import { resolveVideoInputAssetIds, RunExecutorService } from '../src/worker/run-executor.service.js';
+import { normalizeGeneratedAssetTitle, resolveVideoInputAssetIds, RunExecutorService } from '../src/worker/run-executor.service.js';
 
 const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
 const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
 
 describe('RunExecutorService diagnostics', () => {
+  it('accepts only a concise Chinese generated asset title', () => {
+    expect(normalizeGeneratedAssetTitle('名称：街头篮球少年.png')).toBe('街头篮球少年');
+    expect(normalizeGeneratedAssetTitle('basketball player')).toBeNull();
+    expect(normalizeGeneratedAssetTitle('图')).toBeNull();
+    expect(normalizeGeneratedAssetTitle('这是一个明显超过十六个字符限制的媒体文件名称')).toBeNull();
+  });
+
   it('starts independent nodes together and waits only for their dependencies', async () => {
     const graph = {
       nodes: [
@@ -119,6 +126,113 @@ describe('RunExecutorService diagnostics', () => {
     expect(prisma.run.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: 'FAILED', errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置' }),
     }));
+  });
+
+  it('auto-names a successful image with the first Flash model without changing its output shape', async () => {
+    const graph = {
+      nodes: [{
+        id: 'image-node', type: 'generate.image', name: '图生图', nameMode: 'auto', position: { x: 0, y: 0 },
+        config: { prompt: '傍晚篮球场上的少年', size: '16:9', resolution: '2k', imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-image-name', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1', canvasVersion: { graph },
+          nodeRuns: [{ id: 'image-run', nodeId: 'image-node', nodeType: 'generate.image', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([
+        { id: 'pro-config', discoveredModels: ['deepseek-v4-pro'], manualModels: [] },
+        { id: 'flash-config', discoveredModels: ['deepseek-v4-flash'], manualModels: [] },
+      ]) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn().mockResolvedValue({ id: 'generated-image', sourceRunId: 'run-image-name', kind: 'IMAGE', originalName: '街头篮球少年.png', mimeType: 'image/png' }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const textProviders = { generate: vi.fn().mockResolvedValue(textResult('街头篮球少年')) };
+    const imageProviders = { submit: vi.fn().mockResolvedValue({ body: new Uint8Array([1]), mimeType: 'image/png' }) };
+    const assets = { storeGenerated: vi.fn().mockResolvedValue({ id: 'generated-image' }) };
+    const service = new RunExecutorService(
+      prisma as never,
+      textProviders as never,
+      imageProviders as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 2 : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-image-name', 'worker-1');
+
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({
+      configId: 'flash-config', model: 'deepseek-v4-flash', timeoutMs: 30_000,
+      prompt: expect.stringContaining('傍晚篮球场上的少年'),
+    }));
+    expect(assets.storeGenerated).toHaveBeenCalledWith(expect.objectContaining({ name: '街头篮球少年.png' }));
+    const success = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'image-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
+    expect(success).toEqual({ kind: 'assets', assetIds: ['generated-image'] });
+    expect(success).not.toHaveProperty('generatedName');
+  });
+
+  it('keeps the current name when the single naming request times out or the node was named manually', async () => {
+    const configs = { findMany: vi.fn().mockResolvedValue([{ id: 'flash-config', discoveredModels: ['deepseek-v4-flash'], manualModels: [] }]) };
+    const generate = vi.fn().mockRejectedValue(new Error('request timed out'));
+    const service = new RunExecutorService(
+      { textProviderConfig: configs } as never,
+      { generate } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    ) as unknown as {
+      generatedAssetBaseName(userId: string, node: {
+        id: string; type: 'generate.image'; name: string; nameMode: 'auto' | 'manual'; position: { x: number; y: number };
+        config: { prompt: string; size: '1:1'; resolution: '1k'; imageAssetIds: string[] };
+      }, prompt: string): Promise<string>;
+    };
+    const node = { id: 'image-node', type: 'generate.image' as const, name: '图生图', nameMode: 'auto' as const, position: { x: 0, y: 0 }, config: { prompt: '篮球', size: '1:1' as const, resolution: '1k' as const, imageAssetIds: [] } };
+
+    await expect(service.generatedAssetBaseName('user-1', node, '篮球少年')).resolves.toBe('图生图');
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 30_000 }));
+
+    await expect(service.generatedAssetBaseName('user-1', { ...node, name: '我的封面', nameMode: 'manual' }, '篮球少年')).resolves.toBe('我的封面');
+    expect(configs.findMany).toHaveBeenCalledTimes(1);
+
+    configs.findMany.mockResolvedValueOnce([]);
+    await expect(service.generatedAssetBaseName('user-1', node, '篮球少年')).resolves.toBe('图生图');
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the configured media naming model before the automatic Flash fallback', async () => {
+    const preference = { mediaNamingTextProviderConfigId: 'small-config', mediaNamingTextModelId: 'small-model' };
+    const configs = { findMany: vi.fn().mockResolvedValue([
+      { id: 'flash-config', discoveredModels: ['deepseek-v4-flash'], manualModels: [], user: preference },
+      { id: 'small-config', discoveredModels: ['small-model'], manualModels: [], user: preference },
+    ]) };
+    const generate = vi.fn().mockResolvedValue(textResult('雨夜追光'));
+    const service = new RunExecutorService(
+      { textProviderConfig: configs } as never,
+      { generate } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    ) as unknown as {
+      generatedAssetBaseName(userId: string, node: {
+        id: string; type: 'generate.video'; name: string; nameMode: 'auto'; position: { x: number; y: number };
+        config: { provider: 'comfyui'; prompt: string; durationSeconds: number };
+      }, prompt: string): Promise<string>;
+    };
+    const node = { id: 'video-node', type: 'generate.video' as const, name: '视频生成', nameMode: 'auto' as const, position: { x: 0, y: 0 }, config: { provider: 'comfyui' as const, prompt: '雨夜奔跑', durationSeconds: 15 } };
+
+    await expect(service.generatedAssetBaseName('user-1', node, '雨夜奔跑')).resolves.toBe('雨夜追光');
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ configId: 'small-config', model: 'small-model', timeoutMs: 30_000 }));
   });
 
   it('keeps the authored node request and upstream output when applying a slash-selected Skill', async () => {
@@ -423,15 +537,18 @@ describe('RunExecutorService diagnostics', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}) },
-      asset: { findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-video', kind: 'VIDEO', originalName: '成片.mp4', mimeType: 'video/mp4' }) },
+      asset: { findUnique: vi.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, sourceRunId: 'run-video', kind: 'VIDEO', originalName: `${where.id}.mp4`, mimeType: 'video/mp4' })) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
     const saveTo = vi.fn().mockResolvedValue(undefined);
     const comfyUi = {
       submit: vi.fn().mockResolvedValue('comfy-job-1'),
-      waitForVideos: vi.fn().mockResolvedValue([{ name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo }]),
+      waitForVideos: vi.fn().mockResolvedValue([
+        { name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo },
+        { name: 'ComfyUI_00002.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo },
+      ]),
     };
-    const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }) };
+    const assets = { storeGeneratedFile: vi.fn().mockResolvedValueOnce({ id: 'video-asset-1' }).mockResolvedValueOnce({ id: 'video-asset-2' }) };
     const service = new RunExecutorService(
       prisma as never,
       {} as never,
@@ -445,8 +562,12 @@ describe('RunExecutorService diagnostics', () => {
 
     expect(comfyUi.submit).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow, { prompt: '', assets: [] });
     expect(comfyUi.waitForVideos).toHaveBeenCalledWith('http://127.0.0.1:8189', 'comfy-job-1', expect.any(Function));
-    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '成片.mp4', mimeType: 'video/mp4' }));
-    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset' }) });
+    expect(assets.storeGeneratedFile.mock.calls.map(([input]) => input.name)).toEqual(['成片-1.mp4', '成片-2.mp4']);
+    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset-1' }) });
+    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset-2' }) });
+    const output = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'video-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
+    expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset-1', 'video-asset-2'] }));
+    expect(output).not.toHaveProperty('generatedName');
   });
 
   it('expands a media prototype to the connected asset count without mutating the frozen workflow', async () => {
@@ -464,7 +585,7 @@ describe('RunExecutorService diagnostics', () => {
       nodes: [
         { id: 'asset-a', type: 'asset.reference', name: '首图', position: { x: 0, y: 0 }, config: { assetIds: ['image-a'] } },
         { id: 'asset-b', type: 'asset.reference', name: '尾图', position: { x: 0, y: 100 }, config: { assetIds: ['image-b'] } },
-        { id: 'video-node', type: 'generate.video', name: '成片', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进', durationSeconds: 12, aspectRatio: '9:16', resolution: '720p' } },
+        { id: 'video-node', type: 'generate.video', name: '视频生成', nameMode: 'auto', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进', durationSeconds: 12, aspectRatio: '9:16', resolution: '720p' } },
       ],
       edges: [
         { id: 'a-video', source: 'asset-a', target: 'video-node' },
@@ -488,9 +609,10 @@ describe('RunExecutorService diagnostics', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'flash-config', discoveredModels: ['deepseek-v4-flash'], manualModels: [] }]) },
       asset: {
         findMany: vi.fn().mockResolvedValue([{ id: 'image-a', kind: 'IMAGE' }, { id: 'image-b', kind: 'IMAGE' }]),
-        findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-video', kind: 'VIDEO', originalName: '成片.mp4', mimeType: 'video/mp4' }),
+        findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-video', kind: 'VIDEO', originalName: '双人篮球对决.mp4', mimeType: 'video/mp4' }),
       },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
@@ -505,9 +627,10 @@ describe('RunExecutorService diagnostics', () => {
       submit: vi.fn().mockResolvedValue('comfy-job-2'),
       waitForVideos: vi.fn().mockResolvedValue([{ name: 'output.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo: vi.fn() }]),
     };
+    const textProviders = { generate: vi.fn().mockResolvedValue(textResult('双人篮球对决')) };
     const service = new RunExecutorService(
       prisma as never,
-      {} as never,
+      textProviders as never,
       {} as never,
       assets as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
@@ -532,6 +655,8 @@ describe('RunExecutorService diagnostics', () => {
         { binding: { nodeId: 'uvb_image_1_10', kind: 'image' }, filePath: 'C:\\tmp\\image-b.png' },
       ],
     });
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('镜头缓慢推进') }));
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '双人篮球对决.mp4' }));
     expect(workflow).toEqual(frozenWorkflow);
   });
 

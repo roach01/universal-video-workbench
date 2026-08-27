@@ -23,4 +23,35 @@ describe('CanvasService', () => {
       status: 409,
     });
   });
+
+  it('keeps copied result assets referenced by the canvas', async () => {
+    const now = new Date('2026-08-27T01:00:00.000Z');
+    const graphWithSnapshot = {
+      ...graph,
+      nodes: [{
+        id: 'input-1', type: 'input.text' as const, name: '输入', position: { x: 0, y: 0 }, config: { text: 'hello' },
+        resultSnapshot: {
+          output: { kind: 'assets', assetIds: ['asset-copy'] },
+          artifacts: [{ assetId: 'asset-copy', kind: 'IMAGE' as const, name: '人物参考.png', mimeType: 'image/png', textContent: null, jsonContent: null, createdAt: now.toISOString() }],
+          capturedAt: now.toISOString(),
+        },
+      }],
+    };
+    const transaction = {
+      canvas: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: graphWithSnapshot, updatedAt: now }),
+      },
+      assetReference: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1 }) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-copy', kind: 'IMAGE' }]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await new CanvasService(prisma as never).save('user-1', 'project-1', { revision: 1, graph: graphWithSnapshot });
+
+    expect(transaction.assetReference.createMany).toHaveBeenCalledWith({ data: [{ assetId: 'asset-copy', nodeId: 'input-1', canvasId: 'canvas-1' }] });
+  });
 });

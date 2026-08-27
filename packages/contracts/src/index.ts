@@ -56,6 +56,26 @@ export type AssetKind = z.infer<typeof assetKindSchema>;
 export const idSchema = z.string().min(1).max(128);
 export const emailSchema = z.string().trim().toLowerCase().email().max(191);
 
+export const canvasNodeNameModeSchema = z.enum(['auto', 'manual']);
+export type CanvasNodeNameMode = z.infer<typeof canvasNodeNameModeSchema>;
+const canvasResultArtifactKindSchema = z.enum(['TEXT', 'JSON', 'IMAGE', 'AUDIO', 'VIDEO', 'FILE']);
+export const canvasNodeResultArtifactSchema = z.object({
+  assetId: idSchema.nullable(),
+  kind: canvasResultArtifactKindSchema,
+  name: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(127),
+  textContent: z.string().nullable(),
+  jsonContent: z.unknown().nullable(),
+  createdAt: z.string(),
+});
+export type CanvasNodeResultArtifact = z.infer<typeof canvasNodeResultArtifactSchema>;
+export const canvasNodeResultSnapshotSchema = z.object({
+  output: z.unknown(),
+  artifacts: z.array(canvasNodeResultArtifactSchema).max(32),
+  capturedAt: z.string(),
+});
+export type CanvasNodeResultSnapshot = z.infer<typeof canvasNodeResultSnapshotSchema>;
+
 const textModelSelectionShape = {
   textProviderConfigId: idSchema.optional(),
   textModelId: textModelIdSchema.optional(),
@@ -110,6 +130,8 @@ export type RichTextContent = z.infer<typeof richTextContentSchema>;
 const baseNode = {
   id: z.string().min(1).max(128),
   name: z.string().min(1).max(120),
+  nameMode: canvasNodeNameModeSchema.optional(),
+  resultSnapshot: canvasNodeResultSnapshotSchema.optional(),
   position: positionSchema,
   width: z.number().min(200).max(1_600).optional(),
   height: z.number().min(96).max(1_600).optional(),
@@ -186,6 +208,13 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type CanvasNode = z.infer<typeof canvasNodeSchema>;
+
+const automaticGeneratedNodeName = /^(?:文生图|图生图|视频生成)(?:\s+副本(?:\s+\d+)?)*$/;
+
+export function resolveCanvasNodeNameMode(node: Pick<CanvasNode, 'type' | 'name' | 'nameMode'>): CanvasNodeNameMode {
+  if (node.nameMode) return node.nameMode;
+  return (node.type === 'generate.image' || node.type === 'generate.video') && automaticGeneratedNodeName.test(node.name.trim()) ? 'auto' : 'manual';
+}
 
 export const canvasEdgeSchema = z.object({
   id: z.string().min(1).max(128),
@@ -306,7 +335,7 @@ export type UpdateAssetInput = z.infer<typeof updateAssetInputSchema>;
 export const runModeSchema = z.enum(['NODE', 'THROUGH', 'ALL', 'BATCH']);
 export const runStatusSchema = z.enum(['QUEUED', 'RUNNING', 'PAUSED', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'NEEDS_REVIEW']);
 export const nodeRunStatusSchema = z.enum(['WAITING', 'SUBMITTING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW', 'CANCELLED']);
-export const artifactKindSchema = z.enum(['TEXT', 'JSON', 'IMAGE', 'AUDIO', 'VIDEO']);
+export const artifactKindSchema = canvasResultArtifactKindSchema;
 
 export const runDiagnosticSchema = z.object({
   reason: z.string(),
@@ -347,6 +376,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_INPUT_LIMIT_EXCEEDED: { suggestion: '减少直接连接到视频节点的素材数量：最多 10 图、1 视频、3 音频。', retryable: true },
     COMFYUI_INPUT_BINDING_FAILED: { suggestion: '检查视频节点的直接上游连接及工作流动态输入原型，然后重新运行。', retryable: true },
     ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
+    UPSTREAM_OUTPUT_UNAVAILABLE: { suggestion: '对应素材已删除或未就绪，请先重新运行提示中的上游节点。', retryable: true },
     LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
     R2_NOT_CONFIGURED: { suggestion: '补齐 R2 环境变量并重启 API 与 Worker。', retryable: true },
@@ -904,6 +934,18 @@ export const textProviderConfigSchema = z.object({
   updatedAt: z.string(),
 });
 export type TextProviderConfigDto = z.infer<typeof textProviderConfigSchema>;
+
+export const mediaNamingModelPreferenceSchema = z.object({
+  textProviderConfigId: idSchema.nullable(),
+  textModelId: textModelIdSchema.nullable(),
+}).superRefine((value, context) => {
+  if (Boolean(value.textProviderConfigId) !== Boolean(value.textModelId)) {
+    context.addIssue({ code: 'custom', message: '自动命名供应商和模型必须同时设置或同时清空' });
+  }
+});
+export type MediaNamingModelPreference = z.infer<typeof mediaNamingModelPreferenceSchema>;
+export const updateMediaNamingModelPreferenceInputSchema = mediaNamingModelPreferenceSchema;
+export type UpdateMediaNamingModelPreferenceInput = z.infer<typeof updateMediaNamingModelPreferenceInputSchema>;
 
 export const optimizeVideoPromptInputSchema = z.object({
   projectId: idSchema,

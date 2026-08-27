@@ -39,4 +39,35 @@ describe('canvas render decoration', () => {
     expect(second.nodes[1]).toBe(first.nodes[1]);
     expect(second.nodes[1]!.data).toBe(first.nodes[1]!.data);
   });
+
+  it('hydrates a copied result snapshot as a successful cached runtime', () => {
+    const source: WorkflowNode = {
+      ...makeNode('copied-image', 0),
+      data: {
+        ...makeNode('copied-image', 0).data,
+        nodeType: 'generate.image',
+        resultSnapshot: {
+          output: { kind: 'assets', assetIds: ['asset-1'] },
+          artifacts: [{
+            assetId: 'asset-1', kind: 'IMAGE', name: '篮球少年.png', mimeType: 'image/png',
+            textContent: null, jsonContent: null, createdAt: '2026-08-27T01:00:00.000Z',
+          }],
+          capturedAt: '2026-08-27T01:00:00.000Z',
+        },
+      },
+    };
+
+    const rendered = decorateCanvasNodes([source], new Map(), {
+      runtimeByNode: new Map(),
+      assetUrls: new Map([['asset-1', 'https://signed.example/basketball.png']]),
+      mentionNames: {},
+      mentionSources: {},
+      onRename: vi.fn(),
+      onRun: vi.fn(),
+    }).nodes[0] as WorkflowNode;
+
+    expect(rendered.data.runtime).toMatchObject({ status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-1'] } });
+    expect(rendered.data.runtime?.artifacts[0]).toMatchObject({ assetId: 'asset-1', url: 'https://signed.example/basketball.png' });
+    expect(rendered.data.output).toEqual({ port: 'output', kind: 'image', file: '篮球少年.png' });
+  });
 });

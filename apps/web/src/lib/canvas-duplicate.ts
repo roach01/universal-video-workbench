@@ -1,10 +1,28 @@
 import type { Edge } from '@xyflow/react';
+import type { CanvasNodeResultSnapshot } from '@uvb/contracts';
 import cloneDeep from 'lodash-es/cloneDeep';
-import { isWorkflowGroup, isWorkflowNode, type CanvasFlowNode } from '../types';
+import { isWorkflowGroup, isWorkflowNode, type CanvasFlowNode, type NodeRuntime } from '../types';
 
 export interface CanvasClipboard {
   nodes: CanvasFlowNode[];
   edges: Edge[];
+}
+
+export function resultSnapshotFromRuntime(runtime: NodeRuntime | undefined): CanvasNodeResultSnapshot | undefined {
+  if (!runtime || runtime.status !== 'SUCCEEDED' || runtime.output === null) return undefined;
+  return {
+    output: cloneDeep(runtime.output),
+    artifacts: runtime.artifacts.map((artifact) => ({
+      assetId: artifact.assetId,
+      kind: artifact.kind,
+      name: artifact.name,
+      mimeType: artifact.mimeType,
+      textContent: artifact.textContent,
+      jsonContent: cloneDeep(artifact.jsonContent),
+      createdAt: artifact.createdAt,
+    })),
+    capturedAt: runtime.finishedAt ?? runtime.updatedAt,
+  };
 }
 
 export function duplicateConnectedEdges(edges: Edge[], originalNodeId: string, duplicateNodeId: string): Edge[] {
@@ -22,7 +40,12 @@ export function duplicateConnectedEdges(edges: Edge[], originalNodeId: string, d
   });
 }
 
-export function copyCanvasSelection(nodes: CanvasFlowNode[], edges: Edge[], selectedIds: string[]): CanvasClipboard {
+export function copyCanvasSelection(
+  nodes: CanvasFlowNode[],
+  edges: Edge[],
+  selectedIds: string[],
+  runtimeByNode: ReadonlyMap<string, NodeRuntime> = new Map(),
+): CanvasClipboard {
   const includedIds = new Set(selectedIds);
   for (const node of nodes) {
     if (isWorkflowGroup(node) && includedIds.has(node.id)) {
@@ -32,7 +55,13 @@ export function copyCanvasSelection(nodes: CanvasFlowNode[], edges: Edge[], sele
     }
   }
   return cloneDeep({
-    nodes: nodes.filter((node) => includedIds.has(node.id)),
+    nodes: nodes.filter((node) => includedIds.has(node.id)).map((node): CanvasFlowNode => {
+      if (!isWorkflowNode(node)) return node;
+      const runtime = runtimeByNode.get(node.id) ?? node.data.runtime;
+      const resultSnapshot = resultSnapshotFromRuntime(runtime) ?? node.data.resultSnapshot;
+      const { runtime: _runtime, ...data } = node.data;
+      return { ...node, data: { ...data, ...(resultSnapshot ? { resultSnapshot } : {}) } };
+    }),
     edges: edges.filter((edge) => includedIds.has(edge.source) || includedIds.has(edge.target)),
   });
 }
@@ -56,6 +85,12 @@ export function pasteCanvasSelection(clipboard: CanvasClipboard, createId: () =>
     const remapTokenString = (value: unknown) => typeof value === 'string'
       ? value.replace(/\{\{node:([^{}]+)\}\}/g, (token, nodeId: string) => `{{node:${idMap.get(nodeId) ?? nodeId}}}`)
       : value;
+    const remapTokenValue = (value: unknown): unknown => {
+      if (typeof value === 'string') return remapTokenString(value);
+      if (Array.isArray(value)) return value.map(remapTokenValue);
+      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, remapTokenValue(item)]));
+      return value;
+    };
     const config = { ...copy.data.config };
     for (const key of ['text', 'prompt', 'input']) if (key in config) config[key] = remapTokenString(config[key]);
     if (config.content && typeof config.content === 'object') {
@@ -68,7 +103,16 @@ export function pasteCanvasSelection(clipboard: CanvasClipboard, createId: () =>
     if (config.referenceRoles && typeof config.referenceRoles === 'object') {
       config.referenceRoles = Object.fromEntries(Object.entries(config.referenceRoles as Record<string, unknown>).map(([nodeId, role]) => [idMap.get(nodeId) ?? nodeId, role]));
     }
-    return { ...copy, data: { ...copy.data, config } };
+    const resultSnapshot = copy.data.resultSnapshot ? {
+      ...copy.data.resultSnapshot,
+      output: remapTokenValue(copy.data.resultSnapshot.output),
+      artifacts: copy.data.resultSnapshot.artifacts.map((artifact) => ({
+        ...artifact,
+        textContent: artifact.textContent === null ? null : String(remapTokenString(artifact.textContent)),
+        jsonContent: remapTokenValue(artifact.jsonContent),
+      })),
+    } : undefined;
+    return { ...copy, data: { ...copy.data, config, ...(resultSnapshot ? { resultSnapshot } : {}) } };
   });
   const edges = cloneDeep(clipboard.edges).map((edge, index) => {
     const source = idMap.get(edge.source) ?? edge.source;
