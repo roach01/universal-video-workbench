@@ -79,8 +79,8 @@ describe('AssetsService', () => {
       mimeType: 'image/png', size: 8n, r2Key: 'users/user-1/assets/asset-1', storageDriver: 'r2', folderId: null,
       sourceProjectId: null, sourceType: 'UPLOAD', createdAt, updatedAt: createdAt,
     };
-    const update = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ ...asset, ...data }));
-    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset), updateMany: vi.fn().mockResolvedValue({ count: 1 }), update } };
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset), updateMany } };
     const storage = {
       head: vi.fn().mockResolvedValue({ size: 8, etag: 'etag-1', mimeType: 'image/png' }),
       readPrefix: vi.fn().mockResolvedValue(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])),
@@ -89,9 +89,13 @@ describe('AssetsService', () => {
 
     await expect(service.completeUpload('user-1', 'asset-1')).resolves.toMatchObject({ id: 'asset-1', status: 'READY' });
     expect(prisma.asset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: { in: ['UPLOADING', 'VERIFYING', 'FAILED'] } }) }));
-    expect(prisma.asset.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: asset.id, status: { in: ['UPLOADING', 'VERIFYING', 'FAILED'] }, updatedAt: createdAt }),
       data: expect.objectContaining({ status: 'VERIFYING', failureReason: null }),
+    }));
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: asset.id, status: 'VERIFYING' }),
+      data: expect.objectContaining({ status: 'READY', mimeType: 'image/jpeg' }),
     }));
     expect(storage.head).toHaveBeenCalledWith(asset.r2Key);
     expect(storage.readPrefix).toHaveBeenCalledWith(asset.r2Key);

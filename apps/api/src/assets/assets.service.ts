@@ -82,14 +82,18 @@ export class AssetsService {
       const detected = await fileTypeFromBuffer(await storage.readPrefix(asset.r2Key));
       if (!detected) throw new DomainError('ASSET_TYPE_UNKNOWN', '无法识别素材的真实文件类型');
       this.assertMimeKind(apiKinds[asset.kind], detected.mime, asset.originalName, false);
-      const updated = await this.prisma.asset.update({
-        where: { id: asset.id },
+      const ready = await this.prisma.asset.updateMany({
+        where: { id: asset.id, status: 'VERIFYING', updatedAt: verificationTimestamp },
         data: { status: 'READY', mimeType: detected.mime, etag: head.etag ?? null, failureReason: null },
       });
-      return this.toDto(updated);
+      if (ready.count === 0) throw new DomainError('ASSET_STATE_CHANGED', '素材状态已变化，请重新获取上传地址', HttpStatus.CONFLICT);
+      return this.toDto({ ...asset, status: 'READY', mimeType: detected.mime });
     } catch (error) {
       const message = error instanceof Error ? error.message : '素材验证失败';
-      await this.prisma.asset.update({ where: { id: asset.id }, data: { status: 'FAILED', failureReason: message } });
+      await this.prisma.asset.updateMany({
+        where: { id: asset.id, status: 'VERIFYING', updatedAt: verificationTimestamp },
+        data: { status: 'FAILED', failureReason: message },
+      });
       throw error;
     }
   }
