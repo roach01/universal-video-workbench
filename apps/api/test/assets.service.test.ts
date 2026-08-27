@@ -51,6 +51,19 @@ describe('AssetsService', () => {
     expect(storage.createReadUrl).toHaveBeenCalledWith(asset.r2Key, false);
   });
 
+  it('uses a historical persisted key when the current key prefix changed', async () => {
+    const historicalKey = 'legacy-users/user-1/assets/asset-1';
+    const asset = { id: 'asset-1', userId: 'user-1', status: 'READY', deletedAt: null, originalName: 'legacy.png', r2Key: historicalKey, storageDriver: 'r2' };
+    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset) } };
+    const storage = { createReadUrl: vi.fn().mockResolvedValue('https://r2.example/legacy.png') };
+    const config = { getOrThrow: vi.fn((key: string) => key === 'R2_KEY_PREFIX' ? 'current-users' : 900) };
+    const service = new AssetsService(prisma as never, storage as never, config as never);
+
+    await expect(service.createAccessUrl('user-1', 'asset-1')).resolves.toEqual({ url: 'https://r2.example/legacy.png', expiresIn: 900 });
+    expect(storage.createReadUrl).toHaveBeenCalledWith(historicalKey, false);
+    expect(storage.createReadUrl).not.toHaveBeenCalledWith(expect.stringMatching(/^current-users\//), false);
+  });
+
   it('creates an attachment URL using the stored artifact filename', async () => {
     const asset = { id: 'asset-1', userId: 'user-1', status: 'READY', deletedAt: null, originalName: '最终镜头.mp4', r2Key: 'users/user-1/assets/asset-1', storageDriver: 'r2' };
     const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset) } };

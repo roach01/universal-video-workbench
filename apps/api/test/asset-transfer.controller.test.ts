@@ -118,6 +118,31 @@ describe('AssetTransferController upload guards', () => {
     }
   });
 
+  it('resolves a historical local key even when the current prefix changed', async () => {
+    const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-transfer-history-test-'));
+    const historicalKey = 'legacy-users/user-1/assets/asset-1';
+    const prisma = {
+      asset: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'asset-1', userId: 'user-1', storageDriver: 'local', kind: 'IMAGE', status: 'READY', size: 5n, r2Key: historicalKey, mimeType: 'image/png', originalName: 'legacy.png' }),
+      },
+    };
+    const config = { getOrThrow: (key: string) => ({ ASSET_TRANSFER_SECRET: secret, JWT_ACCESS_SECRET: 'fallback-access-secret', R2_KEY_PREFIX: 'current-users', R2_READ_URL_TTL_SECONDS: 900 } as Record<string, unknown>)[key] };
+    const localStorage = { filePathFor: vi.fn((key: string) => path.join(root, key)) };
+    const controller = new AssetTransferController(prisma as never, config as never, localStorage as never);
+    const res = response();
+    const request = Readable.from([]) as unknown as import('express').Request;
+    Object.assign(request, { headers: {} });
+    const token = signAssetToken(secret, 'read', 'asset-1', 60);
+
+    try {
+      await controller.serve('asset-1', token, undefined, request, res as never);
+      expect(localStorage.filePathFor).toHaveBeenCalledWith(historicalKey);
+      expect(localStorage.filePathFor).not.toHaveBeenCalledWith(expect.stringMatching(/^current-users\//));
+    } finally {
+      await fsPromises.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('cleans the upload temp file when the final rename fails', async () => {
     const result = await runUpload(Buffer.from('exact'), 5n, 1, 5, true);
     try {
