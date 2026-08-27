@@ -139,8 +139,16 @@ export class LocalStorageService implements AssetStorage {
   }
 
   private assertNoLinkComponents(root: string, target: string): void {
-    const relative = path.relative(root, target);
     let current = root;
+    try {
+      if (lstatSync(current).isSymbolicLink()) {
+        throw new DomainError('STORAGE_PATH_INVALID', '存储路径不能包含符号链接或 junction', HttpStatus.BAD_REQUEST);
+      }
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code !== 'ENOENT') throw error;
+    }
+    const relative = path.relative(root, target);
     for (const component of relative.split(path.sep).filter(Boolean)) {
       current = path.join(current, component);
       try {
