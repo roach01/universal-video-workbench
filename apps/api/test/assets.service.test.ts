@@ -1,3 +1,5 @@
+import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AssetsService } from '../src/assets/assets.service.js';
 import { LocalStorageService } from '../src/assets/local-storage.service.js';
@@ -123,6 +125,55 @@ describe('AssetsService', () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ userId: 'user-1', folderId: 'folder-1', r2Key: expect.stringMatching(/^users\/user-1\/assets\/[\w-]+$/) }),
     }));
+  });
+
+  it('stamps the current driver on generated memory assets', async () => {
+    const create = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data,
+      status: 'READY',
+      sourceType: 'GENERATED',
+      createdAt: new Date('2026-08-25T00:00:00Z'),
+    }));
+    const prisma = {
+      assetFolder: { findFirst: vi.fn().mockResolvedValue(null) },
+      asset: { create },
+    };
+    const storage = { assertConfigured: vi.fn(), put: vi.fn().mockResolvedValue({ etag: undefined }) };
+    const config = { getOrThrow: (key: string) => key === 'ASSET_STORAGE_DRIVER' ? 'local' : key === 'R2_KEY_PREFIX' ? 'users' : settings[key as keyof typeof settings] };
+    const service = new AssetsService(prisma as never, storage as never, config as never);
+
+    await service.storeGenerated({ userId: 'user-1', projectId: 'project-1', runId: 'run-1', nodeRunId: 'node-1', name: 'generated.png', mimeType: 'image/png', body: Buffer.from([1, 2, 3]) });
+
+    expect(storage.put).toHaveBeenCalledWith(expect.stringMatching(/^users\/user-1\/assets\//), expect.any(Uint8Array), 'image/png');
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ storageDriver: 'local' }) }));
+  });
+
+  it('stamps the current driver on generated file assets', async () => {
+    const root = await fsPromises.mkdtemp(path.join(process.cwd(), '.tmp-assets-test-'));
+    const sourcePath = path.join(root, 'generated.png');
+    await fsPromises.writeFile(sourcePath, Buffer.from([1, 2, 3]));
+    try {
+      const create = vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...data,
+        status: 'READY',
+        sourceType: 'GENERATED',
+        createdAt: new Date('2026-08-25T00:00:00Z'),
+      }));
+      const prisma = {
+        assetFolder: { findFirst: vi.fn().mockResolvedValue(null) },
+        asset: { create },
+      };
+      const storage = { assertConfigured: vi.fn(), putFile: vi.fn().mockResolvedValue({ etag: undefined }) };
+      const config = { getOrThrow: (key: string) => key === 'ASSET_STORAGE_DRIVER' ? 'r2' : key === 'R2_KEY_PREFIX' ? 'users' : settings[key as keyof typeof settings] };
+      const service = new AssetsService(prisma as never, storage as never, config as never);
+
+      await service.storeGeneratedFile({ userId: 'user-1', projectId: 'project-1', runId: 'run-1', nodeRunId: 'node-1', name: 'generated.png', mimeType: 'image/png', filePath: sourcePath });
+
+      expect(storage.putFile).toHaveBeenCalledWith(expect.stringMatching(/^users\/user-1\/assets\//), sourcePath, 3, 'image/png');
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ storageDriver: 'r2' }) }));
+    } finally {
+      await fsPromises.rm(root, { recursive: true, force: true });
+    }
   });
 
   it('rejects an oversized upload before signing it', async () => {
