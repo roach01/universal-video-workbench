@@ -1,4 +1,5 @@
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -8,9 +9,10 @@ import { ConfigService } from '@nestjs/config';
 import { create as createContentDisposition } from 'content-disposition';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
+import type { AssetStorage } from './storage.driver.js';
 
 @Injectable()
-export class R2StorageService {
+export class R2StorageService implements AssetStorage {
   private readonly client: S3Client;
 
   constructor(private readonly config: ConfigService<Environment, true>) {
@@ -83,11 +85,15 @@ export class R2StorageService {
 
   async downloadToFile(key: string, filePath: string): Promise<void> {
     this.assertConfigured();
+    const temporaryPath = `${filePath}.part-${Math.random().toString(36).slice(2)}`;
     try {
+      await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
       const result = await this.client.send(new GetObjectCommand({ Bucket: this.config.getOrThrow('R2_BUCKET_NAME'), Key: key }));
       if (!result.Body || !('pipe' in result.Body)) throw new DomainError('ASSET_DOWNLOAD_FAILED', '素材无法从 R2 流式读取', HttpStatus.BAD_GATEWAY);
-      await pipeline(result.Body as Readable, createWriteStream(filePath, { flags: 'wx' }));
+      await pipeline(result.Body as Readable, createWriteStream(temporaryPath, { flags: 'wx' }));
+      await fsPromises.rename(temporaryPath, filePath);
     } catch (error) {
+      await fsPromises.rm(temporaryPath, { force: true });
       if (error instanceof DomainError) throw error;
       throw new DomainError('ASSET_DOWNLOAD_FAILED', '素材从 R2 下载失败', HttpStatus.BAD_GATEWAY);
     }

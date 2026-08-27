@@ -1,6 +1,6 @@
 # 全能视频工作台
 
-pnpm Monorepo 全栈工作流应用：React/Vite 前端、NestJS API、Prisma/MySQL 单 Worker、Cloudflare R2 私有素材库，以及 DeepSeek / APIMart Provider 适配。
+pnpm Monorepo 全栈工作流应用：React/Vite 前端、NestJS API、Prisma/MySQL 单 Worker、可切换的素材存储（Cloudflare R2 / 本地磁盘），以及 DeepSeek / APIMart Provider 适配。
 
 ## 工程结构
 
@@ -52,7 +52,7 @@ pnpm infra:up
 pnpm db:deploy
 ```
 
-素材存储只支持 Cloudflare R2，必须在 `.env` 填入真实 `R2_*` 配置；没有本地对象存储替代。项目没有 Redis 服务，也不需要启动 Redis。
+素材存储支持两种驱动：`r2`（默认，Cloudflare R2）和 `local`（本地磁盘）。选择 `r2` 时，按下方说明配置 `R2_*`；选择 `local` 时不需要 R2 凭据。每条素材记录都会保存自己的驱动，因此切换全局 driver 不影响既有素材的读写。项目没有 Redis 服务，也不需要启动 Redis。
 
 ## 常用命令
 
@@ -70,21 +70,32 @@ pnpm db:studio
 
 真实 DeepSeek / APIMart 付费冒烟测试不属于自动测试，必须另行明确授权。自动测试不会发起付费请求。
 
-## Cloudflare R2 配置
+## 素材存储配置
 
-R2 对象 Key 固定为 `users/{userId}/assets/{assetId}`。上传流程是“创建上传意图 → 浏览器预签名 PUT → API HEAD 和文件头验证 → READY”。推荐的 Bucket CORS：
+素材对象 Key 固定为 `users/{userId}/assets/{assetId}`。上传流程是“创建上传意图 → 浏览器上传 → API HEAD 和文件头验证 → READY”。通过 `ASSET_STORAGE_DRIVER` 选择存储驱动：
 
-```json
-[
-  {
-    "AllowedOrigins": ["http://127.0.0.1:55000", "http://localhost:55000"],
-    "AllowedMethods": ["GET", "PUT", "HEAD"],
-    "AllowedHeaders": ["Content-Type", "Range"],
-    "ExposeHeaders": ["ETag", "Content-Range"],
-    "MaxAgeSeconds": 3600
-  }
-]
-```
+- `r2`（默认）：使用 Cloudflare R2。需要填写 `R2_ACCOUNT_ID`、`R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY` 和 `R2_BUCKET_NAME`。R2 预签名 URL 直接由浏览器访问对象存储，推荐的 Bucket CORS：
+
+  ```json
+  [
+    {
+      "AllowedOrigins": ["http://127.0.0.1:55000", "http://localhost:55000"],
+      "AllowedMethods": ["GET", "PUT", "HEAD"],
+      "AllowedHeaders": ["Content-Type", "Range"],
+      "ExposeHeaders": ["ETag", "Content-Range"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+  ```
+
+- `local`：使用 API 进程可访问的本地目录，不需要 R2 凭据。相关变量如下：
+  - `STORAGE_LOCAL_ROOT`：文件根目录，默认是仓库根目录下的 `.data/storage`；
+  - `ASSET_LOCAL_URL_ORIGIN`：浏览器访问 API 的公开 Origin，默认 `http://127.0.0.1:55000`；
+  - `ASSET_STORAGE_DRIVER=local`：启用本地驱动。
+
+  生产环境必须让 `ASSET_LOCAL_URL_ORIGIN` 使用 HTTPS；反向代理访问日志也必须对 URL 中的传输 token 脱敏，避免令牌泄露。
+
+  本地驱动通过 API 提供带签名的上传和读取地址，因此 **API 与 Worker 必须共享同一文件系统**。如果 API 和 Worker 位于不同容器、主机或挂载卷中，必须把同一个目录挂载到两者的 `STORAGE_LOCAL_ROOT`；否则 Worker 无法读取素材。该模式适合单机或共享磁盘部署，不等同于对象存储的多机容灾能力。
 
 默认限制为图片 25 MiB、音频 200 MiB、视频 2 GiB，可在环境变量中覆盖。
 

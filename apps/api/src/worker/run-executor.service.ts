@@ -472,8 +472,11 @@ export class RunExecutorService {
     }
     if (node.type === 'generate.image') {
       const upstreamAssetIds = uniq(upstream.flatMap((item) => this.outputAssetIds(item.output)));
-      const images = await this.prisma.asset.findMany({ where: { id: { in: upstreamAssetIds }, userId: run.userId, kind: 'IMAGE', status: 'READY', deletedAt: null }, select: { id: true } });
+      const images = await this.prisma.asset.findMany({ where: { id: { in: upstreamAssetIds }, userId: run.userId, kind: 'IMAGE', status: 'READY', deletedAt: null }, select: { id: true, storageDriver: true } });
       const assetIds = images.map((asset) => asset.id).slice(0, 16);
+      if (images.some((asset) => asset.storageDriver === 'local')) {
+        throw new DomainError('LOCAL_PROVIDER_REFERENCE_UNSUPPORTED', '本地素材无法被外部 Provider 抓取；建议切回 r2 或不挂参考图');
+      }
       const providerPrompt = stripCanvasReferenceTokens(content);
       await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, referenceAssetIds: assetIds });
       const imageUrls = [];

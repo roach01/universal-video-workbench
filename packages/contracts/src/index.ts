@@ -290,6 +290,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
     R2_NOT_CONFIGURED: { suggestion: '补齐 R2 环境变量并重启 API 与 Worker。', retryable: true },
     PROVIDER_RESULT_INVALID: { suggestion: '检查 Provider 返回内容和 R2 存储状态后重试。', retryable: true },
+    LOCAL_PROVIDER_REFERENCE_UNSUPPORTED: { suggestion: '请切回 R2，或不挂参考图后重试；本地素材无法被外部 Provider 抓取。', retryable: true },
   };
   return { reason, ...(guidance[category ?? ''] ?? { suggestion: '查看下方节点日志，检查错误码和本次输入后再重试。', retryable: true }) };
 }
@@ -786,7 +787,8 @@ export type ComfyUiConfigDto = z.infer<typeof comfyUiConfigSchema>;
 
 export const capabilitiesSchema = z.object({
   textModels: z.array(deepseekModelSchema),
-  image: z.object({ model: z.literal('gpt-image-2'), maxReferenceImages: z.literal(16), enabled: z.boolean() }),
+  storage: z.object({ driver: z.enum(['r2', 'local']) }),
+  image: z.object({ model: z.literal('gpt-image-2'), maxReferenceImages: z.literal(16), enabled: z.boolean(), reason: z.string().nullable() }),
   video: z.object({
     comfyui: z.object({ enabled: z.boolean(), reason: z.string().nullable() }),
     libtv: z.object({ enabled: z.literal(false), reason: z.string(), models: z.array(libTvModelSchema) }),

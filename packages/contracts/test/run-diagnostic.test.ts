@@ -31,4 +31,12 @@ describe('run diagnostics', () => {
       retryable: true,
     });
   });
+
+  it('explains how to handle local references that an external provider cannot fetch', () => {
+    expect(resolveRunDiagnostic('LOCAL_PROVIDER_REFERENCE_UNSUPPORTED', '本地素材无法被外部 Provider 抓取')).toEqual({
+      reason: '本地素材无法被外部 Provider 抓取',
+      suggestion: '请切回 R2，或不挂参考图后重试；本地素材无法被外部 Provider 抓取。',
+      retryable: true,
+    });
+  });
 });

@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 
 const apiDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const repositoryRoot = path.resolve(apiDirectory, '../..');
 export const rootEnvPath = path.resolve(apiDirectory, '../../.env');
 dotenv.config({ path: rootEnvPath, quiet: true });
 
@@ -58,6 +59,10 @@ const schema = z.object({
   WORKER_NODE_CONCURRENCY: positiveInteger(4),
   WORKER_HEARTBEAT_MS: positiveInteger(10_000),
   WORKER_STALE_AFTER_MS: positiveInteger(60_000),
+  ASSET_STORAGE_DRIVER: z.enum(['r2', 'local']).default('r2'),
+  ASSET_TRANSFER_SECRET: z.string().default(''),
+  STORAGE_LOCAL_ROOT: z.string().min(1).default(path.join(repositoryRoot, '.data', 'storage')),
+  ASSET_LOCAL_URL_ORIGIN: z.string().url().default('http://127.0.0.1:55000'),
   ASSET_IMAGE_MAX_BYTES: positiveInteger(25 * 1024 * 1024),
   ASSET_AUDIO_MAX_BYTES: positiveInteger(200 * 1024 * 1024),
   ASSET_VIDEO_MAX_BYTES: positiveInteger(2 * 1024 * 1024 * 1024),
@@ -67,7 +72,16 @@ const schema = z.object({
   SKILL_GIT_ALLOWED_HOSTS: z.string().default('github.com,gitee.com,gitlab.com').transform((value) => value.split(',').map((item) => item.trim().toLowerCase()).filter(Boolean)),
 }).superRefine((environment, context) => {
   if (environment.NODE_ENV !== 'production') return;
-  for (const key of ['R2_ACCOUNT_ID', 'R2_ENDPOINT', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME', 'DEEPSEEK_API_KEY', 'APIMART_API_KEY'] as const) {
+  for (const key of ['DEEPSEEK_API_KEY', 'APIMART_API_KEY'] as const) {
+    if (!environment[key]) context.addIssue({ code: 'custom', path: [key], message: `${key} is required in production` });
+  }
+  if (environment.ASSET_STORAGE_DRIVER === 'local') {
+    if (!environment.ASSET_LOCAL_URL_ORIGIN.startsWith('https://')) {
+      context.addIssue({ code: 'custom', path: ['ASSET_LOCAL_URL_ORIGIN'], message: '生产环境本地素材访问地址必须使用 HTTPS' });
+    }
+    return;
+  }
+  for (const key of ['R2_ACCOUNT_ID', 'R2_ENDPOINT', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'] as const) {
     if (!environment[key]) context.addIssue({ code: 'custom', path: [key], message: `${key} is required in production` });
   }
 });

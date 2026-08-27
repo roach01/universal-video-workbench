@@ -1,6 +1,6 @@
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Asset, AssetFolder, AssetKind as PrismaAssetKind, Prisma } from '@prisma/client';
 import type { AssetKind, CreateAssetFolderInput, CreateAssetUploadInput, UpdateAssetFolderInput, UpdateAssetInput } from '@uvb/contracts';
@@ -11,6 +11,8 @@ import sanitizeFilename from 'sanitize-filename';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AssetStorage } from './storage.driver.js';
+import { LocalStorageService } from './local-storage.service.js';
 import { R2StorageService } from './r2-storage.service.js';
 
 const prismaKinds: Record<AssetKind, PrismaAssetKind> = { image: 'IMAGE', audio: 'AUDIO', video: 'VIDEO' };
@@ -20,8 +22,10 @@ const apiKinds: Record<PrismaAssetKind, AssetKind> = { IMAGE: 'image', AUDIO: 'a
 export class AssetsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly storage: R2StorageService,
+    @Inject(AssetStorage) private readonly storage: AssetStorage,
     private readonly config: ConfigService<Environment, true>,
+    @Optional() private readonly r2Storage?: R2StorageService,
+    @Optional() private readonly localStorage?: LocalStorageService,
   ) {}
 
   async createUploadIntent(userId: string, input: CreateAssetUploadInput) {
@@ -33,6 +37,7 @@ export class AssetsService {
       if (!count) throw new DomainError('PROJECT_NOT_FOUND', '来源项目不存在', HttpStatus.NOT_FOUND);
     }
     const folderId = await this.resolveFolderId(userId, input.kind, input.folderId);
+    const storageDriver = this.config.getOrThrow('ASSET_STORAGE_DRIVER');
     this.storage.assertConfigured();
     const id = nanoid(24);
     const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${userId}/assets/${id}`;
@@ -48,19 +53,21 @@ export class AssetsService {
         mimeType: input.mimeType.toLowerCase(),
         size: BigInt(input.size),
         r2Key: key,
+        storageDriver,
       },
     });
     return { asset: this.toDto(asset), uploadUrl, requiredHeaders: { 'Content-Type': input.mimeType } };
   }
 
   async completeUpload(userId: string, assetId: string, expectedEtag?: string) {
-    const asset = await this.requireAsset(userId, assetId, ['UPLOADING', 'FAILED']);
+    const asset = await this.requireAsset(userId, assetId, ['UPLOADING', 'VERIFYING', 'FAILED']);
+    const storage = this.storageFor(asset);
     await this.prisma.asset.update({ where: { id: asset.id }, data: { status: 'VERIFYING', failureReason: null } });
     try {
-      const head = await this.storage.head(asset.r2Key);
+      const head = await storage.head(asset.r2Key);
       if (head.size !== Number(asset.size)) throw new DomainError('ASSET_SIZE_MISMATCH', '上传文件大小与声明不一致');
       if (expectedEtag && head.etag && expectedEtag.replaceAll('"', '') !== head.etag) throw new DomainError('ASSET_ETAG_MISMATCH', '上传文件校验值不一致');
-      const detected = await fileTypeFromBuffer(await this.storage.readPrefix(asset.r2Key));
+      const detected = await fileTypeFromBuffer(await storage.readPrefix(asset.r2Key));
       if (!detected) throw new DomainError('ASSET_TYPE_UNKNOWN', '无法识别素材的真实文件类型');
       this.assertMimeKind(apiKinds[asset.kind], detected.mime, asset.originalName, false);
       const updated = await this.prisma.asset.update({
@@ -90,7 +97,7 @@ export class AssetsService {
     ]);
     const signedItems = await Promise.all(items.map(async (asset) => {
       try {
-        return { ...this.toDto(asset), accessUrl: await this.storage.createReadUrl(asset.r2Key, false) };
+        return { ...this.toDto(asset), accessUrl: await this.storageFor(asset).createReadUrl(asset.r2Key, false) };
       } catch {
         return this.toDto(asset);
       }
@@ -143,26 +150,32 @@ export class AssetsService {
 
   async createAccessUrl(userId: string, assetId: string, provider = false) {
     const asset = await this.requireAsset(userId, assetId, ['READY']);
-    return { url: await this.storage.createReadUrl(asset.r2Key, provider), expiresIn: this.config.getOrThrow(provider ? 'R2_PROVIDER_URL_TTL_SECONDS' : 'R2_READ_URL_TTL_SECONDS') };
+    if (provider && asset.storageDriver === 'local') {
+      throw new DomainError('LOCAL_PROVIDER_REFERENCE_UNSUPPORTED', '本地素材无法被外部 Provider 抓取，请切回 R2 或不挂参考图');
+    }
+    return { url: await this.storageFor(asset).createReadUrl(asset.r2Key, provider), expiresIn: this.config.getOrThrow(provider ? 'R2_PROVIDER_URL_TTL_SECONDS' : 'R2_READ_URL_TTL_SECONDS') };
   }
 
   async createDownloadUrl(userId: string, assetId: string) {
     const asset = await this.requireAsset(userId, assetId, ['READY']);
-    return { url: await this.storage.createReadUrl(asset.r2Key, false, asset.originalName), expiresIn: this.config.getOrThrow('R2_READ_URL_TTL_SECONDS') };
+    return { url: await this.storageFor(asset).createReadUrl(asset.r2Key, false, asset.originalName), expiresIn: this.config.getOrThrow('R2_READ_URL_TTL_SECONDS') };
   }
 
   async permanentDelete(userId: string, assetId: string): Promise<void> {
     const asset = await this.requireAsset(userId, assetId, ['READY', 'FAILED', 'UPLOADING']);
     const references = await this.prisma.assetReference.count({ where: { assetId } });
     if (references) throw new DomainError('ASSET_IN_USE', '素材仍被画布、版本或运行引用', HttpStatus.CONFLICT, { references });
-    await this.storage.delete(asset.r2Key);
+    await this.storageFor(asset).delete(asset.r2Key);
     await this.prisma.asset.delete({ where: { id: asset.id } });
   }
 
   async storeGenerated(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; body: Uint8Array }) {
+    const storageDriver = this.config.getOrThrow('ASSET_STORAGE_DRIVER');
+    const storage = this.storageForDriver(storageDriver);
+    storage.assertConfigured();
     const id = nanoid(24);
     const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${input.userId}/assets/${id}`;
-    const uploaded = await this.storage.put(key, input.body, input.mimeType);
+    const uploaded = await storage.put(key, input.body, input.mimeType);
     const kind = this.kindForMime(input.mimeType);
     const folderId = await this.resolveFolderId(input.userId, kind);
     const asset = await this.prisma.asset.create({
@@ -180,6 +193,7 @@ export class AssetsService {
         mimeType: input.mimeType,
         size: BigInt(input.body.byteLength),
         r2Key: key,
+        storageDriver,
         etag: uploaded.etag ?? null,
       },
     });
@@ -190,9 +204,12 @@ export class AssetsService {
     const stats = await fsPromises.stat(input.filePath);
     const kind = this.kindForMime(input.mimeType);
     if (stats.size > this.limitFor(kind)) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
+    const storageDriver = this.config.getOrThrow('ASSET_STORAGE_DRIVER');
+    const storage = this.storageForDriver(storageDriver);
+    storage.assertConfigured();
     const id = nanoid(24);
     const key = `${this.config.getOrThrow('R2_KEY_PREFIX')}/${input.userId}/assets/${id}`;
-    const uploaded = await this.storage.putFile(key, input.filePath, stats.size, input.mimeType);
+    const uploaded = await storage.putFile(key, input.filePath, stats.size, input.mimeType);
     const folderId = await this.resolveFolderId(input.userId, kind);
     return this.prisma.asset.create({
       data: {
@@ -209,6 +226,7 @@ export class AssetsService {
         mimeType: input.mimeType,
         size: BigInt(stats.size),
         r2Key: key,
+        storageDriver,
         etag: uploaded.etag ?? null,
         ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
       },
@@ -219,7 +237,7 @@ export class AssetsService {
     const uniqueIds = [...new Set(assetIds)];
     const records = await this.prisma.asset.findMany({
       where: { id: { in: uniqueIds }, userId, status: 'READY', deletedAt: null },
-      select: { id: true, kind: true, originalName: true, mimeType: true, r2Key: true },
+      select: { id: true, kind: true, originalName: true, mimeType: true, r2Key: true, storageDriver: true },
     });
     const byId = new Map(records.map((asset) => [asset.id, asset]));
     const missing = uniqueIds.filter((id) => !byId.has(id));
@@ -229,13 +247,33 @@ export class AssetsService {
       const fallbackExtension = path.extname(asset.originalName).slice(1).replace(/[^a-z0-9]/gi, '');
       const extension = extensionForMime(asset.mimeType) || fallbackExtension || 'bin';
       const filePath = path.join(directory, `${index + 1}-${asset.id}.${extension}`);
-      await this.storage.downloadToFile(asset.r2Key, filePath);
+      await this.storageFor(asset).downloadToFile(asset.r2Key, filePath);
       files.set(asset.id, filePath);
     }
     return assetIds.map((id) => {
       const asset = byId.get(id)!;
       return { id: asset.id, kind: apiKinds[asset.kind], name: asset.originalName, mimeType: asset.mimeType, filePath: files.get(id)! };
     });
+  }
+
+  private storageFor(asset: Pick<Asset, 'storageDriver'>): AssetStorage {
+    return this.storageForDriver(asset.storageDriver);
+  }
+
+  private storageForDriver(driver: string): AssetStorage {
+    if (driver === 'local') {
+      if (this.localStorage) return this.localStorage;
+      if (this.storage instanceof LocalStorageService) return this.storage;
+    } else {
+      // The persisted field is intentionally a string for backwards-compatible migrations;
+      // every non-local value follows the R2 branch, matching the historical default.
+      if (this.r2Storage) return this.r2Storage;
+      if (this.storage instanceof R2StorageService) return this.storage;
+    }
+    // Direct unit-test construction may provide only the selected abstract storage.
+    // Nest production wiring always supplies both concrete drivers above.
+    if (!this.r2Storage && !this.localStorage) return this.storage;
+    throw new DomainError('ASSET_STORAGE_UNAVAILABLE', `素材存储驱动不可用：${driver}`, HttpStatus.SERVICE_UNAVAILABLE);
   }
 
   private async requireAsset(userId: string, assetId: string, statuses: Array<Asset['status']>): Promise<Asset> {

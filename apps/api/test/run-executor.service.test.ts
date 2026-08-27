@@ -332,6 +332,49 @@ describe('RunExecutorService diagnostics', () => {
     expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: '@人物参考 西装定妆照' }));
   });
 
+  it('rejects local image references before submitting them to an external provider', async () => {
+    const graph = {
+      nodes: [
+        { id: 'asset-node', type: 'asset.reference', name: '本地参考', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        { id: 'image-node', type: 'generate.image', name: '生图', position: { x: 200, y: 0 }, config: { prompt: '{{node:asset-node}}', size: '1:1', resolution: '1k', imageAssetIds: [] } },
+      ],
+      edges: [{ id: 'asset-image', source: 'asset-node', target: 'image-node' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-local-reference', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'asset-run', nodeId: 'asset-node', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['asset-1'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'image-run', nodeId: 'image-node', nodeType: 'generate.image', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-1', storageDriver: 'local' }]) },
+    };
+    const apiMart = { submit: vi.fn() };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      apiMart as never,
+      {} as never,
+      { getOrThrow: (key: string) => key === 'ASSET_STORAGE_DRIVER' ? 'local' : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-local-reference', 'worker-1');
+
+    expect(apiMart.submit).not.toHaveBeenCalled();
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'FAILED', errorCategory: 'LOCAL_PROVIDER_REFERENCE_UNSUPPORTED' }),
+    }));
+  });
+
   it('resolves media and text references through an input text node', async () => {
     const graph = {
       nodes: [

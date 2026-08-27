@@ -173,6 +173,7 @@ model Asset {
   kind            AssetKind
   status          AssetStatus      @default(UPLOADING)
   sourceType      AssetSourceType  @default(UPLOAD)
+  storageDriver   String           @default("r2") @db.VarChar(16)
   originalName    String           @db.VarChar(255)
   mimeType        String           @db.VarChar(127)
   size            BigInt

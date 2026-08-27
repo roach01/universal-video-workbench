@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvasGraphSchema, registerInputSchema, renderRichTextTemplate, validateRunnableGraph } from '../src/index.js';
+import { capabilitiesSchema, canvasGraphSchema, registerInputSchema, renderRichTextTemplate, validateRunnableGraph } from '../src/index.js';
 
 const textNode = {
   id: 'input-1',
@@ -10,6 +10,18 @@ const textNode = {
 };
 
 describe('canvas contract', () => {
+  it('parses the API capabilities response including storage and image reason', () => {
+    expect(capabilitiesSchema.parse({
+      textModels: ['deepseek-v4-flash'],
+      storage: { driver: 'local' },
+      image: { model: 'gpt-image-2', maxReferenceImages: 16, enabled: false, reason: '本地素材无法被外部 Provider 抓取，请切回 R2 或不挂参考图。' },
+      video: {
+        comfyui: { enabled: true, reason: null },
+        libtv: { enabled: false, reason: 'LibTV 暂时只允许配置，尚未开放运行。', models: ['seedance-2.5'] },
+      },
+    })).toMatchObject({ storage: { driver: 'local' }, image: { enabled: false } });
+  });
+
   it('accepts an acyclic supported graph and returns execution order', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [
