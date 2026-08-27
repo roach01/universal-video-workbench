@@ -91,6 +91,7 @@ model User {
   queuePausedAt                       DateTime?
   mediaNamingTextProviderConfigId     String?          @db.VarChar(30)
   mediaNamingTextModelId              String?          @db.VarChar(255)
+  generationDefaults                  Json?
   createdAt                           DateTime         @default(now())
   updatedAt                           DateTime         @updatedAt
   refreshSessions RefreshSession[]

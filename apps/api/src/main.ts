@@ -6,14 +6,21 @@ import helmet from 'helmet';
 import { AppModule } from './app.module.js';
 import { ApiExceptionFilter } from './common/api-exception.filter.js';
 import type { Environment } from './config/environment.js';
+import { ServerConfigService } from './server-config/server-config.service.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
   const config = app.get(ConfigService<Environment, true>);
+  const serverConfig = app.get(ServerConfigService);
+  await serverConfig.load();
   if (config.getOrThrow('TRUST_PROXY')) app.getHttpAdapter().getInstance().set('trust proxy', 1);
   app.use(helmet());
   app.use(cookieParser());
-  app.enableCors({ origin: config.getOrThrow('CORS_ORIGINS'), credentials: true, exposedHeaders: ['X-Request-Id'] });
+  app.enableCors({
+    origin: (origin: string | undefined, callback: (error: Error | null, allow?: boolean) => void) => callback(null, serverConfig.isCorsOriginAllowed(origin)),
+    credentials: true,
+    exposedHeaders: ['X-Request-Id'],
+  });
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new ApiExceptionFilter());
   app.enableShutdownHooks();

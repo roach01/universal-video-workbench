@@ -349,22 +349,29 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
   const reason = message || '节点执行失败';
   const guidance: Record<string, Omit<RunDiagnostic, 'reason'>> = {
     UPSTREAM_OUTPUT_REQUIRED: { suggestion: '先连接并运行所需上游，或改用“运行到此节点”。', retryable: true },
-    APIMART_NOT_CONFIGURED: { suggestion: '在系统设置中添加 APIMart 生图服务，或配置兼容旧版的 APIMART_API_KEY 后重启 Worker。', retryable: true },
+    APIMART_NOT_CONFIGURED: { suggestion: '在系统设置中添加并启用 APIMart 生图服务，然后在节点中选择服务和模型。', retryable: true },
     IMAGE_PROVIDER_NOT_CONFIGURED: { suggestion: '在系统设置中添加并启用生图服务，然后在节点中选择服务和模型。', retryable: true },
     IMAGE_PROVIDER_MODEL_UNAVAILABLE: { suggestion: '在节点设置中重新选择当前生图服务提供的模型。', retryable: true },
     IMAGE_PROVIDER_SUBMISSION_REJECTED: { suggestion: '检查生图服务地址、API Key、账户额度、模型和请求参数后重试。', retryable: true },
     IMAGE_PROVIDER_RESULT_MISSING: { suggestion: '生图服务未返回图片 URL 或 Base64 内容，请检查接口兼容性和模型响应。', retryable: true },
     IMAGE_PROVIDER_RESULT_DOWNLOAD_FAILED: { suggestion: '检查生图结果地址是否可由 Worker 访问，服务恢复后重试。', retryable: true },
-    IMAGE_PROVIDER_RESULT_URL_REJECTED: { suggestion: '生图结果下载地址必须使用 HTTPS；请修正 Provider 配置。', retryable: true },
+    IMAGE_PROVIDER_RESULT_URL_REJECTED: { suggestion: '确认结果地址使用 HTTPS；若主机可信，由管理员在“系统设置 → 网络与安全 → 模型服务”中加入允许列表。', retryable: true },
+    IMAGE_PROVIDER_CONNECTION_FAILED: { suggestion: '按照错误中的 HTTP 状态和服务返回文字，检查地址、API Key、权限与网络。', retryable: true },
     TEXT_PROVIDER_CONFIG_NOT_FOUND: { suggestion: '在系统设置中添加生文服务，并在节点中重新选择服务和模型。', retryable: true },
     TEXT_PROVIDER_MODEL_UNAVAILABLE: { suggestion: '刷新模型列表，或在节点中重新选择可用模型。', retryable: true },
     APIMART_SUBMISSION_REJECTED: { suggestion: '检查 APIMart 密钥、账户额度、提示词和图片参数后重试。', retryable: true },
     TEXT_PROVIDER_REQUEST_FAILED: { suggestion: '检查生文配置的 API Key、账户状态和网络连接后重试。', retryable: true },
+    TEXT_PROVIDER_MODEL_DISCOVERY_FAILED: { suggestion: '根据服务返回文字检查 API Key、Base URL 和 Models 接口兼容性。', retryable: true },
     TEXT_PROVIDER_EMPTY_RESULT: { suggestion: '生文服务没有返回内容，请调整提示词或更换模型后重试。', retryable: true },
     APIMART_TASK_FAILED: { suggestion: '在 APIMart 控制台查看任务原因，调整提示词或参考图后重试。', retryable: true },
     APIMART_TASK_TIMEOUT: { suggestion: '先在 APIMart 控制台确认原任务状态，避免重复提交付费任务。', retryable: false },
+    APIMART_STATUS_QUERY_FAILED: { suggestion: '检查任务查询接口、API Key 和 Provider 状态；确认原任务后再决定是否重试。', retryable: true },
+    APIMART_RESULT_DOWNLOAD_FAILED: { suggestion: '检查结果主机允许列表、下载地址有效期和 Worker 网络后重试下载。', retryable: true },
     COMFYUI_REQUEST_FAILED: { suggestion: '检查系统设置中的 ComfyUI Proxy 地址、服务状态和网络可达性后重试。', retryable: true },
     COMFYUI_UNREACHABLE: { suggestion: '确认 ComfyUI 服务器已启动，并检查系统设置地址、端口及后端网络；服务恢复后可直接重试。', retryable: true },
+    COMFYUI_HOST_REJECTED: { suggestion: '在“系统设置 → 网络与安全 → 模型服务”中允许该主机，或改选其他 ComfyUI 配置。', retryable: true },
+    COMFYUI_ENDPOINT_INCOMPATIBLE: { suggestion: '原生 ComfyUI 通常使用 8188；API v2 Proxy 通常使用 8189。修正地址后重试。', retryable: true },
+    COMFYUI_AUTH_FAILED: { suggestion: '检查 ComfyUI 或 Proxy 的鉴权配置，以及后端是否被允许访问。', retryable: true },
     COMFYUI_REQUEST_PREPARATION_FAILED: { suggestion: '检查工作流 API Format JSON、提示词插槽和媒体输入绑定；请求尚未提交，可修正后直接重试。', retryable: true },
     COMFYUI_TASK_FAILED: { suggestion: '在 ComfyUI 中检查失败节点、模型和自定义节点依赖，修正工作流后重试。', retryable: true },
     COMFYUI_TASK_TIMEOUT: { suggestion: '先在 ComfyUI 队列中确认原任务状态；任务仍在运行时不要重复提交。', retryable: false },
@@ -375,14 +382,18 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_INPUT_TYPE_UNSUPPORTED: { suggestion: '当前工作流缺少对应媒体分支原型；加入该类型的参考输入后重新导出 API Format JSON。', retryable: true },
     COMFYUI_INPUT_LIMIT_EXCEEDED: { suggestion: '减少直接连接到视频节点的素材数量：最多 10 图、1 视频、3 音频。', retryable: true },
     COMFYUI_INPUT_BINDING_FAILED: { suggestion: '检查视频节点的直接上游连接及工作流动态输入原型，然后重新运行。', retryable: true },
+    COMFYUI_INPUT_UPLOAD_FAILED: { suggestion: '根据返回文字检查上传接口、工作流输入、文件大小和 ComfyUI 存储权限。', retryable: true },
+    COMFYUI_OUTPUT_DOWNLOAD_FAILED: { suggestion: '检查 ComfyUI 输出文件是否存在、下载接口是否可达，然后重试。', retryable: true },
     ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
+    R2_REQUEST_FAILED: { suggestion: '根据 R2 返回文字检查 Endpoint、Bucket、对象权限、凭据和后端网络。', retryable: true },
+    SKILL_GIT_INSTALL_FAILED: { suggestion: '根据错误文字检查 Git 地址、仓库权限、DNS、代理和后端网络。', retryable: true },
     UPSTREAM_OUTPUT_UNAVAILABLE: { suggestion: '对应素材已删除或未就绪，请先重新运行提示中的上游节点。', retryable: true },
     LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
-    R2_NOT_CONFIGURED: { suggestion: '补齐 R2 环境变量并重启 API 与 Worker。', retryable: true },
-    PROVIDER_RESULT_INVALID: { suggestion: '检查 Provider 返回内容和 R2 存储状态后重试。', retryable: true },
+    R2_NOT_CONFIGURED: { suggestion: '在服务器初始化配置中重新填写 R2 存储信息。', retryable: true },
+    PROVIDER_RESULT_INVALID: { suggestion: '检查 Provider 返回的 MIME 类型与响应内容是否为有效媒体文件。', retryable: true },
   };
-  return { reason, ...(guidance[category ?? ''] ?? { suggestion: '查看下方节点日志，检查错误码和本次输入后再重试。', retryable: true }) };
+  return { reason, ...(guidance[category ?? ''] ?? { suggestion: '先阅读上方具体错误文字；再检查本次输入、服务配置和 Provider 控制台日志后重试。', retryable: true }) };
 }
 
 export const createRunInputSchema = z.object({
@@ -1008,6 +1019,57 @@ export type ServerSetupStatus = z.infer<typeof serverSetupStatusSchema>;
 export const serverConnectionTestResultSchema = z.object({ ok: z.literal(true), message: z.string() });
 export type ServerConnectionTestResult = z.infer<typeof serverConnectionTestResultSchema>;
 
+const httpOriginSchema = z.string().trim().url().max(1_000).refine((value) => {
+  const url = new URL(value);
+  return (url.protocol === 'http:' || url.protocol === 'https:')
+    && !url.username && !url.password && !url.search && !url.hash
+    && (url.pathname === '' || url.pathname === '/');
+}, '请输入不含路径、凭据或参数的 HTTP(S) Origin').transform((value) => new URL(value).origin);
+
+const hostPatternSchema = z.string().trim().min(1).max(255).transform((value) => value.toLowerCase()).refine((value) => {
+  const hostname = value.startsWith('*.') ? value.slice(2) : value;
+  return Boolean(hostname)
+    && !hostname.includes('/') && !hostname.includes('@') && !hostname.includes('?') && !hostname.includes('#')
+    && /^(?:\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)$/i.test(hostname);
+}, '请输入主机名、IP 或 *.example.com 形式的子域通配符');
+
+const uniqueList = <T extends z.ZodType<string>>(item: T, label: string) => z.array(item).min(1, `${label}至少保留一项`).max(100)
+  .refine((values) => new Set(values).size === values.length, `${label}不能包含重复项`);
+
+export const webAccessPolicySchema = z.object({
+  corsOrigins: uniqueList(httpOriginSchema, 'CORS Origin'),
+});
+export type WebAccessPolicy = z.infer<typeof webAccessPolicySchema>;
+
+export const providerNetworkPolicySchema = z.object({
+  textProviderAllowedPrivateHosts: uniqueList(hostPatternSchema, '生文私网主机'),
+  comfyUiAllowedHosts: uniqueList(hostPatternSchema, 'ComfyUI 主机'),
+  imageResultAllowedHosts: uniqueList(hostPatternSchema, '生图结果主机'),
+});
+export type ProviderNetworkPolicy = z.infer<typeof providerNetworkPolicySchema>;
+
+export const skillNetworkPolicySchema = z.object({
+  gitAllowedHosts: uniqueList(hostPatternSchema, 'Skill Git 主机'),
+});
+export type SkillNetworkPolicy = z.infer<typeof skillNetworkPolicySchema>;
+
+export const networkPoliciesSchema = z.object({
+  web: webAccessPolicySchema,
+  providers: providerNetworkPolicySchema,
+  skills: skillNetworkPolicySchema,
+});
+export type NetworkPolicies = z.infer<typeof networkPoliciesSchema>;
+
+export const networkPoliciesDefaults: NetworkPolicies = {
+  web: { corsOrigins: ['http://127.0.0.1:55000', 'http://localhost:55000'] },
+  providers: {
+    textProviderAllowedPrivateHosts: ['localhost', '127.0.0.1', 'host.docker.internal'],
+    comfyUiAllowedHosts: ['localhost', '127.0.0.1', 'host.docker.internal'],
+    imageResultAllowedHosts: ['upload.apimart.ai', 'getapib.org'],
+  },
+  skills: { gitAllowedHosts: ['github.com', 'gitee.com', 'gitlab.com'] },
+};
+
 export const imageProviderProtocolSchema = z.enum(['apimart-async', 'openai-images']);
 export type ImageProviderProtocol = z.infer<typeof imageProviderProtocolSchema>;
 export const createImageProviderConfigInputSchema = z.object({
@@ -1039,6 +1101,24 @@ export const imageProviderConfigSchema = z.object({
   enabled: z.boolean(),
 });
 export type ImageProviderConfigDto = z.infer<typeof imageProviderConfigSchema>;
+
+export const generationDefaultsSchema = z.object({
+  text: z.object({
+    textProviderConfigId: idSchema,
+    textModelId: textModelIdSchema,
+  }).nullable(),
+  image: z.object({
+    imageProviderConfigId: idSchema,
+    imageModelId: textModelIdSchema,
+  }).nullable(),
+  video: z.discriminatedUnion('provider', [
+    z.object({ provider: z.literal('comfyui'), comfyUiConfigId: idSchema }),
+    z.object({ provider: z.literal('libtv'), libtvModel: libTvModelSchema }),
+  ]).nullable(),
+});
+export type GenerationDefaults = z.infer<typeof generationDefaultsSchema>;
+export const updateGenerationDefaultsInputSchema = generationDefaultsSchema;
+export type UpdateGenerationDefaultsInput = z.infer<typeof updateGenerationDefaultsInputSchema>;
 
 export const capabilitiesSchema = z.object({
   image: z.object({ model: z.string().nullable(), models: z.array(z.string()), maxReferenceImages: z.literal(16), enabled: z.boolean() }),

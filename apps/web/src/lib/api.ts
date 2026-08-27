@@ -61,8 +61,22 @@ async function request(path: string, options: Options, allowRefresh: boolean): P
 }
 
 async function normalizeError(error: unknown): Promise<Error> {
-  if (!(error instanceof HTTPError)) return error instanceof Error ? error : new Error('网络请求失败');
+  if (!(error instanceof HTTPError)) {
+    const detail = error instanceof Error && error.message ? `：${error.message}` : '';
+    const timedOut = error instanceof Error && /timeout|timed out|abort/i.test(`${error.name} ${error.message}`);
+    return new Error(timedOut
+      ? `请求 API 超时${detail}。解决办法：确认后端服务正常，检查网络后重试。`
+      : `无法连接 API${detail}。解决办法：确认 API 容器已启动、端口可访问，并检查浏览器网络面板。`);
+  }
   let payload: ApiError = { code: 'HTTP_ERROR', message: `请求失败（${error.response.status}）`, requestId: 'unknown' };
-  try { payload = await error.response.clone().json() as ApiError; } catch { /* keep normalized fallback */ }
+  try {
+    payload = await error.response.clone().json() as ApiError;
+    const details = payload.details && typeof payload.details === 'object' ? payload.details as Record<string, unknown> : undefined;
+    const detail = [details?.reason, details?.message, details?.response].find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
+    if (detail && !payload.message.includes(detail)) payload = { ...payload, message: `${payload.message}：${detail}` };
+  } catch {
+    const text = (await error.response.clone().text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (text) payload.message = `请求失败（HTTP ${error.response.status}）：${text}`;
+  }
   return new ApiClientError(payload, error.response.status);
 }

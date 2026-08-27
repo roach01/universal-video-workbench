@@ -134,7 +134,7 @@ function ImageModelFields({ configs, providerConfigId, modelId, onChange }: {
       ...(modelId && !modelAvailable ? [{ value: modelId, label: modelId, description: '当前不可用' }] : []),
       ...(selectedConfig?.models.map((model) => ({ value: model, label: model })) ?? []),
     ]} /></div>
-    {!configs.length && <div className="provider-note muted">尚无服务器生图配置。节点仍会尝试使用兼容旧环境变量的 APIMart 配置；管理员可在 <a href="/settings">系统设置</a> 中添加服务。</div>}
+    {!configs.length && <div className="provider-note muted">尚无服务器生图配置；管理员可在 <a href="/settings">系统设置</a> 中添加并启用服务。</div>}
   </>;
 }
 

@@ -17,7 +17,7 @@ Accepted
 - Provider 适配层使用官方 `@comfyorg/sdk` 的 `submit`、`jobs.get`、`Job.result` 和 `Output.toFile`。
 - 创建 SDK 客户端时，在同一同步调用栈内临时设置、读取并恢复 `COMFY_BASE_URL`；客户端构造完成后不再依赖进程环境，因此不同服务可并发等待任务。
 - 视频先由 SDK 流式写入受控临时目录，再以已知长度流式上传 R2，避免把大视频完整载入内存。
-- ComfyUI 主机必须出现在 `COMFYUI_ALLOWED_HOSTS`；URL 禁止凭据、查询参数和片段。
+- ComfyUI 主机必须出现在“系统设置 → 网络与安全 → 模型服务”的允许列表中；URL 禁止凭据、查询参数和片段。
 
 ## Consequences
 

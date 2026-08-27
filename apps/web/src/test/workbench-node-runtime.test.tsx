@@ -271,7 +271,7 @@ describe('WorkbenchNode runtime result', () => {
           runtime: {
             status: 'FAILED', input: { prompt: '西装定妆照' }, output: null,
             errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置',
-            diagnostic: { reason: 'APIMart 尚未配置', suggestion: '配置 APIMART_API_KEY 后重启 Worker，再重试本次运行。', retryable: true },
+            diagnostic: { reason: 'APIMart 尚未配置', suggestion: '在系统设置中添加并启用 APIMart 生图服务，然后在节点中选择服务和模型。', retryable: true },
             artifacts: [],
           },
           onRename: vi.fn(),

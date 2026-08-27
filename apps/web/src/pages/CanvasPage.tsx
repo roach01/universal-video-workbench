@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -48,6 +48,7 @@ export default function CanvasPage() {
   const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs'), staleTime: 30_000 });
   const textProviderConfigs = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs'), staleTime: 30_000 });
   const imageProviderConfigs = useQuery({ queryKey: ['image-provider-configs'], queryFn: () => apiJson<ImageProviderConfigDto[]>('image-provider-configs'), staleTime: 30_000 });
+  const generationDefaults = useQuery({ queryKey: ['generation-defaults'], queryFn: () => apiJson<GenerationDefaults>('generation-defaults'), staleTime: 30_000 });
   const runs = useQuery({
     queryKey: ['runs', projectId],
     queryFn: () => apiJson<RunDto[]>(`runs?projectId=${projectId}`),
@@ -198,6 +199,7 @@ export default function CanvasPage() {
             comfyUiConfigs={comfyUiConfigs.data ?? []}
             textProviderConfigs={textProviderConfigs.data ?? []}
             imageProviderConfigs={imageProviderConfigs.data ?? []}
+            {...(generationDefaults.data ? { generationDefaults: generationDefaults.data } : {})}
             onOptimizeVideoPrompt={optimizeVideoPrompt}
             onGraphChange={onGraphChange}
             onUpload={uploadAssets}

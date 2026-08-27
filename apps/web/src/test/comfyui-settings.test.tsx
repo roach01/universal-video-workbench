@@ -71,4 +71,35 @@ describe('ComfyUiSettings', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: '自动命名供应商' })).toHaveTextContent('内部小模型'));
     expect(screen.getByRole('combobox', { name: '自动命名模型' })).toHaveTextContent('naming-small');
   });
+
+  it('shows the saved defaults for text, image, and video nodes', async () => {
+    apiJson.mockImplementation((path: string) => {
+      if (path === 'generation-defaults') return Promise.resolve({
+        text: { textProviderConfigId: 'text-config-1', textModelId: 'text-model' },
+        image: { imageProviderConfigId: 'image-config-1', imageModelId: 'image-model' },
+        video: { provider: 'comfyui', comfyUiConfigId: 'video-config-1' },
+      });
+      if (path === 'text-provider-configs') return Promise.resolve([{
+        id: 'text-config-1', name: '默认文案模型', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
+        models: [{ id: 'text-model', source: 'discovered' }], modelsFetchedAt: null, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
+      }]);
+      if (path === 'image-provider-configs') return Promise.resolve([{
+        id: 'image-config-1', name: '默认生图模型', protocol: 'openai-images', baseUrl: 'https://images.example.com/v1', apiKeyHint: '••••5678', models: ['image-model'], enabled: true,
+      }]);
+      if (path === 'comfyui-configs') return Promise.resolve([{
+        id: 'video-config-1', name: '默认视频工作流', serverUrl: 'http://127.0.0.1:8188', workflow: {}, template: { media: [] }, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
+      }]);
+      if (path === 'text-provider-configs/media-naming-preference') return Promise.resolve({ textProviderConfigId: null, textModelId: null });
+      return Promise.resolve([]);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><ComfyUiSettings notify={vi.fn()} /></QueryClientProvider>);
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '默认生文服务' })).toHaveTextContent('默认文案模型'));
+    expect(screen.getByRole('combobox', { name: '默认生文模型' })).toHaveTextContent('text-model');
+    expect(screen.getByRole('combobox', { name: '默认生图服务' })).toHaveTextContent('默认生图模型');
+    expect(screen.getByRole('combobox', { name: '默认生图模型' })).toHaveTextContent('image-model');
+    expect(screen.getByRole('combobox', { name: '默认视频 Provider' })).toHaveTextContent('ComfyUI');
+    expect(screen.getByRole('combobox', { name: '默认 ComfyUI 配置' })).toHaveTextContent('默认视频工作流');
+  });
 });

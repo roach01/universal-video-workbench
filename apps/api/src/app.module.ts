@@ -9,6 +9,7 @@ import { ComfyUiConfigsModule } from './comfyui-configs/comfyui-configs.module.j
 import { RequestIdMiddleware } from './common/request-id.middleware.js';
 import { parseEnvironment, rootEnvPath } from './config/environment.js';
 import { HealthController } from './health.controller.js';
+import { GenerationDefaultsModule } from './generation-defaults/generation-defaults.module.js';
 import { ImageProviderConfigsModule } from './image-provider-configs/image-provider-configs.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { PromptOptimizationsModule } from './prompt-optimizations/prompt-optimizations.module.js';
@@ -19,6 +20,7 @@ import { SetupModule } from './setup/setup.module.js';
 import { SetupRequiredGuard } from './setup/setup-required.guard.js';
 import { SkillsModule } from './skills/skills.module.js';
 import { TextProviderConfigsModule } from './text-provider-configs/text-provider-configs.module.js';
+import { SystemSettingsModule } from './system-settings/system-settings.module.js';
 
 @Module({
   imports: [
@@ -36,6 +38,8 @@ import { TextProviderConfigsModule } from './text-provider-configs/text-provider
     TextProviderConfigsModule,
     ImageProviderConfigsModule,
     ComfyUiConfigsModule,
+    GenerationDefaultsModule,
+    SystemSettingsModule,
     CapabilitiesModule,
   ],
   controllers: [HealthController],

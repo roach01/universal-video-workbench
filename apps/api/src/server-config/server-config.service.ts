@@ -3,8 +3,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { ServerDatabaseConfig, ServerSetupState, ServerStorageConfig } from '@uvb/contracts';
-import { serverDatabaseConfigSchema, serverStorageConfigSchema } from '@uvb/contracts';
+import type { NetworkPolicies, ServerDatabaseConfig, ServerSetupState, ServerStorageConfig } from '@uvb/contracts';
+import { networkPoliciesDefaults, networkPoliciesSchema, serverDatabaseConfigSchema, serverStorageConfigSchema } from '@uvb/contracts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Environment } from '../config/environment.js';
@@ -33,6 +33,7 @@ const storedServerConfigSchema = z.object({
   database: serverDatabaseConfigSchema,
   storage: serverStorageConfigSchema,
   imageProviders: z.array(storedImageProviderSchema).default([]),
+  networkPolicies: networkPoliciesSchema.default(networkPoliciesDefaults),
 });
 
 export type StoredServerConfig = z.infer<typeof storedServerConfigSchema>;
@@ -49,6 +50,7 @@ export class ServerConfigService implements OnModuleInit {
   private state: ServerSetupState = 'REQUIRED';
   private issue: string | null = null;
   private modifiedAt = 0;
+  private policyUpdateQueue: Promise<void> = Promise.resolve();
 
   constructor(private readonly environment: ConfigService<Environment, true>) {
     this.dataDirectory = path.resolve(environment.getOrThrow('SERVER_DATA_DIR'));
@@ -65,7 +67,13 @@ export class ServerConfigService implements OnModuleInit {
     try {
       const metadata = await stat(this.configPath);
       if (metadata.mtimeMs === this.modifiedAt && this.config) return;
-      const parsed = storedServerConfigSchema.parse(parseYaml(await readFile(this.configPath, 'utf8')));
+      const raw = parseYaml(await readFile(this.configPath, 'utf8'));
+      const parsed = storedServerConfigSchema.parse(raw);
+      const hasNetworkPolicies = Boolean(raw && typeof raw === 'object' && 'networkPolicies' in raw);
+      if (!hasNetworkPolicies) {
+        await this.persist(storedServerConfigSchema.parse({ ...parsed, networkPolicies: this.legacyNetworkPolicies() }));
+        return;
+      }
       this.config = parsed;
       this.modifiedAt = metadata.mtimeMs;
       this.state = 'READY';
@@ -134,6 +142,7 @@ export class ServerConfigService implements OnModuleInit {
       database,
       storage,
       imageProviders: [],
+      networkPolicies: this.legacyNetworkPolicies(),
     });
     await this.persist(value);
   }
@@ -141,6 +150,33 @@ export class ServerConfigService implements OnModuleInit {
   async replaceImageProviders(imageProviders: StoredImageProvider[]): Promise<void> {
     const current = this.requireConfig();
     await this.persist(storedServerConfigSchema.parse({ ...current, imageProviders }));
+  }
+
+  async getNetworkPolicies(): Promise<NetworkPolicies> {
+    await this.load();
+    return this.requireConfig().networkPolicies;
+  }
+
+  replaceNetworkPolicyGroup<K extends keyof NetworkPolicies>(group: K, value: NetworkPolicies[K]): Promise<NetworkPolicies> {
+    const update = this.policyUpdateQueue.then(async () => {
+      await this.load();
+      const current = this.requireConfig();
+      const networkPolicies = networkPoliciesSchema.parse({ ...current.networkPolicies, [group]: value });
+      await this.persist(storedServerConfigSchema.parse({ ...current, networkPolicies }));
+      return networkPolicies;
+    });
+    this.policyUpdateQueue = update.then(() => undefined, () => undefined);
+    return update;
+  }
+
+  isCorsOriginAllowed(origin: string | undefined): boolean {
+    if (!origin) return true;
+    try {
+      const normalized = new URL(origin).origin;
+      return (this.config?.networkPolicies.web.corsOrigins ?? networkPoliciesDefaults.web.corsOrigins).includes(normalized);
+    } catch {
+      return false;
+    }
   }
 
   encryptCredential(value: string): StoredEncryptedCredential {
@@ -189,5 +225,21 @@ export class ServerConfigService implements OnModuleInit {
     const decoded = Buffer.from(this.environment.getOrThrow('TEXT_PROVIDER_ENCRYPTION_KEY'), 'base64');
     if (decoded.length !== 32) throw new Error('TEXT_PROVIDER_ENCRYPTION_KEY 必须是 32 字节 Base64 字符串');
     return decoded;
+  }
+
+  private legacyNetworkPolicies(): NetworkPolicies {
+    const list = (name: string, fallback: string[]) => {
+      const value = process.env[name];
+      return value ? value.split(',').map((item) => item.trim()).filter(Boolean) : fallback;
+    };
+    return networkPoliciesSchema.parse({
+      web: { corsOrigins: list('CORS_ORIGINS', networkPoliciesDefaults.web.corsOrigins) },
+      providers: {
+        textProviderAllowedPrivateHosts: list('TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS', networkPoliciesDefaults.providers.textProviderAllowedPrivateHosts),
+        comfyUiAllowedHosts: list('COMFYUI_ALLOWED_HOSTS', networkPoliciesDefaults.providers.comfyUiAllowedHosts),
+        imageResultAllowedHosts: list('APIMART_RESULT_ALLOWED_HOSTS', networkPoliciesDefaults.providers.imageResultAllowedHosts),
+      },
+      skills: { gitAllowedHosts: list('SKILL_GIT_ALLOWED_HOSTS', networkPoliciesDefaults.skills.gitAllowedHosts) },
+    });
   }
 }

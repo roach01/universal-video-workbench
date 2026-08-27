@@ -1,35 +1,38 @@
 # 全能视频工作台
 
-pnpm Monorepo 全栈工作流应用：React/Vite 前端、NestJS API、Prisma、多项目画布、用户级素材库，以及单 Worker 节点执行器。
+面向多模态内容生产的可视化工作流：React/Vite 前端、NestJS API、Prisma 多数据库、用户级素材库、节点运行历史与独立 Worker。
 
-## 当前部署边界
+## 当前能力
 
-- Web 监听 `55000`，API 监听 `55001`。
-- 数据库可在首次启动时选择 SQLite、MySQL/MariaDB 或 PostgreSQL。
-- 素材可保存到服务器本地文件夹或 Cloudflare R2。
-- 生图支持多条服务器级配置：APIMart 异步任务协议，以及 OpenAI Images 兼容协议。
-- 生文配置属于用户；ComfyUI 配置属于系统视频能力。
-- Worker 使用 `@nestjs/schedule` 扫描数据库中的 `Run`，不使用 Redis、BullMQ、MinIO 或自研通用队列。
-- 当前只支持一个 Worker 实例。画布内无依赖分支可并发，单个 Run 的并发由 `WORKER_NODE_CONCURRENCY` 控制。
+- 画布节点支持文本输入、参考素材、生文、提示词优化、生图、视频生成和 Skill Prompt。
+- 生文支持 DeepSeek 官方接口与 OpenAI 兼容接口；配置和密钥按用户隔离。
+- 生图支持服务器级 APIMart 异步协议与 OpenAI Images 兼容协议。
+- 视频支持原生 ComfyUI 和 Comfy API v2 Proxy；LibTV 目前仅保留节点配置，尚未开放运行。
+- 系统设置可以分别指定生文、生图、生视频默认项，新建节点自动带入且不会覆盖旧节点。
+- 图片结果支持渐进加载、放大预览与浏览器原生右键另存为；视频使用原生播放、暂停、拖动、音量和全屏控制。
+- 单个 Run 的无依赖节点可并发执行，节点状态彼此隔离。
 
-## 工程结构
+## 数据与配置边界
 
-```text
-apps/
-  web/                  React + Vite
-  api/                  NestJS API 与独立 Worker 入口
-    prisma/             MySQL 主 schema 与各数据库 migration
-    prisma/providers/   SQLite、PostgreSQL provider migration
-packages/
-  contracts/            前后端共享 Zod DTO 与画布协议
-data/                   本机运行数据，已被 Git 忽略
-Dockerfile              API/Worker 与 Web 多阶段镜像
-compose.yaml            API + Worker + Caddy Web
-```
+服务器首次初始化和管理员设置保存在 `data/server.yml`：
+
+- 数据库类型与连接地址；
+- 本地素材或 Cloudflare R2 配置；
+- 服务器级生图 Provider 与加密凭据；
+- CORS 和后端外连主机允许列表。
+
+自动生成的 JWT 与凭据加密密钥保存在 `data/runtime-secrets.yml`。SQLite、服务器本地素材也位于 `data/`。这些文件已被 Git 忽略；部署时应备份整个 `data/` 并限制目录访问权限。
+
+以下配置保存在数据库并按用户隔离：
+
+- 生文 Provider 与加密 API Key；
+- ComfyUI 服务及 Workflow JSON；
+- 生文、生图、生视频默认选择；
+- 项目、画布、素材、运行记录和 Skill。
 
 ## 本机首次启动
 
-要求 Node.js 22、pnpm 11。使用默认 SQLite 与本地素材目录时，不需要预装数据库、Redis 或对象存储。
+要求 Node.js 22、pnpm 11。默认 SQLite 与本地素材模式不需要预装数据库、Redis 或对象存储。
 
 ```powershell
 corepack enable
@@ -38,15 +41,13 @@ Copy-Item .env.example .env
 pnpm dev
 ```
 
-打开 <http://127.0.0.1:55000>。配置未完成时应用会强制进入服务器初始化页：
+打开 <http://127.0.0.1:55000>。首次启动会进入服务器初始化页：
 
 1. 选择 SQLite、MySQL/MariaDB 或 PostgreSQL；
-2. 选择本地文件夹或 Cloudflare R2；
-3. 分别测试连接；
-4. 完成初始化，系统执行对应数据库 migration；
+2. 选择服务器本地素材目录或 Cloudflare R2；
+3. 测试数据库和存储连接；
+4. 自动部署对应数据库 migration；
 5. 注册第一个账号，该账号自动成为管理员。
-
-根命令会自动创建 `data/runtime-secrets.yml`，无需手写 JWT 密钥。实际服务器配置保存在 `data/server.yml`。这两个文件及本地素材目录均已被 Git 忽略；请备份整个 `data/`，并限制其文件系统访问权限。
 
 生产式本机启动：
 
@@ -54,45 +55,112 @@ pnpm dev
 pnpm start
 ```
 
-## Docker Compose 一键启动
+## Docker Compose
 
-Docker 模式同样不内置 MySQL、PostgreSQL、Redis 或 MinIO。默认可直接选择容器持久卷中的 SQLite 和本地素材目录。
+Compose 默认启动 API、Worker 和 Caddy Web。数据库与本地素材可直接使用 Docker 命名卷中的 SQLite 和文件目录。
 
 ```powershell
 docker compose up -d --build
 docker compose logs -f
 ```
 
-然后打开 <http://127.0.0.1:55000> 完成首次初始化。`uvb_data` 命名卷同时保存运行密钥、服务器配置、SQLite 与本地素材。普通的 `docker compose down` 不会删除该卷。后续更新代码并重新启动时，API 会在接收请求前自动部署 pending migrations，Worker 会等待 API 就绪后再启动。
+打开 <http://127.0.0.1:55000> 完成首次初始化。`uvb_data` 同时保存服务器配置、运行密钥、SQLite 和本地素材；普通的 `docker compose down` 不会删除该卷。
 
-若容器需要连接宿主机上的 MySQL/PostgreSQL，连接地址中的主机名应使用 `host.docker.internal`，不能使用容器自身的 `127.0.0.1`。
+更新代码后再次运行 `docker compose up -d --build`，API 会先执行 pending migrations，再开始接收请求；Worker 会等待 API healthy 后启动。无需进入容器手工调用 Prisma。
 
-停止服务：
+容器连接宿主机上的 MySQL、PostgreSQL、ComfyUI 或模型服务时，应使用 `host.docker.internal`，不能使用容器自身的 `127.0.0.1`。
 
 ```powershell
+docker compose ps
 docker compose down
 ```
 
-## 数据库兼容方式
+## 系统设置
 
-Prisma schema 的 provider 在生成阶段分别产生 SQLite、MySQL 和 PostgreSQL 客户端；运行时按 `data/server.yml` 选择官方驱动适配器：
+### 默认生成配置
+
+系统设置顶部可以分别保存：
+
+- 生文服务与模型：用于新建的文字生成、提示词优化和 Skill Prompt 节点；
+- 生图服务与模型：用于新建的图片生成节点；
+- 生视频 Provider 与 ComfyUI 工作流：用于新建的视频生成节点。
+
+默认项只影响保存之后新建的节点。配置被删除、停用或模型失效时，默认项会显示为未配置，不会偷偷回退到其他服务。
+
+### 网络与安全
+
+管理员可按组独立保存网络允许列表，保存后 API 和 Worker 无需重启：
+
+- **Web 访问**：允许携带登录凭据访问 API 的 CORS Origins；
+- **模型服务**：OpenAI 兼容生文私网主机、ComfyUI 主机、生图结果下载主机；
+- **Skill 来源**：允许安装 Skill 的 HTTPS Git 主机。
+
+每行填写一个 Origin 或主机。主机列表支持精确主机和 `*.example.com` 子域通配符；不会把 `example.com.attacker.test` 误判为合法子域。生文和 Skill 地址仍会进行 DNS 与私网安全检查。
+
+旧部署的 `CORS_ORIGINS`、`TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS`、`COMFYUI_ALLOWED_HOSTS`、`APIMART_RESULT_ALLOWED_HOSTS`、`SKILL_GIT_ALLOWED_HOSTS` 会在第一次读取旧版 `server.yml` 时导入一次，之后统一以系统设置为准。
+
+### 模型服务
+
+生文配置属于当前用户：
+
+- DeepSeek：只填写 API Key，官方地址和模型发现接口自动处理；
+- OpenAI 兼容：填写名称、Base URL、API Key，自动发现模型失败时可登记手动模型 ID。
+
+生图配置只有管理员可以修改，所有用户可以在节点中选择已启用的服务：
+
+- APIMart 异步任务：提交 `/images/generations`，轮询 `/tasks/{task_id}`；
+- OpenAI Images 兼容：调用 `/images/generations` 或 `/images/edits`。
+
+生图 API Key 使用 AES-256-GCM 加密保存在 `server.yml`。生文 API Key 使用同一套独立凭据密钥加密入库；接口、日志和运行快照都不会返回或保存明文密钥。
+
+ComfyUI 配置包含服务地址和 API Format Workflow JSON。系统运行时写入提示词、时长、画幅、分辨率和直接连接的参考素材，不修改原始模板。
+
+参考文档：[DeepSeek API](https://api-docs.deepseek.com/)、[OpenAI API](https://developers.openai.com/api/reference/)、[APIMart GPT-Image-2](https://docs.apimart.ai/cn/api-reference/images/gpt-image-2/generation)。
+
+## 环境变量
+
+`.env` 只保留必须在进程启动前确定的参数，以及少量运行调优项。完整模板见 `.env.example`。
+
+| 分类 | 参数 |
+| --- | --- |
+| 运行位置 | `NODE_ENV`、`SERVER_DATA_DIR`、`SERVER_RUNTIME`、`TRUST_PROXY` |
+| 监听地址 | `WEB_HOST`、`WEB_PORT`、`API_HOST`、`API_PORT`、`VITE_API_BASE_URL` |
+| 外部托管密钥 | `JWT_ACCESS_SECRET`、`JWT_REFRESH_SECRET`、`TEXT_PROVIDER_ENCRYPTION_KEY` |
+| 登录策略 | `JWT_ACCESS_TTL`、`JWT_REFRESH_TTL`、`COOKIE_SECURE` |
+| 签名链接与素材限制 | `R2_*_URL_TTL_SECONDS`、`ASSET_*_MAX_BYTES` |
+| Provider 超时 | `TEXT_PROVIDER_TIMEOUT_MS`、`APIMART_*_MS`、`COMFYUI_*_MS` |
+| Worker 调优 | `WORKER_SCAN_INTERVAL_MS`、`WORKER_CONCURRENCY`、`WORKER_NODE_CONCURRENCY`、`WORKER_HEARTBEAT_MS`、`WORKER_STALE_AFTER_MS` |
+| Skill 容量 | `SKILL_MAX_ARCHIVE_BYTES`、`SKILL_MAX_EXTRACTED_BYTES`、`SKILL_MAX_RESOURCE_BYTES` |
+
+以下旧环境变量已废弃并从 `.env.example`、Compose 和运行代码中移除：
+
+- `DEEPSEEK_*`；
+- `APIMART_BASE_URL`、`APIMART_API_KEY`、`APIMART_MODEL`；
+- `DATABASE_URL` 和旧 `R2_ACCOUNT_ID`、`R2_ENDPOINT`、`R2_ACCESS_KEY_ID` 等初始化凭据；
+- 上一节列出的五个网络允许列表变量。
+
+数据库、R2、模型服务和允许列表都应在网页设置中维护，不要重新添加这些变量。
+
+## 数据库与迁移
+
+Prisma 在构建阶段分别生成 SQLite、MySQL 和 PostgreSQL 客户端；运行时根据 `server.yml` 选择官方驱动适配器：
 
 - SQLite：`@prisma/adapter-better-sqlite3`
 - MySQL/MariaDB：`@prisma/adapter-mariadb`
 - PostgreSQL：`@prisma/adapter-pg`
 
-首次初始化会先测试连接，再执行对应 migration，只有迁移成功才写入服务器配置。已有 MySQL 部署仍可使用原连接地址；不要对已有数据库运行 reset、truncate 或手工删表。
+首次初始化会先测试连接，再执行 migration。已有数据库不要运行 reset、truncate 或手工删表。
+
+如果 SQLite 提示 `database is locked`，先确认没有旧 API、Worker、Prisma Studio 或手工迁移容器仍在占用同一个数据库。正常 Docker 更新应交给 API 启动流程自动迁移，避免在服务运行时重复执行 `migrate deploy`。
 
 ## 素材存储
 
-本地存储与 R2 共用同一业务接口：上传意图、签名 PUT、HEAD/文件头验证、签名读取、Range 视频读取、生成产物落库和永久删除保护。
+- 本地模式保存到 `data/assets`，访问 URL 使用带有效期的 HMAC Token；
+- R2 模式使用 AWS S3 SDK 与预签名 URL；
+- 参考图发送给外部生图服务时，本地素材转为短期请求中的 Base64 Data URL，R2 素材使用短期预签名 URL；
+- 默认限制为图片 25 MiB、音频 200 MiB、视频 2 GiB。
 
-- 本地模式保存到 `data/assets`，访问令牌使用 HMAC 签名并带过期时间。
-- R2 模式使用 AWS S3 SDK 和预签名 URL，不自行实现 S3 协议。
-- 发送参考图给外部生图服务时，本地素材会转为短期请求中的 Base64 Data URL；R2 素材使用短期预签名 URL。
-- 默认限制为图片 25 MiB、音频 200 MiB、视频 2 GiB，可通过环境变量覆盖。
-
-R2 Bucket CORS 示例：
+R2 Bucket CORS 仍需在 Cloudflare 控制台配置，它与本应用 API 的 CORS 是两件事：
 
 ```json
 [
@@ -106,16 +174,18 @@ R2 Bucket CORS 示例：
 ]
 ```
 
-## 生图 Provider
+## 错误诊断
 
-管理员可在“系统设置”添加多条服务，并在每个生图节点选择服务与模型。
+外部模型、ComfyUI、R2 和初始化连接失败时，界面会显示：
 
-- `APIMart 异步任务`：调用 `/images/generations`，保存 `task_id`，再轮询 `/tasks/{task_id}`。支持 APIMart 的 `size`、`resolution` 与最多 16 张 `image_urls`。
-- `OpenAI Images 兼容`：文生图调用 `/images/generations`；存在参考图时调用 `/images/edits`，使用标准 `images[].image_url` 请求结构。
+- 本应用错误分类；
+- 上游 HTTP 状态；
+- 上游响应中的 `message`、`detail` 或错误原因；
+- 针对鉴权、地址、限流、超时、DNS、拒绝连接等情况的解决办法。
 
-APIMart 的提交路径看起来兼容 OpenAI Images，但其异步 `task_id`、任务轮询、分辨率字段和结果结构是额外协议，因此不能只把 APIMart URL 换成任意服务地址。只有实现对应协议的服务才可复用同一配置类型。参考：[APIMart GPT-Image-2](https://docs.apimart.ai/cn/api-reference/images/gpt-image-2/generation)、[OpenAI Images API](https://developers.openai.com/api/reference/resources/images)。
+凭据、URL 中的账号密码和疑似 API Key 会在写入日志或错误文字前脱敏。付费 Provider 提交结果不确定时不会自动重提，界面会要求先去 Provider 控制台核对任务和扣费状态。
 
-Provider API Key 在 `server.yml` 中以 AES-256-GCM 密文保存。旧版 `.env` 中的 `APIMART_*` 仍作为兼容回退，但新部署应优先使用系统设置。
+未预期的 HTTP 5xx 会在 API 日志中记录请求 ID、方法、路径、异常类型、Prisma 错误码和堆栈，但不会记录请求体、Cookie 或 Token。可按响应中的 `requestId` 使用 `pnpm docker:logs` 定位。
 
 ## 常用命令
 
@@ -135,7 +205,7 @@ pnpm docker:down
 pnpm docker:logs
 ```
 
-自动测试会 mock R2 与付费 Provider，不会调用真实付费接口。真实 DeepSeek、APIMart 或 ComfyUI 冒烟测试必须单独授权。
+自动测试会 mock R2 与付费 Provider，不会发起真实付费任务。真实 DeepSeek、APIMart 或 ComfyUI 冒烟测试必须单独授权。
 
 ## 健康检查
 
@@ -143,8 +213,6 @@ pnpm docker:logs
 - 就绪：<http://127.0.0.1:55001/api/v1/health/ready>
 - 初始化状态：<http://127.0.0.1:55001/api/v1/setup/status>
 
-配置缺失时业务 API 返回 `SETUP_REQUIRED`；配置文件或数据库不可用时返回独立的降级状态，不会把用户送进一个不可工作的画布。
-
-未预期的 HTTP 5xx 会在 API 容器日志中记录请求 ID、方法、路径、异常类型、Prisma 错误码和堆栈，但不会记录请求体、Cookie 或 Token。可用 `pnpm docker:logs` 按响应中的 `requestId` 定位。
+配置缺失时业务 API 返回 `SETUP_REQUIRED`；配置文件或数据库不可用时返回独立降级状态。
 
 更多产品与视觉说明见 [docs/DESIGN.md](docs/DESIGN.md) 和 [docs/PRD.md](docs/PRD.md)。

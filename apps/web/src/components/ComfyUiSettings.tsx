@@ -7,7 +7,9 @@ import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { apiJson, apiVoid } from '../lib/api';
 import ImageProviderSettings from './ImageProviderSettings';
+import GenerationDefaultsSettings from './GenerationDefaultsSettings';
 import TextProviderSettings from './TextProviderSettings';
+import NetworkPolicySettings from './NetworkPolicySettings';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -72,6 +74,7 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['comfyui-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       notify(editing ? 'ComfyUI 配置已更新' : 'ComfyUI 配置已创建');
       setEditing(undefined);
     },
@@ -81,6 +84,7 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
     mutationFn: (configId: string) => apiVoid(`comfyui-configs/${configId}`, { method: 'delete' }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['comfyui-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       notify('ComfyUI 配置已删除');
       setDeleting(null);
     },
@@ -89,6 +93,8 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
   return (
     <section className="portal-content settings-view">
       <header className="portal-heading compact"><h1>系统设置</h1></header>
+      <GenerationDefaultsSettings notify={notify} />
+      {isAdmin && <NetworkPolicySettings notify={notify} />}
       <TextProviderSettings notify={notify} />
       <ImageProviderSettings notify={notify} isAdmin={isAdmin} />
       <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增 ComfyUI</button></div>

@@ -19,14 +19,11 @@ describe('ImageProviderConfigsService', () => {
       SERVER_DATA_DIR: directory,
       SERVER_RUNTIME: 'local',
       TEXT_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
-      APIMART_API_KEY: '',
-      APIMART_BASE_URL: 'https://api.apimart.ai/v1',
-      APIMART_MODEL: 'gpt-image-2',
     };
     const environment = { getOrThrow: (key: string) => values[key] } as never;
     const serverConfig = new ServerConfigService(environment);
     await serverConfig.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
-    const service = new ImageProviderConfigsService(serverConfig, environment);
+    const service = new ImageProviderConfigsService(serverConfig);
 
     const created = await service.create({
       name: 'Image Gateway',

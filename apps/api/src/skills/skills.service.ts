@@ -10,8 +10,11 @@ import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/node';
 import type { InstallGitSkillInput, SkillDto } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
+import { externalNetworkFailure } from '../common/external-request-error.js';
+import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { ServerConfigService } from '../server-config/server-config.service.js';
 import { isSafeGitResolutionAddress, parseGitSkillSource } from './git-source.js';
 import { parseSkillMarkdown, type ParsedSkill } from './skill-parser.js';
 import { decodeSkillResource, isSkillTextResource } from './skill-resources.js';
@@ -20,7 +23,11 @@ import { isSystemSkillId, isSystemSkillName, systemSkillDtos } from './system-sk
 
 @Injectable()
 export class SkillsService {
-  constructor(private readonly prisma: PrismaService, private readonly config: ConfigService<Environment, true>) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config: ConfigService<Environment, true>,
+    private readonly serverConfig: ServerConfigService,
+  ) {}
 
   async installZip(userId: string, archive: Buffer) {
     if (!archive.length || archive.length > this.config.getOrThrow('SKILL_MAX_ARCHIVE_BYTES')) throw new DomainError('SKILL_ARCHIVE_TOO_LARGE', 'Skill ZIP 超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
@@ -57,7 +64,7 @@ export class SkillsService {
       return await this.persist(userId, parseSkillMarkdown(markdown, resources), 'GIT', url.toString(), revision);
     } catch (error) {
       if (error instanceof DomainError) throw error;
-      throw new DomainError('SKILL_GIT_INSTALL_FAILED', error instanceof Error ? error.message : 'Git Skill 安装失败');
+      throw new DomainError('SKILL_GIT_INSTALL_FAILED', externalNetworkFailure('Git', '克隆 Skill 仓库', error));
     } finally {
       const checked = path.resolve(directory);
       if (checked === resolvedTemp && checked.startsWith(path.resolve(os.tmpdir()) + path.sep)) await fsPromises.rm(checked, { recursive: true, force: true });
@@ -150,7 +157,10 @@ export class SkillsService {
     const url = new URL(value);
     const host = url.hostname.toLowerCase();
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.port && url.port !== '443')) throw new DomainError('SKILL_GIT_URL_REJECTED', '只允许无凭据、无查询参数的 HTTPS Git 地址');
-    if (!this.config.getOrThrow('SKILL_GIT_ALLOWED_HOSTS').includes(host)) throw new DomainError('SKILL_GIT_HOST_REJECTED', 'Git 域名不在允许列表');
+    const policies = await this.serverConfig.getNetworkPolicies();
+    if (!matchesAnyHostPattern(host, policies.skills.gitAllowedHosts)) {
+      throw new DomainError('SKILL_GIT_HOST_REJECTED', `Git 主机“${host}”不在允许列表。解决办法：由管理员在“系统设置 → 网络与安全 → Skill 来源”中添加该主机。`);
+    }
     const addresses = await dns.lookup(host, { all: true });
     if (!addresses.length || addresses.some(({ address }) => !isSafeGitResolutionAddress(address))) throw new DomainError('SKILL_GIT_PRIVATE_HOST', 'Git 地址解析到了私网或保留地址');
     return url;

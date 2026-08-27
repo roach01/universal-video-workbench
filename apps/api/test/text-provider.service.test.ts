@@ -20,15 +20,16 @@ vi.mock('openai', () => {
 });
 
 const config = {
-  getOrThrow: (key: string) => key === 'TEXT_PROVIDER_TIMEOUT_MS' ? 12_000 : key === 'TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS' ? ['127.0.0.1'] : undefined,
+  getOrThrow: (key: string) => key === 'TEXT_PROVIDER_TIMEOUT_MS' ? 12_000 : undefined,
 };
+const serverConfig = { getNetworkPolicies: vi.fn().mockResolvedValue({ providers: { textProviderAllowedPrivateHosts: ['127.0.0.1'] } }) };
 
 describe('TextProviderService', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('discovers DeepSeek models through the fixed official base URL', async () => {
     openAiMocks.list.mockResolvedValue({ data: [{ id: 'deepseek-reasoner' }, { id: 'deepseek-chat' }] });
-    const service = new TextProviderService({} as never, {} as never, config as never);
+    const service = new TextProviderService({} as never, {} as never, config as never, serverConfig as never);
 
     const models = await service.listModels({ kind: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret' });
 
@@ -44,7 +45,7 @@ describe('TextProviderService', () => {
     }) } };
     const credentials = { decrypt: vi.fn().mockReturnValue('local-key') };
     const onSubmitting = vi.fn().mockResolvedValue(undefined);
-    const service = new TextProviderService(prisma as never, credentials as never, config as never);
+    const service = new TextProviderService(prisma as never, credentials as never, config as never, serverConfig as never);
 
     const result = await service.generate({ userId: 'user-1', configId: 'cfg-1', model: 'model-a', prompt: '优化', onSubmitting });
 
@@ -54,7 +55,7 @@ describe('TextProviderService', () => {
   });
 
   it('rejects an OpenAI-compatible endpoint on a protected network', async () => {
-    const service = new TextProviderService({} as never, {} as never, config as never);
+    const service = new TextProviderService({} as never, {} as never, config as never, serverConfig as never);
 
     await expect(service.listModels({
       kind: 'openai-compatible', name: '危险地址', baseUrl: 'http://169.254.169.254/v1', apiKey: 'secret',

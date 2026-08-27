@@ -1,9 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import type { CreateImageProviderConfigInput, UpdateImageProviderConfigInput } from '@uvb/contracts';
 import { nanoid } from 'nanoid';
 import { DomainError } from '../common/domain-error.js';
-import type { Environment } from '../config/environment.js';
+import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
 import { ServerConfigService, type StoredImageProvider } from '../server-config/server-config.service.js';
 
 export type ImageProviderConnection = Omit<StoredImageProvider, 'apiKey' | 'credential'> & {
@@ -13,10 +12,7 @@ export type ImageProviderConnection = Omit<StoredImageProvider, 'apiKey' | 'cred
 
 @Injectable()
 export class ImageProviderConfigsService {
-  constructor(
-    private readonly serverConfig: ServerConfigService,
-    private readonly environment: ConfigService<Environment, true>,
-  ) {}
+  constructor(private readonly serverConfig: ServerConfigService) {}
 
   async list() {
     await this.serverConfig.load();
@@ -71,6 +67,7 @@ export class ImageProviderConfigsService {
 
   async test(input: Pick<CreateImageProviderConfigInput, 'protocol' | 'baseUrl' | 'apiKey'>) {
     const baseUrl = this.normalizeBaseUrl(input.baseUrl);
+    const provider = input.protocol === 'apimart-async' ? 'APIMart' : 'OpenAI Images 兼容服务';
     let response: Response;
     try {
       response = await fetch(`${baseUrl}/models`, {
@@ -78,10 +75,11 @@ export class ImageProviderConfigsService {
         signal: AbortSignal.timeout(15_000),
       });
     } catch (error) {
-      throw new DomainError('IMAGE_PROVIDER_CONNECTION_FAILED', '无法连接生图服务', HttpStatus.BAD_GATEWAY, { reason: error instanceof Error ? error.message : '网络连接失败' });
+      throw new DomainError('IMAGE_PROVIDER_CONNECTION_FAILED', externalNetworkFailure(provider, '连接测试', error), HttpStatus.BAD_GATEWAY);
     }
     if (!response.ok) {
-      throw new DomainError('IMAGE_PROVIDER_CONNECTION_FAILED', '生图服务拒绝了连接测试', HttpStatus.BAD_GATEWAY, { status: response.status, response: (await response.text()).slice(0, 500) });
+      const body = await response.text();
+      throw new DomainError('IMAGE_PROVIDER_CONNECTION_FAILED', externalHttpFailure(provider, '连接测试', response.status, body), HttpStatus.BAD_GATEWAY, { status: response.status });
     }
     return { ok: true as const, message: input.protocol === 'apimart-async' ? 'APIMart 异步接口连接成功' : 'OpenAI Images 兼容接口连接成功' };
   }
@@ -93,19 +91,6 @@ export class ImageProviderConfigsService {
       const model = modelId ?? selected.models[0];
       if (!model || !selected.models.includes(model)) throw new DomainError('IMAGE_PROVIDER_MODEL_UNAVAILABLE', '生图模型不在当前配置的可用列表中', HttpStatus.UNPROCESSABLE_ENTITY);
       return { ...selected, apiKey: selected.credential ? this.serverConfig.decryptCredential(selected.credential) : selected.apiKey!, model };
-    }
-    const legacyKey = this.environment.getOrThrow('APIMART_API_KEY');
-    if (!configId && legacyKey) {
-      return {
-        id: 'legacy-apimart',
-        name: 'APIMart',
-        protocol: 'apimart-async',
-        baseUrl: this.environment.getOrThrow('APIMART_BASE_URL').replace(/\/$/, ''),
-        apiKey: legacyKey,
-        models: [this.environment.getOrThrow('APIMART_MODEL')],
-        enabled: true,
-        model: this.environment.getOrThrow('APIMART_MODEL'),
-      };
     }
     throw new DomainError('IMAGE_PROVIDER_NOT_CONFIGURED', configId ? '选中的生图配置不存在或已停用' : '尚未配置可用的生图服务', HttpStatus.SERVICE_UNAVAILABLE);
   }

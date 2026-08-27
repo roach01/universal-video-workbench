@@ -22,7 +22,7 @@ describe('SkillsService resource snapshots', () => {
       },
     };
     const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
-    const service = new SkillsService(prisma as never, {} as never);
+    const service = new SkillsService(prisma as never, {} as never, {} as never);
     const parsed = parseSkillMarkdown(
       `---\nname: storyboard-writing\ndescription: Write storyboard prompts\n---\n# Storyboard Prompt Writing`,
       { 'references/base-en.txt': 'integrated_multimodal_description: ...' },
@@ -43,7 +43,7 @@ describe('SkillsService resource snapshots', () => {
 
   it('lists MiniMax H3 from source as an always-enabled read-only Skill', async () => {
     const prisma = { skill: { findMany: vi.fn().mockResolvedValue([]) } };
-    const service = new SkillsService(prisma as never, {} as never);
+    const service = new SkillsService(prisma as never, {} as never, {} as never);
 
     await expect(service.list('user-1')).resolves.toEqual([
       expect.objectContaining({
@@ -57,7 +57,7 @@ describe('SkillsService resource snapshots', () => {
   });
 
   it('rejects installing a user copy over a source-owned system Skill', async () => {
-    const service = new SkillsService({} as never, {} as never);
+    const service = new SkillsService({} as never, {} as never, {} as never);
     const parsed = parseSkillMarkdown('---\nname: h3-prompt-writing\ndescription: duplicate\n---\nDuplicate prompt');
 
     await expect((service as unknown as {

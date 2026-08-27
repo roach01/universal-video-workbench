@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
-import { canvasGraphSchema, resolveCanvasNodeNameMode, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { canvasGraphSchema, resolveCanvasNodeNameMode, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
@@ -73,6 +73,7 @@ interface WorkflowCanvasProps {
   comfyUiConfigs?: ComfyUiConfigDto[];
   textProviderConfigs?: TextProviderConfigDto[];
   imageProviderConfigs?: ImageProviderConfigDto[];
+  generationDefaults?: GenerationDefaults;
   onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
 }
 
@@ -87,16 +88,25 @@ const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output:
   'generate.video': { kind: 'VIDEO API', glyph: 'VID', output: 'video' },
 };
 
-const defaultConfig = (type: CanvasNode['type']): Record<string, unknown> => ({
+const defaultConfig = (type: CanvasNode['type'], generationDefaults?: GenerationDefaults): Record<string, unknown> => {
+  const textDefaults = generationDefaults?.text ?? {};
+  const imageDefaults = generationDefaults?.image ?? {};
+  const videoDefaults = generationDefaults?.video?.provider === 'comfyui'
+    ? { provider: 'comfyui', comfyUiConfigId: generationDefaults.video.comfyUiConfigId }
+    : generationDefaults?.video?.provider === 'libtv'
+      ? { provider: 'libtv', libtvModel: generationDefaults.video.libtvModel }
+      : {};
+  return ({
   'input.text': { text: '' },
   'asset.reference': { assetIds: [] },
-  'generate.text': { prompt: '请填写提示词' },
-  'optimize.prompt': { targetModel: 'minimax-h3', prompt: '描述希望生成的视频', referenceRoles: {} },
-  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', imageAssetIds: [] },
-  'skill.prompt': { skillVersionId: 'unconfigured', input: '' },
+  'generate.text': { prompt: '请填写提示词', ...textDefaults },
+  'optimize.prompt': { targetModel: 'minimax-h3', prompt: '描述希望生成的视频', referenceRoles: {}, ...textDefaults },
+  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', imageAssetIds: [], ...imageDefaults },
+  'skill.prompt': { skillVersionId: 'unconfigured', input: '', ...textDefaults },
   output: {},
-  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, promptOptimization: { targetModel: 'minimax-h3' } },
-}[type]);
+  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
+  }[type]);
+};
 
 const defaultNodeWidth = (node: CanvasNode, previewAsset?: MediaAsset) => previewAsset || node.type === 'asset.reference'
   ? 232
@@ -179,7 +189,7 @@ const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasG
   });
 };
 
-export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, onUpload, onRenameAsset, onRun, onToast, runs = emptyRuns, skills, comfyUiConfigs, textProviderConfigs, imageProviderConfigs, onOptimizeVideoPrompt }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, onUpload, onRenameAsset, onRun, onToast, runs = emptyRuns, skills, comfyUiConfigs, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -476,13 +486,13 @@ export default function WorkflowCanvas({ assets, initialGraph, onGraphChange, on
       position,
       width: item.nodeType === 'input.text' ? 248 : item.nodeType === 'asset.reference' ? 232 : 216,
       selected: true,
-      data: { ...item, nameMode: item.nodeType === 'generate.image' || item.nodeType === 'generate.video' ? 'auto' : 'manual', config: defaultConfig(item.nodeType), summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
+      data: { ...item, nameMode: item.nodeType === 'generate.image' || item.nodeType === 'generate.video' ? 'auto' : 'manual', config: defaultConfig(item.nodeType, generationDefaults), summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
     };
     setNodes((items) => [...items.map((current) => ({ ...current, selected: false })), node]);
     setSelectedId(id);
     setSelectedIds([id]);
     onToast(`已添加“${item.name}”节点`);
-  }, [onToast, resolveAddPosition, setNodes]);
+  }, [generationDefaults, onToast, resolveAddPosition, setNodes]);
 
   const addAssetNode = useCallback((asset: MediaAsset, explicitPosition?: { x: number; y: number }) => {
     const position = resolveAddPosition(explicitPosition);

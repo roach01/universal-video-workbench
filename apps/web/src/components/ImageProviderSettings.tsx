@@ -73,6 +73,7 @@ export default function ImageProviderSettings({ notify, isAdmin }: { notify: (me
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['image-provider-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       notify(editing ? '生图配置已更新' : '生图配置已创建');
       setEditing(undefined);
     },
@@ -88,6 +89,7 @@ export default function ImageProviderSettings({ notify, isAdmin }: { notify: (me
     mutationFn: (configId: string) => apiVoid(`image-provider-configs/${configId}`, { method: 'delete' }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['image-provider-configs'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       setDeleting(null);
       notify('生图配置已删除');
     },

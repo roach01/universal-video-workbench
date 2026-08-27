@@ -4,8 +4,11 @@ import { fileTypeFromBuffer } from 'file-type';
 import pRetry, { AbortError } from 'p-retry';
 import { z } from 'zod';
 import { DomainError } from '../common/domain-error.js';
+import { externalErrorDetail, externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
+import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
 import type { ImageProviderConnection } from '../image-provider-configs/image-provider-configs.service.js';
+import { ServerConfigService } from '../server-config/server-config.service.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
 
 const submissionSchema = z.object({
@@ -22,14 +25,16 @@ export interface ImageSubmission {
 
 @Injectable()
 export class ApiMartService {
-  constructor(private readonly config: ConfigService<Environment, true>) {}
+  constructor(
+    private readonly config: ConfigService<Environment, true>,
+    private readonly serverConfig: ServerConfigService,
+  ) {}
 
-  async submit(input: ImageSubmission, connection?: ImageProviderConnection): Promise<string> {
-    const apiKey = connection?.apiKey ?? this.config.getOrThrow('APIMART_API_KEY');
-    if (!apiKey) throw new DomainError('APIMART_NOT_CONFIGURED', 'APIMart 尚未配置', HttpStatus.SERVICE_UNAVAILABLE);
+  async submit(input: ImageSubmission, connection: ImageProviderConnection): Promise<string> {
+    const apiKey = connection.apiKey;
     if (input.imageReferences && input.imageReferences.length > 16) throw new DomainError('TOO_MANY_REFERENCE_IMAGES', '图生图最多支持 16 张参考图');
     const body = {
-      model: connection?.model ?? this.config.getOrThrow('APIMART_MODEL'),
+      model: connection.model,
       prompt: input.prompt,
       n: 1,
       size: input.size,
@@ -38,7 +43,7 @@ export class ApiMartService {
     };
     let response: Response;
     try {
-      response = await fetch(`${connection?.baseUrl ?? this.baseUrl()}/images/generations`, {
+      response = await fetch(`${connection.baseUrl}/images/generations`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -47,19 +52,25 @@ export class ApiMartService {
       throw new ProviderSubmissionUncertainError('APIMart', { cause: error });
     }
     if (!response.ok) {
-      const message = await response.text();
-      throw new DomainError('APIMART_SUBMISSION_REJECTED', 'APIMart 拒绝了生图请求', HttpStatus.BAD_GATEWAY, { status: response.status, response: message.slice(0, 500) });
+      const body = await response.text();
+      throw new DomainError('APIMART_SUBMISSION_REJECTED', externalHttpFailure(connection.name, '提交生图任务', response.status, body), HttpStatus.BAD_GATEWAY, { status: response.status });
     }
     const parsed = submissionSchema.safeParse(await response.json());
     if (!parsed.success) throw new ProviderSubmissionUncertainError('APIMart', { cause: parsed.error });
     return parsed.data.data[0]!.task_id;
   }
 
-  async poll(taskId: string, shouldContinue?: () => Promise<boolean>, connection?: ImageProviderConnection): Promise<string> {
+  async poll(taskId: string, shouldContinue: (() => Promise<boolean>) | undefined, connection: ImageProviderConnection): Promise<string> {
     const deadline = Date.now() + this.config.getOrThrow('APIMART_JOB_TIMEOUT_MS');
     while (Date.now() < deadline) {
       if (shouldContinue && !(await shouldContinue())) throw new Error('RUN_INTERRUPTED');
-      const payload = await pRetry(() => this.getTask(taskId, connection), { retries: 3, minTimeout: 500, maxTimeout: 4_000 });
+      let payload: unknown;
+      try {
+        payload = await pRetry(() => this.getTask(taskId, connection), { retries: 3, minTimeout: 500, maxTimeout: 4_000 });
+      } catch (error) {
+        if (error instanceof DomainError) throw error;
+        throw new DomainError('APIMART_STATUS_QUERY_FAILED', externalNetworkFailure(connection.name, '查询生图任务', error), HttpStatus.BAD_GATEWAY);
+      }
       const data = this.taskData(payload);
       const status = String(data.status ?? '').toLowerCase();
       if (status === 'completed') {
@@ -69,30 +80,40 @@ export class ApiMartService {
         return url;
       }
       if (status === 'failed' || status === 'cancelled') {
-        throw new DomainError('APIMART_TASK_FAILED', `APIMart 图片任务${status === 'cancelled' ? '已取消' : '失败'}`, HttpStatus.BAD_GATEWAY, data);
+        const detail = externalErrorDetail(data);
+        throw new DomainError('APIMART_TASK_FAILED', `${connection.name} 图片任务${status === 'cancelled' ? '已取消' : '失败'}${detail ? `：${detail}` : ''}。解决办法：到服务控制台查看任务详情，修正提示词、参考图、模型或账户状态后再重试。`, HttpStatus.BAD_GATEWAY, data);
       }
       if (!['pending', 'submitted', 'processing', 'in_progress'].includes(status)) {
-        throw new DomainError('APIMART_TASK_INVALID', 'APIMart 返回了未知任务状态', HttpStatus.BAD_GATEWAY, data);
+        throw new DomainError('APIMART_TASK_INVALID', `${connection.name} 返回了未知任务状态“${status || '空值'}”。解决办法：检查该服务是否真正兼容 APIMart 异步任务协议。`, HttpStatus.BAD_GATEWAY, data);
       }
       await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('APIMART_POLL_INTERVAL_MS')));
     }
-    throw new DomainError('APIMART_TASK_TIMEOUT', 'APIMart 图片任务等待超时', HttpStatus.GATEWAY_TIMEOUT);
+    throw new DomainError('APIMART_TASK_TIMEOUT', `${connection.name} 图片任务等待超时。解决办法：先在服务控制台确认原任务状态，避免重复提交和重复扣费。`, HttpStatus.GATEWAY_TIMEOUT);
   }
 
   async downloadResult(resultUrl: string): Promise<{ body: Uint8Array; mimeType: string }> {
     const url = new URL(resultUrl);
-    const allowed = this.config.getOrThrow('APIMART_RESULT_ALLOWED_HOSTS');
-    if (url.protocol !== 'https:' || !allowed.includes(url.hostname.toLowerCase())) {
-      throw new DomainError('APIMART_RESULT_URL_REJECTED', 'APIMart 返回了不受信任的下载地址');
+    const policies = await this.serverConfig.getNetworkPolicies();
+    const hostname = url.hostname.toLowerCase();
+    const allowed = matchesAnyHostPattern(hostname, policies.providers.imageResultAllowedHosts);
+    if (url.protocol !== 'https:' || !allowed) {
+      throw new DomainError('APIMART_RESULT_URL_REJECTED', `生图服务返回的下载主机“${hostname}”不在允许列表。解决办法：确认该地址可信后，由管理员在“系统设置 → 网络与安全 → 模型服务”中添加。`);
     }
-    const response = await pRetry(async () => {
-      const current = await fetch(url, { redirect: 'error' });
-      if (!current.ok) {
-        if (current.status >= 400 && current.status < 500) throw new AbortError(`Download rejected with ${current.status}`);
-        throw new Error(`Download failed with ${current.status}`);
-      }
-      return current;
-    }, { retries: 3, minTimeout: 500, maxTimeout: 4_000 });
+    let response: Response;
+    try {
+      response = await pRetry(async () => {
+        const current = await fetch(url, { redirect: 'error' });
+        if (!current.ok) {
+          const failure = new DomainError('APIMART_RESULT_DOWNLOAD_FAILED', externalHttpFailure('生图服务', '下载结果', current.status, await current.text()), HttpStatus.BAD_GATEWAY);
+          if (current.status >= 400 && current.status < 500) throw new AbortError(failure);
+          throw failure;
+        }
+        return current;
+      }, { retries: 3, minTimeout: 500, maxTimeout: 4_000 });
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw new DomainError('APIMART_RESULT_DOWNLOAD_FAILED', externalNetworkFailure('生图服务', '下载结果', error), HttpStatus.BAD_GATEWAY);
+    }
     const body = new Uint8Array(await response.arrayBuffer());
     if (body.byteLength > this.config.getOrThrow('ASSET_IMAGE_MAX_BYTES')) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回图片超过大小限制');
     const declared = response.headers.get('content-type')?.split(';')[0];
@@ -102,13 +123,14 @@ export class ApiMartService {
     return { body, mimeType };
   }
 
-  private async getTask(taskId: string, connection?: ImageProviderConnection): Promise<unknown> {
-    const response = await fetch(`${connection?.baseUrl ?? this.baseUrl()}/tasks/${encodeURIComponent(taskId)}?language=en`, {
-      headers: { Authorization: `Bearer ${connection?.apiKey ?? this.config.getOrThrow('APIMART_API_KEY')}` },
+  private async getTask(taskId: string, connection: ImageProviderConnection): Promise<unknown> {
+    const response = await fetch(`${connection.baseUrl}/tasks/${encodeURIComponent(taskId)}?language=en`, {
+      headers: { Authorization: `Bearer ${connection.apiKey}` },
     });
     if (!response.ok) {
-      if (response.status >= 400 && response.status < 500) throw new AbortError(`Task query rejected with ${response.status}`);
-      throw new Error(`Task query failed with ${response.status}`);
+      const failure = new DomainError('APIMART_STATUS_QUERY_FAILED', externalHttpFailure(connection.name, '查询生图任务', response.status, await response.text()), HttpStatus.BAD_GATEWAY);
+      if (response.status >= 400 && response.status < 500) throw new AbortError(failure);
+      throw failure;
     }
     return response.json();
   }
@@ -119,9 +141,5 @@ export class ApiMartService {
     const value = Array.isArray(data) ? data[0] : data;
     if (!value || typeof value !== 'object') throw new DomainError('APIMART_TASK_INVALID', 'APIMart 返回了无效任务数据', HttpStatus.BAD_GATEWAY);
     return value as Record<string, unknown>;
-  }
-
-  private baseUrl(): string {
-    return this.config.getOrThrow('APIMART_BASE_URL').replace(/\/$/, '');
   }
 }

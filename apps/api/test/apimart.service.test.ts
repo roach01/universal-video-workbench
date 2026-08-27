@@ -21,18 +21,30 @@ afterAll(() => server.close());
 
 describe('ApiMartService', () => {
   it('submits exactly one gpt-image-2 image with only supported fields', async () => {
-    const values = { APIMART_BASE_URL: 'http://provider.test/v1', APIMART_API_KEY: 'test-key', APIMART_MODEL: 'gpt-image-2' };
-    const service = new ApiMartService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+    const service = new ApiMartService({ getOrThrow: () => undefined } as never, {} as never);
+    const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'gpt-image-2', models: ['gpt-image-2'], enabled: true };
 
-    const taskId = await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageReferences: ['https://r2.test/reference'] });
+    const taskId = await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageReferences: ['https://r2.test/reference'] }, connection);
 
     expect(taskId).toBe('task-1');
     expect(submitted).toEqual({ model: 'gpt-image-2', prompt: 'rainy city', n: 1, size: '16:9', resolution: '2k', image_urls: ['https://r2.test/reference'] });
   });
 
+  it('includes the upstream rejection text and a concrete solution', async () => {
+    server.use(http.post('http://provider.test/v1/images/generations', () => HttpResponse.json({ error: { message: 'Invalid API key' } }, { status: 401 })));
+    const service = new ApiMartService({ getOrThrow: () => undefined } as never, {} as never);
+    const connection = { id: 'provider-1', name: 'Image Gateway', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'bad-key', model: 'gpt-image-2', models: ['gpt-image-2'], enabled: true };
+
+    await expect(service.submit({ prompt: 'rainy city', size: '1:1', resolution: '1k' }, connection)).rejects.toMatchObject({
+      code: 'APIMART_SUBMISSION_REJECTED',
+      message: 'Image Gateway 提交生图任务失败（HTTP 401）：Invalid API key。解决办法：检查 API Key 是否正确、未过期，并确认请求地址属于该 Key 对应的平台。',
+    });
+  });
+
   it('downloads results from the exact APIMart storage hosts and rejects other hosts', async () => {
-    const values = { APIMART_RESULT_ALLOWED_HOSTS: ['upload.apimart.ai', 'getapib.org'], ASSET_IMAGE_MAX_BYTES: 1024 * 1024 };
-    const service = new ApiMartService({ getOrThrow: (key: keyof typeof values) => values[key] } as never);
+    const values = { ASSET_IMAGE_MAX_BYTES: 1024 * 1024 };
+    const serverConfig = { getNetworkPolicies: () => Promise.resolve({ providers: { imageResultAllowedHosts: ['upload.apimart.ai', 'getapib.org'] } }) };
+    const service = new ApiMartService({ getOrThrow: (key: keyof typeof values) => values[key] } as never, serverConfig as never);
 
     await expect(service.downloadResult('https://getapib.org/f/image/result.png')).resolves.toMatchObject({ mimeType: 'image/png' });
     await expect(service.downloadResult('https://getapib.org.evil.test/f/image/result.png')).rejects.toMatchObject({ code: 'APIMART_RESULT_URL_REJECTED' });

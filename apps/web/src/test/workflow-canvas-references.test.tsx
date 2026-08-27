@@ -1,10 +1,53 @@
-import { fireEvent, render, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { canvasGraphSchema, runDetailSchema } from '@uvb/contracts';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import WorkflowCanvas from '../components/WorkflowCanvas';
 
 describe('WorkflowCanvas node reference context', () => {
+  it('applies the user generation defaults to newly added nodes', async () => {
+    const onGraphChange = vi.fn();
+    render(
+      <MemoryRouter>
+        <ReactFlowProvider>
+          <div style={{ width: 1200, height: 800 }}>
+            <WorkflowCanvas
+            assets={[]}
+            initialGraph={canvasGraphSchema.parse({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })}
+            generationDefaults={{
+              text: { textProviderConfigId: 'text-config', textModelId: 'text-model' },
+              image: { imageProviderConfigId: 'image-config', imageModelId: 'image-model' },
+              video: { provider: 'comfyui', comfyUiConfigId: 'video-config' },
+            }}
+            onGraphChange={onGraphChange}
+            onUpload={vi.fn(async () => [])}
+            onRenameAsset={vi.fn(async () => undefined)}
+            onRun={vi.fn()}
+            onToast={vi.fn()}
+            />
+          </div>
+        </ReactFlowProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /文字生成/ }));
+    fireEvent.click(screen.getByRole('button', { name: /文生图/ }));
+    fireEvent.click(screen.getByRole('button', { name: /视频生成/ }));
+
+    await waitFor(() => {
+      const graph = onGraphChange.mock.calls.at(-1)?.[0];
+      expect(graph.nodes).toHaveLength(3);
+      expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.text')?.config).toMatchObject({ textProviderConfigId: 'text-config', textModelId: 'text-model' });
+      expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.image')?.config).toMatchObject({ imageProviderConfigId: 'image-config', imageModelId: 'image-model' });
+      expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.video')?.config).toMatchObject({
+        provider: 'comfyui',
+        comfyUiConfigId: 'video-config',
+        promptOptimization: { textProviderConfigId: 'text-config', textModelId: 'text-model' },
+      });
+    });
+  });
+
   it('resolves generated artifact references in the selected-node inspector', async () => {
     const graph = canvasGraphSchema.parse({
       nodes: [

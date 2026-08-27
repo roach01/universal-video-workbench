@@ -30,7 +30,8 @@ export class SetupService {
       await this.prisma.testConnection(database);
       return { ok: true as const, message: database.kind === 'sqlite' ? 'SQLite 文件可创建并连接' : '数据库连接成功' };
     } catch (error) {
-      throw new DomainError('DATABASE_CONNECTION_FAILED', '数据库连接失败', HttpStatus.BAD_GATEWAY, { reason: this.safeReason(error) });
+      const reason = this.safeReason(error);
+      throw new DomainError('DATABASE_CONNECTION_FAILED', `数据库连接失败：${reason}。解决办法：检查地址、端口、账号权限和数据库是否已启动；Docker 连接宿主机时使用 host.docker.internal。`, HttpStatus.BAD_GATEWAY);
     }
   }
 
@@ -51,7 +52,8 @@ export class SetupService {
       }
       return { ok: true as const, message: 'Cloudflare R2 存储桶连接成功' };
     } catch (error) {
-      throw new DomainError('STORAGE_CONNECTION_FAILED', '存储连接失败', HttpStatus.BAD_GATEWAY, { reason: this.safeReason(error) });
+      const reason = this.safeReason(error);
+      throw new DomainError('STORAGE_CONNECTION_FAILED', `存储连接失败：${reason}。解决办法：本地存储请检查目录权限；R2 请检查 Endpoint、Bucket、Access Key 权限和后端网络。`, HttpStatus.BAD_GATEWAY);
     }
   }
 
@@ -101,9 +103,8 @@ export class SetupService {
       child.once('close', (code) => resolve({ code, stdout, stderr }));
     });
     if (output.code !== 0) {
-      throw new DomainError('DATABASE_MIGRATION_FAILED', '数据库迁移失败，未写入服务器配置', HttpStatus.UNPROCESSABLE_ENTITY, {
-        reason: (output.stderr || output.stdout || 'Prisma migrate deploy failed').slice(-2_000),
-      });
+      const reason = this.safeReason((output.stderr || output.stdout || 'Prisma migrate deploy failed').slice(-2_000));
+      throw new DomainError('DATABASE_MIGRATION_FAILED', `数据库迁移失败，未写入服务器配置：${reason}。解决办法：停止占用 SQLite 的旧进程，确认数据库账号具备 DDL 权限，再重新初始化。`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
   }
 
@@ -118,7 +119,7 @@ export class SetupService {
   }
 
   private safeReason(error: unknown): string {
-    if (!(error instanceof Error)) return '未知错误';
-    return error.message.replace(/(?:mysql|mariadb|postgresql|postgres):\/\/[^\s]+/gi, '[REDACTED_DATABASE_URL]').slice(0, 1_000);
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '未知错误';
+    return message.replace(/(?:mysql|mariadb|postgresql|postgres):\/\/[^\s]+/gi, '[REDACTED_DATABASE_URL]').slice(0, 1_000);
   }
 }

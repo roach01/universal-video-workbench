@@ -155,8 +155,21 @@ describe('ComfyUiService', () => {
 
     await expect(service.submit('http://127.0.0.1:8189', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
       name: 'ProviderSubmissionUncertainError',
-      message: 'ComfyUI 提交结果不确定，禁止自动重提',
+      message: expect.stringContaining('ComfyUI 提交结果不确定：fetch failed；socket hang up'),
     });
+  });
+
+  it('rechecks the live ComfyUI allowlist before an existing configuration runs', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const serverConfig = { getNetworkPolicies: () => Promise.resolve({ providers: { comfyUiAllowedHosts: ['allowed.example.test'] } }) };
+    const service = new ComfyUiService(config as never, serverConfig as never);
+
+    await expect(service.submit('https://removed.example.test', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
+      code: 'COMFYUI_HOST_REJECTED',
+      message: expect.stringContaining('已不在允许列表'),
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('resumes an existing job and exposes only video outputs', async () => {

@@ -1,16 +1,16 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Prisma, type ComfyUiConfig } from '@prisma/client';
 import { compileComfyUiWorkflowTemplate, type CreateComfyUiConfigInput, type UpdateComfyUiConfigInput } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
-import type { Environment } from '../config/environment.js';
+import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { ServerConfigService } from '../server-config/server-config.service.js';
 
 @Injectable()
 export class ComfyUiConfigsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService<Environment, true>,
+    private readonly serverConfig: ServerConfigService,
   ) {}
 
   async list(userId: string) {
@@ -19,7 +19,7 @@ export class ComfyUiConfigsService {
   }
 
   async create(userId: string, input: CreateComfyUiConfigInput) {
-    this.assertAllowedServer(input.serverUrl);
+    await this.assertAllowedServer(input.serverUrl);
     try {
       return this.toDto(await this.prisma.comfyUiConfig.create({
         data: { userId, name: input.name, serverUrl: this.normalizeServerUrl(input.serverUrl), workflow: input.workflow as Prisma.InputJsonValue },
@@ -32,7 +32,7 @@ export class ComfyUiConfigsService {
 
   async update(userId: string, configId: string, input: UpdateComfyUiConfigInput) {
     await this.requireConfig(userId, configId);
-    this.assertAllowedServer(input.serverUrl);
+    await this.assertAllowedServer(input.serverUrl);
     try {
       return this.toDto(await this.prisma.comfyUiConfig.update({
         where: { id: configId },
@@ -55,15 +55,12 @@ export class ComfyUiConfigsService {
     return config;
   }
 
-  private assertAllowedServer(value: string): void {
+  private async assertAllowedServer(value: string): Promise<void> {
     const hostname = new URL(value).hostname.toLowerCase();
-    const allowed = this.config.getOrThrow('COMFYUI_ALLOWED_HOSTS').some((pattern: string) => {
-      if (!pattern.startsWith('*.')) return hostname === pattern;
-      const suffix = pattern.slice(1);
-      return hostname.length > suffix.length && hostname.endsWith(suffix);
-    });
+    const policies = await this.serverConfig.getNetworkPolicies();
+    const allowed = matchesAnyHostPattern(hostname, policies.providers.comfyUiAllowedHosts);
     if (!allowed) {
-      throw new DomainError('COMFYUI_HOST_REJECTED', 'ComfyUI 服务器不在后端允许列表', HttpStatus.BAD_REQUEST, { hostname });
+      throw new DomainError('COMFYUI_HOST_REJECTED', `ComfyUI 服务器“${hostname}”不在允许列表。解决办法：由管理员在“系统设置 → 网络与安全 → 模型服务”中添加该主机后重试。`, HttpStatus.BAD_REQUEST, { hostname });
     }
   }
 

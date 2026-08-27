@@ -5,7 +5,7 @@ describe('run diagnostics', () => {
   it('returns a concrete configuration action for a missing APIMart key', () => {
     expect(resolveRunDiagnostic('APIMART_NOT_CONFIGURED', 'APIMart 尚未配置')).toEqual({
       reason: 'APIMart 尚未配置',
-      suggestion: '在系统设置中添加 APIMart 生图服务，或配置兼容旧版的 APIMART_API_KEY 后重启 Worker。',
+      suggestion: '在系统设置中添加并启用 APIMart 生图服务，然后在节点中选择服务和模型。',
       retryable: true,
     });
   });

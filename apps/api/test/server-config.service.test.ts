@@ -27,6 +27,7 @@ describe('ServerConfigService', () => {
 
     await service.load();
     expect(service.getStatus().state).toBe('REQUIRED');
+    expect(service.isCorsOriginAllowed('http://localhost:55000')).toBe(true);
 
     await service.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
     const credential = service.encryptCredential('sk-image-provider-secret');
@@ -40,6 +41,12 @@ describe('ServerConfigService', () => {
       models: ['image-model-1'],
       enabled: true,
     }]);
+    await service.replaceNetworkPolicyGroup('web', { corsOrigins: ['https://workbench.example.test'] });
+    await service.replaceNetworkPolicyGroup('providers', {
+      textProviderAllowedPrivateHosts: ['llm.internal.test'],
+      comfyUiAllowedHosts: ['gpu.internal.test'],
+      imageResultAllowedHosts: ['images.example.test'],
+    });
 
     const serialized = await readFile(service.configPath, 'utf8');
     expect(serialized).not.toContain('sk-image-provider-secret');
@@ -48,5 +55,11 @@ describe('ServerConfigService', () => {
     await reloaded.load();
     expect(reloaded.getStatus()).toMatchObject({ state: 'READY', databaseKind: 'sqlite', storageKind: 'local' });
     expect(reloaded.decryptCredential(reloaded.requireConfig().imageProviders[0]!.credential!)).toBe('sk-image-provider-secret');
+    await expect(reloaded.getNetworkPolicies()).resolves.toMatchObject({
+      web: { corsOrigins: ['https://workbench.example.test'] },
+      providers: { comfyUiAllowedHosts: ['gpu.internal.test'] },
+    });
+    expect(reloaded.isCorsOriginAllowed('https://workbench.example.test')).toBe(true);
+    expect(reloaded.isCorsOriginAllowed('https://evil.example.test')).toBe(false);
   });
 });

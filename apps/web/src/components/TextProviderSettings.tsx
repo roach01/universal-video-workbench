@@ -80,6 +80,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['text-provider-configs'] });
       await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       notify(editing ? '生文配置已更新' : '生文配置已创建');
       setEditing(undefined);
     },
@@ -89,6 +90,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['text-provider-configs'] });
       await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       notify('模型列表已刷新');
     },
   });
@@ -97,6 +99,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['text-provider-configs'] });
       await queryClient.invalidateQueries({ queryKey: ['media-naming-model-preference'] });
+      await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       notify('生文配置及凭据已删除');
       setDeleting(null);
     },

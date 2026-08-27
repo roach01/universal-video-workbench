@@ -90,6 +90,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     if (path === 'comfyui-configs' && request.method() === 'GET') return route.fulfill({ json: comfyUiConfigs });
     if (path === 'text-provider-configs' && request.method() === 'GET') return route.fulfill({ json: textProviderConfigs });
     if (path === 'image-provider-configs' && request.method() === 'GET') return route.fulfill({ json: [] });
+    if (path === 'generation-defaults' && request.method() === 'GET') return route.fulfill({ json: { text: null, image: null, video: null } });
     if (path === 'comfyui-configs' && request.method() === 'POST') {
       const body = request.postDataJSON();
       const config = { id: `cfg-${comfyUiConfigs.length + 1}`, ...body, template: compileComfyUiWorkflowTemplate(body.workflow), createdAt: now, updatedAt: now };
@@ -634,7 +635,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard).toHaveClass(/runtime-running/, { timeout: 5_000 });
   await expect(page.locator('.react-flow__edge.edge-running').first()).toBeVisible();
 
-  const failedDiagnostic = { reason: 'APIMart 尚未配置', suggestion: '配置 APIMART_API_KEY 后重启 Worker，再重试本次运行。', retryable: true };
+  const failedDiagnostic = { reason: 'APIMart 尚未配置', suggestion: '在系统设置中添加并启用 APIMart 生图服务，然后在节点中选择服务和模型。', retryable: true };
   Object.assign(latestRun, { status: 'FAILED', progress: 100, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic });
   Object.assign(latestRunDetail, {
     status: 'FAILED', progress: 100, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', diagnostic: failedDiagnostic,
@@ -643,7 +644,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   });
   await runPopover.getByTitle('刷新').click();
   await expect(imageCard).toContainText('APIMart 尚未配置', { timeout: 5_000 });
-  await expect(runPopover).toContainText('配置 APIMART_API_KEY 后重启 Worker');
+  await expect(runPopover).toContainText('在系统设置中添加并启用 APIMart 生图服务');
   await expect(runPopover.getByRole('button', { name: '重试运行' })).toBeVisible();
   await runPopover.getByRole('button', { name: '重试运行' }).click();
 

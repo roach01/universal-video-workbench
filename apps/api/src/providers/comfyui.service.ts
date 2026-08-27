@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type Workflow, type WorkflowGraph } from '@comfyorg/sdk';
 import { Client as NativeComfyUiClient, HttpError } from '@stable-canvas/comfyui-client';
@@ -12,7 +12,10 @@ import { lookup as lookupMime } from 'mime-types';
 import { nanoid } from 'nanoid';
 import pRetry, { AbortError } from 'p-retry';
 import { DomainError } from '../common/domain-error.js';
+import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
+import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
+import { ServerConfigService } from '../server-config/server-config.service.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
 
 export type ComfyUiControlState = 'run' | 'pause' | 'cancel' | 'lost';
@@ -144,9 +147,13 @@ function nativeExecutionError(history: NativeHistoryEntry): Record<string, unkno
 
 @Injectable()
 export class ComfyUiService {
-  constructor(private readonly config: ConfigService<Environment, true>) {}
+  constructor(
+    private readonly config: ConfigService<Environment, true>,
+    @Optional() private readonly serverConfig?: ServerConfigService,
+  ) {}
 
   async submit(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
+    await this.assertAllowedServer(serverUrl);
     const transport = await this.detectTransport(serverUrl);
     if (transport === 'native') return this.submitNative(serverUrl, workflowJson, invocation);
     return this.submitApiV2(serverUrl, workflowJson, invocation);
@@ -189,6 +196,7 @@ export class ComfyUiService {
   }
 
   async waitForVideos(serverUrl: string, jobId: string, control: () => Promise<ComfyUiControlState>): Promise<ComfyUiVideoOutput[]> {
+    await this.assertAllowedServer(serverUrl);
     if (jobId.startsWith(nativeTaskPrefix)) return this.waitForNativeVideos(serverUrl, jobId.slice(nativeTaskPrefix.length), control);
     const client = this.createClient(serverUrl);
     let job;
@@ -248,14 +256,14 @@ export class ComfyUiService {
     } catch (error) {
       throw new DomainError(
         'COMFYUI_UNREACHABLE',
-        isTimeoutError(error) ? '连接 ComfyUI 服务超时，请确认服务器地址和网络状态' : '无法连接 ComfyUI 服务，请确认服务器已启动并可从后端访问',
+        externalNetworkFailure('ComfyUI', '连接', error),
         HttpStatus.BAD_GATEWAY,
         { causeCode: nestedErrorCode(error), cause: errorMessage(error) },
       );
     }
     throw new DomainError(
       'COMFYUI_ENDPOINT_INCOMPATIBLE',
-      '该地址既不是原生 ComfyUI，也不是 Comfy API v2 Proxy，请检查服务器地址和端口',
+      `该地址既不是原生 ComfyUI，也不是 Comfy API v2 Proxy（v2 health: ${v2Status ?? '无响应'}；native system_stats: ${nativeStatus ?? '无响应'}）。解决办法：原生 ComfyUI 通常填写 8188 端口，API v2 Proxy 通常填写 8189 端口。`,
       HttpStatus.BAD_GATEWAY,
       { v2HealthStatus: v2Status, nativeSystemStatus: nativeStatus },
     );
@@ -319,8 +327,8 @@ export class ComfyUiService {
         signal: AbortSignal.timeout(this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS')),
       });
       if (!response.ok) {
-        const details = (await response.text()).slice(0, 2_000);
-        throw new DomainError('COMFYUI_INPUT_UPLOAD_FAILED', `ComfyUI 拒绝上传输入素材（HTTP ${response.status}）`, HttpStatus.BAD_GATEWAY, { httpStatus: response.status, details });
+        const details = await response.text();
+        throw new DomainError('COMFYUI_INPUT_UPLOAD_FAILED', externalHttpFailure('ComfyUI', '上传输入素材', response.status, details), HttpStatus.BAD_GATEWAY, { httpStatus: response.status });
       }
       const result = await response.json() as { name?: unknown; subfolder?: unknown };
       if (typeof result.name !== 'string' || !result.name) throw new DomainError('COMFYUI_INPUT_UPLOAD_FAILED', 'ComfyUI 上传接口未返回文件名', HttpStatus.BAD_GATEWAY);
@@ -328,7 +336,7 @@ export class ComfyUiService {
     } catch (error) {
       if (error instanceof DomainError) throw error;
       const code = nestedErrorCode(error);
-      throw new DomainError('COMFYUI_INPUT_UPLOAD_FAILED', '输入素材未能上传到 ComfyUI，工作流尚未提交', HttpStatus.BAD_GATEWAY, { causeCode: code, cause: errorMessage(error) });
+      throw new DomainError('COMFYUI_INPUT_UPLOAD_FAILED', externalNetworkFailure('ComfyUI', '上传输入素材', error), HttpStatus.BAD_GATEWAY, { causeCode: code });
     }
   }
 
@@ -398,20 +406,26 @@ export class ComfyUiService {
   private async downloadNativeOutput(serverUrl: string, reference: NativeOutputReference, filePath: string): Promise<void> {
     const url = new URL(serverRoute(serverUrl, '/view'));
     url.search = new URLSearchParams({ filename: reference.filename, subfolder: reference.subfolder ?? '', type: reference.type ?? 'output' }).toString();
-    await pRetry(async () => {
-      const response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS')) });
-      if (!response.ok) {
-        if (response.status >= 400 && response.status < 500) throw new AbortError(`ComfyUI 下载产物失败（HTTP ${response.status}）`);
-        throw new Error(`ComfyUI 下载产物失败（HTTP ${response.status}）`);
-      }
-      if (!response.body) throw new Error('ComfyUI 下载响应没有内容');
-      await pipeline(Readable.from(response.body as unknown as AsyncIterable<Uint8Array>), createWriteStream(filePath));
-    }, {
-      retries: 2,
-      minTimeout: 500,
-      maxTimeout: 2_000,
-      onFailedAttempt: async () => { await fsPromises.rm(filePath, { force: true }); },
-    });
+    try {
+      await pRetry(async () => {
+        const response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS')) });
+        if (!response.ok) {
+          const failure = new DomainError('COMFYUI_OUTPUT_DOWNLOAD_FAILED', externalHttpFailure('ComfyUI', '下载视频产物', response.status, await response.text()), HttpStatus.BAD_GATEWAY);
+          if (response.status >= 400 && response.status < 500) throw new AbortError(failure);
+          throw failure;
+        }
+        if (!response.body) throw new DomainError('COMFYUI_OUTPUT_DOWNLOAD_FAILED', 'ComfyUI 下载响应没有内容。解决办法：检查视频保存节点和 ComfyUI 输出文件是否仍然存在。', HttpStatus.BAD_GATEWAY);
+        await pipeline(Readable.from(response.body as unknown as AsyncIterable<Uint8Array>), createWriteStream(filePath));
+      }, {
+        retries: 2,
+        minTimeout: 500,
+        maxTimeout: 2_000,
+        onFailedAttempt: async () => { await fsPromises.rm(filePath, { force: true }); },
+      });
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw new DomainError('COMFYUI_OUTPUT_DOWNLOAD_FAILED', externalNetworkFailure('ComfyUI', '下载视频产物', error), HttpStatus.BAD_GATEWAY);
+    }
   }
 
   private createNativeClient(serverUrl: string): NativeComfyUiClient {
@@ -448,11 +462,24 @@ export class ComfyUiService {
 
   private toDomainError(error: unknown): DomainError {
     if (error instanceof JobFailed) {
-      return new DomainError('COMFYUI_TASK_FAILED', error.error?.message || 'ComfyUI 视频任务失败', HttpStatus.BAD_GATEWAY, error.error);
+      const detail = error.error?.message || error.message;
+      return new DomainError('COMFYUI_TASK_FAILED', `ComfyUI 视频任务失败${detail ? `：${detail}` : ''}。解决办法：在 ComfyUI 中查看失败节点、缺失模型或自定义节点依赖。`, HttpStatus.BAD_GATEWAY, error.error);
     }
     if (error instanceof ComfyError) {
-      return new DomainError('COMFYUI_REQUEST_FAILED', error.message, HttpStatus.BAD_GATEWAY, { code: error.code, httpStatus: error.httpStatus, details: error.details });
+      const message = typeof error.httpStatus === 'number'
+        ? externalHttpFailure('ComfyUI', '请求', error.httpStatus, error.details ?? error.message)
+        : externalNetworkFailure('ComfyUI', '请求', error);
+      return new DomainError('COMFYUI_REQUEST_FAILED', message, HttpStatus.BAD_GATEWAY, { code: error.code, httpStatus: error.httpStatus });
     }
     return new DomainError('COMFYUI_REQUEST_FAILED', error instanceof Error ? error.message : 'ComfyUI 请求失败', HttpStatus.BAD_GATEWAY);
+  }
+
+  private async assertAllowedServer(serverUrl: string): Promise<void> {
+    if (!this.serverConfig) return;
+    const hostname = new URL(serverUrl).hostname.toLowerCase();
+    const policies = await this.serverConfig.getNetworkPolicies();
+    if (!matchesAnyHostPattern(hostname, policies.providers.comfyUiAllowedHosts)) {
+      throw new DomainError('COMFYUI_HOST_REJECTED', `ComfyUI 服务器“${hostname}”已不在允许列表。解决办法：由管理员在“系统设置 → 网络与安全 → 模型服务”中重新允许该主机，或为节点选择其他 ComfyUI 配置。`, HttpStatus.BAD_REQUEST);
+    }
   }
 }
