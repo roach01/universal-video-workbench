@@ -5,6 +5,7 @@ node_modules
 **/node_modules
 **/dist
 apps/api/generated
+apps/api/src/codex/generated
 artifacts
 playwright-report
 test-results

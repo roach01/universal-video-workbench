@@ -44,7 +44,7 @@ function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: 
   return <NodeReferenceButton name={node.data.name} source={referencePreviewForNode(node)} side="left" className="mention" onClick={() => onHighlight(node.id)} />;
 }
 
-function NodeNameField({ value, onCommit }: { value: string; onCommit: (value: string) => void }) {
+function NodeNameField({ value, onCommit, readOnly = false }: { value: string; onCommit: (value: string) => void; readOnly?: boolean }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   const commit = () => {
@@ -52,10 +52,11 @@ function NodeNameField({ value, onCommit }: { value: string; onCommit: (value: s
     if (next && next !== value) onCommit(next);
     else setDraft(value);
   };
-  return <label className="field inspector-name-field"><span>节点名称</span><input aria-label="节点名称" value={draft} maxLength={80} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur(); } }} /></label>;
+  return <label className="field inspector-name-field"><span>节点名称</span><input aria-label="节点名称" value={draft} readOnly={readOnly} maxLength={80} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur(); } }} /></label>;
 }
 
 interface NodeInspectorProps {
+  readOnly?: boolean;
   node: WorkflowNode | null;
   upstream: WorkflowNode[];
   directUpstream?: WorkflowNode[];
@@ -152,7 +153,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
@@ -188,7 +189,8 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
   const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
-  const runDisabledReason = isRunning ? '节点正在运行'
+  const runDisabledReason = readOnly ? 'Agent 正在编排，当前仅供查看'
+    : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'
       : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行'
         : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
@@ -289,8 +291,8 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
           <button className="button primary inspector-run-button" aria-label={runDisabledReason && !isRunning ? `${runButtonLabel}：${runDisabledReason}` : runButtonLabel} onClick={onRun} disabled={Boolean(runDisabledReason)}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{runButtonLabel}</button>
         </span>}
       </div>
-      <div className="inspector-scroll">
-        <NodeNameField value={node.data.name} onCommit={(name) => onChange({ name })} />
+      <fieldset className="inspector-scroll" disabled={readOnly} aria-label={readOnly ? '节点只读设置' : undefined}>
+        <NodeNameField value={node.data.name} readOnly={readOnly} onCommit={(name) => onChange({ name })} />
         {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容{node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}</span>
@@ -346,8 +348,8 @@ function NodeInspector({ node, upstream, directUpstream = [], replacementCandida
         </div>}
         {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} compact /></section>}
         {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
-      </div>
-      <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
+      </fieldset>
+      <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
     </aside>
   );
 }

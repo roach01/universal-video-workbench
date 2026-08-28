@@ -1,11 +1,54 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { canvasGraphSchema, runDetailSchema } from '@uvb/contracts';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it, vi } from 'vitest';
-import WorkflowCanvas from '../components/WorkflowCanvas';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowCanvas';
+
+afterEach(cleanup);
 
 describe('WorkflowCanvas node reference context', () => {
+  it('gives unnamed clipboard blobs an upload-safe media filename', () => {
+    const blob = new File(['image-bytes'], '', { type: 'image/png' });
+    const files = mediaFilesFromClipboard({ files: [blob], items: [] } as unknown as DataTransfer);
+
+    expect(files).toHaveLength(1);
+    expect(files[0]?.name).toMatch(/^粘贴素材-\d+-1\.png$/);
+  });
+
+  it('uploads pasted media and places it on the canvas as an asset node', async () => {
+    const onGraphChange = vi.fn();
+    const pasted = new File(['image-bytes'], 'clipboard.png', { type: 'image/png' });
+    const onUpload = vi.fn(async () => [{
+      id: 'asset-pasted', kind: 'image' as const, name: 'clipboard.png', folderId: null,
+      meta: 'image/png / 11 B', mimeType: 'image/png', size: '11', url: 'blob:pasted',
+    }]);
+    render(
+      <MemoryRouter>
+        <ReactFlowProvider>
+          <div style={{ width: 1200, height: 800 }}>
+            <WorkflowCanvas
+              assets={[]}
+              initialGraph={canvasGraphSchema.parse({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })}
+              onGraphChange={onGraphChange}
+              onUpload={onUpload}
+              onRenameAsset={vi.fn(async () => undefined)}
+              onRun={vi.fn()}
+              onToast={vi.fn()}
+            />
+          </div>
+        </ReactFlowProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.paste(window, { clipboardData: { files: [pasted], items: [] } });
+
+    await waitFor(() => expect(onUpload).toHaveBeenCalledWith([pasted], expect.any(Function)));
+    await waitFor(() => expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toEqual([
+      expect.objectContaining({ name: 'clipboard.png', type: 'asset.reference', config: { assetIds: ['asset-pasted'] } }),
+    ]));
+  });
+
   it('applies the user generation defaults to newly added nodes', async () => {
     const onGraphChange = vi.fn();
     render(
@@ -250,5 +293,57 @@ describe('WorkflowCanvas node reference context', () => {
     await waitFor(() => {
       expect(onGraphChange.mock.calls.at(-1)?.[0].nodes[0]).toMatchObject({ width: 320, height: 288 });
     });
+  });
+
+  it('keeps selection and zoom controls while locking edits and run actions for an active Agent', async () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'image-node', name: '分镜图', type: 'generate.image', position: { x: 0, y: 0 },
+        config: { prompt: '城市清晨', size: '1:1', resolution: '1k', imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const onGraphChange = vi.fn();
+    const onRun = vi.fn();
+    const { container } = render(
+      <ReactFlowProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <WorkflowCanvas
+            assets={[]}
+            initialGraph={graph}
+            readOnly
+            agentPanel={<div>Agent 正在编排</div>}
+            onGraphChange={onGraphChange}
+            onUpload={vi.fn(async () => [])}
+            onRenameAsset={vi.fn(async () => undefined)}
+            onRun={onRun}
+            onToast={vi.fn()}
+          />
+        </div>
+      </ReactFlowProvider>,
+    );
+
+    const view = within(container);
+    expect(await view.findByText('Agent 正在编排')).toBeVisible();
+    await waitFor(() => {
+      const runButtons = [...container.querySelectorAll<HTMLButtonElement>('button.flow-node-run')];
+      expect(runButtons.length).toBeGreaterThan(0);
+      expect(runButtons.every((button) => button.disabled)).toBe(true);
+    });
+    expect(view.getByTitle('自动整理节点')).toBeDisabled();
+    expect(container.querySelector('.palette-slot')).not.toHaveAttribute('inert');
+    const sideTabs = within(container.querySelector('.canvas-side-tabs')!);
+    expect(sideTabs.getByRole('button', { name: '节点' })).toBeEnabled();
+    expect([...container.querySelectorAll<HTMLButtonElement>('.palette-item')].every((button) => button.disabled)).toBe(true);
+    fireEvent.click(sideTabs.getByRole('button', { name: '节点' }));
+    expect(container.querySelector('.canvas-side-content:not([hidden])')).not.toHaveAttribute('inert');
+    fireEvent.click(container.querySelector('.react-flow__node')!);
+    await waitFor(() => expect(container.querySelector('.inspector-scroll')).toBeDisabled());
+    expect(sideTabs.getByRole('button', { name: '节点' })).toHaveClass('active');
+
+    fireEvent.keyDown(window, { key: 'Delete' });
+    fireEvent.click(view.getByRole('button', { name: '适应画布' }));
+    expect(onRun).not.toHaveBeenCalled();
+    expect(onGraphChange).not.toHaveBeenCalled();
   });
 });

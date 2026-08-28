@@ -1,0 +1,2 @@
+ALTER TABLE `AgentSession`
+    ADD COLUMN `title` VARCHAR(120) NOT NULL DEFAULT '历史对话';

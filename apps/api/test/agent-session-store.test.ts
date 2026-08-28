@@ -1,0 +1,342 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AgentSessionStore } from '../src/agent-sessions/agent-session.store.js';
+
+describe('AgentSessionStore', () => {
+  it('lists only the current canvas conversations newest first', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const sessions = [{
+      id: 'session-2', userId: 'user-1', projectId: 'project-1', title: '产品片镜头重排', status: 'SUCCEEDED', prompt: '重排镜头',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 8, finalRevision: 10, lease: 1,
+      modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: null, errorCode: null, errorMessage: null,
+      startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+    }];
+    const prisma = { agentSession: { findMany: vi.fn().mockResolvedValue(sessions) } };
+
+    const result = await new AgentSessionStore(prisma as never).list('user-1', 'project-1');
+
+    expect(prisma.agentSession.findMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1', projectId: 'project-1' }, orderBy: { createdAt: 'desc' }, take: 100,
+    });
+    expect(result).toMatchObject([{ id: 'session-2', title: '产品片镜头重排' }]);
+  });
+
+  it('lets only the leased Director name its conversation and emits the title event', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const active = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '正在归纳标题…', status: 'RUNNING', prompt: '编排',
+      brainType: 'codex', textProviderConfigId: null, startRevision: 7, finalRevision: null, lease: 3,
+      modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null, errorMessage: null,
+      startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now, directorThreadId: 'director',
+    };
+    const named = { ...active, title: '三幕广告画布' };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue(active),
+        update: vi.fn().mockResolvedValueOnce(named).mockResolvedValueOnce({ nextEventSeq: 4 }),
+      },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-4' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).setTitle({
+      userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3,
+    }, '三幕广告画布');
+
+    expect(transaction.agentSession.update).toHaveBeenNthCalledWith(1, {
+      where: { id: 'session-1' }, data: { title: '三幕广告画布' },
+    });
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith({
+      data: { sessionId: 'session-1', seq: 4, type: 'session.title', payload: { title: '三幕广告画布' } },
+    });
+    expect(result.title).toBe('三幕广告画布');
+  });
+
+  it('atomically snapshots the canvas and claims the project lock', async () => {
+    const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const transaction = {
+      project: { findFirst: vi.fn().mockResolvedValue({ id: 'project-1', canvas: { revision: 7, graph } }) },
+      agentSession: {
+        create: vi.fn().mockResolvedValue({
+          id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'QUEUED', prompt: '编排一条预告片',
+          brainType: 'text', textProviderConfigId: 'provider-1',
+          startRevision: 7, finalRevision: null, lease: 1, modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
+          warnings: null, errorCode: null, errorMessage: null, undoneAt: null, createdAt: now, updatedAt: now,
+          startedAt: null, finishedAt: null,
+        }),
+      },
+      agentProjectLock: { create: vi.fn().mockResolvedValue({ projectId: 'project-1' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-1' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const store = new AgentSessionStore(prisma as never);
+
+    const result = await store.create('user-1', 'project-1', {
+      prompt: '编排一条预告片', brainType: 'text', textProviderConfigId: 'provider-1', modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
+    });
+
+    expect(transaction.agentSession.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      userId: 'user-1', projectId: 'project-1', snapshotGraph: graph, startRevision: 7, lease: 1,
+      brainType: 'text', textProviderConfigId: 'provider-1',
+    }) });
+    expect(transaction.agentProjectLock.create).toHaveBeenCalledWith({ data: { projectId: 'project-1', userId: 'user-1', sessionId: 'session-1', lease: 1 } });
+    expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', startRevision: 7, brainType: 'text', textProviderConfigId: 'provider-1' });
+  });
+
+  it('invalidates the lease before returning threads to interrupt', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const active = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'RUNNING', prompt: '编排',
+      startRevision: 7, finalRevision: null, lease: 3, modelId: 'codex', reasoningEffort: 'medium', warnings: null,
+      errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      directorThreadId: 'director', storyThreadId: 'story', architectThreadId: 'architect', reviewerThreadId: null,
+    };
+    const stopping = { ...active, status: 'STOPPING', lease: 4 };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue(active),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(stopping),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 2 }),
+      },
+      agentProjectLock: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-2' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-stop' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).beginStop('user-1', 'session-1');
+
+    expect(transaction.agentSession.updateMany).toHaveBeenCalledWith({
+      where: { id: 'session-1', userId: 'user-1', status: { in: ['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING'] } },
+      data: { status: 'STOPPING', lease: { increment: 1 } },
+    });
+    expect(transaction.agentProjectLock.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: 'session-1', lease: 3 }, data: { lease: 4 },
+    });
+    expect(result).toMatchObject({ session: { status: 'STOPPING', lease: 4 }, threadIds: ['director', 'story', 'architect'] });
+  });
+
+  it('rejects a canvas write carrying a lease invalidated by stop', async () => {
+    const transaction = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'STOPPING', lease: 4, directorThreadId: 'director',
+      }) },
+      agentProjectLock: { findUnique: vi.fn() },
+      canvas: { findUnique: vi.fn() },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const store = new AgentSessionStore(prisma as never);
+
+    await expect(store.applyOperations({ userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 }, {
+      requestId: 'late-request',
+      operations: [{ type: 'node.add', node: { id: 'tmp', type: 'output', name: '迟到节点', position: { x: 0, y: 0 }, config: {} } }],
+    })).rejects.toMatchObject({ code: 'AGENT_TOOL_LEASE_EXPIRED', status: 409 });
+    expect(transaction.canvas.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('never grants a read-only child agent the canvas write tool', async () => {
+    const transaction = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'RUNNING', lease: 2, directorThreadId: 'director',
+      }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    await expect(new AgentSessionStore(prisma as never).applyOperations({
+      userId: 'user-1', sessionId: 'session-1', threadId: 'story-planner', lease: 2,
+    }, {
+      requestId: 'child-request',
+      operations: [{ type: 'node.add', node: { id: 'tmp', type: 'output', name: '越权节点', position: { x: 0, y: 0 }, config: {} } }],
+    })).rejects.toMatchObject({ code: 'AGENT_TOOL_FORBIDDEN', status: 403 });
+  });
+
+  it('atomically persists a normalized Director operation and increments the canvas revision', async () => {
+    const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'RUNNING', lease: 2, directorThreadId: 'director' }),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 2 }),
+      },
+      agentProjectLock: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentOperation: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({ id: 'operation-1' }),
+      },
+      canvas: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 7, graph }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      assetReference: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), createMany: vi.fn() },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-2' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).applyOperations({
+      userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 2,
+    }, {
+      requestId: 'request-apply',
+      operations: [{ type: 'node.add', node: { id: 'tmp-node', type: 'output', name: '成片', position: { x: 0, y: 0 }, config: {} } }],
+    });
+
+    expect(result).toMatchObject({ applied: true, revision: 8, operations: [{ type: 'node.add' }] });
+    expect(result.idMap['tmp-node']).toBeTruthy();
+    expect(transaction.agentProjectLock.updateMany).toHaveBeenCalledWith({
+      where: { projectId: 'project-1', sessionId: 'session-1', lease: 2 },
+      data: { updatedAt: expect.any(Date) },
+    });
+    expect(transaction.canvas.updateMany).toHaveBeenCalledWith({
+      where: { id: 'canvas-1', revision: 7 },
+      data: { graph: expect.objectContaining({ nodes: [expect.objectContaining({ id: result.idMap['tmp-node'] })] }), revision: { increment: 1 } },
+    });
+    expect(transaction.agentOperation.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      sessionId: 'session-1', requestId: 'request-apply', baseRevision: 7, resultRevision: 8, lease: 2,
+    }) });
+  });
+
+  it.each(['STOPPED', 'FAILED'] as const)('restores the startup snapshot after a %s session when the final revision still matches', async (status) => {
+    const snapshot = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const session = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', status, prompt: '编排', snapshotGraph: snapshot,
+      startRevision: 7, finalRevision: 9, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null,
+      errorCode: null, errorMessage: null, startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const undone = { ...session, undoneAt: now };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue(session),
+        update: vi.fn()
+          .mockResolvedValueOnce(undone)
+          .mockResolvedValueOnce({ nextEventSeq: 5 }),
+      },
+      canvas: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 9, graph: { ...snapshot, nodes: [{ id: 'changed' }] } }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      assetReference: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), createMany: vi.fn() },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-5' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-undo' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).undo('user-1', 'session-1');
+
+    expect(transaction.canvas.updateMany).toHaveBeenCalledWith({
+      where: { id: 'canvas-1', revision: 9 },
+      data: { graph: snapshot, revision: { increment: 1 } },
+    });
+    expect(result).toMatchObject({ session: { id: 'session-1', undoneAt: now.toISOString() }, canvas: { revision: 10, graph: snapshot } });
+  });
+
+  it('refuses whole-session undo after a later canvas revision', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const transaction = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'FAILED', finalRevision: 9, undoneAt: null,
+      }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 10, graph: {}, updatedAt: now }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    await expect(new AgentSessionStore(prisma as never).undo('user-1', 'session-1')).rejects.toMatchObject({
+      code: 'AGENT_UNDO_REVISION_CONFLICT', status: 409, details: { expectedRevision: 9, currentRevision: 10 },
+    });
+  });
+
+  it('finalizes stop with the last committed canvas revision and releases the project lock', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const stopping = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'STOPPING', prompt: '编排', startRevision: 7,
+      finalRevision: null, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
+      errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const stopped = { ...stopping, status: 'STOPPED', finalRevision: 9, finishedAt: now };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue(stopping),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(stopped),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 6 }),
+      },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
+      agentProjectLock: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-6' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-stopped' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).finishStop('user-1', 'session-1');
+
+    expect(transaction.agentSession.updateMany).toHaveBeenCalledWith({
+      where: { id: 'session-1', userId: 'user-1', status: 'STOPPING', lease: 4 },
+      data: { status: 'STOPPED', finalRevision: 9, finishedAt: expect.any(Date) },
+    });
+    expect(transaction.agentProjectLock.deleteMany).toHaveBeenCalledWith({ where: { sessionId: 'session-1', lease: 4 } });
+    expect(result).toMatchObject({ status: 'STOPPED', finalRevision: 9 });
+  });
+
+  it('returns the existing terminal state when another stop call finalized first', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const stopping = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'STOPPING', prompt: '编排', startRevision: 7,
+      finalRevision: null, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
+      errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const stopped = { ...stopping, status: 'STOPPED', finalRevision: 9, finishedAt: now };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValueOnce(stopping).mockResolvedValueOnce(stopped),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        findUniqueOrThrow: vi.fn(),
+      },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
+      agentProjectLock: { deleteMany: vi.fn() },
+      agentEvent: { create: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).finishStop('user-1', 'session-1');
+
+    expect(result).toMatchObject({ status: 'STOPPED', finalRevision: 9 });
+    expect(transaction.agentSession.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(transaction.agentProjectLock.deleteMany).not.toHaveBeenCalled();
+    expect(transaction.agentEvent.create).not.toHaveBeenCalled();
+    expect(transaction.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('advances workflow state and registers threads only while the original lease is valid', async () => {
+    const now = new Date('2026-08-28T02:00:00.000Z');
+    const planning = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'PLANNING', prompt: '编排', startRevision: 7,
+      finalRevision: null, lease: 1, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
+      errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const transaction = {
+      agentSession: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(planning),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 3 }),
+      },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-3' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const store = new AgentSessionStore(prisma as never);
+
+    const result = await store.transition('user-1', 'session-1', 1, ['QUEUED'], 'PLANNING');
+    await store.registerThread('user-1', 'session-1', 1, 'story', 'thread-story');
+
+    expect(transaction.agentSession.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'session-1', userId: 'user-1', lease: 1, status: { in: ['QUEUED'] } },
+      data: { status: 'PLANNING', startedAt: expect.any(Date) },
+    });
+    expect(transaction.agentSession.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'session-1', userId: 'user-1', lease: 1, status: { in: ['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING'] } },
+      data: { storyThreadId: 'thread-story' },
+    });
+    expect(result.status).toBe('PLANNING');
+  });
+});

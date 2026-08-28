@@ -254,6 +254,415 @@ export const canvasGraphSchema = z.object({
 });
 export type CanvasGraph = z.infer<typeof canvasGraphSchema>;
 
+const addCanvasNodeOperationSchema = z.object({
+  type: z.literal('node.add'),
+  node: canvasNodeSchema,
+}).strict();
+const connectCanvasEdgeOperationSchema = z.object({
+  type: z.literal('edge.connect'),
+  edge: canvasEdgeSchema,
+}).strict();
+const updateCanvasNodeOperationSchema = z.object({
+  type: z.literal('node.update'),
+  node: canvasNodeSchema,
+}).strict();
+const deleteCanvasNodeOperationSchema = z.object({
+  type: z.literal('node.delete'),
+  nodeId: idSchema,
+}).strict();
+const disconnectCanvasEdgeOperationSchema = z.object({
+  type: z.literal('edge.disconnect'),
+  edgeId: idSchema,
+}).strict();
+const createCanvasGroupOperationSchema = z.object({
+  type: z.literal('group.create'),
+  group: canvasGroupSchema,
+  nodeIds: z.array(idSchema).min(1).max(100),
+}).strict();
+const removeCanvasGroupOperationSchema = z.object({
+  type: z.literal('group.remove'),
+  groupId: idSchema,
+}).strict();
+const canvasMoveOperationSchema = z.object({
+  type: z.literal('canvas.move'),
+  nodes: z.array(z.object({ nodeId: idSchema, position: positionSchema }).strict()).max(500).default([]),
+  groups: z.array(z.object({ groupId: idSchema, position: positionSchema }).strict()).max(100).default([]),
+}).strict().refine((operation) => operation.nodes.length > 0 || operation.groups.length > 0, { message: '至少移动一个节点或分组' });
+const canvasLayoutOperationSchema = z.object({
+  type: z.literal('canvas.layout'),
+  direction: z.enum(['RIGHT', 'DOWN']).default('RIGHT'),
+  origin: positionSchema.default({ x: 80, y: 80 }),
+  layerGap: z.number().min(220).max(1_200).default(360),
+  nodeGap: z.number().min(120).max(800).default(220),
+}).strict();
+
+export const canvasOperationSchema = z.discriminatedUnion('type', [
+  addCanvasNodeOperationSchema,
+  updateCanvasNodeOperationSchema,
+  deleteCanvasNodeOperationSchema,
+  connectCanvasEdgeOperationSchema,
+  disconnectCanvasEdgeOperationSchema,
+  createCanvasGroupOperationSchema,
+  removeCanvasGroupOperationSchema,
+  canvasMoveOperationSchema,
+  canvasLayoutOperationSchema,
+]);
+export type CanvasOperation = z.infer<typeof canvasOperationSchema>;
+
+export const canvasOperationBatchSchema = z.object({
+  requestId: idSchema,
+  operations: z.array(canvasOperationSchema).min(1).max(12),
+}).strict();
+export type CanvasOperationBatch = z.infer<typeof canvasOperationBatchSchema>;
+
+export type CanvasOperationResult = {
+  applied: boolean;
+  graph: CanvasGraph;
+  operations: CanvasOperation[];
+  idMap: Record<string, string>;
+};
+
+function assertCanvasOperationGraph(graph: CanvasGraph): void {
+  const nodeIds = new Set<string>();
+  for (const node of graph.nodes) {
+    if (nodeIds.has(node.id)) throw new Error(`画布节点 ID 重复：${node.id}`);
+    nodeIds.add(node.id);
+  }
+
+  const edgeIds = new Set<string>();
+  const outgoing = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    if (edgeIds.has(edge.id)) throw new Error(`画布连线 ID 重复：${edge.id}`);
+    edgeIds.add(edge.id);
+    if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) throw new Error('画布操作包含悬空连线');
+    outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge.target]);
+  }
+
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (nodeId: string): boolean => {
+    if (visiting.has(nodeId)) return true;
+    if (visited.has(nodeId)) return false;
+    visiting.add(nodeId);
+    for (const target of outgoing.get(nodeId) ?? []) {
+      if (visit(target)) return true;
+    }
+    visiting.delete(nodeId);
+    visited.add(nodeId);
+    return false;
+  };
+  if (graph.nodes.some((node) => visit(node.id))) throw new Error('画布操作会产生循环依赖');
+}
+
+export function applyCanvasOperationBatch(
+  currentGraph: CanvasGraph,
+  input: CanvasOperationBatch,
+  options: { createId?: (temporaryId: string) => string; appliedRequestIds?: ReadonlySet<string> } = {},
+): CanvasOperationResult {
+  const graph = canvasGraphSchema.parse(currentGraph);
+  const batch = canvasOperationBatchSchema.parse(input);
+  if (options.appliedRequestIds?.has(batch.requestId)) {
+    return { applied: false, graph, operations: [], idMap: {} };
+  }
+  const createId = options.createId ?? (() => globalThis.crypto.randomUUID());
+  const idMap: Record<string, string> = {};
+  const operations: CanvasOperation[] = [];
+  const usedIds = new Set([
+    ...graph.nodes.map((node) => node.id),
+    ...graph.edges.map((edge) => edge.id),
+    ...(graph.groups ?? []).map((group) => group.id),
+  ]);
+  const resolveId = (id: string) => idMap[id] ?? id;
+  const allocateId = (temporaryId: string): string => {
+    if (idMap[temporaryId]) throw new Error(`临时 ID 重复：${temporaryId}`);
+    const id = createId(temporaryId);
+    if (!id || usedIds.has(id)) throw new Error(`服务端生成了重复 ID：${id}`);
+    usedIds.add(id);
+    idMap[temporaryId] = id;
+    return id;
+  };
+
+  for (const operation of batch.operations) {
+    switch (operation.type) {
+      case 'node.add': {
+        const id = allocateId(operation.node.id);
+        const groupId = operation.node.groupId ? resolveId(operation.node.groupId) : undefined;
+        const node = { ...operation.node, id } as CanvasNode;
+        if (groupId) node.groupId = groupId;
+        graph.nodes.push(node);
+        operations.push({ type: 'node.add', node });
+        break;
+      }
+      case 'node.update': {
+        const id = resolveId(operation.node.id);
+        const index = graph.nodes.findIndex((node) => node.id === id);
+        if (index < 0) throw new Error(`找不到要更新的节点：${id}`);
+        const node = { ...operation.node, id } as CanvasNode;
+        if (node.groupId) node.groupId = resolveId(node.groupId);
+        graph.nodes[index] = node;
+        operations.push({ type: 'node.update', node });
+        break;
+      }
+      case 'node.delete': {
+        const nodeId = resolveId(operation.nodeId);
+        if (!graph.nodes.some((node) => node.id === nodeId)) throw new Error(`找不到要删除的节点：${nodeId}`);
+        graph.nodes = graph.nodes.filter((node) => node.id !== nodeId);
+        graph.edges = graph.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId);
+        operations.push({ type: 'node.delete', nodeId });
+        break;
+      }
+      case 'edge.connect': {
+        const id = allocateId(operation.edge.id);
+        const edge: CanvasEdge = {
+          ...operation.edge,
+          id,
+          source: resolveId(operation.edge.source),
+          target: resolveId(operation.edge.target),
+        };
+        graph.edges.push(edge);
+        operations.push({ type: 'edge.connect', edge });
+        break;
+      }
+      case 'edge.disconnect': {
+        const edgeId = resolveId(operation.edgeId);
+        if (!graph.edges.some((edge) => edge.id === edgeId)) throw new Error(`找不到要断开的连线：${edgeId}`);
+        graph.edges = graph.edges.filter((edge) => edge.id !== edgeId);
+        operations.push({ type: 'edge.disconnect', edgeId });
+        break;
+      }
+      case 'group.create': {
+        const id = allocateId(operation.group.id);
+        const nodeIds = operation.nodeIds.map(resolveId);
+        if (nodeIds.some((nodeId) => !graph.nodes.some((node) => node.id === nodeId))) throw new Error('分组包含不存在的节点');
+        const group = { ...operation.group, id };
+        graph.groups = [...(graph.groups ?? []), group];
+        const members = new Set(nodeIds);
+        graph.nodes = graph.nodes.map((node) => members.has(node.id) ? {
+          ...node,
+          groupId: id,
+          position: { x: node.position.x - group.position.x, y: node.position.y - group.position.y },
+        } as CanvasNode : node);
+        operations.push({ type: 'group.create', group, nodeIds });
+        break;
+      }
+      case 'group.remove': {
+        const groupId = resolveId(operation.groupId);
+        const group = (graph.groups ?? []).find((candidate) => candidate.id === groupId);
+        if (!group) throw new Error(`找不到要解散的分组：${groupId}`);
+        graph.groups = (graph.groups ?? []).filter((group) => group.id !== groupId);
+        graph.nodes = graph.nodes.map((node) => {
+          if (node.groupId !== groupId) return node;
+          const ungrouped = { ...node };
+          delete ungrouped.groupId;
+          ungrouped.position = { x: group.position.x + node.position.x, y: group.position.y + node.position.y };
+          return ungrouped;
+        });
+        operations.push({ type: 'group.remove', groupId });
+        break;
+      }
+      case 'canvas.move': {
+        const nodes = operation.nodes.map((item) => ({ ...item, nodeId: resolveId(item.nodeId) }));
+        const groups = operation.groups.map((item) => ({ ...item, groupId: resolveId(item.groupId) }));
+        for (const item of nodes) {
+          const node = graph.nodes.find((candidate) => candidate.id === item.nodeId);
+          if (!node) throw new Error(`找不到要移动的节点：${item.nodeId}`);
+          node.position = item.position;
+        }
+        for (const item of groups) {
+          const group = (graph.groups ?? []).find((candidate) => candidate.id === item.groupId);
+          if (!group) throw new Error(`找不到要移动的分组：${item.groupId}`);
+          group.position = item.position;
+        }
+        operations.push({ type: 'canvas.move', nodes, groups });
+        break;
+      }
+      case 'canvas.layout': {
+        assertCanvasOperationGraph(canvasGraphSchema.parse(graph));
+        const incoming = new Map(graph.nodes.map((node) => [node.id, 0]));
+        const outgoing = new Map<string, string[]>();
+        for (const edge of graph.edges) {
+          incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+          outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge.target]);
+        }
+        const queue = graph.nodes.filter((node) => incoming.get(node.id) === 0).map((node) => node.id);
+        const layer = new Map(queue.map((nodeId) => [nodeId, 0]));
+        for (let index = 0; index < queue.length; index += 1) {
+          const nodeId = queue[index]!;
+          for (const target of outgoing.get(nodeId) ?? []) {
+            layer.set(target, Math.max(layer.get(target) ?? 0, (layer.get(nodeId) ?? 0) + 1));
+            const remaining = (incoming.get(target) ?? 1) - 1;
+            incoming.set(target, remaining);
+            if (remaining === 0) queue.push(target);
+          }
+        }
+        const layerCounts = new Map<number, number>();
+        for (const node of graph.nodes) {
+          const layerIndex = layer.get(node.id) ?? 0;
+          const itemIndex = layerCounts.get(layerIndex) ?? 0;
+          layerCounts.set(layerIndex, itemIndex + 1);
+          node.position = operation.direction === 'RIGHT'
+            ? { x: operation.origin.x + layerIndex * operation.layerGap, y: operation.origin.y + itemIndex * operation.nodeGap }
+            : { x: operation.origin.x + itemIndex * operation.nodeGap, y: operation.origin.y + layerIndex * operation.layerGap };
+        }
+        operations.push(operation);
+        break;
+      }
+    }
+  }
+
+  const parsedGraph = canvasGraphSchema.parse(graph);
+  assertCanvasOperationGraph(parsedGraph);
+  return { applied: true, graph: parsedGraph, operations, idMap };
+}
+
+export function applyNormalizedCanvasOperations(currentGraph: CanvasGraph, operations: CanvasOperation[]): CanvasGraph {
+  if (!operations.length) return canvasGraphSchema.parse(currentGraph);
+  return applyCanvasOperationBatch(currentGraph, {
+    requestId: 'normalized-operation-replay',
+    operations,
+  }, { createId: (providedId) => providedId }).graph;
+}
+
+export const agentSessionStatusSchema = z.enum([
+  'QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING', 'STOPPING', 'STOPPED', 'SUCCEEDED', 'FAILED',
+]);
+export type AgentSessionStatus = z.infer<typeof agentSessionStatusSchema>;
+export const activeAgentSessionStatuses = ['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING', 'STOPPING'] as const satisfies readonly AgentSessionStatus[];
+
+export const codexReasoningEffortSchema = z.string().trim().min(1).max(32);
+export const codexModelSchema = z.object({
+  id: textModelIdSchema,
+  displayName: z.string().min(1).max(255),
+  description: z.string().max(2_000).default(''),
+  isDefault: z.boolean(),
+  defaultReasoningEffort: codexReasoningEffortSchema,
+  supportedReasoningEfforts: z.array(z.object({
+    effort: codexReasoningEffortSchema,
+    description: z.string().max(1_000).default(''),
+  }).strict()).min(1),
+}).strict();
+export type CodexModel = z.infer<typeof codexModelSchema>;
+
+export const codexProviderPreferencesInputSchema = z.object({
+  modelId: textModelIdSchema,
+  reasoningEffort: codexReasoningEffortSchema,
+}).strict();
+export type CodexProviderPreferencesInput = z.infer<typeof codexProviderPreferencesInputSchema>;
+
+const agentProxyUrlSchema = z.string().trim().url().max(1_000).superRefine((value, context) => {
+  const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol)) context.addIssue({ code: 'custom', message: 'Agent 代理仅支持 HTTP(S)' });
+  if (url.username || url.password) context.addIssue({ code: 'custom', message: 'Agent 代理地址不能包含账号或密码' });
+});
+export const agentProxyInputSchema = z.object({ proxyUrl: agentProxyUrlSchema.nullable() }).strict();
+export type AgentProxyInput = z.infer<typeof agentProxyInputSchema>;
+
+export const codexProviderStatusSchema = z.object({
+  state: z.enum(['DISCONNECTED', 'CONNECTING', 'CONNECTED', 'ERROR']),
+  account: z.object({ email: emailSchema.nullable(), plan: z.string().max(100).nullable() }).strict().nullable(),
+  login: z.object({
+    id: idSchema,
+    method: z.enum(['browser', 'device-code']),
+    authUrl: z.string().url().optional(),
+    verificationUrl: z.string().url().optional(),
+    userCode: z.string().max(64).optional(),
+  }).strict().nullable(),
+  preferences: codexProviderPreferencesInputSchema.nullable(),
+  proxyUrl: agentProxyUrlSchema.nullable(),
+  issue: z.string().max(2_000).nullable(),
+}).strict();
+export type CodexProviderStatus = z.infer<typeof codexProviderStatusSchema>;
+
+export const agentBrainSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('codex') }).strict(),
+  z.object({
+    type: z.literal('text'),
+    textProviderConfigId: idSchema,
+    modelId: textModelIdSchema,
+    reasoningEffort: codexReasoningEffortSchema,
+  }).strict(),
+]);
+export type AgentBrain = z.infer<typeof agentBrainSchema>;
+
+const agentReferencedNodeIdsSchema = z.array(idSchema).max(40).default([]);
+
+export const createAgentSessionInputSchema = z.object({
+  prompt: z.string().trim().min(1).max(20_000),
+  brain: agentBrainSchema.default({ type: 'codex' }),
+  referencedNodeIds: agentReferencedNodeIdsSchema,
+}).strict();
+export type CreateAgentSessionInput = z.infer<typeof createAgentSessionInputSchema>;
+
+export const agentSessionMessageInputSchema = z.object({
+  message: z.string().trim().min(1).max(20_000),
+  referencedNodeIds: agentReferencedNodeIdsSchema,
+}).strict();
+export type AgentSessionMessageInput = z.infer<typeof agentSessionMessageInputSchema>;
+
+const agentQuestionOptionContentSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  description: z.string().trim().min(1).max(240),
+}).strict();
+
+export const agentQuestionDraftSchema = z.object({
+  header: z.string().trim().min(1).max(40),
+  question: z.string().trim().min(1).max(1_000),
+  options: z.array(agentQuestionOptionContentSchema).min(1).max(3),
+}).strict();
+export type AgentQuestionDraft = z.infer<typeof agentQuestionDraftSchema>;
+
+export const agentQuestionSchema = z.object({
+  id: idSchema,
+  header: z.string().trim().min(1).max(40),
+  question: z.string().trim().min(1).max(1_000),
+  options: z.array(agentQuestionOptionContentSchema.extend({ id: idSchema })).min(1).max(3),
+}).strict();
+export type AgentQuestion = z.infer<typeof agentQuestionSchema>;
+
+export const agentSessionAnswerInputSchema = z.discriminatedUnion('kind', [
+  z.object({ questionId: idSchema, kind: z.literal('option'), optionId: idSchema }).strict(),
+  z.object({ questionId: idSchema, kind: z.literal('text'), text: z.string().trim().min(1).max(4_000) }).strict(),
+]);
+export type AgentSessionAnswerInput = z.infer<typeof agentSessionAnswerInputSchema>;
+
+export const agentSessionSchema = z.object({
+  id: idSchema,
+  projectId: idSchema,
+  title: z.string().trim().min(1).max(80),
+  status: agentSessionStatusSchema,
+  prompt: z.string(),
+  startRevision: z.number().int().nonnegative(),
+  finalRevision: z.number().int().nonnegative().nullable(),
+  lease: z.number().int().positive(),
+  brainType: z.enum(['codex', 'text']),
+  textProviderConfigId: idSchema.nullable(),
+  modelId: textModelIdSchema,
+  reasoningEffort: codexReasoningEffortSchema,
+  warnings: z.array(z.string()).default([]),
+  errorCode: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  undoneAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+}).strict();
+export type AgentSessionDto = z.infer<typeof agentSessionSchema>;
+
+export const agentEventTypeSchema = z.enum([
+  'session.status', 'session.title', 'agent.started', 'agent.completed', 'agent.failed', 'agent.progress', 'agent.text.delta', 'agent.message',
+  'agent.question', 'user.answer',
+  'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'warning', 'error',
+]);
+export type AgentEventType = z.infer<typeof agentEventTypeSchema>;
+export const agentEventSchema = z.object({
+  seq: z.number().int().positive(),
+  type: agentEventTypeSchema,
+  payload: z.unknown(),
+  createdAt: z.string(),
+}).strict();
+export type AgentEventDto = z.infer<typeof agentEventSchema>;
+
 export const projectSchema = z.object({
   id: idSchema,
   name: z.string(),

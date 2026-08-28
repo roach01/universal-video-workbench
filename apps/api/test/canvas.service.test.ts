@@ -8,11 +8,29 @@ const graph = {
 };
 
 describe('CanvasService', () => {
+  it('rejects manual saves while an Agent owns the project canvas', async () => {
+    const transaction = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
+      canvas: { updateMany: vi.fn() },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1 }) },
+      asset: { findMany: vi.fn() },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await expect(new CanvasService(prisma as never).save('user-1', 'project-1', { revision: 1, graph })).rejects.toMatchObject({
+      code: 'AGENT_SESSION_ACTIVE', status: 409,
+    });
+    expect(transaction.canvas.updateMany).not.toHaveBeenCalled();
+  });
+
   it('returns a revision conflict instead of overwriting a newer canvas', async () => {
     const prisma = {
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2 }) },
       asset: { findMany: vi.fn() },
       $transaction: vi.fn(async (callback: (tx: unknown) => unknown) => callback({
+        agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
         canvas: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
       })),
     };
@@ -38,6 +56,7 @@ describe('CanvasService', () => {
       }],
     };
     const transaction = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: graphWithSnapshot, updatedAt: now }),

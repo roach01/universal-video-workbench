@@ -153,13 +153,16 @@ function suggestionRenderer(
   };
 }
 
-export default function RichTextEditor({ value, fallback, upstream, replacementCandidates = [], skills = [], enableSkills = false, externalRevision, onChange, onHighlight, onReplaceReference }: {
+export default function RichTextEditor({ value, fallback, upstream, mentionCandidates, replacementCandidates = [], skills = [], enableSkills = false, ariaLabel = '节点内容', placeholder, externalRevision, onChange, onHighlight, onReplaceReference }: {
   value?: RichTextContent;
   fallback: string;
   upstream: WorkflowNode[];
+  mentionCandidates?: WorkflowNode[];
   replacementCandidates?: WorkflowNode[];
   skills?: SkillOption[];
   enableSkills?: boolean;
+  ariaLabel?: string;
+  placeholder?: string;
   externalRevision?: number;
   onChange: (value: RichTextContent) => void;
   onHighlight: (nodeId: string) => void;
@@ -172,13 +175,13 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
   useEffect(() => { onHighlightRef.current = onHighlight; }, [onHighlight]);
   useEffect(() => { onReplaceReferenceRef.current = onReplaceReference; }, [onReplaceReference]);
 
-  const mentionItems = useMemo<SuggestionItem[]>(() => upstream.flatMap((node) => node.data.output ? [{
+  const mentionItems = useMemo<SuggestionItem[]>(() => (mentionCandidates ?? upstream).map((node) => ({
     id: node.id,
     label: node.data.name,
-    kind: node.data.output.kind,
-    detail: node.data.output.file,
-    source: referencePreviewForNode(node),
-  }] : []), [upstream]);
+    kind: node.data.output?.kind ?? node.data.nodeType,
+    detail: node.data.output?.file ?? node.data.summary ?? '画布节点',
+    ...(node.data.output ? { source: referencePreviewForNode(node) } : {}),
+  })), [mentionCandidates, upstream]);
   const replacementItems = useMemo<SuggestionItem[]>(() => replacementCandidates.flatMap((node) => node.data.output ? [{
     id: node.id,
     label: node.data.name,
@@ -292,7 +295,7 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
 
     const baseExtensions = [
       StarterKit.configure({ blockquote: false, codeBlock: false, heading: false, horizontalRule: false }),
-      Placeholder.configure({ placeholder: enableSkills ? '输入内容，键入 @ 添加引用，键入 / 调用 Skill' : '输入内容，键入 @ 添加引用' }),
+      Placeholder.configure({ placeholder: placeholder ?? (enableSkills ? '输入内容，键入 @ 添加引用，键入 / 调用 Skill' : '输入内容，键入 @ 添加引用') }),
       Mention.configure({
         HTMLAttributes: { class: 'rich-mention' },
         deleteTriggerWithBackspace: true,
@@ -320,7 +323,7 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
         render: suggestionRenderer('没有可用的 Skill', () => undefined),
       },
     }).extend({ addNodeView: () => ReactNodeViewRenderer(SkillMentionNodeView) })];
-  }, [enableSkills]);
+  }, [enableSkills, placeholder]);
   const initialContent = value?.html || {
     type: 'doc',
     content: [{ type: 'paragraph', ...(fallback ? { content: [{ type: 'text', text: fallback }] } : {}) }],
@@ -328,12 +331,12 @@ export default function RichTextEditor({ value, fallback, upstream, replacementC
   const editor = useEditor({
     extensions,
     content: initialContent,
-    editorProps: { attributes: { class: 'rich-editor-content', 'aria-label': '节点内容' } },
+    editorProps: { attributes: { class: 'rich-editor-content', 'aria-label': ariaLabel } },
     onUpdate: ({ editor: currentEditor }) => {
       const serialized = serializeRichTextDocument(currentEditor.getJSON() as RichNode);
       onChangeRef.current({ html: currentEditor.getHTML(), ...serialized });
     },
-  }, [extensions]);
+  }, [ariaLabel, extensions]);
 
   useEffect(() => {
     if (!editor || externalRevision === undefined) return;

@@ -24,6 +24,18 @@ const copiedImageGraph = {
 };
 
 describe('RunsService detail', () => {
+  it('rejects run creation while an Agent owns the project', async () => {
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
+      canvas: { findFirst: vi.fn() },
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).create('user-1', { projectId: 'project-1', mode: 'ALL' })).rejects.toMatchObject({
+      code: 'AGENT_SESSION_ACTIVE', status: 409,
+    });
+    expect(prisma.canvas.findFirst).not.toHaveBeenCalled();
+  });
+
   it('runs available canvas branches when ComfyUI video is not configured', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {
@@ -43,6 +55,7 @@ describe('RunsService detail', () => {
       }) },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
@@ -63,6 +76,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
     } as never, {} as never);
 
@@ -77,6 +91,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
     } as never, {} as never);
 
@@ -91,6 +106,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
     } as never, {} as never);
@@ -106,6 +122,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([{ ...textProviderConfig, discoveredModels: ['deepseek-chat'] }]) },
     } as never, {} as never);
@@ -127,6 +144,7 @@ describe('RunsService detail', () => {
       run: { create: vi.fn().mockResolvedValue({ id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'node-run-1', nodeId: 'video-1' }] }) },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
@@ -174,6 +192,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
@@ -250,6 +269,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 8, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow: { '1': { class_type: 'SaveVideo', inputs: {} } } }]) },
@@ -300,6 +320,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 9, graph, project: { id: 'project-1' } }) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
@@ -332,6 +353,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
@@ -354,6 +376,7 @@ describe('RunsService detail', () => {
       run: { create: vi.fn() },
     };
     const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };

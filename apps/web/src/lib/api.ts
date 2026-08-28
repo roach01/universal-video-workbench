@@ -42,6 +42,26 @@ export async function apiVoid(path: string, options: Options = {}, allowRefresh 
   await request(path, options, allowRefresh);
 }
 
+export async function apiFetch(path: string, options: RequestInit = {}, allowRefresh = true): Promise<Response> {
+  const normalizedPath = path.replace(/^\//, '');
+  const token = useSessionStore.getState().accessToken;
+  const headers = new Headers(options.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/${normalizedPath}`, { ...options, headers, credentials: 'include' });
+  } catch (error) {
+    const detail = error instanceof Error && error.message ? `：${error.message}` : '';
+    throw new Error(`无法连接 API${detail}。解决办法：确认 API 容器已启动、端口可访问，并检查浏览器网络面板。`);
+  }
+  if (response.status === 401 && allowRefresh && !authPathsWithoutRefresh.has(normalizedPath)) {
+    const currentToken = useSessionStore.getState().accessToken;
+    if ((token && currentToken && currentToken !== token) || await refreshAccessToken()) return apiFetch(normalizedPath, options, false);
+  }
+  if (!response.ok) throw await responseError(response);
+  return response;
+}
+
 async function request(path: string, options: Options, allowRefresh: boolean): Promise<Response> {
   const normalizedPath = path.replace(/^\//, '');
   const token = useSessionStore.getState().accessToken;
@@ -68,15 +88,52 @@ async function normalizeError(error: unknown): Promise<Error> {
       ? `请求 API 超时${detail}。解决办法：确认后端服务正常，检查网络后重试。`
       : `无法连接 API${detail}。解决办法：确认 API 容器已启动、端口可访问，并检查浏览器网络面板。`);
   }
-  let payload: ApiError = { code: 'HTTP_ERROR', message: `请求失败（${error.response.status}）`, requestId: 'unknown' };
-  try {
-    payload = await error.response.clone().json() as ApiError;
-    const details = payload.details && typeof payload.details === 'object' ? payload.details as Record<string, unknown> : undefined;
-    const detail = [details?.reason, details?.message, details?.response].find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
-    if (detail && !payload.message.includes(detail)) payload = { ...payload, message: `${payload.message}：${detail}` };
-  } catch {
-    const text = (await error.response.clone().text().catch(() => '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
-    if (text) payload.message = `请求失败（HTTP ${error.response.status}）：${text}`;
-  }
+  const payload = parseErrorPayload(error.data, error.response) ?? await parseErrorResponse(error.response);
   return new ApiClientError(payload, error.response.status);
+}
+
+async function responseError(response: Response): Promise<ApiClientError> {
+  return new ApiClientError(await parseErrorResponse(response), response.status);
+}
+
+async function parseErrorResponse(response: Response): Promise<ApiError> {
+  const fallback = fallbackApiError(response);
+  if (response.bodyUsed) return fallback;
+  const text = await response.text().catch(() => '');
+  return parseErrorPayload(text, response) ?? fallback;
+}
+
+function fallbackApiError(response: Response): ApiError {
+  return {
+    code: 'HTTP_ERROR',
+    message: `请求失败（${response.status}）`,
+    requestId: response.headers.get('X-Request-Id') ?? 'unknown',
+  };
+}
+
+function parseErrorPayload(value: unknown, response: Response): ApiError | null {
+  if (typeof value === 'string') {
+    if (!value) return null;
+    try {
+      return parseErrorPayload(JSON.parse(value), response);
+    } catch {
+      const plainText = value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
+      return plainText ? { ...fallbackApiError(response), message: `请求失败（HTTP ${response.status}）：${plainText}` } : null;
+    }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const payload = value as Partial<ApiError>;
+    if (typeof payload.code !== 'string' || typeof payload.message !== 'string') return null;
+    const details = payload.details && typeof payload.details === 'object' ? payload.details as Record<string, unknown> : undefined;
+    const detail = [details?.reason, details?.message, details?.response]
+      .find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim();
+    const normalized: ApiError = {
+      code: payload.code,
+      message: payload.message,
+      requestId: typeof payload.requestId === 'string' ? payload.requestId : response.headers.get('X-Request-Id') ?? 'unknown',
+      ...(payload.details === undefined ? {} : { details: payload.details }),
+    };
+    return detail && !normalized.message.includes(detail) ? { ...normalized, message: `${normalized.message}：${detail}` } : normalized;
+  }
+  return null;
 }
