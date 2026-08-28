@@ -22,6 +22,24 @@ describe('TextProviderCredentialsService', () => {
 });
 
 describe('TextProviderConfigsService', () => {
+  it('resolves only an owned DeepSeek model that supports the Responses API', async () => {
+    const config = record({
+      name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com',
+      discoveredModels: ['deepseek-chat', 'deepseek-v4-pro'], manualModels: [],
+    });
+    const prisma = { textProviderConfig: { findFirst: vi.fn().mockResolvedValue(config) } };
+    const providers = { connection: vi.fn().mockReturnValue({ kind: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret' }) };
+    const service = new TextProviderConfigsService(prisma as never, {} as never, providers as never);
+
+    await expect(service.resolveAgentConnection('user-1', 'text-config-1', 'deepseek-v4-pro')).resolves.toMatchObject({
+      connection: { apiKey: 'secret' },
+      availableModels: ['deepseek-v4-pro'],
+    });
+    await expect(service.resolveAgentConnection('user-1', 'text-config-1', 'deepseek-chat')).rejects.toMatchObject({
+      code: 'AGENT_RESPONSES_MODEL_UNAVAILABLE',
+    });
+  });
+
   it('creates a dedicated DeepSeek config without exposing the API key', async () => {
     const prisma = { textProviderConfig: {
       findFirst: vi.fn().mockResolvedValue(null),

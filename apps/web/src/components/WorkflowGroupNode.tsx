@@ -7,17 +7,17 @@ import NodeResizeHandles from './ui/NodeResizeHandles';
 
 function WorkflowGroupNode({ id, data, selected }: NodeProps<WorkflowGroupNodeType>) {
   return (
-    <section className={`flow-group ${selected ? 'selected' : ''}`}>
+    <section className={`flow-group ${selected ? 'selected' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
       <NodeResizeHandles
         nodeId={id}
-        visible={selected}
+        visible={selected && !data.interactionLocked}
         minWidth={240}
         minHeight={140}
         className="flow-group-resize-handle"
       />
       <header className="flow-group-title">
         <Folder size={14} />
-        <InlineEdit value={data.name} label="分组名称" onCommit={(name) => data.onRename?.(id, name)} />
+        <InlineEdit value={data.name} label="分组名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />
         <span>{data.childCount}</span>
       </header>
     </section>

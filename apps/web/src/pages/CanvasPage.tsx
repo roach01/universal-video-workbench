@@ -1,15 +1,17 @@
 import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, type CanvasDto, type CanvasGraph, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCanvasOperations, canvasGraphSchema, canvasOperationSchema, type AgentEventDto, type AgentSessionAnswerInput, type AgentSessionDto, type AgentSessionMessageInput, type CanvasDto, type CanvasGraph, type CanvasNode, type CodexProviderStatus, type ComfyUiConfigDto, type CreateAgentSessionInput, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
-import { ArrowLeft, Check, ChevronDown, CircleAlert, LoaderCircle, Play, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, LoaderCircle, Play, RotateCcw, Square } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import WorkflowCanvas from '../components/WorkflowCanvas';
-import { ApiClientError, apiJson } from '../lib/api';
+import AgentPanel from '../components/AgentPanel';
+import { openAgentEventStream } from '../lib/agent-events';
+import { ApiClientError, apiJson, apiVoid } from '../lib/api';
 import { fetchMediaAssets, uploadMediaFiles, type MediaUploadProgressHandler } from '../lib/assets';
 import { useSessionStore } from '../store/session';
 import type { MediaAsset } from '../types';
@@ -28,8 +30,17 @@ export default function CanvasPage() {
   const [toast, setToast] = useState('');
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [runsOpen, setRunsOpen] = useState(false);
+  const [agentSession, setAgentSession] = useState<AgentSessionDto | null>(null);
+  const [agentStartingNew, setAgentStartingNew] = useState(false);
+  const [agentEvents, setAgentEvents] = useState<AgentEventDto[]>([]);
+  const [agentBusy, setAgentBusy] = useState<'start' | 'stop' | 'message' | 'answer' | 'undo' | null>(null);
+  const [agentAuthoritativeRevision, setAgentAuthoritativeRevision] = useState<number>();
+  const [agentMentionNodes, setAgentMentionNodes] = useState<CanvasNode[]>([]);
   const canvasRef = useRef<CanvasDto | null>(null);
   const syncedArtifactRunsRef = useRef(new Set<string>());
+  const agentSequenceRef = useRef(0);
+  const agentStreamSessionRef = useRef<string | null>(null);
+  const agentGapRef = useRef(false);
   const notify = useCallback((message: string) => setToast(message), []);
 
   useEffect(() => { if (projectId) setCurrentProjectId(projectId); }, [projectId, setCurrentProjectId]);
@@ -43,12 +54,26 @@ export default function CanvasPage() {
     enabled: Boolean(projectId),
     refetchOnWindowFocus: false,
   });
+  const activeAgent = useQuery({
+    queryKey: ['agent-session', 'active', projectId],
+    queryFn: () => apiJson<AgentSessionDto | null>(`projects/${projectId}/agent-sessions/active`),
+    enabled: Boolean(projectId),
+    refetchInterval: 3_000,
+    retry: false,
+  });
+  const agentSessions = useQuery({
+    queryKey: ['agent-sessions', projectId],
+    queryFn: () => apiJson<AgentSessionDto[]>(`projects/${projectId}/agent-sessions`),
+    enabled: Boolean(projectId),
+    refetchOnWindowFocus: false,
+  });
   const assets = useQuery({ queryKey: ['assets'], queryFn: () => fetchMediaAssets(), staleTime: 30_000, refetchOnWindowFocus: false });
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => apiJson<SkillDto[]>('skills'), staleTime: 30_000 });
   const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs'), staleTime: 30_000 });
   const textProviderConfigs = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs'), staleTime: 30_000 });
   const imageProviderConfigs = useQuery({ queryKey: ['image-provider-configs'], queryFn: () => apiJson<ImageProviderConfigDto[]>('image-provider-configs'), staleTime: 30_000 });
   const generationDefaults = useQuery({ queryKey: ['generation-defaults'], queryFn: () => apiJson<GenerationDefaults>('generation-defaults'), staleTime: 30_000 });
+  const codexStatus = useQuery({ queryKey: ['agent-provider', 'codex'], queryFn: () => apiJson<CodexProviderStatus>('agent-providers/codex'), staleTime: 30_000, retry: false });
   const runs = useQuery({
     queryKey: ['runs', projectId],
     queryFn: () => apiJson<RunDto[]>(`runs?projectId=${projectId}`),
@@ -72,16 +97,143 @@ export default function CanvasPage() {
     combine: combineRunDetails,
   });
   const latestRunDetail = runtimeRuns.find((run) => run.id === latestRun?.id);
+  const agentActive = Boolean(agentSession && activeAgentSessionStatuses.includes(agentSession.status as (typeof activeAgentSessionStatuses)[number]));
 
   useEffect(() => {
-    if (canvas.data) canvasRef.current = { ...canvas.data, graph: canvasGraphSchema.parse(canvas.data.graph) };
+    if (canvas.data) {
+      const recoveredFromGap = agentGapRef.current;
+      canvasRef.current = { ...canvas.data, graph: canvasGraphSchema.parse(canvas.data.graph) };
+      setAgentMentionNodes(canvasGraphSchema.parse(canvas.data.graph).nodes);
+      agentGapRef.current = false;
+      if (recoveredFromGap) setAgentAuthoritativeRevision(canvas.data.revision);
+    }
   }, [canvas.data]);
+  useEffect(() => {
+    if (!activeAgent.data) return;
+    setAgentStartingNew(false);
+    setAgentSession(activeAgent.data);
+  }, [activeAgent.data]);
+  useEffect(() => {
+    if (activeAgent.data || agentStartingNew || agentSession || !agentSessions.data?.length) return;
+    setAgentSession(agentSessions.data[0] ?? null);
+  }, [activeAgent.data, agentSession, agentSessions.data, agentStartingNew]);
+  useEffect(() => {
+    setAgentSession(null);
+    setAgentStartingNew(false);
+    setAgentEvents([]);
+    agentSequenceRef.current = 0;
+    agentStreamSessionRef.current = null;
+    setAgentAuthoritativeRevision(undefined);
+  }, [projectId]);
   useEffect(() => {
     const completed = runtimeRuns.filter((run) => run.status === 'SUCCEEDED' && !syncedArtifactRunsRef.current.has(run.id));
     if (!completed.length) return;
     for (const run of completed) syncedArtifactRunsRef.current.add(run.id);
     void queryClient.invalidateQueries({ queryKey: ['assets'] });
   }, [queryClient, runtimeRuns]);
+
+  useEffect(() => {
+    const currentSession = agentSession;
+    if (!currentSession) return undefined;
+    const streamWasActive = activeAgentSessionStatuses.includes(currentSession.status as (typeof activeAgentSessionStatuses)[number]);
+    if (agentStreamSessionRef.current !== currentSession.id) {
+      agentStreamSessionRef.current = currentSession.id;
+      agentSequenceRef.current = 0;
+      agentGapRef.current = false;
+      setAgentEvents([]);
+    }
+    const controller = new AbortController();
+    let terminal = !streamWasActive;
+    let firstRead = true;
+    let reportedConnectionError = false;
+    const onEvent = (event: AgentEventDto) => {
+      if (event.seq <= agentSequenceRef.current) return;
+      agentSequenceRef.current = event.seq;
+      setAgentEvents((existing) => [...existing, event]);
+      if (event.type === 'session.title') {
+        const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload as Record<string, unknown> : {};
+        if (typeof payload.title === 'string') {
+          setAgentSession((existing) => existing?.id === currentSession.id ? { ...existing, title: payload.title as string } : existing);
+          queryClient.setQueryData<AgentSessionDto[]>(['agent-sessions', projectId], (existing) => existing?.map((item) => item.id === currentSession.id ? { ...item, title: payload.title as string } : item));
+        }
+      }
+      if (streamWasActive && event.type === 'canvas.operations') {
+        const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload as Record<string, unknown> : {};
+        const revision = payload.revision;
+        const operations = canvasOperationSchema.array().safeParse(payload.operations);
+        const currentCanvas = queryClient.getQueryData<CanvasDto>(['canvas', projectId]);
+        if (typeof revision !== 'number' || !operations.success || !currentCanvas || agentGapRef.current || revision !== currentCanvas.revision + 1) {
+          agentGapRef.current = true;
+          void queryClient.invalidateQueries({ queryKey: ['canvas', projectId] });
+        } else {
+          const next: CanvasDto = {
+            ...currentCanvas,
+            revision,
+            graph: applyNormalizedCanvasOperations(canvasGraphSchema.parse(currentCanvas.graph), operations.data),
+            updatedAt: event.createdAt,
+          };
+           canvasRef.current = next;
+           setAgentMentionNodes(next.graph.nodes);
+          queryClient.setQueryData(['canvas', projectId], next);
+        }
+      }
+      if (event.type === 'session.status') {
+        const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload as Record<string, unknown> : {};
+        const status = agentSessionStatusSchema.safeParse(payload.status);
+        if (status.success) {
+          setAgentSession((existing) => existing?.id === currentSession.id ? {
+            ...existing,
+            status: status.data,
+            ...(typeof payload.finalRevision === 'number' ? { finalRevision: payload.finalRevision } : {}),
+            ...(Array.isArray(payload.warnings) ? { warnings: payload.warnings.filter((item): item is string => typeof item === 'string') } : {}),
+          } : existing);
+          terminal = !activeAgentSessionStatuses.includes(status.data as (typeof activeAgentSessionStatuses)[number]);
+        }
+      }
+    };
+    const run = async () => {
+      while (!controller.signal.aborted && (firstRead || !terminal)) {
+        firstRead = false;
+        try {
+          await openAgentEventStream(currentSession.id, agentSequenceRef.current, controller.signal, {
+            onEvent,
+            onGap: () => {
+              agentGapRef.current = true;
+              void queryClient.invalidateQueries({ queryKey: ['canvas', projectId] });
+            },
+          });
+          reportedConnectionError = false;
+        } catch (error) {
+          if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) break;
+          if (streamWasActive && !reportedConnectionError) {
+            notify('Agent 事件连接已中断，正在重连');
+            reportedConnectionError = true;
+          }
+        }
+        if (controller.signal.aborted) break;
+        try {
+          const detail = await apiJson<AgentSessionDto>(`agent-sessions/${currentSession.id}`);
+          setAgentSession(detail);
+          terminal = !activeAgentSessionStatuses.includes(detail.status as (typeof activeAgentSessionStatuses)[number]);
+        } catch { /* reconnect loop handles transient API failures */ }
+        if (!terminal) await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+      }
+      if (!controller.signal.aborted) {
+        const invalidations = [
+          queryClient.invalidateQueries({ queryKey: ['agent-session', 'active', projectId] }),
+          queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] }),
+          ...(streamWasActive ? [queryClient.invalidateQueries({ queryKey: ['canvas', projectId] })] : []),
+        ];
+        await Promise.all(invalidations);
+        if (streamWasActive) {
+          const refreshed = queryClient.getQueryData<CanvasDto>(['canvas', projectId]);
+          if (refreshed) setAgentAuthoritativeRevision(refreshed.revision);
+        }
+      }
+    };
+    void run();
+    return () => controller.abort();
+  }, [agentSession?.id, notify, projectId, queryClient]);
 
   const saveCanvas = useMemo(() => debounce(async (graph: CanvasGraph) => {
     const current = canvasRef.current;
@@ -104,7 +256,124 @@ export default function CanvasPage() {
     }
   }, 700), [projectId, notify, queryClient]);
   useEffect(() => () => saveCanvas.cancel(), [saveCanvas]);
-  const onGraphChange = useCallback((graph: CanvasGraph) => { saveCanvas(graph); }, [saveCanvas]);
+  const onGraphChange = useCallback((graph: CanvasGraph) => {
+    if (agentActive) return;
+    setAgentMentionNodes(graph.nodes);
+    saveCanvas(graph);
+  }, [agentActive, saveCanvas]);
+
+  const startAgent = useCallback(async (input: CreateAgentSessionInput) => {
+    if (!projectId) return;
+    setAgentBusy('start');
+    try {
+      if (await saveCanvas.flush() === false) throw new Error('画布保存失败，未启动 Agent');
+      const session = await apiJson<AgentSessionDto>(`projects/${projectId}/agent-sessions`, { method: 'post', json: input });
+      setAgentStartingNew(false);
+      agentStreamSessionRef.current = null;
+      setAgentEvents([]);
+      setAgentSession(session);
+      queryClient.setQueryData(['agent-session', 'active', projectId], session);
+      await queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] });
+      notify('Agent 已开始规划画布');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Agent 启动失败');
+    } finally {
+      setAgentBusy(null);
+    }
+  }, [notify, projectId, queryClient, saveCanvas]);
+
+  const stopAgent = useCallback(async () => {
+    if (!agentSession) return;
+    setAgentBusy('stop');
+    try {
+      const stopped = await apiJson<AgentSessionDto>(`agent-sessions/${agentSession.id}/stop`, { method: 'post' });
+      setAgentSession(stopped);
+      queryClient.setQueryData(['agent-session', 'active', projectId], null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['canvas', projectId] }),
+        queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] }),
+      ]);
+      const refreshed = queryClient.getQueryData<CanvasDto>(['canvas', projectId]);
+      if (refreshed) setAgentAuthoritativeRevision(refreshed.revision);
+      notify('Agent 已停止，已提交的画布修改已保留');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '停止 Agent 失败');
+    } finally {
+      setAgentBusy(null);
+    }
+  }, [agentSession, notify, projectId, queryClient]);
+
+  const messageAgent = useCallback(async (input: AgentSessionMessageInput) => {
+    if (!agentSession) return;
+    setAgentBusy('message');
+    try {
+      await apiVoid(`agent-sessions/${agentSession.id}/messages`, { method: 'post', json: input });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '消息发送失败');
+    } finally {
+      setAgentBusy(null);
+    }
+  }, [agentSession, notify]);
+
+  const answerAgent = useCallback(async (input: AgentSessionAnswerInput) => {
+    if (!agentSession) return;
+    setAgentBusy('answer');
+    try {
+      await apiVoid(`agent-sessions/${agentSession.id}/answers`, { method: 'post', json: input });
+      notify('已回答，Director 正在继续');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '回答提交失败');
+    } finally {
+      setAgentBusy(null);
+    }
+  }, [agentSession, notify]);
+
+  const undoAgent = useCallback(async () => {
+    if (!agentSession || !projectId) return;
+    setAgentBusy('undo');
+    try {
+      const result = await apiJson<{ session: AgentSessionDto; canvas: { revision: number; graph: CanvasGraph } }>(`agent-sessions/${agentSession.id}/undo`, { method: 'post' });
+       setAgentSession(result.session);
+       setAgentMentionNodes(result.canvas.graph.nodes);
+      const current = queryClient.getQueryData<CanvasDto>(['canvas', projectId]);
+      if (current) {
+        const restored = { ...current, revision: result.canvas.revision, graph: result.canvas.graph, updatedAt: new Date().toISOString() };
+        canvasRef.current = restored;
+        queryClient.setQueryData(['canvas', projectId], restored);
+        setAgentAuthoritativeRevision(result.canvas.revision);
+      } else {
+        await queryClient.invalidateQueries({ queryKey: ['canvas', projectId] });
+        const refreshed = queryClient.getQueryData<CanvasDto>(['canvas', projectId]);
+        if (refreshed) setAgentAuthoritativeRevision(refreshed.revision);
+      }
+      notify('已撤销本次 Agent 修改');
+      await queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '撤销 Agent 修改失败');
+    } finally {
+      setAgentBusy(null);
+    }
+  }, [agentSession, notify, projectId, queryClient]);
+
+  const selectAgentConversation = useCallback((sessionId: string) => {
+    if (agentActive) return;
+    const selected = agentSessions.data?.find((session) => session.id === sessionId);
+    if (!selected) return;
+    setAgentStartingNew(false);
+    setAgentSession(selected);
+    setAgentEvents([]);
+    agentSequenceRef.current = 0;
+    agentStreamSessionRef.current = null;
+  }, [agentActive, agentSessions.data]);
+
+  const newAgentConversation = useCallback(() => {
+    if (agentActive) { notify('请先停止当前 Agent，再新建对话'); return; }
+    setAgentStartingNew(true);
+    setAgentSession(null);
+    setAgentEvents([]);
+    agentSequenceRef.current = 0;
+    agentStreamSessionRef.current = null;
+  }, [agentActive, notify]);
 
   const uploadAssets = useCallback(async (files: File[], onProgress?: MediaUploadProgressHandler): Promise<MediaAsset[]> => {
     const uploaded = await uploadMediaFiles(files, projectId ? { projectId } : {}, onProgress);
@@ -121,6 +390,7 @@ export default function CanvasPage() {
 
   const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL', targetNodeId?: string) => {
     if (!projectId) return;
+    if (agentActive) { notify('Agent 编排期间不能运行节点'); return; }
     if (await saveCanvas.flush() === false) {
       notify('画布保存失败，未创建运行');
       return;
@@ -132,7 +402,7 @@ export default function CanvasPage() {
     } catch (error) {
       notify(error instanceof Error ? error.message : '运行创建失败');
     }
-  }, [notify, projectId, runs, saveCanvas]);
+  }, [agentActive, notify, projectId, runs, saveCanvas]);
 
   const optimizeVideoPrompt = useCallback(async (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => {
     if (await saveCanvas.flush() === false) throw new Error('画布保存失败，未执行提示词优化');
@@ -186,7 +456,8 @@ export default function CanvasPage() {
               {latestDiagnostic && <div className="run-diagnostic" role="alert"><strong>{latestDiagnostic.reason}</strong><p>{latestDiagnostic.suggestion}</p><footer><code>{latestErrorCategory}</code>{latestDiagnostic.retryable && latestRun && <button type="button" onClick={() => void retryRun(latestRun.id)}>重试运行</button>}</footer></div>}
             </div>}
           </div>
-          <button className="button primary run-all" onClick={() => void createRun('ALL')}><Play size={15} fill="currentColor" />运行画布</button>
+          {agentActive && <button className="button danger-button agent-header-stop" aria-label="停止 Agent" disabled={agentBusy === 'stop' || agentSession?.status === 'STOPPING'} onClick={() => void stopAgent()}><Square size={12} fill="currentColor" />{agentSession?.status === 'STOPPING' ? '停止中' : '停止 Agent'}</button>}
+          <button className="button primary run-all" disabled={agentActive} onClick={() => void createRun('ALL')}><Play size={15} fill="currentColor" />运行画布</button>
         </div>
       </header>
       <div className="canvas-workbench">
@@ -207,6 +478,25 @@ export default function CanvasPage() {
             onRun={(mode, targetNodeId) => void createRun(mode, targetNodeId)}
             onToast={notify}
             runs={runtimeRuns}
+            readOnly={agentActive}
+            {...(agentAuthoritativeRevision === undefined ? {} : { authoritativeGraphRevision: agentAuthoritativeRevision })}
+            agentPanel={<AgentPanel
+              session={agentSession}
+              sessions={agentSessions.data ?? []}
+              events={agentEvents}
+              busy={agentBusy}
+              textProviderConfigs={textProviderConfigs.data ?? []}
+              codexStatus={codexStatus.data ?? null}
+              {...(generationDefaults.data ? { generationDefaults: generationDefaults.data } : {})}
+              canvasNodes={agentMentionNodes}
+              onStart={(input) => void startAgent(input)}
+              onStop={() => void stopAgent()}
+              onMessage={(input) => void messageAgent(input)}
+              onAnswer={(input) => void answerAgent(input)}
+              onUndo={() => void undoAgent()}
+              onSelectSession={selectAgentConversation}
+              onNewConversation={newAgentConversation}
+            />}
           />
         </ReactFlowProvider>
       </div>

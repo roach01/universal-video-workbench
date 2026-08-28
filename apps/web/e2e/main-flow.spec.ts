@@ -268,7 +268,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   expect(generateTextFlowNodeId).toBeTruthy();
   await textCard.locator('.react-flow__handle.source').dragTo(generateTextCard.locator('.react-flow__handle.target'));
   await generateTextCard.click();
-  const editor = page.locator('.rich-editor-content');
+  const editor = page.getByRole('complementary').getByLabel('节点内容');
   await editor.click();
   await page.keyboard.press('Control+A');
   await page.keyboard.type('根据 @');
@@ -467,7 +467,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect.poll(() => ({ mode: runs[0]?.mode, targetNodeId: runs[0]?.targetNodeId })).toEqual({ mode: 'NODE', targetNodeId: imageFlowNodeId });
   await expect(page.getByText('参考图片来自上游', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: /选择参考图片/ })).toHaveCount(0);
-  const imageEditor = page.locator('.rich-editor-content');
+  const imageEditor = page.locator('.node-inspector .rich-editor-content');
   await imageEditor.click();
   await page.keyboard.press('Control+A');
   await page.keyboard.type('根据 @');
@@ -688,7 +688,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     const style = getComputedStyle(element);
     return { fontSize: style.fontSize, lineHeight: style.lineHeight };
   });
-  const editorPromptStyle = await page.locator('.rich-editor-content').evaluate((element) => {
+  const editorPromptStyle = await page.locator('.node-inspector .rich-editor-content').evaluate((element) => {
     const style = getComputedStyle(element);
     return { fontSize: style.fontSize, lineHeight: style.lineHeight };
   });

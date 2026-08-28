@@ -34,6 +34,8 @@ export class CanvasService {
     }
 
     return this.prisma.$transaction(async (transaction) => {
+      const agentLock = await transaction.agentProjectLock.findUnique({ where: { projectId } });
+      if (agentLock) throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 正在编排该画布，请先停止 Agent', HttpStatus.CONFLICT);
       const claimed = await transaction.canvas.updateMany({
         where: { id: canvas.id, revision: input.revision },
         data: { graph: input.graph as Prisma.InputJsonValue, revision: { increment: 1 } },

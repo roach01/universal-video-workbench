@@ -8,6 +8,7 @@ export const NODE_DRAG_TYPE = 'application/x-uvb-node';
 export const ASSET_DRAG_TYPE = 'application/x-uvb-asset';
 
 interface NodePaletteProps {
+  readOnly?: boolean;
   onAdd: (item: PaletteItem) => void;
   onAddAsset: (asset: MediaAsset) => void;
   assets: MediaAsset[];
@@ -17,7 +18,7 @@ interface NodePaletteProps {
   onSelectOutline: (id: string) => void;
 }
 
-function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
+function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'nodes' | 'assets' | 'outline'>('nodes');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -50,7 +51,7 @@ function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, s
     <aside className="node-palette" data-od-id="node-library">
       <div className="panel-title">
         <div><span className="eyebrow">{tab === 'outline' ? 'OUTLINE' : 'LIBRARY'}</span><strong>{tab === 'outline' ? '画布结构' : '添加到画布'}</strong></div>
-        {tab !== 'outline' && <span className="drag-label"><GripVertical size={13} />拖放</span>}
+        {tab !== 'outline' && <span className="drag-label"><GripVertical size={13} />{readOnly ? '查看模式' : '拖放'}</span>}
       </div>
       <div className="palette-tabs three">
         <button className={tab === 'nodes' ? 'active' : ''} onClick={() => switchTab('nodes')}><Shapes size={15} />节点</button>
@@ -66,7 +67,8 @@ function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, s
               <button
                 key={`${group}-${item.name}`}
                 className="palette-item"
-                draggable
+                disabled={readOnly}
+                draggable={!readOnly}
                 onDragStart={(event) => { event.dataTransfer.setData(NODE_DRAG_TYPE, JSON.stringify(item)); event.dataTransfer.effectAllowed = 'copy'; }}
                 onClick={() => onAdd(item)}
               >
@@ -81,7 +83,8 @@ function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, s
           <button
             key={asset.id}
             className="palette-asset"
-            draggable
+            disabled={readOnly}
+            draggable={!readOnly}
             onDragStart={(event) => { event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(asset)); event.dataTransfer.effectAllowed = 'copy'; }}
             onClick={() => onAddAsset(asset)}
           >
@@ -111,7 +114,7 @@ function NodePalette({ onAdd, onAddAsset, assets, outlineNodes, outlineGroups, s
           </section>
         )}
       </div>
-      <div className="palette-footnote">{tab === 'outline' ? <><ListTree size={13} />组会显示为父文件夹</> : <><span />把节点、素材或本地文件拖进画布</>}</div>
+      <div className="palette-footnote">{readOnly ? <><span />Agent 工作中：可搜索、查看和选择，暂不能添加</> : tab === 'outline' ? <><ListTree size={13} />组会显示为父文件夹</> : <><span />把节点、素材或本地文件拖进画布</>}</div>
     </aside>
   );
 }

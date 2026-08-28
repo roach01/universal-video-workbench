@@ -122,7 +122,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
   const namingSelectionChanged = namingProviderId !== savedNamingProviderId || namingModelId !== savedNamingModelId;
 
   return <>
-    <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">TEXT PROVIDER</span><h2>生文模型</h2></div><p>按用户保存供应商与模型；API Key 加密存储，不会写入画布和运行快照。</p><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增生文模型</button></div>
+    <div id="text-provider-settings" className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">TEXT PROVIDER</span><h2>生文模型</h2></div><p>按用户保存供应商与模型；API Key 加密存储，不会写入画布和运行快照。</p><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增生文模型</button></div>
     <div className="media-naming-preference">
       <div className="media-naming-preference-copy"><span className="comfy-server-icon"><Bot size={19} /></span><div><strong>自动命名小模型</strong><p>图片或视频生成成功后，用最终提示词生成简短名称；默认自动选择并优先 Flash 模型。</p></div></div>
       <div className="media-naming-preference-fields">

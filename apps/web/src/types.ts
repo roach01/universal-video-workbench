@@ -49,6 +49,8 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   assets?: string[];
   output?: NodeOutput;
   highlighted?: boolean;
+  interactionLocked?: boolean;
+  agentUpdated?: boolean;
   disabled?: boolean;
   status?: '就绪' | '运行中' | '完成' | '失败';
   runtime?: NodeRuntime;
@@ -66,6 +68,8 @@ export type WorkflowNode = Node<WorkflowNodeData, 'workbench'>;
 export interface WorkflowGroupData extends Record<string, unknown> {
   name: string;
   childCount: number;
+  interactionLocked?: boolean;
+  agentUpdated?: boolean;
   onRename?: (groupId: string, name: string) => void;
 }
 

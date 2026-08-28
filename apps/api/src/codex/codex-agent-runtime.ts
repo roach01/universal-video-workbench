@@ -1,0 +1,653 @@
+import { Injectable } from '@nestjs/common';
+import type { JsonValue } from './generated/serde_json/JsonValue.js';
+import type { DynamicToolCallParams } from './generated/v2/DynamicToolCallParams.js';
+import type { DynamicToolCallResponse } from './generated/v2/DynamicToolCallResponse.js';
+import type { DynamicToolSpec } from './generated/v2/DynamicToolSpec.js';
+import type { ItemCompletedNotification } from './generated/v2/ItemCompletedNotification.js';
+import type { ItemStartedNotification } from './generated/v2/ItemStartedNotification.js';
+import type { ThreadItem } from './generated/v2/ThreadItem.js';
+import type { ThreadStartedNotification } from './generated/v2/ThreadStartedNotification.js';
+import type { ThreadStartParams } from './generated/v2/ThreadStartParams.js';
+import type { ThreadStartResponse } from './generated/v2/ThreadStartResponse.js';
+import type { TurnCompletedNotification } from './generated/v2/TurnCompletedNotification.js';
+import type { TurnStartedNotification } from './generated/v2/TurnStartedNotification.js';
+import type { TurnStartParams } from './generated/v2/TurnStartParams.js';
+import type { TurnStartResponse } from './generated/v2/TurnStartResponse.js';
+import type { TurnStatus } from './generated/v2/TurnStatus.js';
+import { CodexAppServerClient, CodexAppServerRpcError } from './codex-app-server.client.js';
+import { CodexRuntimeManager, type CodexRuntimeProfile } from './codex-runtime.manager.js';
+
+const DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS = 90_000;
+const DEFAULT_TURN_TIMEOUT_MS = 15 * 60_000;
+
+export interface CodexDynamicToolContext {
+  threadId: string;
+  turnId: string;
+  callId: string;
+}
+
+export type CodexDynamicToolHandler = (name: string, input: JsonValue, context: CodexDynamicToolContext) => Promise<unknown>;
+
+export interface CodexCollaborationEvent {
+  type: string;
+  payload: Record<string, unknown>;
+}
+
+export type CodexCollaborationEventHandler = (event: CodexCollaborationEvent) => void | Promise<void>;
+export type CodexVisibleDeltaChannel = 'message' | 'plan' | 'reasoning';
+
+export interface StartCodexAgentThread {
+  userId: string;
+  modelId: string;
+  reasoningEffort: string;
+  baseInstructions: string;
+  runtimeProfile?: CodexRuntimeProfile;
+  dynamicTools?: DynamicToolSpec[];
+  toolHandler?: CodexDynamicToolHandler;
+  onCollaborationEvent?: CodexCollaborationEventHandler;
+}
+
+export interface RunCodexAgentTurn {
+  userId: string;
+  threadId: string;
+  message: string;
+  outputSchema?: JsonValue;
+  reasoningEffort?: string;
+  onDelta?: (delta: string, channel: CodexVisibleDeltaChannel) => unknown | Promise<unknown>;
+  firstActivityTimeoutMs?: number;
+  timeoutMs?: number;
+}
+
+export interface CodexAgentTurnResult {
+  turnId: string;
+  status: TurnStatus;
+  text: string;
+  error: string | null;
+}
+
+export class CodexTurnTimeoutError extends Error {
+  readonly name = 'CodexTurnTimeoutError';
+
+  constructor(readonly kind: 'firstActivity' | 'total') {
+    super(kind === 'firstActivity'
+      ? '模型在规定时间内没有返回任何内容或工具调用'
+      : 'Agent 本轮运行超过最长时间');
+  }
+}
+
+interface CompletionWaiter {
+  resolve: (notification: TurnCompletedNotification) => void;
+  reject: (error: Error) => void;
+  firstActivityTimer: NodeJS.Timeout | null;
+  totalTimer: NodeJS.Timeout;
+  threadId: string;
+  turnId: string;
+}
+
+interface AgentTrace {
+  rootThreadId: string;
+  parentThreadId: string;
+  name: string;
+  taskPrompt: string;
+  modelId: string | null;
+  reasoningEffort: string | null;
+  output: string;
+  status: 'running' | 'completed' | 'failed';
+}
+
+interface ClientState {
+  activeTurns: Map<string, string>;
+  completed: Map<string, TurnCompletedNotification>;
+  deltas: Map<string, string>;
+  deltaListeners: Map<string, (delta: string, channel: CodexVisibleDeltaChannel) => unknown | Promise<unknown>>;
+  efforts: Map<string, string>;
+  models: Map<string, string>;
+  toolHandlers: Map<string, CodexDynamicToolHandler>;
+  waiters: Map<string, CompletionWaiter>;
+  activityBeforeWaiter: Set<string>;
+  threadRoots: Map<string, string>;
+  threadChildren: Map<string, Set<string>>;
+  observers: Map<string, CodexCollaborationEventHandler>;
+  eventQueues: Map<string, Promise<void>>;
+  agents: Map<string, AgentTrace>;
+}
+
+@Injectable()
+export class CodexAgentRuntime {
+  private readonly clients = new WeakMap<CodexAppServerClient, ClientState>();
+  private readonly threadProfiles = new Map<string, CodexRuntimeProfile>();
+
+  constructor(private readonly runtime: CodexRuntimeManager) {}
+
+  async startThread(input: StartCodexAgentThread): Promise<string> {
+    const profile = input.runtimeProfile ?? { type: 'chatgpt' };
+    return this.runtime.withClient(input.userId, async (client) => {
+      const state = this.stateFor(client);
+      const params: ThreadStartParams = {
+        model: input.modelId,
+        ...(profile.type === 'responses' ? { modelProvider: 'uvb_text' } : {}),
+        approvalPolicy: 'never',
+        sandbox: 'read-only',
+        baseInstructions: input.baseInstructions,
+        developerInstructions: [
+          'Do not use shell, files, network, providers, or node execution.',
+          'Use only the supplied canvas dynamic tools and native collaboration tools.',
+          'Subagents are advisory and read-only. Only the root Director may call canvas write tools.',
+          'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
+        ].join(' '),
+        ephemeral: true,
+        historyMode: 'paginated',
+        environments: [],
+        runtimeWorkspaceRoots: [],
+        ...(input.dynamicTools ? { dynamicTools: input.dynamicTools } : {}),
+      };
+      const response = await client.request<ThreadStartResponse>('thread/start', params, 30_000);
+      const threadId = response.thread.id;
+      this.threadProfiles.set(this.threadKey(input.userId, threadId), profile);
+      state.threadRoots.set(threadId, threadId);
+      state.efforts.set(threadId, input.reasoningEffort);
+      state.models.set(threadId, input.modelId);
+      if (input.toolHandler) state.toolHandlers.set(threadId, input.toolHandler);
+      if (input.onCollaborationEvent) state.observers.set(threadId, input.onCollaborationEvent);
+      return threadId;
+    }, profile);
+  }
+
+  async runTurn(input: RunCodexAgentTurn): Promise<CodexAgentTurnResult> {
+    const profile = this.profileFor(input.userId, input.threadId);
+    return this.runtime.withClient(input.userId, async (client) => {
+      const state = this.stateFor(client);
+      if (input.onDelta) state.deltaListeners.set(input.threadId, input.onDelta);
+      const params: TurnStartParams = {
+        threadId: input.threadId,
+        input: [{ type: 'text', text: input.message, text_elements: [] }],
+        effort: input.reasoningEffort ?? state.efforts.get(input.threadId) ?? null,
+        ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+        environments: [],
+        runtimeWorkspaceRoots: [],
+        approvalPolicy: 'never',
+      };
+      try {
+        const response = await client.request<TurnStartResponse>('turn/start', params, 30_000);
+        const key = this.turnKey(input.threadId, response.turn.id);
+        state.activeTurns.set(input.threadId, response.turn.id);
+        const completed = await this.waitForCompletion(
+          state,
+          client,
+          key,
+          input.threadId,
+          response.turn.id,
+          input.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
+          input.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+        );
+        const rootThreadId = state.threadRoots.get(input.threadId) ?? input.threadId;
+        await state.eventQueues.get(rootThreadId);
+        const text = state.deltas.get(key) ?? '';
+        return {
+          turnId: completed.turn.id,
+          status: completed.turn.status,
+          text,
+          error: completed.turn.error ? JSON.stringify(completed.turn.error) : null,
+        };
+      } finally {
+        state.activeTurns.delete(input.threadId);
+        state.deltaListeners.delete(input.threadId);
+      }
+    }, profile);
+  }
+
+  async steer(userId: string, threadId: string, message: string): Promise<boolean> {
+    const profile = this.profileFor(userId, threadId);
+    return this.runtime.withClient(userId, async (client) => {
+      const state = this.stateFor(client);
+      const turnId = state.activeTurns.get(threadId);
+      if (!turnId) return false;
+      await client.request('turn/steer', {
+        threadId,
+        expectedTurnId: turnId,
+        input: [{ type: 'text', text: message, text_elements: [] }],
+      });
+      return true;
+    }, profile);
+  }
+
+  async interrupt(userId: string, threadId: string): Promise<boolean> {
+    const profile = this.profileFor(userId, threadId);
+    return this.runtime.withClient(userId, async (client) => {
+      const state = this.stateFor(client);
+      const rootThreadId = state.threadRoots.get(threadId) ?? threadId;
+      const active = [...state.activeTurns.entries()].filter(([candidate]) => (
+        candidate === rootThreadId || state.threadRoots.get(candidate) === rootThreadId
+      ));
+      if (!active.length) return false;
+      await Promise.allSettled(active.map(([candidate, turnId]) => (
+        client.request('turn/interrupt', { threadId: candidate, turnId })
+      )));
+      return true;
+    }, profile);
+  }
+
+  async flushCollaborationEvents(userId: string, threadId: string): Promise<void> {
+    const profile = this.profileFor(userId, threadId);
+    await this.runtime.withClient(userId, async (client) => {
+      const state = this.stateFor(client);
+      const rootThreadId = state.threadRoots.get(threadId) ?? threadId;
+      await (state.eventQueues.get(rootThreadId) ?? Promise.resolve());
+    }, profile);
+  }
+
+  async forgetThreadTree(userId: string, threadId: string): Promise<void> {
+    const profile = this.profileFor(userId, threadId);
+    await this.runtime.withClient(userId, async (client) => {
+      const state = this.stateFor(client);
+      const rootThreadId = state.threadRoots.get(threadId) ?? threadId;
+      await (state.eventQueues.get(rootThreadId) ?? Promise.resolve());
+      const threads = [...state.threadRoots.entries()]
+        .filter(([, root]) => root === rootThreadId)
+        .map(([candidate]) => candidate);
+      if (!threads.includes(rootThreadId)) threads.push(rootThreadId);
+      for (const candidate of threads) {
+        state.toolHandlers.delete(candidate);
+        state.efforts.delete(candidate);
+        state.models.delete(candidate);
+        state.deltaListeners.delete(candidate);
+        state.activeTurns.delete(candidate);
+        state.threadRoots.delete(candidate);
+        state.threadChildren.delete(candidate);
+        state.agents.delete(candidate);
+        this.threadProfiles.delete(this.threadKey(userId, candidate));
+      }
+      state.observers.delete(rootThreadId);
+      state.eventQueues.delete(rootThreadId);
+    }, profile);
+  }
+
+  forgetThread(userId: string, threadId: string): Promise<void> {
+    return this.forgetThreadTree(userId, threadId);
+  }
+
+  private profileFor(userId: string, threadId: string): CodexRuntimeProfile {
+    return this.threadProfiles.get(this.threadKey(userId, threadId)) ?? { type: 'chatgpt' };
+  }
+
+  private threadKey(userId: string, threadId: string): string {
+    return `${userId}:${threadId}`;
+  }
+
+  private stateFor(client: CodexAppServerClient): ClientState {
+    const existing = this.clients.get(client);
+    if (existing) return existing;
+    const state: ClientState = {
+      activeTurns: new Map(),
+      completed: new Map(),
+      deltas: new Map(),
+      deltaListeners: new Map(),
+      efforts: new Map(),
+      models: new Map(),
+      toolHandlers: new Map(),
+      waiters: new Map(),
+      activityBeforeWaiter: new Set(),
+      threadRoots: new Map(),
+      threadChildren: new Map(),
+      observers: new Map(),
+      eventQueues: new Map(),
+      agents: new Map(),
+    };
+    this.clients.set(client, state);
+    client.onNotification((method, params) => this.receiveNotification(state, method, params));
+    client.setRequestHandler((method, params) => this.handleServerRequest(state, method, params));
+    return state;
+  }
+
+  private receiveNotification(state: ClientState, method: string, params: unknown): void {
+    if (method === 'thread/started') {
+      this.receiveThreadStarted(state, params as ThreadStartedNotification);
+      return;
+    }
+    if (method === 'turn/started') {
+      const notification = params as TurnStartedNotification;
+      state.activeTurns.set(notification.threadId, notification.turn.id);
+      const trace = state.agents.get(notification.threadId);
+      if (trace) {
+        this.emitCollaboration(state, trace.rootThreadId, {
+          type: 'agent.progress',
+          payload: this.agentPayload(notification.threadId, trace, { message: `${trace.name} 已开始处理委派任务` }),
+        });
+      }
+      return;
+    }
+    if (method === 'item/agentMessage/delta') {
+      const delta = params as { threadId?: unknown; turnId?: unknown; delta?: unknown };
+      if (typeof delta.threadId !== 'string' || typeof delta.turnId !== 'string' || typeof delta.delta !== 'string') return;
+      const key = this.turnKey(delta.threadId, delta.turnId);
+      this.markActivity(state, key);
+      state.deltas.set(key, `${state.deltas.get(key) ?? ''}${delta.delta}`);
+      this.emitDelta(state, delta.threadId, delta.delta, 'message');
+      const trace = state.agents.get(delta.threadId);
+      if (trace) {
+        trace.output += delta.delta;
+        this.emitCollaboration(state, trace.rootThreadId, {
+          type: 'agent.text.delta',
+          payload: this.agentPayload(delta.threadId, trace, { delta: delta.delta, channel: 'message' }),
+        });
+      }
+      return;
+    }
+    if (method === 'item/plan/delta' || method === 'item/reasoning/summaryTextDelta') {
+      const delta = params as { threadId?: unknown; turnId?: unknown; delta?: unknown };
+      if (typeof delta.threadId !== 'string' || typeof delta.turnId !== 'string' || typeof delta.delta !== 'string') return;
+      const channel: CodexVisibleDeltaChannel = method === 'item/plan/delta' ? 'plan' : 'reasoning';
+      this.markActivity(state, this.turnKey(delta.threadId, delta.turnId));
+      this.emitDelta(state, delta.threadId, delta.delta, channel);
+      const trace = state.agents.get(delta.threadId);
+      if (trace) {
+        this.emitCollaboration(state, trace.rootThreadId, {
+          type: 'agent.text.delta',
+          payload: this.agentPayload(delta.threadId, trace, { delta: delta.delta, channel }),
+        });
+      }
+      return;
+    }
+    if (method === 'item/started') {
+      const notification = params as ItemStartedNotification;
+      if (this.isModelActivityItem(notification.item)) {
+        this.markActivity(state, this.turnKey(notification.threadId, notification.turnId));
+      }
+      this.receiveThreadItem(state, notification.item, 'started');
+      return;
+    }
+    if (method === 'item/completed') {
+      const notification = params as ItemCompletedNotification;
+      const key = this.turnKey(notification.threadId, notification.turnId);
+      if (this.isModelActivityItem(notification.item)) this.markActivity(state, key);
+      if (notification.item.type === 'agentMessage') {
+        const received = state.deltas.get(key) ?? '';
+        const completedText = notification.item.text;
+        const missing = !received ? completedText : completedText.startsWith(received) ? completedText.slice(received.length) : '';
+        if (missing) {
+          state.deltas.set(key, `${received}${missing}`);
+          this.emitDelta(state, notification.threadId, missing, 'message');
+          const trace = state.agents.get(notification.threadId);
+          if (trace) {
+            trace.output += missing;
+            this.emitCollaboration(state, trace.rootThreadId, {
+              type: 'agent.text.delta',
+              payload: this.agentPayload(notification.threadId, trace, { delta: missing, channel: 'message' }),
+            });
+          }
+        }
+      }
+      this.receiveThreadItem(state, notification.item, 'completed');
+      return;
+    }
+    if (method !== 'turn/completed') return;
+    const notification = params as TurnCompletedNotification;
+    const key = this.turnKey(notification.threadId, notification.turn.id);
+    this.markActivity(state, key);
+    state.activeTurns.delete(notification.threadId);
+    const trace = state.agents.get(notification.threadId);
+    if (trace && notification.turn.status === 'failed') {
+      this.completeAgent(state, notification.threadId, trace, 'failed', notification.turn.error
+        ? JSON.stringify(notification.turn.error)
+        : '子 Agent 运行失败');
+    }
+    const waiter = state.waiters.get(key);
+    if (!waiter) {
+      state.completed.set(key, notification);
+      return;
+    }
+    state.waiters.delete(key);
+    this.clearWaiter(waiter);
+    waiter.resolve(notification);
+  }
+
+  private receiveThreadStarted(state: ClientState, notification: ThreadStartedNotification): void {
+    const thread = notification.thread;
+    if (!thread.parentThreadId) return;
+    const rootThreadId = state.threadRoots.get(thread.parentThreadId) ?? thread.parentThreadId;
+    state.threadRoots.set(thread.id, rootThreadId);
+    const children = state.threadChildren.get(thread.parentThreadId) ?? new Set<string>();
+    children.add(thread.id);
+    state.threadChildren.set(thread.parentThreadId, children);
+    this.ensureAgent(state, thread.id, {
+      rootThreadId,
+      parentThreadId: thread.parentThreadId,
+      name: thread.agentNickname ?? thread.agentRole ?? '子 Agent',
+      taskPrompt: thread.preview ?? '',
+      modelId: state.models.get(rootThreadId) ?? null,
+      reasoningEffort: 'low',
+    });
+  }
+
+  private receiveThreadItem(state: ClientState, item: ThreadItem, lifecycle: 'started' | 'completed'): void {
+    if (item.type === 'collabAgentToolCall') {
+      const rootThreadId = state.threadRoots.get(item.senderThreadId) ?? item.senderThreadId;
+      if (item.tool === 'spawnAgent') {
+        for (const receiverThreadId of item.receiverThreadIds) {
+          state.threadRoots.set(receiverThreadId, rootThreadId);
+          const trace = this.ensureAgent(state, receiverThreadId, {
+            rootThreadId,
+            parentThreadId: item.senderThreadId,
+            name: `子 Agent ${item.receiverThreadIds.indexOf(receiverThreadId) + 1}`,
+            taskPrompt: item.prompt ?? '',
+            modelId: item.model ?? state.models.get(rootThreadId) ?? null,
+            reasoningEffort: item.reasoningEffort,
+          });
+          if (item.prompt) trace.taskPrompt = item.prompt;
+          if (item.model) trace.modelId = item.model;
+          if (item.reasoningEffort) trace.reasoningEffort = item.reasoningEffort;
+        }
+      }
+      const eventType = lifecycle === 'started' || item.status === 'inProgress'
+        ? 'tool.started'
+        : item.status === 'completed'
+          ? 'tool.completed'
+          : 'tool.failed';
+      const toolName = this.collaborationToolName(item.tool);
+      this.emitCollaboration(state, rootThreadId, {
+        type: eventType,
+        payload: {
+          role: item.senderThreadId === rootThreadId ? 'director' : 'subagent',
+          agentId: item.senderThreadId,
+          agentName: state.agents.get(item.senderThreadId)?.name ?? (item.senderThreadId === rootThreadId ? 'Director' : '子 Agent'),
+          callId: item.id,
+          name: toolName,
+          tool: toolName,
+          status: item.status,
+          receiverAgentIds: item.receiverThreadIds,
+          input: item.prompt ? { taskPrompt: item.prompt } : {},
+          modelId: item.model,
+          reasoningEffort: item.reasoningEffort,
+        },
+      });
+      return;
+    }
+    if (item.type !== 'subAgentActivity' || lifecycle !== 'completed') return;
+    const rootThreadId = state.threadRoots.get(item.agentThreadId);
+    if (!rootThreadId) return;
+    const trace = state.agents.get(item.agentThreadId);
+    if (!trace) return;
+    if (item.kind === 'completed') {
+      this.completeAgent(state, item.agentThreadId, trace, 'completed');
+    } else if (item.kind === 'interrupted') {
+      this.completeAgent(state, item.agentThreadId, trace, 'failed', '子 Agent 已被中断');
+    } else {
+      this.emitCollaboration(state, rootThreadId, {
+        type: 'agent.progress',
+        payload: this.agentPayload(item.agentThreadId, trace, { message: `${trace.name} ${item.kind}` }),
+      });
+    }
+  }
+
+  private ensureAgent(
+    state: ClientState,
+    agentId: string,
+    seed: Omit<AgentTrace, 'output' | 'status'>,
+  ): AgentTrace {
+    const existing = state.agents.get(agentId);
+    if (existing) {
+      if (!existing.taskPrompt && seed.taskPrompt) existing.taskPrompt = seed.taskPrompt;
+      if (existing.name.startsWith('子 Agent ') && seed.name) existing.name = seed.name;
+      if (seed.modelId) existing.modelId = seed.modelId;
+      if (seed.reasoningEffort) existing.reasoningEffort = seed.reasoningEffort;
+      return existing;
+    }
+    const trace: AgentTrace = { ...seed, output: '', status: 'running' };
+    state.agents.set(agentId, trace);
+    this.emitCollaboration(state, trace.rootThreadId, {
+      type: 'agent.started',
+      payload: this.agentPayload(agentId, trace),
+    });
+    return trace;
+  }
+
+  private completeAgent(
+    state: ClientState,
+    agentId: string,
+    trace: AgentTrace,
+    status: 'completed' | 'failed',
+    error?: string,
+  ): void {
+    if (trace.status !== 'running') return;
+    trace.status = status;
+    this.emitCollaboration(state, trace.rootThreadId, {
+      type: status === 'completed' ? 'agent.completed' : 'agent.failed',
+      payload: this.agentPayload(agentId, trace, {
+        output: trace.output,
+        ...(error ? { error } : {}),
+      }),
+    });
+  }
+
+  private agentPayload(agentId: string, trace: AgentTrace, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      role: 'subagent',
+      agentId,
+      threadId: agentId,
+      parentThreadId: trace.parentThreadId,
+      parentRole: 'director',
+      name: trace.name,
+      task: trace.taskPrompt,
+      modelId: trace.modelId,
+      reasoningEffort: trace.reasoningEffort,
+      input: { taskPrompt: trace.taskPrompt },
+      ...extra,
+    };
+  }
+
+  private collaborationToolName(tool: string): string {
+    const names: Record<string, string> = {
+      spawnAgent: 'agent.spawn',
+      sendInput: 'agent.send_input',
+      resumeAgent: 'agent.resume',
+      wait: 'agent.wait',
+      closeAgent: 'agent.close',
+      sendMessage: 'agent.send_message',
+      followupTask: 'agent.followup',
+      interruptAgent: 'agent.interrupt',
+      listAgents: 'agent.list',
+    };
+    return names[tool] ?? `agent.${tool}`;
+  }
+
+  private emitCollaboration(state: ClientState, rootThreadId: string, event: CodexCollaborationEvent): void {
+    const observer = state.observers.get(rootThreadId);
+    if (!observer) return;
+    this.enqueueCallback(state, rootThreadId, () => observer(event));
+  }
+
+  private emitDelta(state: ClientState, threadId: string, delta: string, channel: CodexVisibleDeltaChannel): void {
+    const listener = state.deltaListeners.get(threadId);
+    if (!listener) return;
+    const rootThreadId = state.threadRoots.get(threadId) ?? threadId;
+    this.enqueueCallback(state, rootThreadId, () => listener(delta, channel));
+  }
+
+  private enqueueCallback(state: ClientState, rootThreadId: string, callback: () => unknown | Promise<unknown>): void {
+    const previous = state.eventQueues.get(rootThreadId) ?? Promise.resolve();
+    const next = previous.then(callback).then(() => undefined, () => undefined);
+    state.eventQueues.set(rootThreadId, next);
+  }
+
+  private async handleServerRequest(state: ClientState, method: string, params: unknown): Promise<DynamicToolCallResponse> {
+    if (method !== 'item/tool/call') throw new CodexAppServerRpcError(-32601, `Unsupported app-server request: ${method}`);
+    const call = params as DynamicToolCallParams;
+    this.markActivity(state, this.turnKey(call.threadId, call.turnId));
+    const rootThreadId = state.threadRoots.get(call.threadId) ?? call.threadId;
+    await (state.eventQueues.get(rootThreadId) ?? Promise.resolve());
+    const handler = state.toolHandlers.get(call.threadId);
+    if (!handler) throw new CodexAppServerRpcError(-32601, 'Dynamic tools are registered only for the root Director thread');
+    const qualifiedName = call.namespace ? `${call.namespace}.${call.tool}` : call.tool;
+    const output = await handler(qualifiedName, call.arguments, {
+      threadId: call.threadId,
+      turnId: call.turnId,
+      callId: call.callId,
+    });
+    return { contentItems: [{ type: 'inputText', text: JSON.stringify(output) }], success: true };
+  }
+
+  private waitForCompletion(
+    state: ClientState,
+    client: CodexAppServerClient,
+    key: string,
+    threadId: string,
+    turnId: string,
+    firstActivityTimeoutMs: number,
+    timeoutMs: number,
+  ): Promise<TurnCompletedNotification> {
+    const completed = state.completed.get(key);
+    if (completed) {
+      state.completed.delete(key);
+      state.activityBeforeWaiter.delete(key);
+      return Promise.resolve(completed);
+    }
+    return new Promise((resolve, reject) => {
+      const rejectForTimeout = (kind: 'firstActivity' | 'total') => {
+        const waiter = state.waiters.get(key);
+        if (!waiter) return;
+        state.waiters.delete(key);
+        this.clearWaiter(waiter);
+        void client.request('turn/interrupt', { threadId, turnId }).catch(() => undefined);
+        reject(new CodexTurnTimeoutError(kind));
+      };
+      const hadActivity = state.activityBeforeWaiter.delete(key);
+      const firstActivityTimer = hadActivity ? null : setTimeout(
+        () => rejectForTimeout('firstActivity'),
+        Math.max(1, firstActivityTimeoutMs),
+      );
+      const totalTimer = setTimeout(() => rejectForTimeout('total'), Math.max(1, timeoutMs));
+      firstActivityTimer?.unref();
+      totalTimer.unref();
+      state.waiters.set(key, { resolve, reject, firstActivityTimer, totalTimer, threadId, turnId });
+    });
+  }
+
+  private markActivity(state: ClientState, key: string): void {
+    const waiter = state.waiters.get(key);
+    if (!waiter) {
+      state.activityBeforeWaiter.add(key);
+      return;
+    }
+    if (!waiter.firstActivityTimer) return;
+    clearTimeout(waiter.firstActivityTimer);
+    waiter.firstActivityTimer = null;
+  }
+
+  private clearWaiter(waiter: CompletionWaiter): void {
+    if (waiter.firstActivityTimer) clearTimeout(waiter.firstActivityTimer);
+    clearTimeout(waiter.totalTimer);
+  }
+
+  private isModelActivityItem(item: ThreadItem): boolean {
+    return item.type === 'agentMessage'
+      || item.type === 'plan'
+      || item.type === 'reasoning'
+      || item.type === 'dynamicToolCall'
+      || item.type === 'collabAgentToolCall'
+      || item.type === 'subAgentActivity';
+  }
+
+  private turnKey(threadId: string, turnId: string): string {
+    return `${threadId}:${turnId}`;
+  }
+}

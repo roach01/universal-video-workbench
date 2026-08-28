@@ -36,6 +36,8 @@ export class RunsService {
   ) {}
 
   async create(userId: string, input: CreateRunInput, batchId?: string) {
+    const agentLock = await this.prisma.agentProjectLock.findUnique({ where: { projectId: input.projectId } });
+    if (agentLock) throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 正在编排该画布，请先停止 Agent', HttpStatus.CONFLICT);
     const canvas = await this.prisma.canvas.findFirst({
       where: { projectId: input.projectId, project: { userId, deletedAt: null } },
       include: { project: true },

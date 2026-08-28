@@ -10,6 +10,7 @@ import ImageProviderSettings from './ImageProviderSettings';
 import GenerationDefaultsSettings from './GenerationDefaultsSettings';
 import TextProviderSettings from './TextProviderSettings';
 import NetworkPolicySettings from './NetworkPolicySettings';
+import CodexAgentSettings from './CodexAgentSettings';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -93,6 +94,7 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
   return (
     <section className="portal-content settings-view">
       <header className="portal-heading compact"><h1>系统设置</h1></header>
+      <CodexAgentSettings notify={notify} />
       <GenerationDefaultsSettings notify={notify} />
       {isAdmin && <NetworkPolicySettings notify={notify} />}
       <TextProviderSettings notify={notify} />

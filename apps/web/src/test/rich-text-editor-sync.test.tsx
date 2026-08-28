@@ -19,6 +19,27 @@ const upstreamNode = (name: string): WorkflowNode => ({
 });
 
 describe('RichTextEditor mention labels', () => {
+  it('allows Agent prompts to mention a canvas node before it has output', async () => {
+    const node = upstreamNode('开场文本');
+    delete node.data.output;
+    const value = {
+      html: '<p><span data-type="mention" data-id="source-node" data-label="开场文本"></span></p>',
+      template: '{{node:source-node}}',
+      mentions: ['source-node'],
+    };
+    const { container } = render(<RichTextEditor
+      value={value}
+      fallback=""
+      upstream={[]}
+      mentionCandidates={[node]}
+      onChange={vi.fn()}
+      onHighlight={vi.fn()}
+    />);
+
+    await waitFor(() => expect(container.querySelector('.rich-mention')).toHaveTextContent('@开场文本'));
+    expect(container.querySelector('.rich-mention-shell')).not.toHaveClass('invalid');
+  });
+
   it('updates an inserted mention when its upstream node is renamed', async () => {
     const value = {
       html: '<p><span data-type="mention" data-id="source-node" data-label="旧名称"></span></p>',

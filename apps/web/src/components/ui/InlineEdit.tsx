@@ -7,9 +7,10 @@ interface InlineEditProps {
   onCommit: (value: string) => void;
   maxLength?: number;
   className?: string;
+  disabled?: boolean;
 }
 
-export default function InlineEdit({ value, label, onCommit, maxLength = 120, className = '' }: InlineEditProps) {
+export default function InlineEdit({ value, label, onCommit, maxLength = 120, className = '', disabled = false }: InlineEditProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -30,7 +31,7 @@ export default function InlineEdit({ value, label, onCommit, maxLength = 120, cl
 
   return (
     <div className={`inline-edit nodrag nowheel ${editing ? 'is-editing' : ''} ${className}`.trim()} data-state={editing ? 'editing' : 'view'}>
-      {editing ? (
+      {disabled ? <div className="inline-edit-view is-locked"><span className="inline-edit-value">{value}</span></div> : editing ? (
         <form
           className="inline-edit-form"
           onSubmit={(event) => { event.preventDefault(); commit(); }}

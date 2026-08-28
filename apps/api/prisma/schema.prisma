@@ -82,6 +82,17 @@ enum UserRole {
   USER
 }
 
+enum AgentSessionStatus {
+  QUEUED
+  PLANNING
+  RUNNING
+  REVIEWING
+  STOPPING
+  STOPPED
+  SUCCEEDED
+  FAILED
+}
+
 model User {
   id                                  String           @id @default(cuid()) @db.VarChar(30)
   email                               String           @unique @db.VarChar(191)
@@ -104,6 +115,10 @@ model User {
   runs            Run[]
   batches         Batch[]
   auditLogs       AuditLog[]
+  agentProviderSetting AgentProviderSetting?
+  agentSessions   AgentSession[]
+  agentProjectLocks AgentProjectLock[]
+  agentOperations AgentOperation[]
 }
 
 model ComfyUiConfig {
@@ -165,6 +180,9 @@ model Project {
   runs         Run[]
   batches      Batch[]
   sourceAssets Asset[]   @relation("AssetSourceProject")
+  agentSessions AgentSession[]
+  agentProjectLock AgentProjectLock?
+  agentOperations AgentOperation[]
 
   @@index([userId, deletedAt, updatedAt])
 }
@@ -387,6 +405,103 @@ model SkillVersion {
   skill          Skill           @relation(fields: [skillId], references: [id], onDelete: Cascade)
 
   @@unique([skillId, version])
+}
+
+model AgentProviderSetting {
+  id              String   @id @default(cuid()) @db.VarChar(30)
+  userId          String   @unique @db.VarChar(30)
+  modelId         String?  @db.VarChar(255)
+  reasoningEffort String?  @db.VarChar(32)
+  proxyUrl        String?  @db.VarChar(1000)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AgentSession {
+  id                 String             @id @default(cuid()) @db.VarChar(30)
+  userId             String             @db.VarChar(30)
+  projectId          String             @db.VarChar(30)
+  status             AgentSessionStatus @default(QUEUED)
+  title              String             @default("历史对话") @db.VarChar(120)
+  prompt             String             @db.LongText
+  snapshotGraph      Json
+  startRevision      Int
+  finalRevision      Int?
+  lease              Int                @default(1)
+  nextEventSeq       Int                @default(1)
+  brainType          String             @default("codex") @db.VarChar(16)
+  textProviderConfigId String?           @db.VarChar(30)
+  modelId            String             @db.VarChar(255)
+  reasoningEffort    String             @db.VarChar(32)
+  directorThreadId   String?            @db.VarChar(255)
+  storyThreadId      String?            @db.VarChar(255)
+  architectThreadId  String?            @db.VarChar(255)
+  reviewerThreadId   String?            @db.VarChar(255)
+  warnings           Json?
+  errorCode          String?            @db.VarChar(100)
+  errorMessage       String?            @db.Text
+  startedAt          DateTime?
+  finishedAt         DateTime?
+  undoneAt           DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  lock               AgentProjectLock?
+  operations         AgentOperation[]
+  events             AgentEvent[]
+
+  @@index([userId, projectId, createdAt])
+  @@index([status, updatedAt])
+}
+
+model AgentProjectLock {
+  projectId String       @id @db.VarChar(30)
+  userId    String       @db.VarChar(30)
+  sessionId String       @unique @db.VarChar(30)
+  lease     Int          @default(1)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  project   Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session   AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt])
+}
+
+model AgentOperation {
+  id             String       @id @default(cuid()) @db.VarChar(30)
+  sessionId      String       @db.VarChar(30)
+  userId         String       @db.VarChar(30)
+  projectId      String       @db.VarChar(30)
+  requestId      String       @db.VarChar(128)
+  lease          Int
+  baseRevision   Int
+  resultRevision Int
+  operations     Json
+  idMap          Json
+  createdAt      DateTime     @default(now())
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project        Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, requestId])
+  @@unique([projectId, resultRevision])
+  @@index([sessionId, createdAt])
+}
+
+model AgentEvent {
+  id        String       @id @default(cuid()) @db.VarChar(30)
+  sessionId String       @db.VarChar(30)
+  seq       Int
+  type      String       @db.VarChar(64)
+  payload   Json
+  createdAt DateTime     @default(now())
+  session   AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, seq])
+  @@index([sessionId, createdAt])
 }
 
 model AuditLog {

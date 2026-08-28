@@ -14,6 +14,12 @@ function jsonStringArray(value: Prisma.JsonValue): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
+export const DEEPSEEK_RESPONSES_MODELS = [
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
+  'deepseek-v4-flash-vision-exp',
+] as const;
+
 @Injectable()
 export class TextProviderConfigsService {
   constructor(
@@ -25,6 +31,22 @@ export class TextProviderConfigsService {
   async list(userId: string) {
     const configs = await this.prisma.textProviderConfig.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' } });
     return configs.map((config) => this.toDto(config));
+  }
+
+  async resolveAgentConnection(userId: string, configId: string, modelId: string): Promise<{
+    connection: TextProviderConnection;
+    availableModels: string[];
+  }> {
+    const config = await this.requireConfig(userId, configId);
+    const responsesModels = this.modelIds(config).filter((model) => DEEPSEEK_RESPONSES_MODELS.includes(model as (typeof DEEPSEEK_RESPONSES_MODELS)[number]));
+    if (config.kind !== 'deepseek' || new URL(config.baseUrl).origin !== DEEPSEEK_BASE_URL || !responsesModels.includes(modelId)) {
+      throw new DomainError(
+        'AGENT_RESPONSES_MODEL_UNAVAILABLE',
+        '所选生文模型不支持当前 Agent 所需的 Responses API',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+    return { connection: this.providers.connection(config), availableModels: responsesModels };
   }
 
   async mediaNamingPreference(userId: string) {
