@@ -51,6 +51,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   output?: NodeOutput;
   highlighted?: boolean;
   interactionLocked?: boolean;
+  runLocked?: boolean;
   agentUpdated?: boolean;
   disabled?: boolean;
   status?: '就绪' | '运行中' | '完成' | '失败';

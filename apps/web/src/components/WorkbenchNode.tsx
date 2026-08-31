@@ -155,11 +155,11 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         ) : <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />}
         {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
-          {runnable && <AppTooltip content={data.interactionLocked ? 'Agent 正在编排画布' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
+          {runnable && <AppTooltip content={data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
             type="button"
             className="flow-node-run nodrag nopan"
             aria-label="运行到此节点"
-            disabled={Boolean(data.interactionLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
+            disabled={Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
           >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>}

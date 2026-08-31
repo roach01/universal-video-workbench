@@ -433,7 +433,13 @@ export default function CanvasPage() {
 
   const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL', targetNodeId?: string) => {
     if (!projectId) return;
-    if (agentActive) { notify('Agent 编排期间不能运行节点'); return; }
+    if (agentActive) {
+      const targetNode = targetNodeId ? canvasRef.current?.graph.nodes.find((node) => node.id === targetNodeId) : undefined;
+      if (!targetNode || !['NODE', 'THROUGH'].includes(mode) || (targetNode.type !== 'generate.image' && targetNode.type !== 'generate.video')) {
+        notify('Agent 编排期间只能运行已有的图片或视频节点');
+        return;
+      }
+    }
     if (await saveCanvas.flush() === false) {
       notify('画布保存失败，未创建运行');
       return;

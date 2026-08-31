@@ -36,6 +36,53 @@ describe('RunsService detail', () => {
     expect(prisma.canvas.findFirst).not.toHaveBeenCalled();
   });
 
+  it('allows an existing image node to generate while an Agent owns the project', async () => {
+    const now = new Date('2026-08-31T10:00:00.000Z');
+    const graph = {
+      nodes: [{
+        id: 'image-1', type: 'generate.image', name: '镜头关键帧', position: { x: 0, y: 0 },
+        config: { prompt: '白白站在客厅门口', size: '9:16', resolution: '2k', imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      run: { create: vi.fn().mockResolvedValue({
+        id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'image-1', status: 'QUEUED', progress: 0, attempt: 1,
+        errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'node-run-1', nodeId: 'image-1' }],
+      }) },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await expect(service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'image-1' })).resolves.toMatchObject({
+      id: 'run-1', targetNodeId: 'image-1', status: 'QUEUED',
+    });
+    expect(transaction.run.create).toHaveBeenCalledOnce();
+  });
+
+  it('keeps non-media node runs blocked while an Agent owns the project', async () => {
+    const graph = {
+      nodes: [{
+        id: 'text-1', type: 'generate.text', name: '文案', position: { x: 0, y: 0 },
+        config: { ...textSelection, prompt: '改写文案' },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).create('user-1', {
+      projectId: 'project-1', mode: 'NODE', targetNodeId: 'text-1',
+    })).rejects.toMatchObject({ code: 'AGENT_SESSION_ACTIVE', status: 409 });
+  });
+
   it('runs available canvas branches when ComfyUI video is not configured', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {
