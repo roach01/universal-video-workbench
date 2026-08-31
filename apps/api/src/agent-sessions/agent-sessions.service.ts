@@ -227,6 +227,7 @@ interface DirectorControl {
   createdNodeTypes?: Map<string, CanvasGraph['nodes'][number]['type']>;
   referenceAssetNodeIds?: Set<string>;
   visionEnabled?: boolean;
+  waitingForAnswer?: Promise<AgentQuestionResolution>;
 }
 
 interface AgentQuestionResult {
@@ -236,15 +237,22 @@ interface AgentQuestionResult {
   selectedOption: { label: string; description: string; action?: 'answer' | 'approve' | 'revise' } | null;
 }
 
+interface AgentQuestionResolution {
+  question: AgentQuestion;
+  result: AgentQuestionResult;
+}
+
 interface AgentContinuation {
   message: string;
 }
 
 interface PendingAgentQuestion {
   binding: AgentToolBinding;
+  callId: string;
   question: AgentQuestion;
   control: DirectorControl;
-  resolve: (result: AgentQuestionResult) => void;
+  answer: Promise<AgentQuestionResolution>;
+  resolve: (resolution: AgentQuestionResolution) => void;
   reject: (error: unknown) => void;
 }
 
@@ -308,6 +316,13 @@ export class AgentSessionsService {
 
   async message(userId: string, sessionId: string, input: AgentSessionMessageInput): Promise<AgentSessionDto> {
     const session = await this.store.getRecord(userId, sessionId);
+    if (this.pendingQuestions.has(sessionId) || this.directorControls.get(sessionId)?.waitingForAnswer) {
+      throw new DomainError(
+        'AGENT_QUESTION_PENDING',
+        '当前问题尚未回答；请在问题卡片中选择选项或使用“用户作答”，也可以停止 Agent。',
+        HttpStatus.CONFLICT,
+      );
+    }
     const referencedNodes = await this.sessionReferencedNodes(userId, sessionId, input.referencedNodeIds);
     if (['STOPPED', 'SUCCEEDED', 'FAILED'].includes(session.status)) {
       const selection = await this.resolveStoredSelection(userId, session);
@@ -393,6 +408,9 @@ export class AgentSessionsService {
         ...(result.selectedOption?.action ? { action: result.selectedOption.action } : {}),
         ...(input.kind === 'option' ? { optionId: input.optionId } : {}),
       });
+      await this.store.appendSessionEvent(userId, sessionId, pending.binding.lease, 'tool.completed', {
+        role: 'director', name: 'user.ask', callId: pending.callId, result: this.toInputJson(result),
+      });
     } catch (error) {
       pending.reject(error);
       throw error;
@@ -405,7 +423,8 @@ export class AgentSessionsService {
         delete pending.control.approvedStoryProposal;
       }
     }
-    pending.resolve(result);
+    await this.runtime.interrupt?.(userId, pending.binding.threadId).catch(() => false);
+    pending.resolve({ question: pending.question, result });
   }
 
   private async execute(
@@ -416,6 +435,7 @@ export class AgentSessionsService {
     continuation?: AgentContinuation,
   ): Promise<void> {
     let directorThreadId = '';
+    let releaseRuntime: (() => void) | null = null;
     let lease = 1;
     try {
       const record = await this.store.getRecord(userId, sessionId);
@@ -477,6 +497,7 @@ export class AgentSessionsService {
         dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
         toolHandler: handler,
         onCollaborationEvent: (event) => {
+          if (control.waitingForAnswer) return;
           this.recordCollaborationEvent(control, event);
           return this.store.appendSessionEvent(
             userId,
@@ -487,6 +508,7 @@ export class AgentSessionsService {
           );
         },
       });
+      releaseRuntime = await this.runtime.retainThread(userId, directorThreadId);
       await this.store.registerThread(userId, sessionId, lease, 'director', directorThreadId, {
         parentRole: 'orchestrator',
         task: '理解需求、按需委派只读子 Agent，并渐进修改画布',
@@ -515,10 +537,19 @@ export class AgentSessionsService {
         control.approvedStoryProposal,
         conversationHistory,
       );
-      for (let attempt = 0; attempt < 3 && !control.finishRequested; attempt += 1) {
-        const turn = await this.runAgentTurn(userId, sessionId, lease, 'director', directorThreadId, nextMessage);
+      let completionAttempts = 0;
+      while (completionAttempts < 3 && !control.finishRequested) {
+        const turn = await this.runAgentTurn(userId, sessionId, lease, 'director', directorThreadId, nextMessage, control);
         await this.runtime.flushCollaborationEvents(userId, directorThreadId);
+        const waitingForAnswer = control.waitingForAnswer;
+        if (waitingForAnswer) {
+          const resolution = await waitingForAnswer;
+          if (control.waitingForAnswer === waitingForAnswer) delete control.waitingForAnswer;
+          nextMessage = this.questionAnswerPrompt(resolution);
+          continue;
+        }
         this.assertCompleted(turn, 'DIRECTOR_TURN_FAILED');
+        completionAttempts += 1;
         nextMessage = `你尚未调用 ${this.finishToolName(selection.runtimeProfile.type)}。继续处理任务；如果需要专门分析，由你自行编写任务并委派只读子 Agent。画布结构完成后调用完成工具。`;
       }
       if (!control.finishRequested) throw new DomainError('DIRECTOR_DID_NOT_FINISH', 'Director 未调用 canvas.finish');
@@ -528,9 +559,10 @@ export class AgentSessionsService {
       const message = error instanceof Error ? error.message : 'Agent Session 执行失败';
       await this.store.fail(userId, sessionId, lease, code, message).catch(() => undefined);
     } finally {
-      this.directorControls.delete(sessionId);
       this.cancelPendingQuestion(sessionId, 'Agent Session 已结束，待回答问题已取消');
+      this.directorControls.delete(sessionId);
       if (directorThreadId) await this.runtime.forgetThreadTree(userId, directorThreadId).catch(() => undefined);
+      releaseRuntime?.();
     }
   }
 
@@ -541,6 +573,7 @@ export class AgentSessionsService {
     role: 'director',
     threadId: string,
     message: string,
+    control?: DirectorControl,
   ): Promise<CodexAgentTurnResult> {
     let eventQueue = Promise.resolve();
     let receivedFirstDelta = false;
@@ -558,6 +591,7 @@ export class AgentSessionsService {
         firstActivityTimeoutMs: 90_000,
         timeoutMs: 15 * 60_000,
         onDelta: (delta, channel, context) => {
+          if (control?.waitingForAnswer) return;
           const firstDelta = !receivedFirstDelta;
           receivedFirstDelta = true;
           eventQueue = eventQueue
@@ -607,6 +641,13 @@ export class AgentSessionsService {
     toolContext: CodexDynamicToolContext,
     control: DirectorControl,
   ): Promise<unknown> {
+    if (control.waitingForAnswer) {
+      throw new DomainError(
+        'AGENT_QUESTION_PENDING',
+        '当前问题尚未回答，Director 已暂停，不能调用其他工具。',
+        HttpStatus.CONFLICT,
+      );
+    }
     await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'tool.started', {
       role: 'director', name, callId: toolContext.callId, arguments: name === 'canvas.image' ? this.imageToolEventArguments(args) : args,
     });
@@ -646,20 +687,22 @@ export class AgentSessionsService {
         finishInputSchema.parse(args);
         result = await this.finishCanvas(binding, control);
       } else if (name === 'user.ask') {
-        result = await this.askUser(binding, agentQuestionDraftSchema.parse(args), control);
+        result = await this.askUser(binding, agentQuestionDraftSchema.parse(args), control, toolContext.callId);
       } else {
         throw new DomainError('AGENT_TOOL_FORBIDDEN', `未授权的动态工具：${name}`, HttpStatus.FORBIDDEN);
       }
-      const imageEventResult = name === 'canvas.image' ? this.imageToolEventResult(args, result) : undefined;
-      const summary = (name === 'canvas.create' || name === 'canvas.group' || name === 'canvas.apply') && result && typeof result === 'object'
-        ? {
-          role: 'director', name, callId: toolContext.callId,
-          revision: (result as { revision?: unknown }).revision,
-          operationCount: (result as { operations?: unknown[] }).operations?.length ?? 0,
-          result: this.toolEventResult(name, result),
-        }
-        : { role: 'director', name, callId: toolContext.callId, result: imageEventResult ?? this.toolEventResult(name, result) };
-      await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'tool.completed', summary as Prisma.InputJsonValue);
+      if (name !== 'user.ask') {
+        const imageEventResult = name === 'canvas.image' ? this.imageToolEventResult(args, result) : undefined;
+        const summary = (name === 'canvas.create' || name === 'canvas.group' || name === 'canvas.apply') && result && typeof result === 'object'
+          ? {
+            role: 'director', name, callId: toolContext.callId,
+            revision: (result as { revision?: unknown }).revision,
+            operationCount: (result as { operations?: unknown[] }).operations?.length ?? 0,
+            result: this.toolEventResult(name, result),
+          }
+          : { role: 'director', name, callId: toolContext.callId, result: imageEventResult ?? this.toolEventResult(name, result) };
+        await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'tool.completed', summary as Prisma.InputJsonValue);
+      }
       return result;
     } catch (error) {
       await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'tool.failed', {
@@ -1490,7 +1533,8 @@ export class AgentSessionsService {
     binding: AgentToolBinding,
     draft: z.infer<typeof agentQuestionDraftSchema>,
     control: DirectorControl,
-  ): Promise<AgentQuestionResult> {
+    callId: string,
+  ): Promise<{ status: 'waiting_for_user'; questionId: string }> {
     if (this.pendingQuestions.has(binding.sessionId)) {
       throw new DomainError('AGENT_QUESTION_ALREADY_PENDING', '当前已有一个问题等待用户回答', HttpStatus.CONFLICT);
     }
@@ -1515,22 +1559,25 @@ export class AgentSessionsService {
       ...(draft.proposal ? { proposal: draft.proposal } : {}),
       options: draft.options.map((option) => ({ id: globalThis.crypto.randomUUID(), ...option })),
     };
-    let resolve!: (result: AgentQuestionResult) => void;
+    let resolve!: (resolution: AgentQuestionResolution) => void;
     let reject!: (error: unknown) => void;
-    const answer = new Promise<AgentQuestionResult>((resolveQuestion, rejectQuestion) => {
+    const answer = new Promise<AgentQuestionResolution>((resolveQuestion, rejectQuestion) => {
       resolve = resolveQuestion;
       reject = rejectQuestion;
     });
     void answer.catch(() => undefined);
-    this.pendingQuestions.set(binding.sessionId, { binding, question, control, resolve, reject });
+    control.waitingForAnswer = answer;
+    this.pendingQuestions.set(binding.sessionId, { binding, callId, question, control, answer, resolve, reject });
     try {
       await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.question', question as Prisma.InputJsonValue);
     } catch (error) {
       this.pendingQuestions.delete(binding.sessionId);
+      if (control.waitingForAnswer === answer) delete control.waitingForAnswer;
       reject(error);
       throw error;
     }
-    return answer;
+    setImmediate(() => { void this.runtime.interrupt?.(binding.userId, binding.threadId).catch(() => false); });
+    return { status: 'waiting_for_user', questionId: question.id };
   }
 
   private cancelPendingQuestion(sessionId: string, message: string): void {
@@ -1538,6 +1585,20 @@ export class AgentSessionsService {
     if (!pending) return;
     this.pendingQuestions.delete(sessionId);
     pending.reject(new DomainError('AGENT_QUESTION_CANCELLED', message, HttpStatus.CONFLICT));
+  }
+
+  private questionAnswerPrompt({ question, result }: AgentQuestionResolution): string {
+    return [
+      '用户已回答上一条阻塞问题。只使用这次明确回答继续处理；不要把未选择的选项当作用户意图。',
+      JSON.stringify({
+        type: 'user.answer',
+        questionId: question.id,
+        question: question.question,
+        answer: result.answer,
+        selectedOption: result.selectedOption,
+      }),
+      '如果仍存在会实质影响结果的必要问题，继续调用 user.ask，并再次等待回答；否则继续当前任务。',
+    ].join('\n');
   }
 
   private async resolveSelection(userId: string, brain: AgentBrain): Promise<AgentSelection> {

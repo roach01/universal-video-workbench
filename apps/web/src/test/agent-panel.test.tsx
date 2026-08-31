@@ -279,6 +279,30 @@ describe('AgentPanel', () => {
     expect(screen.queryByText('思考摘要')).not.toBeInTheDocument();
   });
 
+  it('shows a failed hidden confirmation tool instead of leaving only a loader', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '短剧编排', status: 'RUNNING', prompt: '生成短剧', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'tool.started', payload: { role: 'director', name: 'user.ask', callId: 'ask-1' }, createdAt: now },
+        { seq: 2, type: 'tool.failed', payload: {
+          role: 'director', name: 'user.ask', callId: 'ask-1',
+          message: '提交短剧方案前，必须先完成至少一次只读子 Agent 剧本分析。',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.getByText('工具调用失败')).toBeInTheDocument();
+    expect(screen.getByText('user.ask', { selector: 'code' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('user.ask', { selector: 'code' }));
+    expect(screen.getByText(/必须先完成至少一次只读子 Agent 剧本分析/)).toBeInTheDocument();
+  });
+
   it('expands tool calls to show their arguments and returned facts', () => {
     const now = new Date().toISOString();
     render(<AgentPanel
@@ -379,7 +403,7 @@ describe('AgentPanel', () => {
     expect(within(message).getByText(/12\.5k Token/)).toHaveAttribute('title', '输入 10k · 输出 2.5k');
   });
 
-  it('renders 1–4 alignment choices, keeps a free-form answer, and shows option submission immediately', () => {
+  it('renders 1–4 alignment choices plus an in-list user answer option', () => {
     const onAnswer = vi.fn();
     const now = new Date().toISOString();
     render(<AgentPanel
@@ -409,7 +433,11 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('button', { name: /细致/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /镜头级/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /资产级/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /用户作答/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText('自己回答')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
     expect(screen.getByLabelText('自己回答')).toBeInTheDocument();
+    expect(screen.getByLabelText('回答选项')).toContainElement(screen.getByLabelText('自己回答'));
     expect(within(screen.getByLabelText('Agent 对齐问题')).getByRole('button', { name: '停止 Agent' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /细致/ }));
     expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-1', kind: 'option', optionId: 'option-2' });
@@ -448,6 +476,7 @@ describe('AgentPanel', () => {
     expect(proposal).toHaveTextContent('0–5s发现可疑快递建立悬念');
     expect(screen.getByRole('button', { name: /确认制作/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /继续修改/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
     expect(screen.getByLabelText('自己回答')).toHaveAttribute('placeholder', '说明希望怎么修改，或补充新的要求…');
   });
 
@@ -472,6 +501,7 @@ describe('AgentPanel', () => {
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={onAnswer} onUndo={vi.fn()}
     />);
 
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
     fireEvent.change(screen.getByLabelText('自己回答'), { target: { value: '按 45 秒成片拆分' } });
     fireEvent.click(screen.getByRole('button', { name: '提交自定义回答' }));
     expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-2', kind: 'text', text: '按 45 秒成片拆分' });

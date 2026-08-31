@@ -157,7 +157,7 @@ function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
       continue;
     }
     if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'tool.failed') {
-      if (hiddenMainTools.has(String(payload.name ?? ''))) continue;
+      if (event.type !== 'tool.failed' && hiddenMainTools.has(String(payload.name ?? ''))) continue;
       const id = typeof payload.callId === 'string'
         ? payload.callId
         : `${String(payload.role ?? 'director')}:${String(payload.name ?? 'tool')}`;
@@ -515,9 +515,10 @@ function AgentQuestionComposer({
   onStop,
 }: { question: AgentQuestion; busy: boolean; stopping: boolean; onAnswer: (input: AgentSessionAnswerInput) => void | Promise<void>; onStop: () => void }) {
   const [text, setText] = useState('');
+  const [customOpen, setCustomOpen] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
-  useEffect(() => { setText(''); setSubmitting(null); }, [question.id]);
-  const locked = busy || submitting !== null;
+  useEffect(() => { setText(''); setCustomOpen(false); setSubmitting(null); }, [question.id]);
+  const locked = busy || stopping || submitting !== null;
   const submit = (key: string, input: AgentSessionAnswerInput) => {
     if (locked) return;
     setSubmitting(key);
@@ -529,9 +530,9 @@ function AgentQuestionComposer({
   };
   const storyApproval = question.purpose === 'story-approval' && question.proposal;
   return <section className="agent-question-composer" aria-label="Agent 对齐问题">
-    <div className="agent-question-heading"><span>{question.header}</span><strong>{question.question}</strong><small>选一个，或者用自己的话回答</small></div>
+    <div className="agent-question-heading"><span>{question.header}</span><strong>{question.question}</strong><small>选择或提交回答前，Agent 将保持暂停</small></div>
     {storyApproval && <StoryProposalCard proposal={question.proposal!} label="待确认剧本方案" />}
-    <div className="agent-question-options">{question.options.map((option) => <button
+    <div className="agent-question-options" aria-label="回答选项">{question.options.map((option) => <button
       key={option.id}
       type="button"
       disabled={locked}
@@ -540,17 +541,26 @@ function AgentQuestionComposer({
       onClick={() => submit(option.id, { questionId: question.id, kind: 'option', optionId: option.id })}
     >{submitting === option.id
         ? <span className="agent-question-submitting"><LoaderCircle className="spin" size={14} />正在提交</span>
-        : <><strong>{option.label}</strong><small>{option.description}</small></>}</button>)}</div>
-    <div className="agent-question-own-answer">
-      <textarea aria-label="自己回答" value={text} disabled={locked} placeholder={storyApproval ? '说明希望怎么修改，或补充新的要求…' : '输入你自己的回答…'} onChange={(event) => setText(event.target.value)} />
-      <div className="agent-question-own-actions">
+        : <><strong>{option.label}</strong><small>{option.description}</small></>}</button>)}
+      {!customOpen ? <button
+        type="button"
+        className="agent-question-custom-trigger"
+        disabled={locked}
+        aria-label="用户作答：输入自己的回答"
+        aria-expanded="false"
+        onClick={() => setCustomOpen(true)}
+      ><strong>用户作答</strong><small>以上选项都不准确时，输入你自己的答案</small></button> : <div className="agent-question-custom-option">
+        <div><strong>用户作答</strong><small>这条内容将作为当前问题的唯一回答提交</small></div>
+        <div className="agent-question-own-answer">
+          <textarea aria-label="自己回答" value={text} disabled={locked} placeholder={storyApproval ? '说明希望怎么修改，或补充新的要求…' : '输入你自己的回答…'} onChange={(event) => setText(event.target.value)} />
         <button type="button" aria-label="提交自定义回答" aria-busy={submitting === 'custom'} disabled={locked || !text.trim()} onClick={() => {
           const answer = text.trim();
           if (answer) submit('custom', { questionId: question.id, kind: 'text', text: answer });
         }}>{submitting === 'custom' || busy ? <><LoaderCircle className="spin" size={14} /><span>正在提交</span></> : <Send size={14} />}</button>
-        <button type="button" className="agent-inline-stop" aria-label="停止 Agent" disabled={stopping} onClick={onStop}><Square size={12} fill="currentColor" /></button>
-      </div>
+        </div>
+      </div>}
     </div>
+    <div className="agent-question-footer"><span>未回答时不会继续运行</span><button type="button" className="agent-inline-stop" aria-label="停止 Agent" disabled={stopping} onClick={onStop}><Square size={12} fill="currentColor" /></button></div>
   </section>;
 }
 

@@ -52,12 +52,38 @@ describe('AgentSessionsService', () => {
     });
   });
 
+  it('drops model text emitted after a blocking user question begins', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const control = { finishRequested: false, warnings: [] } as Record<string, unknown>;
+    const runtime = {
+      runTurn: vi.fn(async ({ onDelta }: { onDelta?: (delta: string, channel: 'message', context: { turnId: string }) => Promise<void> }) => {
+        await onDelta?.('提问前说明', 'message', { turnId: 'turn-1' });
+        control.waitingForAnswer = new Promise(() => undefined);
+        await onDelta?.('这段等待期间文字不应出现', 'message', { turnId: 'turn-1' });
+        return { turnId: 'turn-1', status: 'interrupted', text: '', error: null };
+      }),
+    };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
+    const runAgentTurn = (service as unknown as {
+      runAgentTurn: (...args: unknown[]) => Promise<unknown>;
+    }).runAgentTurn.bind(service);
+
+    await runAgentTurn('user-1', 'session-1', 2, 'director', 'thread-1', '开始', control);
+
+    const deltas = store.appendSessionEvent.mock.calls
+      .filter((call) => call[3] === 'agent.text.delta')
+      .map((call) => (call[4] as { delta: string }).delta);
+    expect(deltas).toEqual(['提问前说明']);
+  });
+
   it('supports sequential user.ask rounds until the Director has aligned the request', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
-    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const runtime = { interrupt: vi.fn().mockResolvedValue(true) };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
     const invokeTool = (service as unknown as {
       handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
     }).handleDirectorTool.bind(service);
+    const control = { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [] } as Record<string, unknown>;
     const resultPromise = invokeTool(
       { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
       'user.ask',
@@ -70,7 +96,7 @@ describe('AgentSessionsService', () => {
         ],
       },
       { threadId: 'director', turnId: 'turn-1', callId: 'ask-1' },
-      { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [] },
+      control,
       {}, '', {}, {}, new Set(),
     );
 
@@ -81,10 +107,11 @@ describe('AgentSessionsService', () => {
       id: string;
       options: Array<{ id: string }>;
     };
-    const settled = vi.fn();
-    void resultPromise.then(settled);
-    await Promise.resolve();
-    expect(settled).not.toHaveBeenCalled();
+    const earlyState = await Promise.race([
+      resultPromise.then(() => 'returned'),
+      new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
+    ]);
+    const eventsBeforeAnswer = store.appendSessionEvent.mock.calls.map((call) => call[3]);
 
     await expect(service.answer('user-2', 'session-1', {
       questionId: questionPayload.id, kind: 'option', optionId: questionPayload.options[0]!.id,
@@ -93,7 +120,11 @@ describe('AgentSessionsService', () => {
       questionId: questionPayload.id, kind: 'option', optionId: questionPayload.options[1]!.id,
     });
 
-    await expect(resultPromise).resolves.toMatchObject({ answer: '细致', kind: 'option' });
+    expect(earlyState).toBe('returned');
+    await expect(resultPromise).resolves.toMatchObject({ status: 'waiting_for_user', questionId: questionPayload.id });
+    expect(eventsBeforeAnswer).toEqual(['tool.started', 'agent.question']);
+    expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director');
+    delete control.waitingForAnswer;
 
     const followUpPromise = invokeTool(
       { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
@@ -104,7 +135,7 @@ describe('AgentSessionsService', () => {
         options: [{ label: '5 秒', description: '节奏更舒展' }],
       },
       { threadId: 'director', turnId: 'turn-1', callId: 'ask-2' },
-      { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [] },
+      control,
     );
     await vi.waitFor(() => expect(store.appendSessionEvent.mock.calls.filter((call) => call[3] === 'agent.question')).toHaveLength(2));
     const followUpQuestion = store.appendSessionEvent.mock.calls.filter((call) => call[3] === 'agent.question')[1]?.[4] as { id: string };
@@ -112,11 +143,46 @@ describe('AgentSessionsService', () => {
       questionId: followUpQuestion.id, kind: 'text', text: '每镜 4 到 6 秒，按内容调整',
     });
 
-    await expect(followUpPromise).resolves.toMatchObject({ answer: '每镜 4 到 6 秒，按内容调整', kind: 'text' });
+    await expect(followUpPromise).resolves.toMatchObject({ status: 'waiting_for_user', questionId: followUpQuestion.id });
     expect(store.appendSessionEvent.mock.calls.map((call) => call[3])).toEqual([
       'tool.started', 'agent.question', 'user.answer', 'tool.completed',
       'tool.started', 'agent.question', 'user.answer', 'tool.completed',
     ]);
+  });
+
+  it('rejects ordinary Director messages while a user question is pending', async () => {
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      getRecord: vi.fn().mockResolvedValue({ id: 'session-1', status: 'RUNNING', directorThreadId: 'director', lease: 3 }),
+    };
+    const runtime = { interrupt: vi.fn().mockResolvedValue(true), steer: vi.fn().mockResolvedValue(true) };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+    const questionCall = invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'user.ask',
+      { header: '体量', question: '首季做几集？', options: [{ label: '6 集', description: '先完成一个短季' }] },
+      { threadId: 'director', turnId: 'turn-1', callId: 'ask-1' },
+      { finishRequested: false, warnings: [] },
+    );
+    await vi.waitFor(() => expect(store.appendSessionEvent).toHaveBeenCalledWith(
+      'user-1', 'session-1', 3, 'agent.question', expect.any(Object),
+    ));
+    const question = store.appendSessionEvent.mock.calls.find((call) => call[3] === 'agent.question')?.[4] as {
+      id: string;
+      options: Array<{ id: string }>;
+    };
+
+    await expect(service.message('user-1', 'session-1', { message: '先继续做', referencedNodeIds: [] }))
+      .rejects.toMatchObject({ code: 'AGENT_QUESTION_PENDING', status: 409 });
+    expect(runtime.steer).not.toHaveBeenCalled();
+
+    await service.answer('user-1', 'session-1', {
+      questionId: question.id, kind: 'option', optionId: question.options[0]!.id,
+    });
+    await questionCall;
   });
 
   it('does not let a collaborative story workflow write production nodes before story approval', async () => {
@@ -234,7 +300,10 @@ describe('AgentSessionsService', () => {
     await service.answer('user-1', 'session-1', {
       questionId: question.id, kind: 'option', optionId: approveOption.id,
     });
-    await expect(approval).resolves.toMatchObject({ selectedOption: { action: 'approve' } });
+    await expect(approval).resolves.toMatchObject({ status: 'waiting_for_user', questionId: question.id });
+    const waitingControl = control as typeof control & { waitingForAnswer?: Promise<unknown> };
+    await expect(waitingControl.waitingForAnswer).resolves.toMatchObject({ result: { selectedOption: { action: 'approve' } } });
+    delete waitingControl.waitingForAnswer;
     expect(control.storyApproved).toBe(true);
 
     await invokeTool(
@@ -366,21 +435,25 @@ describe('AgentSessionsService', () => {
     const invokeTool = (service as unknown as {
       handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
     }).handleDirectorTool.bind(service);
+    const control = { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [] } as Record<string, unknown>;
     const questionResult = invokeTool(
       { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
       'user.ask',
       { header: '方向', question: '选哪个方向？', options: [{ label: 'A', description: '方向 A' }] },
       { threadId: 'director', turnId: 'turn-1', callId: 'ask-1' },
-      { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [] },
+      control,
       {}, '', {}, {}, new Set(),
     );
-    const rejected = expect(questionResult).rejects.toMatchObject({ code: 'AGENT_QUESTION_CANCELLED' });
     await vi.waitFor(() => expect(store.appendSessionEvent).toHaveBeenCalledWith(
       'user-1', 'session-1', 3, 'agent.question', expect.any(Object),
     ));
+    await vi.waitFor(() => expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director'));
+    runtime.interrupt.mockClear();
+    const rejected = expect(control.waitingForAnswer as Promise<unknown>).rejects.toMatchObject({ code: 'AGENT_QUESTION_CANCELLED' });
 
     await service.stop('user-1', 'session-1');
 
+    await expect(questionResult).resolves.toMatchObject({ status: 'waiting_for_user' });
     await rejected;
     expect(store.beginStop).toHaveBeenCalledBefore(runtime.interrupt);
     expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director');
@@ -1429,6 +1502,7 @@ describe('AgentSessionsService', () => {
         started.push({ id, input });
         return id;
       }),
+      retainThread: vi.fn().mockResolvedValue(vi.fn()),
       runTurn: vi.fn(async ({ threadId, message, onDelta }: { threadId: string; message: string; onDelta?: (delta: string) => void }) => {
         const director = started[0]!;
         await director.input.onCollaborationEvent?.({
