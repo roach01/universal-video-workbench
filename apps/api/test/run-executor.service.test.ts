@@ -585,11 +585,23 @@ describe('RunExecutorService diagnostics', () => {
       nodes: [
         { id: 'asset-a', type: 'asset.reference', name: '首图', position: { x: 0, y: 0 }, config: { assetIds: ['image-a'] } },
         { id: 'asset-b', type: 'asset.reference', name: '尾图', position: { x: 0, y: 100 }, config: { assetIds: ['image-b'] } },
-        { id: 'video-node', type: 'generate.video', name: '视频生成', nameMode: 'auto', position: { x: 200, y: 50 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '镜头缓慢推进', durationSeconds: 12, aspectRatio: '9:16', resolution: '720p' } },
+        {
+          id: 'video-node', type: 'generate.video', name: '视频生成', nameMode: 'auto', position: { x: 200, y: 50 },
+          config: {
+            provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5',
+            prompt: '{{node:asset-b}} <Picture 2> {{node:asset-a}} <Picture 1> 镜头缓慢推进',
+            content: {
+              html: '<p><span data-type="mention" data-id="asset-b"></span> <span data-type="mention" data-id="asset-a"></span> 镜头缓慢推进</p>',
+              template: '{{node:asset-b}} <Picture 2> {{node:asset-a}} <Picture 1> 镜头缓慢推进',
+              mentions: ['asset-b', 'asset-a'],
+            },
+            durationSeconds: 12, aspectRatio: '9:16', resolution: '720p',
+          },
+        },
       ],
       edges: [
-        { id: 'a-video', source: 'asset-a', target: 'video-node' },
-        { id: 'b-video', source: 'asset-b', target: 'video-node' },
+        { id: 'a-video', source: 'asset-a', target: 'video-node', referenceRole: 'first-frame' },
+        { id: 'b-video', source: 'asset-b', target: 'video-node', referenceRole: 'last-frame' },
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -648,14 +660,15 @@ describe('RunExecutorService diagnostics', () => {
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('9:16 (Portrait Widescreen)');
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
     expect(invocation).toMatchObject({
-      prompt: '镜头缓慢推进',
+      prompt: '<Picture 2> <Picture 1> 镜头缓慢推进',
       promptBinding: { nodeId: '1', inputName: 'value' },
       assets: [
         { binding: { nodeId: '10', kind: 'image' }, filePath: 'C:\\tmp\\image-a.png' },
         { binding: { nodeId: 'uvb_image_1_10', kind: 'image' }, filePath: 'C:\\tmp\\image-b.png' },
       ],
     });
-    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('镜头缓慢推进') }));
+    expect(assets.materializeReadyAssets).toHaveBeenCalledWith('user-1', ['image-a', 'image-b'], expect.any(String));
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('<Picture 2> <Picture 1> 镜头缓慢推进') }));
     expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '双人篮球对决.mp4' }));
     expect(workflow).toEqual(frozenWorkflow);
   });
@@ -678,7 +691,7 @@ describe('RunExecutorService diagnostics', () => {
 
     expect(resolveVideoInputAssetIds(
       'video',
-      '{{node:person-a}} <Subject 1> 与 {{node:person-b}} <Subject 2> 打篮球',
+      '{{node:person-b}} <Subject 2> 打篮球',
       graph as never,
       [{ nodeId: 'optimizer', output: { kind: 'text', text: 'cached' } }],
     )).toEqual(['asset-a', 'asset-b']);

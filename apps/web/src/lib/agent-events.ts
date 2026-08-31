@@ -1,7 +1,10 @@
 import { agentEventSchema, type AgentEventDto } from '@uvb/contracts';
 import { apiFetch } from './api';
 
+export type AgentEventStreamState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'closed';
+
 export interface AgentEventStreamHandlers {
+  onOpen?: () => void;
   onEvent: (event: AgentEventDto) => void;
   onGap: (gap: { expected: number; actual: number }) => void;
 }
@@ -17,6 +20,7 @@ export async function openAgentEventStream(
     headers: { Accept: 'text/event-stream' },
     signal,
   });
+  handlers.onOpen?.();
   await parseAgentEventStream(response, handlers);
 }
 

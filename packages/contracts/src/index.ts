@@ -6,7 +6,7 @@ export const textModelIdSchema = z.string().trim().min(1).max(255);
 
 export const promptOptimizerTargetSchema = z.enum(['minimax-h3']);
 export type PromptOptimizerTarget = z.infer<typeof promptOptimizerTargetSchema>;
-export const promptReferenceRoleSchema = z.enum(['context', 'subject', 'first-frame', 'last-frame', 'style', 'scene', 'motion', 'audio', 'reference']);
+export const promptReferenceRoleSchema = z.enum(['context', 'subject', 'first-frame', 'last-frame', 'keyframe', 'style', 'scene', 'motion', 'audio', 'reference']);
 export type PromptReferenceRole = z.infer<typeof promptReferenceRoleSchema>;
 
 export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
@@ -58,6 +58,17 @@ export const emailSchema = z.string().trim().toLowerCase().email().max(191);
 
 export const canvasNodeNameModeSchema = z.enum(['auto', 'manual']);
 export type CanvasNodeNameMode = z.infer<typeof canvasNodeNameModeSchema>;
+export const canvasImageProductionRoleSchema = z.enum([
+  'character.turnaround',
+  'character-costume.turnaround',
+  'prop.turnaround',
+  'scene.anchor',
+  'shot.keyframe',
+]);
+export type CanvasImageProductionRole = z.infer<typeof canvasImageProductionRoleSchema>;
+export const canvasVideoProductionRoleSchema = z.enum(['camera.preview', 'shot.video']);
+export type CanvasVideoProductionRole = z.infer<typeof canvasVideoProductionRoleSchema>;
+export const canvasContinuityKeySchema = z.string().trim().min(1).max(120);
 const canvasResultArtifactKindSchema = z.enum(['TEXT', 'JSON', 'IMAGE', 'AUDIO', 'VIDEO', 'FILE']);
 export const canvasNodeResultArtifactSchema = z.object({
   assetId: idSchema.nullable(),
@@ -139,9 +150,14 @@ const baseNode = {
   disabled: z.boolean().optional(),
 };
 
+const imageAnalysisSchema = z.object({
+  assetId: idSchema,
+  text: z.string().trim().min(1).max(20_000),
+});
+
 export const canvasNodeSchema = z.discriminatedUnion('type', [
   z.object({ ...baseNode, type: z.literal('input.text'), config: z.object({ text: z.string().max(20_000), content: richTextContentSchema.optional() }) }),
-  z.object({ ...baseNode, type: z.literal('asset.reference'), config: z.object({ assetIds: z.array(z.string()).max(16), content: richTextContentSchema.optional() }) }),
+  z.object({ ...baseNode, type: z.literal('asset.reference'), config: z.object({ assetIds: z.array(z.string()).max(16), content: richTextContentSchema.optional(), imageAnalysis: imageAnalysisSchema.optional() }) }),
   z.object({
     ...baseNode,
     type: z.literal('optimize.prompt'),
@@ -173,7 +189,11 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       size: z.enum(['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16', '2:1', '1:2', '21:9', '9:21']).default('1:1'),
       resolution: z.enum(['1k', '2k', '4k']).default('1k'),
       imageAssetIds: z.array(z.string()).max(16).default([]),
+      productionRole: canvasImageProductionRoleSchema.optional(),
+      continuityKey: canvasContinuityKeySchema.optional(),
+      continuityKeys: z.array(canvasContinuityKeySchema).max(24).optional(),
       content: richTextContentSchema.optional(),
+      imageAnalysis: imageAnalysisSchema.optional(),
     }),
   }),
   z.object({
@@ -199,6 +219,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
+      productionRole: canvasVideoProductionRoleSchema.optional(),
       promptOptimization: z.object({
         targetModel: promptOptimizerTargetSchema.default('minimax-h3'),
         textProviderConfigId: idSchema.optional(),
@@ -237,7 +258,7 @@ export const canvasGraphSchema = z.object({
   nodes: z.array(canvasNodeSchema).max(500),
   edges: z.array(canvasEdgeSchema).max(2_000),
   groups: z.array(canvasGroupSchema).max(100).optional(),
-  viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number().min(0.1).max(4) }),
+  viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number().min(0.05).max(4) }),
 }).superRefine((graph, context) => {
   const groupIds = new Set<string>();
   for (const [index, group] of (graph.groups ?? []).entries()) {
@@ -309,11 +330,26 @@ export const canvasOperationSchema = z.discriminatedUnion('type', [
 ]);
 export type CanvasOperation = z.infer<typeof canvasOperationSchema>;
 
+export const canvasMutationOperationSchema = z.discriminatedUnion('type', [
+  updateCanvasNodeOperationSchema,
+  deleteCanvasNodeOperationSchema,
+  connectCanvasEdgeOperationSchema,
+  disconnectCanvasEdgeOperationSchema,
+  createCanvasGroupOperationSchema,
+  removeCanvasGroupOperationSchema,
+  canvasMoveOperationSchema,
+  canvasLayoutOperationSchema,
+]);
+
 export const canvasOperationBatchSchema = z.object({
   requestId: idSchema,
   operations: z.array(canvasOperationSchema).min(1).max(12),
 }).strict();
 export type CanvasOperationBatch = z.infer<typeof canvasOperationBatchSchema>;
+export const canvasMutationBatchSchema = z.object({
+  requestId: idSchema,
+  operations: z.array(canvasMutationOperationSchema).min(1).max(12),
+}).strict();
 
 export type CanvasOperationResult = {
   applied: boolean;
@@ -352,6 +388,34 @@ function assertCanvasOperationGraph(graph: CanvasGraph): void {
     return false;
   };
   if (graph.nodes.some((node) => visit(node.id))) throw new Error('画布操作会产生循环依赖');
+}
+
+function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<string, string>>): CanvasNode {
+  const resolveId = (id: string) => idMap[id] ?? id;
+  const rewriteTokens = (value: unknown) => typeof value === 'string'
+    ? value.replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => `{{node:${resolveId(nodeId)}}}`)
+    : value;
+  const config = { ...node.config } as Record<string, unknown>;
+  for (const key of ['text', 'prompt', 'input']) {
+    if (key in config) config[key] = rewriteTokens(config[key]);
+  }
+  if (config.content && typeof config.content === 'object' && !Array.isArray(config.content)) {
+    const content = { ...(config.content as Record<string, unknown>) };
+    content.template = rewriteTokens(content.template);
+    content.html = typeof content.html === 'string'
+      ? content.html.replace(/data-id=(['"])([^'"]+)\1/g, (_attribute, quote: string, nodeId: string) => `data-id=${quote}${resolveId(nodeId)}${quote}`)
+      : content.html;
+    if (Array.isArray(content.mentions)) {
+      content.mentions = content.mentions.map((nodeId) => typeof nodeId === 'string' ? resolveId(nodeId) : nodeId);
+    }
+    config.content = content;
+  }
+  if (config.referenceRoles && typeof config.referenceRoles === 'object' && !Array.isArray(config.referenceRoles)) {
+    config.referenceRoles = Object.fromEntries(
+      Object.entries(config.referenceRoles as Record<string, unknown>).map(([nodeId, role]) => [resolveId(nodeId), role]),
+    );
+  }
+  return canvasNodeSchema.parse({ ...node, config });
 }
 
 export function applyCanvasOperationBatch(
@@ -510,6 +574,16 @@ export function applyCanvasOperationBatch(
     }
   }
 
+  const touchedNodeIds = new Set(operations.flatMap((operation) => (
+    operation.type === 'node.add' || operation.type === 'node.update' ? [operation.node.id] : []
+  )));
+  graph.nodes = graph.nodes.map((node) => touchedNodeIds.has(node.id) ? rewriteCanvasNodeReferences(node, idMap) : node);
+  for (const [index, operation] of operations.entries()) {
+    if (operation.type === 'node.add' || operation.type === 'node.update') {
+      operations[index] = { ...operation, node: rewriteCanvasNodeReferences(operation.node, idMap) };
+    }
+  }
+
   const parsedGraph = canvasGraphSchema.parse(graph);
   assertCanvasOperationGraph(parsedGraph);
   return { applied: true, graph: parsedGraph, operations, idMap };
@@ -607,7 +681,7 @@ const agentQuestionOptionContentSchema = z.object({
 export const agentQuestionDraftSchema = z.object({
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
-  options: z.array(agentQuestionOptionContentSchema).min(1).max(3),
+  options: z.array(agentQuestionOptionContentSchema).min(1).max(4),
 }).strict();
 export type AgentQuestionDraft = z.infer<typeof agentQuestionDraftSchema>;
 
@@ -615,7 +689,7 @@ export const agentQuestionSchema = z.object({
   id: idSchema,
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
-  options: z.array(agentQuestionOptionContentSchema.extend({ id: idSchema })).min(1).max(3),
+  options: z.array(agentQuestionOptionContentSchema.extend({ id: idSchema })).min(1).max(4),
 }).strict();
 export type AgentQuestion = z.infer<typeof agentQuestionSchema>;
 
@@ -651,7 +725,7 @@ export type AgentSessionDto = z.infer<typeof agentSessionSchema>;
 
 export const agentEventTypeSchema = z.enum([
   'session.status', 'session.title', 'agent.started', 'agent.completed', 'agent.failed', 'agent.progress', 'agent.text.delta', 'agent.message',
-  'agent.question', 'user.answer',
+  'agent.question', 'agent.usage', 'user.answer',
   'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'warning', 'error',
 ]);
 export type AgentEventType = z.infer<typeof agentEventTypeSchema>;
@@ -692,6 +766,11 @@ export const saveCanvasInputSchema = z.object({
 export type SaveCanvasInput = z.infer<typeof saveCanvasInputSchema>;
 
 export const assetStatusSchema = z.enum(['UPLOADING', 'VERIFYING', 'READY', 'FAILED']);
+export const assetImageAnalysisSchema = z.object({
+  text: z.string().trim().min(1).max(20_000),
+  updatedAt: z.string().datetime(),
+}).strict();
+export type AssetImageAnalysis = z.infer<typeof assetImageAnalysisSchema>;
 export const assetSchema = z.object({
   id: idSchema,
   kind: assetKindSchema,
@@ -703,6 +782,7 @@ export const assetSchema = z.object({
   sourceProjectId: idSchema.nullable(),
   sourceType: z.enum(['UPLOAD', 'GENERATED']),
   createdAt: z.string(),
+  imageAnalysis: assetImageAnalysisSchema.nullable().optional(),
   accessUrl: z.string().url().optional(),
 });
 export type AssetDto = z.infer<typeof assetSchema>;
@@ -738,7 +818,8 @@ export const completeAssetUploadInputSchema = z.object({ etag: z.string().max(25
 export const updateAssetInputSchema = z.object({
   name: z.string().trim().min(1).max(255).optional(),
   folderId: idSchema.nullable().optional(),
-}).refine((value) => value.name !== undefined || value.folderId !== undefined, { message: '至少提供一个素材更新字段' });
+  imageAnalysis: z.object({ text: z.string().trim().min(1).max(20_000) }).strict().nullable().optional(),
+}).refine((value) => value.name !== undefined || value.folderId !== undefined || value.imageAnalysis !== undefined, { message: '至少提供一个素材更新字段' });
 export type UpdateAssetInput = z.infer<typeof updateAssetInputSchema>;
 
 export const runModeSchema = z.enum(['NODE', 'THROUGH', 'ALL', 'BATCH']);
@@ -1311,27 +1392,30 @@ const textProviderBaseUrlSchema = z.string().trim().url().max(1_000).superRefine
   }
 });
 const manualModelIdsSchema = z.array(textModelIdSchema).max(100).default([]);
+const visionModelIdsSchema = z.array(textModelIdSchema).max(100).default([]);
 
 export const createTextProviderConfigInputSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema }),
+  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema, visionModelIds: visionModelIdsSchema }),
   z.object({
     kind: z.literal('openai-compatible'),
     name: z.string().trim().min(1).max(120),
     baseUrl: textProviderBaseUrlSchema,
     apiKey: apiKeySchema,
     manualModelIds: manualModelIdsSchema,
+    visionModelIds: visionModelIdsSchema,
   }),
 ]);
 export type CreateTextProviderConfigInput = z.infer<typeof createTextProviderConfigInputSchema>;
 
 export const updateTextProviderConfigInputSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema.optional() }),
+  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema.optional(), visionModelIds: visionModelIdsSchema.optional() }),
   z.object({
     kind: z.literal('openai-compatible'),
     name: z.string().trim().min(1).max(120),
     baseUrl: textProviderBaseUrlSchema,
     apiKey: apiKeySchema.optional(),
     manualModelIds: manualModelIdsSchema,
+    visionModelIds: visionModelIdsSchema.optional(),
   }),
 ]);
 export type UpdateTextProviderConfigInput = z.infer<typeof updateTextProviderConfigInputSchema>;
@@ -1339,6 +1423,7 @@ export type UpdateTextProviderConfigInput = z.infer<typeof updateTextProviderCon
 export const textProviderModelSchema = z.object({
   id: textModelIdSchema,
   source: z.enum(['discovered', 'manual']),
+  supportsVision: z.boolean(),
 });
 export type TextProviderModelDto = z.infer<typeof textProviderModelSchema>;
 

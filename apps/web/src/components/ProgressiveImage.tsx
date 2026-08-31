@@ -52,7 +52,7 @@ export default function ProgressiveImage({
         alt={alt}
         loading={loading}
         decoding="async"
-        style={style}
+        style={{ ...style, maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
         onLoad={(event) => {
           const { naturalHeight, naturalWidth } = event.currentTarget;
           if (preserveAspectRatio && naturalHeight > 0 && naturalWidth > 0) setAspectRatio(`${naturalWidth} / ${naturalHeight}`);

@@ -147,6 +147,7 @@ model TextProviderConfig {
   apiKeyHint       String    @db.VarChar(16)
   discoveredModels Json
   manualModels     Json
+  visionModelIds   Json
   modelsFetchedAt  DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt

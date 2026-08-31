@@ -3,7 +3,7 @@ import path from 'node:path';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Asset, AssetFolder, AssetKind as PrismaAssetKind, Prisma } from '@prisma/client';
-import type { AssetKind, CreateAssetFolderInput, CreateAssetUploadInput, UpdateAssetFolderInput, UpdateAssetInput } from '@uvb/contracts';
+import type { AssetImageAnalysis, AssetKind, CreateAssetFolderInput, CreateAssetUploadInput, UpdateAssetFolderInput, UpdateAssetInput } from '@uvb/contracts';
 import { fileTypeFromBuffer } from 'file-type';
 import { extension as extensionForMime, lookup as lookupMime } from 'mime-types';
 import { nanoid } from 'nanoid';
@@ -15,6 +15,30 @@ import { AssetStorageService } from './asset-storage.service.js';
 
 const prismaKinds: Record<AssetKind, PrismaAssetKind> = { image: 'IMAGE', audio: 'AUDIO', video: 'VIDEO' };
 const apiKinds: Record<PrismaAssetKind, AssetKind> = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' };
+
+function metadataRecord(value: Prisma.JsonValue | null | undefined): Record<string, Prisma.JsonValue> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, Prisma.JsonValue> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item !== undefined) result[key] = item;
+  }
+  return result;
+}
+
+function imageAnalysisFromMetadata(value: Prisma.JsonValue | null | undefined): AssetImageAnalysis | null {
+  const analysis = metadataRecord(value).imageAnalysis;
+  if (!analysis || typeof analysis !== 'object' || Array.isArray(analysis)) return null;
+  return typeof analysis.text === 'string' && typeof analysis.updatedAt === 'string'
+    ? { text: analysis.text, updatedAt: analysis.updatedAt }
+    : null;
+}
+
+function metadataWithImageAnalysis(value: Prisma.JsonValue | null | undefined, analysis: AssetImageAnalysis | null): Prisma.InputJsonObject {
+  const next = metadataRecord(value) as Record<string, Prisma.InputJsonValue>;
+  if (analysis) next.imageAnalysis = analysis;
+  else delete next.imageAnalysis;
+  return next;
+}
 
 @Injectable()
 export class AssetsService {
@@ -134,11 +158,34 @@ export class AssetsService {
 
   async updateAsset(userId: string, assetId: string, input: UpdateAssetInput) {
     const asset = await this.requireAsset(userId, assetId, ['READY', 'FAILED', 'UPLOADING']);
+    if (input.imageAnalysis !== undefined && asset.kind !== 'IMAGE') {
+      throw new DomainError('ASSET_IMAGE_ANALYSIS_UNSUPPORTED', '只有图片素材可以保存识图结果', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    if (input.imageAnalysis && asset.status !== 'READY') {
+      throw new DomainError('ASSET_NOT_READY', '图片素材尚未就绪，不能保存识图结果', HttpStatus.CONFLICT);
+    }
+    const imageAnalysis = input.imageAnalysis === undefined ? undefined : input.imageAnalysis === null
+      ? null
+      : { text: input.imageAnalysis.text.trim(), updatedAt: new Date().toISOString() };
     const data = {
       ...(input.name === undefined ? {} : { originalName: sanitizeFilename(input.name) || asset.originalName }),
       ...(input.folderId === undefined ? {} : { folderId: input.folderId === null ? null : await this.resolveFolderId(userId, apiKinds[asset.kind], input.folderId) }),
+      ...(imageAnalysis === undefined ? {} : { metadata: metadataWithImageAnalysis(asset.metadata, imageAnalysis) }),
     };
     return this.toDto(await this.prisma.asset.update({ where: { id: asset.id }, data }));
+  }
+
+  async saveImageAnalysis(userId: string, assetId: string, text: string) {
+    const asset = await this.requireAsset(userId, assetId, ['READY']);
+    if (asset.kind !== 'IMAGE') {
+      throw new DomainError('ASSET_IMAGE_ANALYSIS_UNSUPPORTED', '只有图片素材可以保存识图结果', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const analysis = { text: text.trim(), updatedAt: new Date().toISOString() };
+    const updated = await this.prisma.asset.update({
+      where: { id: asset.id },
+      data: { metadata: metadataWithImageAnalysis(asset.metadata, analysis) },
+    });
+    return this.toDto(updated);
   }
 
   async createAccessUrl(userId: string, assetId: string, provider = false) {
@@ -287,7 +334,7 @@ export class AssetsService {
     return { id: folder.id, kind: apiKinds[folder.kind], name: folder.name, createdAt: folder.createdAt.toISOString(), updatedAt: folder.updatedAt.toISOString() };
   }
 
-  private toDto(asset: Pick<Asset, 'id' | 'kind' | 'status' | 'originalName' | 'mimeType' | 'size' | 'folderId' | 'sourceProjectId' | 'sourceType' | 'createdAt'>) {
+  private toDto(asset: Pick<Asset, 'id' | 'kind' | 'status' | 'originalName' | 'mimeType' | 'size' | 'folderId' | 'sourceProjectId' | 'sourceType' | 'createdAt'> & { metadata?: Prisma.JsonValue | null }) {
     return {
       id: asset.id,
       kind: apiKinds[asset.kind],
@@ -299,6 +346,7 @@ export class AssetsService {
       sourceProjectId: asset.sourceProjectId ?? null,
       sourceType: asset.sourceType,
       createdAt: asset.createdAt.toISOString(),
+      imageAnalysis: imageAnalysisFromMetadata(asset.metadata),
     };
   }
 

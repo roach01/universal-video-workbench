@@ -15,7 +15,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const comfyUiConfigs: Array<Record<string, unknown>> = [];
   const textProviderConfigs = [{
     id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
-    models: [{ id: 'deepseek-v4-flash', source: 'discovered' }], modelsFetchedAt: now, createdAt: now, updatedAt: now,
+    models: [{ id: 'deepseek-v4-flash', source: 'discovered', supportsVision: false }], modelsFetchedAt: now, createdAt: now, updatedAt: now,
   }];
   const skills = [{
     id: 'skill-1',
@@ -130,7 +130,11 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   });
   await page.route('**/mock-image/**', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 1_200));
-    await route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300" viewBox="0 0 200 300"><rect width="200" height="300" fill="#b9c8bf"/></svg>',
+    });
   });
   await page.route('**/mock-download/**', async (route) => {
     await route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Content-Disposition': 'attachment; filename="artifact.png"' }, body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
@@ -335,7 +339,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await reusableAsset.dragTo(canvas, { targetPosition: { x: 170, y: 310 } });
   const referenceCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: 'reference.png', exact: true }) });
   await expect(referenceCard).toBeVisible();
-  await expect(referenceCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+  await expect(referenceCard.locator('.progressive-image')).not.toHaveAttribute('data-layout', 'intrinsic');
   await expect(referenceCard.getByRole('img', { name: 'reference.png' })).toHaveCSS('object-fit', 'contain');
   const referenceFlowNodeId = await flowNodeId(referenceCard);
   expect(referenceFlowNodeId).toBeTruthy();
@@ -437,11 +441,16 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     await inspectorScroll.evaluate((element) => { element.scrollTop = 0; });
     expect(await inspector.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     const mentionBox = await videoReferenceRow.getByRole('button', { name: '@reference.png' }).boundingBox();
+    const tags = videoReferenceRow.locator('.h3-reference-tags');
+    await expect(tags).toContainText('<Picture 1>');
+    await expect(tags).toContainText('<Subject 1>');
+    const tagsBox = await tags.boundingBox();
     const roleBox = await videoReferenceRow.getByRole('combobox', { name: 'reference.png 引用用途' }).boundingBox();
     expect(Math.round(mentionBox?.height ?? 0)).toBe(32);
     expect(Math.round(roleBox?.height ?? 0)).toBe(34);
-    expect(Math.round(roleBox?.width ?? 0)).toBe(128);
-    expect(Math.round((roleBox?.x ?? 0) - ((mentionBox?.x ?? 0) + (mentionBox?.width ?? 0)))).toBe(10);
+    expect(Math.round(roleBox?.width ?? 0)).toBe(118);
+    expect(Math.round((tagsBox?.x ?? 0) - ((mentionBox?.x ?? 0) + (mentionBox?.width ?? 0)))).toBe(7);
+    expect(Math.round((roleBox?.x ?? 0) - ((tagsBox?.x ?? 0) + (tagsBox?.width ?? 0)))).toBe(7);
   };
   await verifyInspectorWidth(1440, 400);
   await inspector.getByRole('button', { name: '展开优化设置' }).click();
@@ -484,6 +493,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.getByRole('button', { name: '替换图片素材' }).click();
   const assetPicker = page.getByRole('dialog', { name: '替换图片素材' });
   await expect(assetPicker).toBeVisible();
+  await expect(assetPicker.getByRole('tree', { name: '素材文件夹' })).toBeVisible();
+  await expect(assetPicker.getByRole('treeitem', { name: '文件夹 图片', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(assetPicker.getByRole('button', { name: '图片', exact: true })).toBeVisible();
   await expect(assetPicker.getByRole('button', { name: /声音|视频/ })).toHaveCount(0);
   await expect(assetPicker.locator('.asset-row[aria-pressed="true"]')).toHaveCount(1);
@@ -656,54 +667,66 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   });
   await runPopover.getByTitle('刷新').click();
   const completedImageCard = page.locator(`.react-flow__node[data-id="${imageFlowNodeId}"]`).locator('.flow-card');
-  await expect(completedImageCard).toContainText('完成');
-  await expect(completedImageCard).toContainText('根据 @replacement.png');
+  await expect(completedImageCard).toHaveClass(/media-only-result/);
+  await page.getByLabel('画布节点大纲').getByRole('button', { name: '定妆图', exact: true }).click();
+  await expect(completedImageCard.locator('.flow-node-title')).toHaveCount(0);
+  await expect(completedImageCard.locator('.flow-node-prompt')).toHaveCount(0);
+  await expect(completedImageCard.locator('footer')).toHaveCount(0);
+  await expect(completedImageCard).not.toContainText('完成');
+  await expect(completedImageCard).not.toContainText('根据 @replacement.png');
   await expect(completedImageCard).not.toContainText('assetIds');
-  await expect(completedImageCard.getByText('图片加载中')).toBeVisible();
+  await expect(completedImageCard.getByText('图片加载中')).toHaveCount(0);
+  await expect(inspector).toContainText('根据 @replacement.png');
+  await expect(inspector).toContainText('定妆图.png');
   const generatedImage = completedImageCard.locator('.flow-node-output-media img');
   await generatedImage.scrollIntoViewIfNeeded();
   await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
-  await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+  await expect(completedImageCard.locator('.progressive-image')).not.toHaveAttribute('data-layout', 'intrinsic');
   await expect(completedImageCard.getByRole('img', { name: '定妆图.png' })).toBeVisible();
   await expect(completedImageCard.getByRole('img', { name: '定妆图.png' })).toHaveCSS('object-fit', 'contain');
+  await expect.poll(() => generatedImage.evaluate((image) => ({ width: image.naturalWidth, height: image.naturalHeight })))
+    .toEqual({ width: 200, height: 300 });
+  const generatedCardBox = await completedImageCard.boundingBox();
+  const generatedMediaBox = await completedImageCard.locator('.flow-node-output-media').boundingBox();
+  expect(Math.abs((generatedCardBox?.x ?? 0) - (generatedMediaBox?.x ?? 0))).toBeLessThanOrEqual(3);
+  expect(Math.abs((generatedCardBox?.y ?? 0) - (generatedMediaBox?.y ?? 0))).toBeLessThanOrEqual(3);
+  expect(Math.abs((generatedCardBox?.width ?? 0) - (generatedMediaBox?.width ?? 0))).toBeLessThanOrEqual(3);
+  expect(Math.abs((generatedCardBox?.height ?? 0) - (generatedMediaBox?.height ?? 0))).toBeLessThanOrEqual(3);
 
   const firstGeneratedUrl = await generatedImage.getAttribute('src');
   const generatedArtifact = (latestRunDetail.artifacts as Array<Record<string, unknown>>)[0]!;
   generatedArtifact.url = `${String(generatedArtifact.url)}?X-Amz-Signature=refreshed`;
   generatedArtifact.name = '定妆图-签名已刷新.png';
   await runPopover.getByTitle('刷新').click();
-  await expect(completedImageCard).toContainText('定妆图-签名已刷新.png');
+  await expect(completedImageCard).not.toContainText('定妆图-签名已刷新.png');
+  await expect(inspector).toContainText('定妆图-签名已刷新.png');
   await expect(generatedImage).toHaveAttribute('src', firstGeneratedUrl!);
   await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
 
   await page.getByLabel('画布节点大纲').getByRole('button', { name: '定妆图-签名已刷新', exact: true }).click();
+  await page.locator('.detail-drawer').getByRole('button', { name: '折叠详情' }).click();
   await completedImageCard.getByRole('button', { name: '查看大图：定妆图-签名已刷新.png' }).click();
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toHaveCount(0);
+  await page.locator('.detail-drawer').getByRole('button', { name: '展开详情' }).click();
   const downloadRequest = page.waitForRequest((request) => request.url().includes('/api/v1/assets/generated-1/download-url'));
   await inspector.getByRole('button', { name: '下载' }).click();
   await downloadRequest;
-  const cardPromptStyle = await completedImageCard.locator('.flow-node-prompt').evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
-  });
-  const editorPromptStyle = await page.locator('.node-inspector .rich-editor-content').evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { fontSize: style.fontSize, lineHeight: style.lineHeight };
-  });
-  expect(cardPromptStyle).toEqual(editorPromptStyle);
-  await expect(completedImageCard.locator('.flow-reference-token').first()).toHaveCSS('white-space', 'nowrap');
-  await expect(page.locator('.rich-mention').first()).toHaveCSS('white-space', 'nowrap');
-  await expect(page.locator('.detail-cell span').first()).toHaveCSS('font-size', '11px');
-  await completedImageCard.locator('.flow-reference-token').hover();
+  const inspectorMention = page.locator('.node-inspector .rich-mention').first();
+  await expect(inspectorMention).toHaveCSS('white-space', 'nowrap');
+  await expect(page.locator('.detail-cell span').first()).toHaveCSS('font-size', '13px');
+  await inspectorMention.hover();
   const referenceTooltip = page.locator('.reference-tooltip');
   await expect(referenceTooltip).toBeVisible();
   await expect(referenceTooltip).toContainText('@replacement.png');
   await expect(referenceTooltip).toHaveCSS('font-size', '12px');
+  await page.mouse.move(0, 0);
+  await page.keyboard.press('Escape');
+  await expect(referenceTooltip).toBeHidden();
 
   const runCountBeforeRerun = runs.length;
-  await completedImageCard.getByRole('button', { name: '运行到此节点' }).click();
+  await inspector.getByRole('button', { name: '运行此节点' }).click();
   const rerunDialog = page.getByRole('dialog', { name: /重新运行/ });
   await expect(rerunDialog).toBeVisible();
   await expect(rerunDialog).toContainText('当前结果会被新结果替换');

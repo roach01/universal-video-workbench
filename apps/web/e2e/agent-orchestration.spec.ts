@@ -122,14 +122,14 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
               operations: [{ type: 'node.add', node: { id: 'agent-node-1', type: 'input.text', name: '故事需求', position: { x: 80, y: 80 }, config: { text: '三幕城市故事' } } }],
             },
           },
-          { seq: 18, type: 'tool.completed', payload: { name: 'canvas.apply', callId: 'apply-1', revision: 1, operationCount: 1 } },
+          { seq: 18, type: 'tool.completed', payload: { name: 'canvas.create', callId: 'create-1', revision: 1, operationCount: 1 } },
         ];
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: events.map(eventFrame).join('') });
       }
       await new Promise((resolve) => setTimeout(resolve, 2_500));
       Object.assign(session!, { status: 'SUCCEEDED', finalRevision: 1, finishedAt: now, updatedAt: now });
       const events = [
-        { seq: 19, type: 'tool.completed', payload: { name: 'canvas.apply', callId: 'apply-1', revision: 1, operationCount: 1 } },
+        { seq: 19, type: 'tool.completed', payload: { name: 'canvas.create', callId: 'create-1', revision: 1, operationCount: 1 } },
         { seq: 20, type: 'agent.completed', payload: { role: 'director', status: 'completed', output: '画布编排完成。' } },
         { seq: 21, type: 'session.status', payload: { status: 'SUCCEEDED', finalRevision: 1, warnings: [] } },
       ];
@@ -139,7 +139,7 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
     if (path === 'agent-sessions/session-1' && request.method() === 'GET') return route.fulfill({ json: session });
     if (path === 'agent-sessions/session-1/messages' && request.method() === 'POST') {
       messageCount += 1;
-      return route.fulfill({ status: 204 });
+      return route.fulfill({ json: session });
     }
     if (path === 'agent-sessions/session-1/answers' && request.method() === 'POST') {
       answerCount += 1;
@@ -165,22 +165,28 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   await page.goto('/projects/project-1/canvas');
 
   await page.getByRole('button', { name: 'Agent' }).click();
+  await expect(page.getByRole('list', { name: '会话名称列表' })).toBeVisible();
+  await page.getByRole('button', { name: '新建 Agent 对话' }).click();
   await page.getByLabel('Agent 任务').fill('构建一个三幕城市故事画布');
   await page.getByRole('button', { name: '开始编排' }).click();
 
   await expect(page.locator('.canvas-header').getByRole('button', { name: '停止 Agent' })).toBeVisible();
   await expect(page.getByRole('button', { name: '运行画布' })).toBeDisabled();
   await expect(page.locator('.palette-slot')).not.toHaveAttribute('inert');
-  await expect(page.getByLabel('Agent 实时进度')).toContainText('等待你确认');
-  await expect(page.locator('.agent-timeline')).toContainText('我会先检查现有素材');
-  await expect(page.locator('.agent-timeline')).not.toContainText('现有素材可以支撑三幕主干。');
+  await expect(page.getByLabel('Agent SSE 状态')).toHaveCount(0);
+  await expect(page.getByLabel('Agent 诊断')).toHaveCount(0);
+  await expect(page.getByText('连接与事件诊断')).toHaveCount(0);
+  await expect(page.getByLabel('Agent 进行中')).toContainText('等待你');
+  await expect(page.getByLabel('Agent 主对话')).toContainText('我会先检查现有素材');
+  await expect(page.getByLabel('Agent 主对话')).not.toContainText('现有素材可以支撑三幕主干。');
+  await expect(page.getByLabel('Agent 主对话')).not.toContainText('agent.spawn');
   await expect(page.getByLabel('Agent 对齐问题')).toContainText('希望把城市故事拆到什么粒度');
   await page.getByRole('button', { name: /细致：每个镜头单独成节点/ }).click();
   await expect.poll(() => answerCount).toBe(1);
   const generatedCard = page.locator('.flow-card').filter({ hasText: '故事需求' });
   await expect(generatedCard).toBeVisible();
   await expect(generatedCard).toHaveClass(/agent-updated/);
-  await expect(page.locator('.agent-timeline')).toContainText('素材核查');
+  await expect(page.getByLabel('Agent 主对话')).toContainText('素材核查');
   await page.getByRole('button', { name: '查看 素材核查 事实输出' }).click();
   await expect(page.getByText('事实输出')).toBeVisible();
   await expect(page.getByText('根据当前需求检查可用素材是否足够支撑三幕结构，并明确列出缺口。')).toBeVisible();
@@ -190,19 +196,22 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   await page.reload();
   await expect(generatedCard).toBeVisible();
   await expect(page.locator('.canvas-header').getByRole('button', { name: '停止 Agent' })).toBeVisible();
+  await expect(page.getByLabel('Agent 输入操作').getByRole('button', { name: '停止 Agent' })).toBeVisible();
 
-  await page.getByLabel('给 Director 消息').fill('把节奏再紧凑一些');
-  await page.getByRole('button', { name: '发送给 Director' }).click();
+  await page.getByLabel('补充 Agent 要求').fill('把节奏再紧凑一些');
+  await page.getByRole('button', { name: '发送补充要求' }).click();
   await expect.poll(() => messageCount).toBe(1);
 
-  await expect(page.locator('.agent-session-header')).toContainText('已完成', { timeout: 6_000 });
-  await expect(page.locator('.agent-timeline')).toContainText('canvas.apply');
+  await expect(page.getByRole('button', { name: '撤销本次修改' })).toBeVisible({ timeout: 6_000 });
+  await expect(page.getByLabel('Agent 主对话')).toContainText('canvas.create');
   await expect(page.getByRole('button', { name: '运行画布' })).toBeEnabled();
 
   await page.getByRole('button', { name: '撤销本次修改' }).click();
   await expect(generatedCard).toHaveCount(0);
   await expect(page.getByRole('button', { name: '已撤销' })).toBeDisabled();
+  await page.getByRole('button', { name: /返回会话列表：/ }).click();
+  await expect(page.getByRole('list', { name: '会话名称列表' })).toBeVisible();
   await page.getByRole('button', { name: '新建 Agent 对话' }).click();
   await expect(page.getByLabel('Agent 任务')).toBeVisible();
-  await expect(page.getByLabel('Agent 对话历史')).toBeVisible();
+  await expect(page.getByRole('button', { name: '返回会话列表：新建会话' })).toBeVisible();
 });

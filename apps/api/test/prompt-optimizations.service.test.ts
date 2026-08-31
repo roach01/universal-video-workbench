@@ -17,7 +17,7 @@ describe('PromptOptimizationsService', () => {
       textModelId: 'deepseek-chat',
       targetModel: 'minimax-h3',
       prompt: '让人物奔跑',
-      references: [{ token: '{{node:person}}', nodeId: 'person', nodeName: '全能参考', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', businessTag: '<Subject 1>' }],
+      references: [{ token: '{{node:person}}', nodeId: 'person', nodeName: '全能参考', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>', businessTag: '<Subject 1>' }],
     });
 
     expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({

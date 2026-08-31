@@ -44,7 +44,7 @@ describe('CanvasPage state continuity', () => {
     apiJsonMock.mockImplementation((path: string) => {
       if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: '2026-08-25T00:00:00.000Z', updatedAt: '2026-08-25T00:00:00.000Z' }]);
       if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: '2026-08-25T00:00:00.000Z' });
-      if (path === 'skills' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
   });
@@ -81,7 +81,7 @@ describe('CanvasPage state continuity', () => {
     apiJsonMock.mockImplementation((path: string) => {
       if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
       if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
-      if (path === 'skills') return Promise.resolve([]);
+      if (path === 'skills' || path === 'asset-folders') return Promise.resolve([]);
       if (path === 'runs?projectId=project-1') return Promise.resolve(summaries);
       if (path === 'runs/run-new') return Promise.resolve({ ...summaries[0], nodeRuns: [], artifacts: [] });
       if (path === 'runs/run-old') return Promise.resolve({ ...summaries[1], nodeRuns: [], artifacts: [] });

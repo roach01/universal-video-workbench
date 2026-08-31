@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCanvasOperationBatch, applyNormalizedCanvasOperations, type CanvasGraph } from '../src/index.js';
+import { applyCanvasOperationBatch, applyNormalizedCanvasOperations, canvasMutationBatchSchema, type CanvasGraph } from '../src/index.js';
 
 const emptyGraph: CanvasGraph = {
   nodes: [],
@@ -9,6 +9,23 @@ const emptyGraph: CanvasGraph = {
 };
 
 describe('canvas agent operations', () => {
+  it('keeps node creation out of the existing-canvas mutation contract', () => {
+    expect(canvasMutationBatchSchema.safeParse({
+      requestId: 'create-through-wrong-tool',
+      operations: [{
+        type: 'node.add',
+        node: { id: 'tmp-input', type: 'input.text', name: '故事梗概', position: { x: 0, y: 0 }, config: { text: '雨夜追逐' } },
+      }],
+    }).success).toBe(false);
+    expect(canvasMutationBatchSchema.safeParse({
+      requestId: 'update-existing-node',
+      operations: [{
+        type: 'node.update',
+        node: { id: 'node-1', type: 'input.text', name: '故事梗概', position: { x: 0, y: 0 }, config: { text: '雨夜追逐' } },
+      }],
+    }).success).toBe(true);
+  });
+
   it('maps temporary node and edge ids to server-generated ids', () => {
     const ids = ['node-a', 'node-b', 'edge-a'];
     const result = applyCanvasOperationBatch(emptyGraph, {
@@ -36,6 +53,79 @@ describe('canvas agent operations', () => {
       expect.objectContaining({ type: 'node.add', node: expect.objectContaining({ id: 'node-b' }) }),
       { type: 'edge.connect', edge: { id: 'edge-a', source: 'node-a', target: 'node-b' } },
     ]);
+  });
+
+  it('resolves a newly created node into a group within the same atomic batch', () => {
+    const ids = ['node-real', 'group-real'];
+    const result = applyCanvasOperationBatch(emptyGraph, {
+      requestId: 'create-and-group',
+      operations: [
+        {
+          type: 'node.add',
+          node: { id: 'tmp-node', type: 'input.text', name: '镜头概览', position: { x: 340, y: 260 }, config: { text: '推门进入房间' } },
+        },
+        {
+          type: 'group.create',
+          group: { id: 'tmp-group', name: '镜头 01', position: { x: 100, y: 80 }, width: 520, height: 360 },
+          nodeIds: ['tmp-node'],
+        },
+      ],
+    }, { createId: () => ids.shift()! });
+
+    expect(result.idMap).toEqual({ 'tmp-node': 'node-real', 'tmp-group': 'group-real' });
+    expect(result.graph.groups).toEqual([{ id: 'group-real', name: '镜头 01', position: { x: 100, y: 80 }, width: 520, height: 360 }]);
+    expect(result.graph.nodes[0]).toMatchObject({ id: 'node-real', groupId: 'group-real', position: { x: 240, y: 180 } });
+  });
+
+  it('rewrites temporary node IDs inside authored @ references', () => {
+    const ids = ['keyframe-real', 'video-real', 'edge-real'];
+    const result = applyCanvasOperationBatch({
+      nodes: [{
+        id: 'anchor-real', type: 'generate.image', name: '人物穿装三视图', position: { x: 0, y: 0 },
+        config: { prompt: '人物穿装三视图', size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'character-costume.turnaround', continuityKey: 'character:bai:red-shirt' },
+      }],
+      edges: [],
+      groups: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    }, {
+      requestId: 'create-video-with-references',
+      operations: [
+        {
+          type: 'node.add',
+          node: {
+            id: 'tmp-keyframe', type: 'generate.image', name: '镜头 01 关键帧', position: { x: 300, y: 0 },
+            config: { prompt: '{{node:anchor-real}} 场景中的人物', content: { html: '<p><span data-type="mention" data-id="anchor-real"></span> 场景中的人物</p>', template: '{{node:anchor-real}} 场景中的人物', mentions: ['anchor-real'] }, size: '9:16', resolution: '2k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: ['character:bai:red-shirt'] },
+          },
+        },
+        {
+          type: 'node.add',
+          node: {
+            id: 'tmp-video', type: 'generate.video', name: '镜头 01 视频', position: { x: 600, y: 0 },
+            config: {
+              prompt: '{{node:tmp-keyframe}} {{node:anchor-real}} 镜头缓慢推进',
+              content: {
+                html: '<p><span data-type="mention" data-id="tmp-keyframe"></span> <span data-type="mention" data-id="anchor-real"></span> 镜头缓慢推进</p>',
+                template: '{{node:tmp-keyframe}} {{node:anchor-real}} 镜头缓慢推进',
+                mentions: ['tmp-keyframe', 'anchor-real'],
+              },
+              provider: 'libtv', libtvModel: 'seedance-2.5', aspectRatio: '9:16', resolution: '1080p', durationSeconds: 5, productionRole: 'shot.video',
+            },
+          },
+        },
+        { type: 'edge.connect', edge: { id: 'tmp-edge', source: 'tmp-keyframe', target: 'tmp-video' } },
+      ],
+    }, { createId: () => ids.shift()! });
+
+    const video = result.graph.nodes.find((node) => node.id === 'video-real');
+    expect(video?.config).toMatchObject({
+      prompt: '{{node:keyframe-real}} {{node:anchor-real}} 镜头缓慢推进',
+      content: {
+        template: '{{node:keyframe-real}} {{node:anchor-real}} 镜头缓慢推进',
+        mentions: ['keyframe-real', 'anchor-real'],
+      },
+    });
+    expect(video?.config.content?.html).toContain('data-id="keyframe-real"');
+    expect(result.operations[1]).toMatchObject({ type: 'node.add', node: { id: 'video-real', config: { content: { mentions: ['keyframe-real', 'anchor-real'] } } } });
   });
 
   it('replays server-normalized operations without replacing their real ids', () => {

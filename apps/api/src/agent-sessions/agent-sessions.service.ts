@@ -1,10 +1,14 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   canvasGraphSchema,
+  canvasMutationBatchSchema,
+  canvasNodeSchema,
   canvasOperationBatchSchema,
+  assetImageAnalysisSchema,
   generationDefaultsSchema,
   agentQuestionDraftSchema,
+  promptReferenceRoleSchema,
    type AgentBrain,
    type AgentEventDto,
    type AgentEventType,
@@ -13,14 +17,17 @@ import {
   type AgentSessionAnswerInput,
   type AgentSessionMessageInput,
   type CanvasGraph,
+  type CanvasOperationBatch,
   type CreateAgentSessionInput,
   type GenerationDefaults,
 } from '@uvb/contracts';
 import { z } from 'zod';
 import { CodexProviderService } from '../agent-providers/codex-provider.service.js';
+import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import {
   CodexAgentRuntime,
+  codexDynamicToolContent,
   type CodexAgentTurnResult,
   type CodexDynamicToolContext,
 } from '../codex/codex-agent-runtime.js';
@@ -39,19 +46,144 @@ const assetSearchInputSchema = z.object({
   limit: z.number().int().min(1).max(20).default(10),
 }).strict();
 const finishInputSchema = z.object({ summary: z.string().trim().max(2_000).optional() }).strict();
-const sessionTitleInputSchema = z.object({ title: z.string().trim().min(1).max(80) }).strict();
+const canvasCreateInputSchema = z.object({
+  requestId: z.string().min(1).max(128),
+  sourceNodeId: z.string().min(1).max(128).optional(),
+  sourceReferenceRole: promptReferenceRoleSchema.optional(),
+  nodes: z.array(canvasNodeSchema).min(1).max(6),
+}).strict().refine((input) => !input.sourceReferenceRole || input.sourceNodeId, {
+  path: ['sourceReferenceRole'], message: 'sourceReferenceRole 只能和 sourceNodeId 一起使用',
+});
+const canvasGroupInputSchema = z.object({
+  requestId: z.string().min(1).max(128),
+  group: z.object({
+    id: z.string().min(1).max(128),
+    name: z.string().trim().min(1).max(120),
+    position: z.object({ x: z.number(), y: z.number() }).strict(),
+    width: z.number().min(240).max(8_000).optional(),
+    height: z.number().min(140).max(8_000).optional(),
+  }).strict(),
+  nodes: z.array(canvasNodeSchema).min(1).max(6),
+  connections: z.array(z.object({
+    source: z.string().min(1).max(128),
+    target: z.string().min(1).max(128),
+    referenceRole: promptReferenceRoleSchema.optional(),
+  }).strict()).max(10).default([]),
+}).strict().superRefine((input, context) => {
+  if (input.nodes.some((node) => node.groupId)) {
+    context.addIssue({ code: 'custom', path: ['nodes'], message: 'canvas.group 会自动设置分组，节点不能预先携带 groupId' });
+  }
+  if (input.nodes.length + input.connections.length + 1 > 12) {
+    context.addIssue({ code: 'custom', path: ['connections'], message: '节点、连线与分组合计不能超过 12 个原子操作' });
+  }
+});
+const canvasImageInputSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('inspect'),
+    nodeId: z.string().min(1).max(128),
+    assetId: z.string().min(1).max(128).optional(),
+  }).strict(),
+  z.object({
+    action: z.literal('save'),
+    requestId: z.string().min(1).max(128),
+    nodeId: z.string().min(1).max(128),
+    assetId: z.string().min(1).max(128),
+    text: z.string().trim().min(1).max(20_000),
+  }).strict(),
+]);
+
+const canvasOperationTypes = [
+  'node.update',
+  'node.delete',
+  'edge.connect',
+  'edge.disconnect',
+  'group.create',
+  'group.remove',
+  'canvas.move',
+  'canvas.layout',
+] as const;
+const canvasApplyDescription = [
+  '原子更新、删除、连接、分组、移动或布局既有画布节点；新增节点一律使用 canvas.create。',
+  '每次提交 1–12 个严格类型化操作。',
+  `操作 type 只能是：${canvasOperationTypes.join('、')}。`,
+  'type 使用点号形式，不得使用蛇形或驼峰形式。示例：{"requestId":"唯一请求ID","operations":[{"type":"node.update","node":{...}}]}。',
+  '只能使用 canvas.inspect 已返回的真实 ID；临时 ID 仅在单次创建请求内有效，不能跨调用复用。',
+  '需要新建节点并分组时使用 canvas.group，让临时 ID 在一次原子调用中完成解析。',
+].join(' ');
+const canvasCreateDescription = [
+  '一次原子创建 1–6 个画布节点。节点名称和用户可见的图片/视频提示词默认使用中文，仅保留必要模型标签、固定句式和原语言对白。',
+  '当全部新节点都要使用或承接同一个既有引用节点时，只传一次 sourceNodeId，服务端会自动创建每条边；该来源有 H3 用途时同时传 sourceReferenceRole。',
+  '只有真正独立的节点才省略 sourceNodeId。',
+  '每个 generate.image 必须明确设置 config.size（auto、1:1、3:2、2:3、4:3、3:4、5:4、4:5、16:9、9:16、2:1、1:2、21:9、9:21）和 config.resolution（1k、2k、4k）。',
+  '每个 generate.video 必须明确设置 config.aspectRatio（16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9）、config.resolution（480p、720p、1080p）和 config.durationSeconds（5–15）；不得使用 config.duration。',
+  '所有生成字段都放进 node.config。短剧图片的 config.productionRole 使用 character.turnaround、character-costume.turnaround、prop.turnaround、scene.anchor 或 shot.keyframe；可复用锚点写 config.continuityKey，镜头在 config.continuityKeys 写入实际消费的全部锚点。视频使用 camera.preview 或 shot.video。',
+  '短剧视频是全能参考节点：关键帧以及本镜使用的人物、服装、场景、物件锚点都直接连入视频。sourceNodeId 只能生成一种共享来源，其余来源通过 canvas.group connections 或后续 canvas.apply edge.connect 补齐。',
+  '每个视频输入都必须同时写成富文本 @ 引用。{{node:节点ID}} 绑定画布节点，但不定义 MiniMax H3 编号，也不决定 Provider 输入顺序；服务端会把连线来源规范成可见的 @节点。',
+  'MiniMax H3 的每条输入边都设置 referenceRole：人物、服装、物件用 subject，场景用 scene，时间锚点用 first-frame 或 last-frame，非首尾构图用 keyframe，动作视频用 motion，声音用 audio。',
+  '每个图片输入按工作流输入顺序获得 <Picture N>。可复用人物、服装、物件、场景和风格还获得 <Subject M>，并写明 <Subject M> is ... derived from <Picture N>；@ 顺序不会改变 Picture、Video、Audio 编号。',
+  'MiniMax H3 多参考提示词包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。config.prompt 与 config.content.template 使用同一份最终文字，config.content.mentions 列出节点 ID，config.content.html 保存对应 mention span。',
+  '只创建最终生产节点，不创建分析阶段文档；需要一起分组的新节点使用 canvas.group。',
+  '临时节点 ID 以 tmp 开头；真实节点与边 ID 由服务端返回。',
+].join(' ');
+const canvasImageDescription = [
+  '识别带图片的画布节点，或保存简洁、客观的识图结果。',
+  '只有确实需要视觉事实，并且素材或参考节点都没有可信 imageAnalysis 时才调用 action=inspect；已有分析会直接以文本返回，不重复加载图片。',
+  '识别后用 action=save、返回的 assetId 和客观结论保存；有素材记录时写入素材，否则写入 asset.reference 节点，绝不改写创作提示词。',
+].join(' ');
+const canvasGroupDescription = [
+  '一次原子创建 1–6 个新节点、节点间连线和一个分组；不要先创建节点，再在后续调用中用临时 ID 分组。节点名称和用户可见提示词默认中文。',
+  '节点顶层只能放 id、type、name、position、width、height。所有生成字段都放进 node.config：config.productionRole、config.continuityKey 或 config.continuityKeys、config.size、config.aspectRatio、config.resolution、config.durationSeconds、config.prompt；不得使用 config.duration。',
+  '节点 position 相对分组左上角；connection 两端可以引用本次调用的临时 ID 或既有真实 ID。',
+  '每个 shot.video 或 camera.preview 都必须直接连接关键帧及该关键帧消费的全部一致性锚点，包括服装锚点背后的人物本体等传递依赖。',
+  '每条 connection 必须包含 referenceRole。准确结构：{"source":"tmp-keyframe","target":"tmp-video","referenceRole":"first-frame"}；人物、服装和物件用 subject，场景用 scene。',
+  '同一份视频提示词同时保存完整画布绑定和 H3 语义。Subject 示例：“{{node:anchor-id}} <Subject 1> 是固定人物，derived from <Picture 1>。”首帧固定句式示例：“{{node:tmp-keyframe}} For the target video, at 0.00 seconds into the target video, <Picture 2> (from [Shot 1]) is fully referenced.” Picture 编号按工作流图片输入顺序，而不是 token 顺序。',
+  'config.prompt 必须等于 config.content.template；config.content.mentions 列出每个引用节点；config.content.html 为每个 token 保存匹配的 mention span。服务端会把所有字段中的临时 ID 规范成真实 ID。',
+  '如果完整连线超过 12 个原子操作，先创建并分组本镜新节点，再用 canvas.apply edge.connect 和返回的真实 ID 补齐既有锚点。',
+  '省略 width、height 时服务端自动推导分组尺寸，并在同一事务中解析全部临时 ID。',
+  '节点、连线和分组合计不能超过 12 个原子操作。',
+].join(' ');
+
+type CanvasWorkflowKind = 'general' | 'story-video';
+
+function canvasWorkflowKind(prompt: string): CanvasWorkflowKind {
+  return /(短剧|微电影|预告片|剧情(?:视频|动画)|故事(?:视频|动画)|动画短片|short\s*film|trailer)/i.test(prompt)
+    ? 'story-video'
+    : 'general';
+}
+
+const canvasOperationTypeAliases: Record<string, string> = {
+  add_node: 'node.add',
+  addNode: 'node.add',
+  update_node: 'node.update',
+  updateNode: 'node.update',
+  delete_node: 'node.delete',
+  deleteNode: 'node.delete',
+  connect_edge: 'edge.connect',
+  connectEdge: 'edge.connect',
+  disconnect_edge: 'edge.disconnect',
+  disconnectEdge: 'edge.disconnect',
+  create_group: 'group.create',
+  createGroup: 'group.create',
+  remove_group: 'group.remove',
+  removeGroup: 'group.remove',
+  move_canvas: 'canvas.move',
+  moveCanvas: 'canvas.move',
+  auto_layout: 'canvas.layout',
+  autoLayout: 'canvas.layout',
+};
 
 interface AgentSelection {
   brainType: 'codex' | 'text';
   textProviderConfigId: string | null;
   modelId: string;
   reasoningEffort: string;
+  supportsVision: boolean;
   runtimeProfile: CodexRuntimeProfile;
 }
 
 interface AgentContextSnapshot {
   canvas: { revision: number; graph: CanvasGraph };
-  assets: Array<{ id: string; name: string; kind: string; mimeType: string }>;
+  assets: Array<{ id: string; name: string; kind: string; mimeType: string; imageAnalysis?: { text: string; updatedAt: string } }>;
   skills: Array<{ name: string; description: string; versionId: string; version: string }>;
   generationDefaults: GenerationDefaults;
   textProviders: Array<{ id: string; name: string; kind: string; models: string[] }>;
@@ -68,18 +200,26 @@ interface AgentReferencedNode {
 
 const responsesDirectorToolNames: Record<string, string> = {
   canvas_inspect: 'canvas.inspect',
+  canvas_create: 'canvas.create',
+  canvas_group: 'canvas.group',
+  canvas_image: 'canvas.image',
   canvas_apply: 'canvas.apply',
   canvas_validate: 'canvas.validate',
   canvas_finish: 'canvas.finish',
   assets_search: 'assets.search',
   user_ask: 'user.ask',
-  session_set_title: 'session.set_title',
 };
 
 interface DirectorControl {
   finishRequested: boolean;
-  titleSet: boolean;
   warnings: string[];
+  focusMode: boolean;
+  focusNodeIds: Set<string>;
+  workflowKind?: CanvasWorkflowKind;
+  createdNodeIds?: Set<string>;
+  createdNodeTypes?: Map<string, CanvasGraph['nodes'][number]['type']>;
+  referenceAssetNodeIds?: Set<string>;
+  visionEnabled?: boolean;
 }
 
 interface AgentQuestionResult {
@@ -87,6 +227,10 @@ interface AgentQuestionResult {
   kind: 'option' | 'text';
   answer: string;
   selectedOption: { label: string; description: string } | null;
+}
+
+interface AgentContinuation {
+  message: string;
 }
 
 interface PendingAgentQuestion {
@@ -99,6 +243,7 @@ interface PendingAgentQuestion {
 @Injectable()
 export class AgentSessionsService {
   private readonly pendingQuestions = new Map<string, PendingAgentQuestion>();
+  private readonly directorControls = new Map<string, DirectorControl>();
 
   constructor(
     private readonly store: AgentSessionStore,
@@ -106,6 +251,7 @@ export class AgentSessionsService {
     private readonly providers: CodexProviderService,
     private readonly textProviders: TextProviderConfigsService,
     private readonly prisma: PrismaService,
+    @Optional() private readonly assets?: AssetsService,
   ) {}
 
   async start(userId: string, projectId: string, input: CreateAgentSessionInput): Promise<AgentSessionDto> {
@@ -152,13 +298,40 @@ export class AgentSessionsService {
     return stopped;
   }
 
-  async message(userId: string, sessionId: string, input: AgentSessionMessageInput): Promise<void> {
+  async message(userId: string, sessionId: string, input: AgentSessionMessageInput): Promise<AgentSessionDto> {
     const session = await this.store.getRecord(userId, sessionId);
+    const referencedNodes = await this.sessionReferencedNodes(userId, sessionId, input.referencedNodeIds);
+    if (['STOPPED', 'SUCCEEDED', 'FAILED'].includes(session.status)) {
+      const selection = await this.resolveStoredSelection(userId, session);
+      const resumed = await this.store.resume(userId, sessionId);
+      await this.store.appendSessionEvent(userId, sessionId, resumed.lease, 'agent.message', {
+        role: 'user',
+        text: input.message,
+        continued: true,
+        referencedNodeIds: input.referencedNodeIds,
+        referencedNodes: referencedNodes.map(({ id, name, type }) => ({ id, name, type })),
+      });
+      queueMicrotask(() => { void this.execute(userId, sessionId, selection, referencedNodes, { message: input.message }); });
+      return resumed;
+    }
     if (!session.directorThreadId || !['RUNNING', 'REVIEWING'].includes(session.status)) {
       throw new DomainError('AGENT_SESSION_NOT_STEERABLE', 'Director 当前不可接收消息', HttpStatus.CONFLICT);
     }
-    const referencedNodes = await this.sessionReferencedNodes(userId, sessionId, input.referencedNodeIds);
-    const modelMessage = referencedNodes.length ? JSON.stringify({ message: input.message, referencedNodes }) : input.message;
+    const control = this.directorControls.get(sessionId);
+    if (control) {
+      if (canvasWorkflowKind(input.message) === 'story-video') control.workflowKind = 'story-video';
+      if (referencedNodes.length) {
+        control.focusMode = true;
+        control.focusNodeIds.clear();
+        for (const node of referencedNodes) {
+          control.focusNodeIds.add(node.id);
+          if (node.type === 'asset.reference') control.referenceAssetNodeIds?.add(node.id);
+        }
+      }
+    }
+    const modelMessage = referencedNodes.length
+      ? JSON.stringify({ message: input.message, contextScope: 'referenced_nodes_only', referencedNodes })
+      : input.message;
     const steered = await this.runtime.steer(userId, session.directorThreadId, modelMessage);
     if (!steered) throw new DomainError('AGENT_SESSION_NOT_STEERABLE', 'Director 当前没有活动 Turn', HttpStatus.CONFLICT);
     await this.store.appendSessionEvent(userId, sessionId, session.lease, 'agent.message', {
@@ -167,6 +340,7 @@ export class AgentSessionsService {
       referencedNodeIds: input.referencedNodeIds,
       referencedNodes: referencedNodes.map(({ id, name, type }) => ({ id, name, type })),
     });
+    return this.store.get(userId, sessionId);
   }
 
   async answer(userId: string, sessionId: string, input: AgentSessionAnswerInput): Promise<void> {
@@ -204,7 +378,13 @@ export class AgentSessionsService {
     pending.resolve(result);
   }
 
-  private async execute(userId: string, sessionId: string, selection: AgentSelection, referencedNodes: AgentReferencedNode[]): Promise<void> {
+  private async execute(
+    userId: string,
+    sessionId: string,
+    selection: AgentSelection,
+    referencedNodes: AgentReferencedNode[],
+    continuation?: AgentContinuation,
+  ): Promise<void> {
     let directorThreadId = '';
     let lease = 1;
     try {
@@ -214,11 +394,26 @@ export class AgentSessionsService {
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
         role: 'orchestrator', state: 'context', message: '正在读取画布、素材、Skills 与模型配置',
       });
-      const context = await this.contextSnapshot(userId, sessionId);
+      const focusNodeIds = new Set(referencedNodes.map((node) => node.id));
+      const [context, conversationHistory] = await Promise.all([
+        this.contextSnapshot(userId, sessionId, focusNodeIds),
+        continuation ? this.continuationHistory(userId, sessionId, continuation.message) : Promise.resolve([]),
+      ]);
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
-        role: 'orchestrator', state: 'ready', message: '上下文快照已准备，正在启动 Director',
+        role: 'orchestrator', state: 'ready', message: '上下文快照已准备，正在启动主 Agent',
       });
-      const control: DirectorControl = { finishRequested: false, titleSet: false, warnings: [] };
+      const control: DirectorControl = {
+        finishRequested: false,
+        warnings: [],
+        focusMode: focusNodeIds.size > 0,
+        focusNodeIds,
+        workflowKind: canvasWorkflowKind(`${record.prompt}\n${continuation?.message ?? ''}`),
+        createdNodeIds: new Set(),
+        createdNodeTypes: new Map(),
+        referenceAssetNodeIds: new Set(referencedNodes.filter((node) => node.type === 'asset.reference').map((node) => node.id)),
+        visionEnabled: selection.supportsVision,
+      };
+      this.directorControls.set(sessionId, control);
       const handler = (name: string, args: JsonValue, toolContext: CodexDynamicToolContext) => {
         if (!directorThreadId || toolContext.threadId !== directorThreadId) {
           throw new DomainError('AGENT_TOOL_FORBIDDEN', '动态工具线程未登记', HttpStatus.FORBIDDEN);
@@ -235,9 +430,9 @@ export class AgentSessionsService {
         userId,
         modelId: selection.modelId,
         reasoningEffort: selection.reasoningEffort,
-        baseInstructions: this.directorInstructions(selection.runtimeProfile.type),
+        baseInstructions: this.directorInstructions(selection.runtimeProfile.type, selection.supportsVision),
         runtimeProfile: selection.runtimeProfile,
-        dynamicTools: this.directorTools(selection.runtimeProfile.type),
+        dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
         toolHandler: handler,
         onCollaborationEvent: (event) => this.store.appendSessionEvent(
           userId,
@@ -253,17 +448,25 @@ export class AgentSessionsService {
         modelId: selection.modelId,
         reasoningEffort: selection.reasoningEffort,
         input: this.toInputJson({
-          request: record.prompt,
+          request: continuation?.message ?? record.prompt,
+          continued: Boolean(continuation),
           canvasRevision: context.canvas.revision,
           referencedNodes: referencedNodes.map(({ id, name, type }) => ({ id, name, type })),
         }),
       });
       await this.store.transition(userId, sessionId, lease, ['PLANNING'], 'RUNNING');
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
-        role: 'director', state: 'starting', message: 'Director 已接管任务；它将自行决定是否委派子 Agent',
+        role: 'director', state: 'starting', message: '主 Agent 已接管任务，并将自行决定是否委派子 Agent',
       });
 
-      let nextMessage = this.directorPrompt(record.prompt, context, referencedNodes, selection.runtimeProfile.type);
+      let nextMessage = this.directorPrompt(
+        continuation?.message ?? record.prompt,
+        context,
+        referencedNodes,
+        selection.runtimeProfile.type,
+        control.workflowKind ?? 'general',
+        conversationHistory,
+      );
       for (let attempt = 0; attempt < 3 && !control.finishRequested; attempt += 1) {
         const turn = await this.runAgentTurn(userId, sessionId, lease, 'director', directorThreadId, nextMessage);
         await this.runtime.flushCollaborationEvents(userId, directorThreadId);
@@ -277,6 +480,7 @@ export class AgentSessionsService {
       const message = error instanceof Error ? error.message : 'Agent Session 执行失败';
       await this.store.fail(userId, sessionId, lease, code, message).catch(() => undefined);
     } finally {
+      this.directorControls.delete(sessionId);
       this.cancelPendingQuestion(sessionId, 'Agent Session 已结束，待回答问题已取消');
       if (directorThreadId) await this.runtime.forgetThreadTree(userId, directorThreadId).catch(() => undefined);
     }
@@ -305,7 +509,7 @@ export class AgentSessionsService {
         message,
         firstActivityTimeoutMs: 90_000,
         timeoutMs: 15 * 60_000,
-        onDelta: (delta, channel) => {
+        onDelta: (delta, channel, context) => {
           const firstDelta = !receivedFirstDelta;
           receivedFirstDelta = true;
           eventQueue = eventQueue
@@ -314,7 +518,15 @@ export class AgentSessionsService {
                 role, state: 'streaming', message: `${this.roleDisplayName()} 已开始返回内容`,
               })
               : undefined)
-            .then(() => this.store.appendSessionEvent(userId, sessionId, lease, 'agent.text.delta', { role, delta, channel }))
+            .then(() => this.store.appendSessionEvent(userId, sessionId, lease, 'agent.text.delta', {
+              role, ...(context?.turnId ? { turnId: context.turnId } : {}), delta, channel,
+            }))
+            .catch(() => undefined);
+          return eventQueue;
+        },
+        onUsage: (usage) => {
+          eventQueue = eventQueue
+            .then(() => this.store.appendSessionEvent(userId, sessionId, lease, 'agent.usage', { role, ...usage }))
             .catch(() => undefined);
           return eventQueue;
         },
@@ -348,42 +560,53 @@ export class AgentSessionsService {
     control: DirectorControl,
   ): Promise<unknown> {
     await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'tool.started', {
-      role: 'director', name, callId: toolContext.callId, arguments: args,
+      role: 'director', name, callId: toolContext.callId, arguments: name === 'canvas.image' ? this.imageToolEventArguments(args) : args,
     });
     try {
       let result: unknown;
       if (name === 'canvas.inspect') {
         emptyToolInputSchema.parse(args);
-        result = await this.store.inspectCanvas(binding.userId, binding.sessionId);
+        const canvas = await this.store.inspectCanvas(binding.userId, binding.sessionId);
+        result = control.focusMode ? this.scopeCanvas(canvas, control.focusNodeIds) : canvas;
       } else if (name === 'assets.search') {
         result = await this.searchAssets(binding.userId, assetSearchInputSchema.parse(args));
+      } else if (name === 'canvas.create') {
+        const batch = this.parseCanvasCreateBatch(args);
+        this.assertCreateMatchesWorkflow(batch, control);
+        result = await this.store.applyOperations(binding, batch);
+        this.updateFocusAfterApply(control, result);
+      } else if (name === 'canvas.group') {
+        const batch = this.parseCanvasGroupBatch(args);
+        this.assertCreateMatchesWorkflow(batch, control);
+        result = await this.store.applyOperations(binding, batch);
+        this.updateFocusAfterApply(control, result);
+      } else if (name === 'canvas.image') {
+        if (!control.visionEnabled) throw new DomainError('AGENT_VISION_NOT_ENABLED', '当前 Agent 模型未确认支持图片输入', HttpStatus.FORBIDDEN);
+        const imageInput = canvasImageInputSchema.parse(args);
+        result = await this.handleCanvasImage(binding, imageInput);
       } else if (name === 'canvas.apply') {
-        if (!control.titleSet) throw new DomainError('AGENT_SESSION_TITLE_REQUIRED', '先用 session.set_title 归纳本次对话名称', HttpStatus.CONFLICT);
-        result = await this.store.applyOperations(binding, canvasOperationBatchSchema.parse(args));
+        result = await this.store.applyOperations(binding, this.parseCanvasOperationBatch(args));
+        this.updateFocusAfterApply(control, result);
       } else if (name === 'canvas.validate') {
         emptyToolInputSchema.parse(args);
-        result = await this.validateCanvas(binding.userId, binding.sessionId);
+        result = await this.validateCanvas(binding.userId, binding.sessionId, control.focusMode ? control.focusNodeIds : undefined);
       } else if (name === 'canvas.finish') {
-        if (!control.titleSet) throw new DomainError('AGENT_SESSION_TITLE_REQUIRED', '先用 session.set_title 归纳本次对话名称', HttpStatus.CONFLICT);
         finishInputSchema.parse(args);
         result = await this.finishCanvas(binding, control);
       } else if (name === 'user.ask') {
         result = await this.askUser(binding, agentQuestionDraftSchema.parse(args));
-      } else if (name === 'session.set_title') {
-        const input = sessionTitleInputSchema.parse(args);
-        result = await this.store.setTitle(binding, input.title);
-        control.titleSet = true;
       } else {
         throw new DomainError('AGENT_TOOL_FORBIDDEN', `未授权的动态工具：${name}`, HttpStatus.FORBIDDEN);
       }
-      const summary = name === 'canvas.apply' && result && typeof result === 'object'
+      const imageEventResult = name === 'canvas.image' ? this.imageToolEventResult(args, result) : undefined;
+      const summary = (name === 'canvas.create' || name === 'canvas.group' || name === 'canvas.apply') && result && typeof result === 'object'
         ? {
           role: 'director', name, callId: toolContext.callId,
           revision: (result as { revision?: unknown }).revision,
           operationCount: (result as { operations?: unknown[] }).operations?.length ?? 0,
           result: this.toolEventResult(name, result),
         }
-        : { role: 'director', name, callId: toolContext.callId, result: this.toolEventResult(name, result) };
+        : { role: 'director', name, callId: toolContext.callId, result: imageEventResult ?? this.toolEventResult(name, result) };
       await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'tool.completed', summary as Prisma.InputJsonValue);
       return result;
     } catch (error) {
@@ -395,20 +618,559 @@ export class AgentSessionsService {
     }
   }
 
+  private parseCanvasCreateBatch(args: JsonValue): CanvasOperationBatch {
+    this.assertReadableGenerationPrompts(args);
+    const normalized = this.normalizeCreationReferences(args, 'create');
+    this.assertGenerationFieldsInsideConfig(normalized);
+    this.assertExplicitGenerationFormats(normalized);
+    const parsed = canvasCreateInputSchema.safeParse(normalized);
+    if (!parsed.success) {
+      const details = parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('；');
+      throw new DomainError('AGENT_TOOL_INPUT_INVALID', `canvas.create 参数错误：${details}`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const nodeOperations = parsed.data.nodes.map((node) => ({ type: 'node.add' as const, node }));
+    const edgeOperations = parsed.data.sourceNodeId ? parsed.data.nodes.map((node, index) => ({
+      type: 'edge.connect' as const,
+      edge: { id: `tmp-source-edge-${index + 1}`, source: parsed.data.sourceNodeId!, target: node.id, ...(parsed.data.sourceReferenceRole ? { referenceRole: parsed.data.sourceReferenceRole } : {}) },
+    })) : [];
+    return canvasOperationBatchSchema.parse({
+      requestId: parsed.data.requestId,
+      operations: [...nodeOperations, ...edgeOperations],
+    });
+  }
+
+  private parseCanvasGroupBatch(args: JsonValue): CanvasOperationBatch {
+    this.assertReadableGenerationPrompts(args);
+    const normalized = this.normalizeCreationReferences(args, 'group');
+    this.assertGenerationFieldsInsideConfig(normalized);
+    this.assertExplicitGenerationFormats(normalized);
+    const parsed = canvasGroupInputSchema.safeParse(normalized);
+    if (!parsed.success) {
+      const details = parsed.error.issues.slice(0, 5).map((issue) => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('；');
+      throw new DomainError('AGENT_TOOL_INPUT_INVALID', `canvas.group 参数错误：${details}`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const { group, nodes, connections } = parsed.data;
+    const absoluteNodes = nodes.map((node) => ({
+      ...node,
+      position: { x: group.position.x + node.position.x, y: group.position.y + node.position.y },
+    }));
+    const inferredWidth = Math.max(240, ...nodes.map((node) => node.position.x + (node.width ?? 248) + 24));
+    const inferredHeight = Math.max(140, ...nodes.map((node) => node.position.y + (node.height ?? 180) + 24));
+    return canvasOperationBatchSchema.parse({
+      requestId: parsed.data.requestId,
+      operations: [
+        ...absoluteNodes.map((node) => ({ type: 'node.add' as const, node })),
+        ...connections.map((connection, index) => ({
+          type: 'edge.connect' as const,
+          edge: { id: `tmp-group-edge-${index + 1}`, source: connection.source, target: connection.target, ...(connection.referenceRole ? { referenceRole: connection.referenceRole } : {}) },
+        })),
+        {
+          type: 'group.create' as const,
+          group: { ...group, width: group.width ?? inferredWidth, height: group.height ?? inferredHeight },
+          nodeIds: nodes.map((node) => node.id),
+        },
+      ],
+    });
+  }
+
+  private normalizeCreationReferences(args: JsonValue, mode: 'create' | 'group'): JsonValue {
+    if (!args || typeof args !== 'object' || Array.isArray(args) || !Array.isArray(args.nodes)) return args;
+    const referencesByTarget = new Map<string, string[]>();
+    if (mode === 'create' && typeof args.sourceNodeId === 'string') {
+      for (const node of args.nodes) {
+        if (node && typeof node === 'object' && !Array.isArray(node) && typeof node.id === 'string') {
+          referencesByTarget.set(node.id, [args.sourceNodeId]);
+        }
+      }
+    }
+    if (mode === 'group' && Array.isArray(args.connections)) {
+      for (const connection of args.connections) {
+        if (!connection || typeof connection !== 'object' || Array.isArray(connection)
+          || typeof connection.source !== 'string' || typeof connection.target !== 'string') continue;
+        referencesByTarget.set(connection.target, [...(referencesByTarget.get(connection.target) ?? []), connection.source]);
+      }
+    }
+    return {
+      ...args,
+      nodes: args.nodes.map((node) => {
+        if (!node || typeof node !== 'object' || Array.isArray(node) || typeof node.id !== 'string') return node;
+        return this.normalizeAgentNodeReferences(node, referencesByTarget.get(node.id) ?? []);
+      }),
+    };
+  }
+
+  private normalizeAgentNodeReferences(node: { [key: string]: JsonValue | undefined }, inferredReferences: string[]): JsonValue {
+    if (!node.config || typeof node.config !== 'object' || Array.isArray(node.config)) return node;
+    const config = node.config;
+    const content = config.content && typeof config.content === 'object' && !Array.isArray(config.content) ? config.content : {};
+    const references = [...new Set([
+      ...inferredReferences,
+      ...(Array.isArray(content.mentions) ? content.mentions.filter((id): id is string => typeof id === 'string') : []),
+    ])];
+    if (!references.length) return node;
+    const authored = typeof content.template === 'string' ? content.template : typeof config.prompt === 'string' ? config.prompt : '';
+    const template = this.canonicalReferenceTemplate(authored, references);
+    return {
+      ...node,
+      config: {
+        ...config,
+        prompt: template,
+        content: {
+          ...content,
+          html: this.referenceTemplateHtml(template),
+          template,
+          mentions: references,
+        },
+      },
+    };
+  }
+
+  private canonicalReferenceTemplate(authored: string, references: string[]): string {
+    const protectedTokens: string[] = [];
+    let template = authored.replace(/\{\{node:[^{}]+\}\}/g, (token) => {
+      const marker = `\uE000${protectedTokens.length}\uE001`;
+      protectedTokens.push(token);
+      return marker;
+    });
+    for (const nodeId of references) {
+      const escaped = nodeId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const boundary = new RegExp(`(^|[^\\p{L}\\p{N}_-])${escaped}(?=$|[^\\p{L}\\p{N}_-])`, 'gu');
+      template = template.replace(boundary, (_match, prefix: string) => `${prefix}{{node:${nodeId}}}`);
+    }
+    template = template.replace(/\uE000(\d+)\uE001/g, (_marker, index: string) => protectedTokens[Number(index)] ?? '');
+    const missing = references.filter((nodeId) => !template.includes(`{{node:${nodeId}}}`));
+    if (missing.length) {
+      const prefix = `参考画布节点：${missing.map((nodeId) => `{{node:${nodeId}}}`).join('、')}。`;
+      template = template.trim() ? `${prefix}\n${template.trim()}` : prefix;
+    }
+    return template.trim();
+  }
+
+  private referenceTemplateHtml(template: string): string {
+    const escape = (value: string) => value.replace(/[&<>"']/g, (character) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[character]!);
+    const renderLine = (line: string) => {
+      let cursor = 0;
+      let html = '';
+      for (const match of line.matchAll(/\{\{node:([^{}]+)\}\}/g)) {
+        html += escape(line.slice(cursor, match.index));
+        const nodeId = match[1]!;
+        html += `<span data-type="mention" data-id="${escape(nodeId)}"></span>`;
+        cursor = (match.index ?? 0) + match[0].length;
+      }
+      return html + escape(line.slice(cursor));
+    };
+    return template.split('\n').map((line) => `<p>${renderLine(line)}</p>`).join('');
+  }
+
+  private assertReadableGenerationPrompts(args: JsonValue): void {
+    if (!args || typeof args !== 'object' || Array.isArray(args) || !Array.isArray(args.nodes)) return;
+    const englishOnly = args.nodes.flatMap((node, index) => {
+      if (!node || typeof node !== 'object' || Array.isArray(node)
+        || (node.type !== 'generate.image' && node.type !== 'generate.video')
+        || !node.config || typeof node.config !== 'object' || Array.isArray(node.config)) return [];
+      const content = node.config.content && typeof node.config.content === 'object' && !Array.isArray(node.config.content)
+        ? node.config.content
+        : null;
+      const prompt = typeof content?.template === 'string' ? content.template : node.config.prompt;
+      return typeof prompt === 'string' && prompt.trim() && !/[\p{Script=Han}]/u.test(prompt)
+        ? [`nodes[${index}] ${String(node.name ?? node.type)}`]
+        : [];
+    });
+    if (!englishOnly.length) return;
+    throw new DomainError(
+      'AGENT_PROMPT_LANGUAGE_REQUIRED',
+      `Agent 创建的图片和视频节点名称、可见提示词默认使用中文，仅保留必要的模型标签、固定句式和原语言对白。请用中文重写：${englishOnly.join('、')}。`,
+      HttpStatus.UNPROCESSABLE_ENTITY,
+    );
+  }
+
+  private assertExplicitGenerationFormats(args: JsonValue): void {
+    const input = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, JsonValue> : null;
+    if (!Array.isArray(input?.nodes)) return;
+    const missing: string[] = [];
+    for (const [index, rawNode] of input.nodes.entries()) {
+      if (!rawNode || typeof rawNode !== 'object' || Array.isArray(rawNode)) continue;
+      const node = rawNode as Record<string, JsonValue>;
+      const config = node.config && typeof node.config === 'object' && !Array.isArray(node.config)
+        ? node.config as Record<string, JsonValue>
+        : null;
+      if (node.type === 'generate.image') {
+        const fields = ['size', 'resolution'].filter((field) => typeof config?.[field] !== 'string');
+        if (fields.length) missing.push(`nodes[${index}] generate.image 缺少 ${fields.join('、')}`);
+      }
+      if (node.type === 'generate.video') {
+        const fields = ['aspectRatio', 'resolution'].filter((field) => typeof config?.[field] !== 'string');
+        if (fields.length) missing.push(`nodes[${index}] generate.video 缺少 ${fields.join('、')}`);
+      }
+    }
+    if (!missing.length) return;
+    throw new DomainError(
+      'AGENT_GENERATION_FORMAT_REQUIRED',
+      `Agent 新建生成节点时必须明确选择画幅与清晰度，不能依赖默认值：${missing.join('；')}。`,
+      HttpStatus.UNPROCESSABLE_ENTITY,
+    );
+  }
+
+  private assertGenerationFieldsInsideConfig(args: JsonValue): void {
+    const input = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, JsonValue> : null;
+    if (!Array.isArray(input?.nodes)) return;
+    const configFields = ['prompt', 'productionRole', 'continuityKey', 'continuityKeys', 'size', 'resolution', 'aspectRatio', 'durationSeconds'];
+    const issues = input.nodes.flatMap((rawNode, index) => {
+      if (!rawNode || typeof rawNode !== 'object' || Array.isArray(rawNode)) return [];
+      const node = rawNode as Record<string, JsonValue>;
+      const misplaced = configFields.filter((field) => Object.prototype.hasOwnProperty.call(node, field))
+        .map((field) => `nodes[${index}].${field} 应改为 nodes[${index}].config.${field}`);
+      const config = node.config && typeof node.config === 'object' && !Array.isArray(node.config)
+        ? node.config as Record<string, JsonValue>
+        : null;
+      const aliases = [
+        ['duration', 'durationSeconds'],
+        ['aspect_ratio', 'aspectRatio'],
+        ['production_role', 'productionRole'],
+        ['continuity_key', 'continuityKey'],
+        ['continuity_keys', 'continuityKeys'],
+      ] as const;
+      const aliasIssues = aliases.flatMap(([alias, canonical]) => config && Object.prototype.hasOwnProperty.call(config, alias)
+        ? [`nodes[${index}].config.${alias} 不受支持，请改为 nodes[${index}].config.${canonical}`]
+        : []);
+      return [...misplaced, ...aliasIssues];
+    });
+    if (!issues.length) return;
+    throw new DomainError(
+      'AGENT_TOOL_INPUT_INVALID',
+      `生成字段层级或命名错误：${issues.join('；')}。节点顶层只放 id、type、name、position、width、height。`,
+      HttpStatus.UNPROCESSABLE_ENTITY,
+    );
+  }
+
+  private parseCanvasOperationBatch(args: JsonValue): CanvasOperationBatch {
+    const input = args && typeof args === 'object' && !Array.isArray(args)
+      ? args as Record<string, JsonValue>
+      : null;
+    const aliasedOperations = Array.isArray(input?.operations)
+      ? input.operations.map((operation) => {
+        if (!operation || typeof operation !== 'object' || Array.isArray(operation)) return operation;
+        const item = operation as Record<string, JsonValue>;
+        const type = typeof item.type === 'string' ? canvasOperationTypeAliases[item.type] ?? item.type : item.type;
+        return { ...item, type };
+      })
+      : input?.operations;
+    const updateNodes = Array.isArray(aliasedOperations) ? aliasedOperations.flatMap((operation) => {
+      if (!operation || typeof operation !== 'object' || Array.isArray(operation)) return [];
+      const item = operation as Record<string, JsonValue>;
+      return item.type === 'node.update' && item.node && typeof item.node === 'object' && !Array.isArray(item.node)
+        ? [item.node]
+        : [];
+    }) : [];
+    this.assertReadableGenerationPrompts({ nodes: updateNodes });
+    const operations = Array.isArray(aliasedOperations) ? aliasedOperations.map((operation) => {
+      if (!operation || typeof operation !== 'object' || Array.isArray(operation)) return operation;
+      const item = operation as Record<string, JsonValue>;
+      if (item.type !== 'node.update' || !item.node || typeof item.node !== 'object' || Array.isArray(item.node)) return operation;
+      return { ...item, node: this.normalizeAgentNodeReferences(item.node, []) };
+    }) : aliasedOperations;
+    const normalized = input ? { ...input, operations } : args;
+    if (operations && Array.isArray(operations) && operations.some((operation) => operation && typeof operation === 'object' && !Array.isArray(operation)
+      && (operation as Record<string, JsonValue>).type === 'node.add')) {
+      throw new DomainError(
+        'AGENT_USE_CANVAS_CREATE',
+        '新增节点请调用 canvas.create；需要继承或引用既有节点时传 sourceNodeId，不关联时省略。canvas.apply 只修改既有画布。',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+    const parsed = canvasMutationBatchSchema.safeParse(normalized);
+    if (parsed.success) return parsed.data;
+
+    const discriminator = parsed.error.issues.find((issue) => issue.path.length === 3
+      && issue.path[0] === 'operations' && issue.path[2] === 'type');
+    if (discriminator && input && Array.isArray(input.operations)) {
+      const index = Number(discriminator.path[1]);
+      const operation = input.operations[index];
+      const rawType = operation && typeof operation === 'object' && !Array.isArray(operation)
+        ? (operation as Record<string, JsonValue>).type
+        : undefined;
+      throw new DomainError(
+        'AGENT_TOOL_INPUT_INVALID',
+        `canvas.apply 参数错误：operations[${index}].type=${JSON.stringify(rawType)} 不受支持；请使用 ${canvasOperationTypes.join('、')}。新增节点请改用 canvas.create。`,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+    const details = parsed.error.issues.slice(0, 5).map((issue) => {
+      const path = issue.path.length ? issue.path.join('.') : 'input';
+      return `${path}: ${issue.message}`;
+    }).join('；');
+    throw new DomainError('AGENT_TOOL_INPUT_INVALID', `canvas.apply 参数错误：${details}`, HttpStatus.UNPROCESSABLE_ENTITY);
+  }
+
+  private assertCreateMatchesWorkflow(batch: CanvasOperationBatch, control: DirectorControl): void {
+    if (control.workflowKind !== 'story-video') return;
+    const newNodes = batch.operations.flatMap((operation) => operation.type === 'node.add' ? [operation.node] : []);
+    const existingOverviewCount = [...(control.createdNodeTypes?.values() ?? [])].filter((type) => type === 'input.text').length;
+    const newOverviewCount = newNodes.filter((node) => node.type === 'input.text').length;
+    const intermediateTextNodes = newNodes.filter((node) => ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(node.type));
+    if (existingOverviewCount + newOverviewCount > 1 || intermediateTextNodes.length) {
+      throw new DomainError(
+        'AGENT_VIDEO_WORKFLOW_STRUCTURE',
+        '短剧生产画布只保留一个 input.text“剧本概览”。分析与提示词推导留在对话中；静态画面写入 generate.image 锚点，动作与镜头写入 generate.video。',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+    const invalidImages = newNodes.filter((node) => node.type === 'generate.image' && (
+      !node.config.productionRole
+      || node.config.size === 'auto'
+      || (node.config.productionRole === 'shot.keyframe' ? !node.config.continuityKeys?.length : !node.config.continuityKey)
+    ));
+    const invalidVideos = newNodes.filter((node) => node.type === 'generate.video' && !node.config.productionRole);
+    if (!invalidImages.length && !invalidVideos.length) return;
+    throw new DomainError(
+      'AGENT_VIDEO_WORKFLOW_STRUCTURE',
+      '短剧生成字段必须写在 node.config 内：config.productionRole；人物/服装/场景/物件锚点使用 config.continuityKey，shot.keyframe 使用 config.continuityKeys，图片还要使用具体 config.size（不能是 auto）和 config.resolution。不要把这些字段放在节点顶层。',
+      HttpStatus.UNPROCESSABLE_ENTITY,
+    );
+  }
+
+  private updateFocusAfterApply(control: DirectorControl, result: unknown): void {
+    if (!result || typeof result !== 'object') return;
+    const operations = (result as { operations?: unknown }).operations;
+    if (!Array.isArray(operations)) return;
+    for (const operation of operations) {
+      if (!operation || typeof operation !== 'object' || Array.isArray(operation)) continue;
+      const item = operation as Record<string, unknown>;
+      const node = item.node && typeof item.node === 'object' && !Array.isArray(item.node)
+        ? item.node as Record<string, unknown>
+        : null;
+      if ((item.type === 'node.add' || item.type === 'node.update') && typeof node?.id === 'string') {
+        if (item.type === 'node.add') control.createdNodeIds?.add(node.id);
+        if (control.createdNodeIds?.has(node.id) && typeof node.type === 'string') {
+          control.createdNodeTypes?.set(node.id, node.type as CanvasGraph['nodes'][number]['type']);
+        }
+        if (control.focusMode) control.focusNodeIds.add(node.id);
+      }
+      if (item.type === 'node.delete' && typeof item.nodeId === 'string') {
+        control.createdNodeIds?.delete(item.nodeId);
+        control.createdNodeTypes?.delete(item.nodeId);
+        if (control.focusMode) control.focusNodeIds.delete(item.nodeId);
+      }
+    }
+  }
+
+  private scopeCanvas(canvas: { revision: number; graph: CanvasGraph }, focusNodeIds: Set<string>): { revision: number; graph: CanvasGraph } {
+    const nodes = canvas.graph.nodes.filter((node) => focusNodeIds.has(node.id));
+    const nodeIds = new Set(nodes.map((node) => node.id));
+    const groupIds = new Set(nodes.flatMap((node) => node.groupId ? [node.groupId] : []));
+    return {
+      revision: canvas.revision,
+      graph: {
+        nodes,
+        edges: canvas.graph.edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target)),
+        groups: (canvas.graph.groups ?? []).filter((group) => groupIds.has(group.id)),
+        viewport: canvas.graph.viewport,
+      },
+    };
+  }
+
   private async finishCanvas(
     binding: AgentToolBinding,
     control: DirectorControl,
   ): Promise<{ approved: boolean; warnings: string[]; corrections: string[] }> {
-    const validation = await this.validateCanvas(binding.userId, binding.sessionId);
+    const validation = await this.validateCanvas(
+      binding.userId,
+      binding.sessionId,
+      control.focusMode ? control.focusNodeIds : undefined,
+    );
     if (!validation.valid) {
       return { approved: false, warnings: validation.warnings, corrections: ['先修复画布结构错误'] };
+    }
+    const { graph } = await this.store.inspectCanvas(binding.userId, binding.sessionId);
+    const workflowCorrections = this.workflowCorrections(graph, control);
+    if (workflowCorrections.length) {
+      return { approved: false, warnings: validation.warnings, corrections: workflowCorrections };
     }
     control.finishRequested = true;
     control.warnings.push(...validation.warnings);
     return { approved: true, warnings: [...new Set(validation.warnings)], corrections: [] };
   }
 
-  private async validateCanvas(userId: string, sessionId: string): Promise<{ valid: boolean; warnings: string[] }> {
+  private workflowCorrections(graph: CanvasGraph, control: DirectorControl): string[] {
+    if (control.workflowKind !== 'story-video') return [];
+    const createdIds = control.createdNodeIds ?? new Set<string>();
+    const createdNodes = graph.nodes.filter((node) => createdIds.has(node.id));
+    const overviewNodes = createdNodes.filter((node) => node.type === 'input.text');
+    const intermediateTextNodes = createdNodes.filter((node) => ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(node.type));
+    const imageNodes = createdNodes.filter((node) => node.type === 'generate.image');
+    const videoNodes = createdNodes.filter((node) => node.type === 'generate.video');
+    const characterAnchors = imageNodes.filter((node) => node.config.productionRole === 'character.turnaround');
+    const costumeAnchors = imageNodes.filter((node) => node.config.productionRole === 'character-costume.turnaround');
+    const propAnchors = imageNodes.filter((node) => node.config.productionRole === 'prop.turnaround');
+    const sceneAnchors = imageNodes.filter((node) => node.config.productionRole === 'scene.anchor');
+    const shotKeyframes = imageNodes.filter((node) => node.config.productionRole === 'shot.keyframe');
+    const shotVideos = videoNodes.filter((node) => node.config.productionRole === 'shot.video');
+    const cameraPreviews = videoNodes.filter((node) => node.config.productionRole === 'camera.preview');
+    const consistencyAnchors = [...characterAnchors, ...costumeAnchors, ...propAnchors, ...sceneAnchors];
+    const corrections: string[] = [];
+
+    if (overviewNodes.length !== 1 || !overviewNodes.every((node) => /剧本(?:概览|概要|总览)/.test(node.name)) || intermediateTextNodes.length) {
+      corrections.push('短剧画布只保留一个 input.text“剧本概览”；故事分析、分镜分析、静态提示词、动态提示词和交付清单属于对话过程，不要拆成文本阶段节点。');
+    }
+    if (!characterAnchors.length) corrections.push('先创建 productionRole=character.turnaround 的人物三视图，固定角色脸、发型、体型和基础外观。');
+    if (!costumeAnchors.length) corrections.push('创建 productionRole=character-costume.turnaround 的人物穿装三视图，并由对应人物三视图连入。');
+    if (!sceneAnchors.length) corrections.push('为主要空间创建 productionRole=scene.anchor 的场景锚点，固定布局、光线、色彩和空间关系。');
+    if (!shotKeyframes.length) corrections.push('为每个镜头创建 productionRole=shot.keyframe 的 generate.image 剧本资产节点。');
+    if (!shotVideos.length) corrections.push('为每个镜头创建 productionRole=shot.video 的 generate.video 视频节点。');
+    const unclassifiedMedia = [...imageNodes, ...videoNodes].filter((node) => !node.config.productionRole);
+    if (unclassifiedMedia.length) corrections.push(`为生成节点标明 productionRole：${unclassifiedMedia.map((node) => node.name).join('、')}。`);
+    const anchorsWithoutKey = consistencyAnchors.filter((node) => !node.config.continuityKey);
+    if (anchorsWithoutKey.length) corrections.push(`可复用人物、服装、场景和物件锚点必须有 continuityKey：${anchorsWithoutKey.map((node) => node.name).join('、')}。`);
+
+    const incoming = new Map<string, string[]>();
+    for (const edge of graph.edges) incoming.set(edge.target, [...(incoming.get(edge.target) ?? []), edge.source]);
+    const incomingEdges = new Map<string, CanvasGraph['edges']>();
+    for (const edge of graph.edges) incomingEdges.set(edge.target, [...(incomingEdges.get(edge.target) ?? []), edge]);
+    const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+    const costumeWithoutCharacter = costumeAnchors.filter((node) => !(incoming.get(node.id) ?? []).some((sourceId) => {
+      const source = nodeById.get(sourceId);
+      return source?.type === 'generate.image' && source.config.productionRole === 'character.turnaround';
+    }));
+    if (costumeWithoutCharacter.length) {
+      corrections.push(`人物穿装三视图必须由对应人物三视图连入：${costumeWithoutCharacter.map((node) => node.name).join('、')}。`);
+    }
+
+    const malformedShots = shotKeyframes.flatMap((shot) => {
+      const continuityKeys = shot.config.continuityKeys ?? [];
+      const sources = (incoming.get(shot.id) ?? []).flatMap((sourceId) => {
+        const source = nodeById.get(sourceId);
+        return source?.type === 'generate.image' ? [source] : [];
+      });
+      const linkedKeys = new Set(sources.flatMap((source) => source.config.continuityKey ? [source.config.continuityKey] : []));
+      const missingKeys = continuityKeys.filter((key) => !linkedKeys.has(key));
+      const hasCostume = sources.some((source) => source.config.productionRole === 'character-costume.turnaround');
+      const hasScene = sources.some((source) => source.config.productionRole === 'scene.anchor');
+      return !continuityKeys.length || missingKeys.length || !hasCostume || !hasScene
+        ? [`${shot.name}${missingKeys.length ? `（未连入 ${missingKeys.join('、')}）` : ''}`]
+        : [];
+    });
+    if (malformedShots.length) {
+      corrections.push(`每个 shot.keyframe 都要在 continuityKeys 中列出并连入本镜使用的人物穿装、场景和剧情物件锚点：${malformedShots.join('、')}。`);
+    }
+
+    const videosWithoutKeyframe = [...shotVideos, ...cameraPreviews].filter((node) => !(incoming.get(node.id) ?? []).some((sourceId) => {
+      const source = nodeById.get(sourceId);
+      return source?.type === 'generate.image' && source.config.productionRole === 'shot.keyframe';
+    }));
+    if (videosWithoutKeyframe.length) {
+      corrections.push(`镜头视频与运镜预览必须由对应 shot.keyframe 连入：${videosWithoutKeyframe.map((node) => node.name).join('、')}。`);
+    }
+
+    const anchorByContinuityKey = new Map(consistencyAnchors.flatMap((anchor) => (
+      anchor.config.continuityKey ? [[anchor.config.continuityKey, anchor] as const] : []
+    )));
+    const requiredAssetsForKeyframe = (keyframe: typeof shotKeyframes[number]) => {
+      const pending = [...(keyframe.config.continuityKeys ?? [])];
+      const visitedKeys = new Set<string>();
+      const assets = [] as typeof consistencyAnchors;
+      while (pending.length) {
+        const key = pending.shift()!;
+        if (visitedKeys.has(key)) continue;
+        visitedKeys.add(key);
+        const anchor = anchorByContinuityKey.get(key);
+        if (!anchor) continue;
+        assets.push(anchor);
+        pending.push(...(anchor.config.continuityKeys ?? []));
+      }
+      return assets;
+    };
+    const referenceProblems = [...shotVideos, ...cameraPreviews].flatMap((video) => {
+      const incomingIds = new Set(incoming.get(video.id) ?? []);
+      const keyframe = [...incomingIds].map((sourceId) => nodeById.get(sourceId))
+        .find((node): node is typeof shotKeyframes[number] => node?.type === 'generate.image' && node.config.productionRole === 'shot.keyframe');
+      if (!keyframe) return [];
+      const requiredAssets = requiredAssetsForKeyframe(keyframe);
+      const requiredReferences = [keyframe, ...requiredAssets];
+      const missingConnections = requiredAssets.filter((asset) => !incomingIds.has(asset.id));
+      const templateIds = new Set([...(video.config.content?.template ?? '').matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!));
+      const htmlIds = new Set([...(video.config.content?.html ?? '').matchAll(/data-id=(['"])([^'"]+)\1/g)].map((match) => match[2]!));
+      const declaredIds = new Set(video.config.content?.mentions ?? []);
+      const missingMentions = requiredReferences.filter((reference) => (
+        !templateIds.has(reference.id) || !declaredIds.has(reference.id) || !htmlIds.has(reference.id)
+      ));
+      const promptMismatch = video.config.prompt !== video.config.content?.template;
+      return missingConnections.length || missingMentions.length || promptMismatch
+        ? [{ video, missingConnections, missingMentions, promptMismatch }]
+        : [];
+    });
+    const videosMissingOriginalAssets = referenceProblems.filter((problem) => problem.missingConnections.length);
+    if (videosMissingOriginalAssets.length) {
+      corrections.push(`镜头视频必须把对应关键帧实际使用的原始一致性资产直接连入，不能只连接关键帧：${videosMissingOriginalAssets.map(({ video, missingConnections }) => `${video.name}（缺少 ${missingConnections.map((node) => node.name).join('、')}）`).join('；')}。`);
+    }
+    const videosMissingMentions = referenceProblems.filter((problem) => problem.missingMentions.length || problem.promptMismatch);
+    if (videosMissingMentions.length) {
+      corrections.push(`镜头视频提示词必须完整 @ 引用关键帧及每个参考资产：在 config.content.template 写 {{node:节点ID}}，在 config.content.mentions 列出同一批 ID，并在 config.content.html 使用 data-type="mention"、data-id="节点ID" 的 span；同时让 config.prompt 等于 template。待补：${videosMissingMentions.map(({ video, missingMentions, promptMismatch }) => `${video.name}（${[...missingMentions.map((node) => node.name), ...(promptMismatch ? ['prompt/template 不一致'] : [])].join('、')}）`).join('；')}。`);
+    }
+
+    const h3Sections = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
+    const h3Problems = [...shotVideos, ...cameraPreviews].flatMap((video) => {
+      if (video.config.promptOptimization?.targetModel !== 'minimax-h3') return [];
+      const edges = incomingEdges.get(video.id) ?? [];
+      const directIds = new Set(edges.map((edge) => edge.source));
+      const directImages = graph.nodes.filter((node) => directIds.has(node.id) && (node.type === 'generate.image' || node.type === 'asset.reference'));
+      const expectedRole = (node: CanvasGraph['nodes'][number]) => node.type === 'generate.image'
+        ? node.config.productionRole === 'shot.keyframe' ? 'first-frame'
+          : node.config.productionRole === 'scene.anchor' ? 'scene'
+            : ['character.turnaround', 'character-costume.turnaround', 'prop.turnaround'].includes(node.config.productionRole ?? '') ? 'subject'
+              : undefined
+        : undefined;
+      const subjectNodes = directImages.filter((node) => ['subject', 'scene', 'style'].includes(
+        expectedRole(node) ?? edges.find((edge) => edge.source === node.id)?.referenceRole ?? '',
+      ));
+      const template = video.config.content?.template ?? '';
+      const issues: string[] = [];
+      for (const node of directImages) {
+        const pictureNumber = directImages.indexOf(node) + 1;
+        const role = expectedRole(node);
+        const edgeRole = edges.find((edge) => edge.source === node.id)?.referenceRole;
+        if (role && edgeRole !== role) issues.push(`${node.name} 的 referenceRole 应为 ${role}`);
+        if (!template.includes(`<Picture ${pictureNumber}>`)) issues.push(`${node.name} 缺少 <Picture ${pictureNumber}>`);
+        const subjectNumber = subjectNodes.indexOf(node) + 1;
+        if (subjectNumber > 0 && (!template.includes(`<Subject ${subjectNumber}>`) || !template.includes(`derived from <Picture ${pictureNumber}>`))) {
+          issues.push(`${node.name} 应写为 <Subject ${subjectNumber}> derived from <Picture ${pictureNumber}>`);
+        }
+      }
+      const missingSections = h3Sections.filter((section) => !new RegExp(`(?:^|\\n)${section}\\s*:`, 'i').test(template));
+      if (missingSections.length) issues.push(`缺少 ${missingSections.join('、')}`);
+      return issues.length ? [{ video, issues }] : [];
+    });
+    if (h3Problems.length) {
+      corrections.push(`MiniMax H3 引用必须按工作流输入顺序编号：@ 只绑定画布节点；每个图片输入使用对应 <Picture N>，可复用人物、服装、物件和场景再定义为 <Subject M> derived from <Picture N>，并保留 Ref2VA 六段结构。待修正：${h3Problems.map(({ video, issues }) => `${video.name}（${issues.join('；')}）`).join('；')}。`);
+    }
+
+    const referenceAssetNodeIds = control.referenceAssetNodeIds ?? new Set<string>();
+    if (referenceAssetNodeIds.size) {
+      const charactersWithoutReference = characterAnchors.filter((node) => !(incoming.get(node.id) ?? [])
+        .some((sourceId) => referenceAssetNodeIds.has(sourceId)));
+      if (charactersWithoutReference.length) {
+        corrections.push(`人物三视图必须直接引用本次 @ 人物素材：${charactersWithoutReference.map((node) => node.name).join('、')}。`);
+      }
+    }
+
+    const productionNodes = [...imageNodes, ...videoNodes];
+    const ungrouped = productionNodes.filter((node) => !node.groupId);
+    const anchorGroupIds = new Set(consistencyAnchors.flatMap((node) => node.groupId ? [node.groupId] : []));
+    const shotGroupIds = new Set([...shotKeyframes, ...shotVideos, ...cameraPreviews].flatMap((node) => node.groupId ? [node.groupId] : []));
+    const mixedGroupIds = [...anchorGroupIds].filter((groupId) => shotGroupIds.has(groupId));
+    const mismatchedShotGroups = [...shotVideos, ...cameraPreviews].filter((video) => {
+      const keyframe = (incoming.get(video.id) ?? []).map((sourceId) => nodeById.get(sourceId))
+        .find((node) => node?.type === 'generate.image' && node.config.productionRole === 'shot.keyframe');
+      return keyframe && keyframe.groupId !== video.groupId;
+    });
+    if (ungrouped.length || mixedGroupIds.length || mismatchedShotGroups.length || !(graph.groups ?? []).length) {
+      corrections.push('使用分组整理画布：人物/服装/场景/物件放入“一致性资产”组；每个 shot.keyframe、对应 shot.video 和可选 camera.preview 放在同一个独立镜头组。');
+    }
+    return corrections;
+  }
+
+  private async validateCanvas(userId: string, sessionId: string, focusNodeIds?: Set<string>): Promise<{ valid: boolean; warnings: string[] }> {
     const { graph } = await this.store.inspectCanvas(userId, sessionId);
     const parsed = canvasGraphSchema.safeParse(graph);
     if (!parsed.success) return { valid: false, warnings: parsed.error.issues.map((issue) => issue.message) };
@@ -418,6 +1180,7 @@ export class AgentSessionsService {
       : { text: null, image: null, video: null };
     const warnings: string[] = [];
     for (const node of graph.nodes) {
+      if (focusNodeIds && !focusNodeIds.has(node.id)) continue;
       if ((node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt')
         && !(node.config.textProviderConfigId && (node.config.textModelId || node.config.model)) && !defaults.text) {
         warnings.push(`${node.name}：未配置文本模型`);
@@ -446,18 +1209,119 @@ export class AgentSessionsService {
         ...(kind ? { kind } : {}),
         ...(input.query ? { originalName: { contains: input.query } } : {}),
       },
-      select: { id: true, originalName: true, kind: true, mimeType: true, size: true, createdAt: true },
+      select: { id: true, originalName: true, kind: true, mimeType: true, size: true, metadata: true, createdAt: true },
       orderBy: { createdAt: 'desc' },
       take: input.limit,
     });
-    return assets.map((asset) => ({
-      id: asset.id,
-      name: asset.originalName,
-      kind: asset.kind.toLowerCase(),
-      mimeType: asset.mimeType,
-      size: asset.size.toString(),
-      createdAt: asset.createdAt.toISOString(),
+    return assets.map((asset) => {
+      const imageAnalysis = this.assetImageAnalysis(asset.metadata);
+      return {
+        id: asset.id,
+        name: asset.originalName,
+        kind: asset.kind.toLowerCase(),
+        mimeType: asset.mimeType,
+        size: asset.size.toString(),
+        createdAt: asset.createdAt.toISOString(),
+        ...(imageAnalysis ? { imageAnalysis } : {}),
+      };
+    });
+  }
+
+  private async handleCanvasImage(binding: AgentToolBinding, input: z.infer<typeof canvasImageInputSchema>): Promise<unknown> {
+    const { graph } = await this.store.inspectCanvas(binding.userId, binding.sessionId);
+    const node = graph.nodes.find((candidate) => candidate.id === input.nodeId);
+    if (!node) throw new DomainError('AGENT_IMAGE_NODE_NOT_FOUND', '要识别的图片节点不存在', HttpStatus.NOT_FOUND);
+    if (node.type !== 'asset.reference' && node.type !== 'generate.image') {
+      throw new DomainError('AGENT_IMAGE_NODE_UNSUPPORTED', '只有素材图片节点或生图节点可以识图', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const artifacts = node.resultSnapshot?.artifacts.filter((artifact) => artifact.kind === 'IMAGE' && artifact.assetId) ?? [];
+    const candidateIds = node.type === 'asset.reference'
+      ? node.config.assetIds
+      : artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []);
+    const assetId = input.action === 'inspect' ? input.assetId ?? candidateIds[0] : input.assetId;
+    if (!assetId || !candidateIds.includes(assetId)) {
+      throw new DomainError(
+        'AGENT_IMAGE_ASSET_UNAVAILABLE',
+        node.type === 'generate.image' ? '该生图节点还没有可识别的图片结果' : '所选图片不属于该节点',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+
+    const asset = await this.prisma.asset.findFirst({
+      where: { id: assetId, userId: binding.userId, kind: 'IMAGE', status: 'READY', deletedAt: null },
+      select: { id: true, originalName: true, mimeType: true, metadata: true },
+    });
+    if (input.action === 'inspect') {
+      if (!asset) throw new DomainError('AGENT_IMAGE_ASSET_UNAVAILABLE', '图片素材不存在或尚未就绪', HttpStatus.NOT_FOUND);
+      const savedAnalysis = this.assetImageAnalysis(asset.metadata);
+      if (savedAnalysis) return { action: 'inspect', nodeId: node.id, assetId, imageAnalysis: savedAnalysis, reused: true };
+      if (!this.assets) throw new DomainError('AGENT_IMAGE_SERVICE_UNAVAILABLE', '图片读取服务不可用', HttpStatus.SERVICE_UNAVAILABLE);
+      const imageUrl = await this.assets.createProviderReference(binding.userId, assetId);
+      const artifactName = artifacts.find((artifact) => artifact.assetId === assetId)?.name;
+      return codexDynamicToolContent([
+        {
+          type: 'inputText',
+          text: JSON.stringify({
+            nodeId: node.id,
+            assetId,
+            name: asset.originalName ?? artifactName ?? node.name,
+            mimeType: asset.mimeType,
+          }),
+        },
+        { type: 'inputImage', imageUrl },
+      ]);
+    }
+
+    if (asset) {
+      if (!this.assets) throw new DomainError('AGENT_IMAGE_SERVICE_UNAVAILABLE', '图片素材服务不可用', HttpStatus.SERVICE_UNAVAILABLE);
+      await this.assets.saveImageAnalysis(binding.userId, assetId, input.text);
+      return { action: 'save', storage: 'asset', nodeId: node.id, assetId };
+    }
+    if (node.type !== 'asset.reference') {
+      throw new DomainError('AGENT_IMAGE_ASSET_UNAVAILABLE', '图片素材不存在或尚未就绪', HttpStatus.NOT_FOUND);
+    }
+
+    const updated = canvasNodeSchema.parse({
+      ...node,
+      config: { ...node.config, imageAnalysis: { assetId, text: input.text } },
+    });
+    const applied = await this.store.applyOperations(binding, canvasOperationBatchSchema.parse({
+      requestId: input.requestId,
+      operations: [{ type: 'node.update', node: updated }],
     }));
+    return {
+      action: 'save',
+      storage: 'node',
+      nodeId: node.id,
+      assetId,
+      revision: applied && typeof applied === 'object' ? (applied as { revision?: unknown }).revision : undefined,
+    };
+  }
+
+  private imageToolEventArguments(args: JsonValue): Prisma.InputJsonValue {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return { action: 'invalid' };
+    const input = args as Record<string, JsonValue>;
+    return {
+      action: typeof input.action === 'string' ? input.action : 'invalid',
+      nodeId: typeof input.nodeId === 'string' ? input.nodeId : null,
+      assetId: typeof input.assetId === 'string' ? input.assetId : null,
+    };
+  }
+
+  private assetImageAnalysis(metadata: Prisma.JsonValue | null): { text: string; updatedAt: string } | null {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+    const parsed = assetImageAnalysisSchema.safeParse(metadata.imageAnalysis);
+    return parsed.success ? parsed.data : null;
+  }
+
+  private imageToolEventResult(args: JsonValue, result: unknown): Prisma.InputJsonValue {
+    const safeArguments = this.imageToolEventArguments(args) as Prisma.InputJsonObject;
+    const output = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : null;
+    return {
+      ...safeArguments,
+      ...(output?.storage === 'asset' || output?.storage === 'node' ? { storage: output.storage } : {}),
+      ...(typeof output?.revision === 'number' ? { revision: output.revision } : {}),
+    };
   }
 
   private async askUser(binding: AgentToolBinding, draft: z.infer<typeof agentQuestionDraftSchema>): Promise<AgentQuestionResult> {
@@ -501,7 +1365,7 @@ export class AgentSessionsService {
       if (!efforts.includes(brain.reasoningEffort)) {
         throw new DomainError('AGENT_REASONING_EFFORT_UNAVAILABLE', '所选生文推理强度不可用', HttpStatus.UNPROCESSABLE_ENTITY);
       }
-      const [{ connection, availableModels }, stored] = await Promise.all([
+      const [{ connection, availableModels, supportsVision }, stored] = await Promise.all([
         this.textProviders.resolveAgentConnection(userId, brain.textProviderConfigId, brain.modelId),
         this.prisma.agentProviderSetting.findUnique({ where: { userId }, select: { proxyUrl: true } }),
       ]);
@@ -510,6 +1374,7 @@ export class AgentSessionsService {
         textProviderConfigId: brain.textProviderConfigId,
         modelId: brain.modelId,
         reasoningEffort: brain.reasoningEffort,
+        supportsVision,
         runtimeProfile: {
           type: 'responses',
           id: brain.textProviderConfigId,
@@ -549,16 +1414,73 @@ export class AgentSessionsService {
       textProviderConfigId: null,
       modelId: model.id,
       reasoningEffort: effort,
+      supportsVision: true,
       runtimeProfile: { type: 'chatgpt', proxyUrl: status.proxyUrl ?? null },
     };
   }
 
-  private async contextSnapshot(userId: string, sessionId: string): Promise<AgentContextSnapshot> {
+  private resolveStoredSelection(
+    userId: string,
+    session: { brainType: string; textProviderConfigId: string | null; modelId: string; reasoningEffort: string },
+  ): Promise<AgentSelection> {
+    if (session.brainType !== 'text') return this.resolveSelection(userId, { type: 'codex' });
+    if (!session.textProviderConfigId) {
+      throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '原 Agent 会话的生文配置已不存在', HttpStatus.CONFLICT);
+    }
+    return this.resolveSelection(userId, {
+      type: 'text',
+      textProviderConfigId: session.textProviderConfigId,
+      modelId: session.modelId,
+      reasoningEffort: session.reasoningEffort,
+    });
+  }
+
+  private async continuationHistory(userId: string, sessionId: string, currentMessage: string): Promise<Array<Record<string, unknown>>> {
+    const events = await this.store.listEvents(userId, sessionId, 0, 500);
+    const currentMessageSeq = [...events].reverse().find((event) => {
+      if (event.type !== 'agent.message' || !event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) return false;
+      const payload = event.payload as Record<string, unknown>;
+      return payload.continued === true && payload.text === currentMessage;
+    })?.seq;
+    const history = events.flatMap<Record<string, unknown>>((event) => {
+      const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+        ? event.payload as Record<string, unknown>
+        : {};
+      if (event.type === 'agent.message' && payload.role === 'user' && typeof payload.text === 'string') {
+        if (event.seq === currentMessageSeq) return [];
+        return [{ role: 'user', text: payload.text }];
+      }
+      if (event.type === 'user.answer' && typeof payload.answer === 'string') return [{ role: 'user', text: payload.answer }];
+      if (event.type === 'agent.text.delta' && typeof payload.delta === 'string' && payload.role === 'director') {
+        return [{ role: 'assistant', channel: typeof payload.channel === 'string' ? payload.channel : 'message', text: payload.delta }];
+      }
+      if (event.type === 'agent.question' && typeof payload.question === 'string') return [{ role: 'assistant', kind: 'question', text: payload.question }];
+      if ((event.type === 'tool.completed' || event.type === 'tool.failed') && typeof payload.name === 'string') {
+        return [{
+          role: 'tool',
+          name: payload.name,
+          ...(event.type === 'tool.failed' ? { error: payload.message } : { result: payload.result }),
+        }];
+      }
+      return [];
+    }).slice(-160);
+    const bounded: Array<Record<string, unknown>> = [];
+    let characters = 0;
+    for (const item of [...history].reverse()) {
+      const size = JSON.stringify(item).length;
+      if (characters + size > 30_000) break;
+      bounded.unshift(item);
+      characters += size;
+    }
+    return bounded;
+  }
+
+  private async contextSnapshot(userId: string, sessionId: string, focusNodeIds = new Set<string>()): Promise<AgentContextSnapshot> {
     const [canvas, assets, skills, user, textProviders, comfyUiConfigs] = await Promise.all([
       this.store.inspectCanvas(userId, sessionId),
       this.prisma.asset.findMany({
         where: { userId, status: 'READY', deletedAt: null },
-        select: { id: true, originalName: true, kind: true, mimeType: true },
+        select: { id: true, originalName: true, kind: true, mimeType: true, metadata: true },
         orderBy: { createdAt: 'desc' },
         take: 100,
       }),
@@ -581,9 +1503,34 @@ export class AgentSessionsService {
     }));
     const stringArray = (value: Prisma.JsonValue): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
     const parsedDefaults = generationDefaultsSchema.safeParse(user?.generationDefaults);
+    const scopedCanvas = focusNodeIds.size ? this.scopeCanvas(canvas, focusNodeIds) : canvas;
+    const linkedValues = new Set<string>();
+    const collectStrings = (value: unknown): void => {
+      if (typeof value === 'string') {
+        linkedValues.add(value);
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) collectStrings(item);
+        return;
+      }
+      if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) collectStrings(child);
+      }
+    };
+    if (focusNodeIds.size) {
+      for (const node of scopedCanvas.graph.nodes) {
+        collectStrings(node.config);
+        collectStrings(node.resultSnapshot);
+      }
+    }
+    const scopedAssets = focusNodeIds.size ? assets.filter((asset) => linkedValues.has(asset.id)) : assets;
     return {
-      canvas,
-      assets: assets.map((asset) => ({ id: asset.id, name: asset.originalName, kind: asset.kind.toLowerCase(), mimeType: asset.mimeType })),
+      canvas: scopedCanvas,
+      assets: scopedAssets.map((asset) => {
+        const imageAnalysis = this.assetImageAnalysis(asset.metadata);
+        return { id: asset.id, name: asset.originalName, kind: asset.kind.toLowerCase(), mimeType: asset.mimeType, ...(imageAnalysis ? { imageAnalysis } : {}) };
+      }),
       skills: [...systemSkills, ...userSkills],
       generationDefaults: parsedDefaults.success ? parsedDefaults.data : { text: null, image: null, video: null },
       textProviders: textProviders.map((provider) => ({
@@ -621,79 +1568,105 @@ export class AgentSessionsService {
     });
   }
 
-  private directorTools(runtimeType: AgentSelection['runtimeProfile']['type']): DynamicToolSpec[] {
+  private directorTools(runtimeType: AgentSelection['runtimeProfile']['type'], supportsVision: boolean): DynamicToolSpec[] {
     if (runtimeType === 'responses') {
       return [
-        { type: 'function', name: 'canvas_inspect', description: 'Read the latest canvas revision and graph.', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-        { type: 'function', name: 'canvas_apply', description: 'Atomically apply at most 12 typed canvas operations. IDs beginning with tmp are replaced by server IDs.', inputSchema: this.jsonSchema(canvasOperationBatchSchema) },
-        { type: 'function', name: 'canvas_validate', description: 'Validate structure and report non-blocking run-readiness warnings.', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-        { type: 'function', name: 'canvas_finish', description: 'Validate and finalize the canvas after all progressive edits are complete.', inputSchema: this.jsonSchema(finishInputSchema) },
-        { type: 'function', name: 'assets_search', description: 'Search ready assets by name and kind.', inputSchema: this.jsonSchema(assetSearchInputSchema) },
-        { type: 'function', name: 'user_ask', description: 'Pause and ask the user one material clarification with 1 to 3 choices. The UI always also accepts a free-form answer.', inputSchema: this.jsonSchema(agentQuestionDraftSchema) },
-        { type: 'function', name: 'session_set_title', description: 'Name this canvas conversation with a concise AI-authored Chinese title.', inputSchema: this.jsonSchema(sessionTitleInputSchema) },
+        { type: 'function', name: 'canvas_inspect', description: '读取最新画布 revision 与完整可见图结构。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+        { type: 'function', name: 'canvas_create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
+        { type: 'function', name: 'canvas_group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
+        ...(supportsVision ? [{ type: 'function' as const, name: 'canvas_image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
+        { type: 'function', name: 'canvas_apply', description: canvasApplyDescription, inputSchema: this.jsonSchema(canvasMutationBatchSchema) },
+        { type: 'function', name: 'canvas_validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+        { type: 'function', name: 'canvas_finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
+        { type: 'function', name: 'assets_search', description: '按名称与类型搜索当前用户可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) },
+        { type: 'function', name: 'user_ask', description: '暂停并向用户询问一个会实质影响结果的问题，提供 1–4 个选项；回答后若仍有关键歧义可以再次调用，界面始终允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) },
       ];
     }
     return [
       {
         type: 'namespace',
         name: 'canvas',
-        description: 'Inspect, modify, validate, and finish the bound project canvas.',
+        description: '检查、修改、校验并完成当前绑定项目的画布。',
         tools: [
-          { type: 'function', name: 'inspect', description: 'Read the latest canvas revision and graph.', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          { type: 'function', name: 'apply', description: 'Atomically apply at most 12 typed canvas operations. IDs beginning with tmp are replaced by server IDs.', inputSchema: this.jsonSchema(canvasOperationBatchSchema) },
-          { type: 'function', name: 'validate', description: 'Validate structure and report non-blocking run-readiness warnings.', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          { type: 'function', name: 'finish', description: 'Validate and finalize the canvas after all progressive edits are complete.', inputSchema: this.jsonSchema(finishInputSchema) },
+          { type: 'function', name: 'inspect', description: '读取最新画布 revision 与完整可见图结构。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+          { type: 'function', name: 'create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
+          { type: 'function', name: 'group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
+          ...(supportsVision ? [{ type: 'function' as const, name: 'image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
+          { type: 'function', name: 'apply', description: canvasApplyDescription, inputSchema: this.jsonSchema(canvasMutationBatchSchema) },
+          { type: 'function', name: 'validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+          { type: 'function', name: 'finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
         ],
       },
       {
         type: 'namespace',
         name: 'assets',
-        description: 'Search only the current user’s ready assets.',
-        tools: [{ type: 'function', name: 'search', description: 'Search ready assets by name and kind.', inputSchema: this.jsonSchema(assetSearchInputSchema) }],
+        description: '只搜索当前用户已就绪的素材。',
+        tools: [{ type: 'function', name: 'search', description: '按名称与类型搜索可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) }],
       },
       {
         type: 'namespace',
         name: 'user',
-        description: 'Align a material ambiguity with the user before changing the canvas.',
-        tools: [{ type: 'function', name: 'ask', description: 'Pause and ask one question with 1 to 3 choices; the UI also accepts a free-form answer.', inputSchema: this.jsonSchema(agentQuestionDraftSchema) }],
-      },
-      {
-        type: 'namespace',
-        name: 'session',
-        description: 'Name the current canvas-bound conversation.',
-        tools: [{ type: 'function', name: 'set_title', description: 'Set one concise AI-authored Chinese conversation title.', inputSchema: this.jsonSchema(sessionTitleInputSchema) }],
+        description: '修改画布前，和用户对齐会实质影响结果的歧义。',
+        tools: [{ type: 'function', name: 'ask', description: '暂停并询问一个问题，提供 1–4 个选项；收到回答后若仍有关键歧义可以继续下一轮，界面也允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) }],
       },
     ];
   }
 
-  private directorInstructions(runtimeType: AgentSelection['runtimeProfile']['type']): string {
+  private directorInstructions(runtimeType: AgentSelection['runtimeProfile']['type'], supportsVision: boolean): string {
     const toolNames = runtimeType === 'responses'
-      ? 'canvas_inspect、assets_search、canvas_apply、canvas_validate、canvas_finish、user_ask、session_set_title'
-      : 'canvas.inspect、assets.search、canvas.apply、canvas.validate、canvas.finish、user.ask、session.set_title';
+      ? `canvas_inspect、canvas_create、canvas_group${supportsVision ? '、canvas_image' : ''}、assets_search、canvas_apply、canvas_validate、canvas_finish、user_ask`
+      : `canvas.inspect、canvas.create、canvas.group${supportsVision ? '、canvas.image' : ''}、assets.search、canvas.apply、canvas.validate、canvas.finish、user.ask`;
     return [
       '你是唯一允许写画布的 Director。直接、渐进地通过动态工具修改画布，不要只给建议。',
       `画布业务工具只能使用 ${toolNames}。`,
-      `开始处理后第一步必须调用 ${runtimeType === 'responses' ? 'session_set_title' : 'session.set_title'}，根据用户目标归纳一个简洁、可区分的中文对话名称；后端不会替你生成标题。命名前不能写画布或完成任务。`,
+      '会话名称由后端在创建时直接归纳；不要为命名调用工具或消耗对话步骤。',
       '你自己决定是否以及何时委派子 Agent。后端不会预先替你创建、挑选或调度任何子 Agent。',
       '需要委派时，使用原生多 Agent 工具，并根据当前需求亲自编写具体任务提示词；只发送完成该子任务所需的上下文，不要机械转发原始用户提示词。',
       '子 Agent 仅提供只读分析。你要阅读它们的事实输出、综合判断，并由你自己决定下一步；只有你能调用画布写工具。',
       '每次调用工具或委派子 Agent 前，先输出 1–3 句简洁、用户可见的 Markdown，说明当前目标和即将做什么；收到结果后说明得到的事实和下一步。不要公开隐藏思维链，只输出可核查的计划、依据和结论。',
-      '对于故事或视频编排，优先按“故事分析 → 剧本与分镜 → 静态画面提示词与参考图 → 动作与镜头提示词 → 输出”拆成可检查阶段；每个阶段只承担一个清晰职责。',
-      '图片提示词只定义画面是什么（角色、场景、构图、风格、光线）；视频提示词只定义画面怎么动（动作、镜头、时序与连续性限制），不要混写。参考素材应连接到对应镜头以维持角色与风格连续。',
+      '故事分析、分镜推导和提示词推导是你与子 Agent 的对话过程，不是画布节点模板；不要把“故事分析、剧本与分镜、静态提示词、动态提示词、交付清单”依次创建成文本节点。',
+      '叙事视频或短剧的最终画布必须是可生产拓扑：一个 input.text“剧本概览”；用户 @ 引用的 asset.reference；可复用的一致性资产；逐镜的 generate.image 关键帧和 generate.video。分析过程不要拆成文本阶段链。',
+      '先做一致性资产：人物正面/侧面/背面全身三视图（character.turnaround）；人物穿最终服装的正侧背三视图（character-costume.turnaround）；主要场景空间锚点（scene.anchor）；所有跨镜头、参与情节或影响动作的物件三视图（prop.turnaround）。每项使用稳定 continuityKey。不要为无关背景摆件建锚点。',
+      '再做镜头：每个 shot.keyframe 的 continuityKeys 必须完整列出本镜使用的人物穿装、场景和剧情物件，并通过边直接连入这些锚点；每个 shot.video 或 camera.preview 都是全能参考节点，关键帧和本镜实际使用的全部一致性资产都必须直接连入，包括服装锚点所依赖的人物本体。复杂推进、环绕、摇移或转场可额外创建 camera.preview。',
+      '图片和视频节点的名称、用户可见提示词默认使用中文，仅保留必要的模型标签、MiniMax H3 固定句式和原语言对白；不要整段使用英文。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 content.mentions 和输入连线补齐规范绑定，但你仍应直接提交正确格式。',
+      '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',
+      '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。人物、服装和物件用 subject，场景用 scene，起始关键帧用 first-frame，非首尾构图用 keyframe，尾帧用 last-frame，动作视频用 motion，声音用 audio。',
+      '工作流中的每个图片输入按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“<Subject N> is ... derived from <Picture N>”；两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
+      '多参考 H3 提示词依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。首帧保留固定句式“For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.”；首尾帧同时存在时明确两张 Picture 对齐 0 秒和视频结束时刻。除固定标签与必要句式外，其余结构说明默认中文，对白保持用户原语言。',
+      `若所需连线使 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'} 超过 12 个原子操作，先原子创建并分组本镜新节点，再用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 的 edge.connect 和返回的真实 ID 补齐既有锚点连线；不要删减全能参考。`,
+      `新建并分组时使用 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'} 在同一次调用中原子创建节点、连线和分组；只有把已经存在的真实节点归组时才使用 canvas.apply 的 group.create。临时 ID 绝不能跨工具调用复用。`,
+      '一致性资产单独成组；每个镜头的关键帧、视频和可选运镜预览放在同一个镜头组。资产组与镜头组不要混在一起。',
+      '图片提示词只定义画面是什么（角色、场景、构图、风格、光线）；视频提示词只定义画面怎么动（动作、镜头、时序与连续性限制），不要混写。人物素材先连人物三视图，再由人物/服装/场景/物件锚点连镜头，不要把原图直接扇出到所有镜头。',
+      '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 aspectRatio 与 resolution。竖屏短剧通常选择 9:16，但以用户目标为准；会实质改变交付时再询问用户。',
       '绝不运行节点、调用生成 Provider、Shell、文件、数据库、网络或审批工具。',
-      `每次 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 最多 12 个严格类型操作，并使用唯一 requestId；读取服务端返回的真实 ID 后再继续引用。`,
-      `如果缺失的信息会实质改变画布粒度、叙事方向或节点结构，不要猜；在写画布前调用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'}，每次只问一个问题并提供 1–3 个精简选项。对可逆的小细节不要频繁打断用户。`,
+      ...(supportsVision ? [`视觉事实确有必要，且素材快照/素材搜索及参考节点都没有可信 imageAnalysis 时，先调用 ${runtimeType === 'responses' ? 'canvas_image' : 'canvas.image'} 的 inspect；识别后用同一工具的 save 保存客观结果。不要改写节点提示词，也不要重复识别已有可信结果。`] : []),
+      `新增节点一律使用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'}：一批新节点共享同一引用来源时只传一次 sourceNodeId，服务端会自动为每个新节点建边；不同来源分批调用，真正独立的新节点才省略 sourceNodeId。单次最多新建 6 个节点。`,
+      `修改既有画布时使用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'}，每次最多 12 个严格类型操作并使用唯一 requestId；操作 type 必须逐字使用 ${canvasOperationTypes.join('、')}，不要写蛇形或驼峰别名。`,
+      '当请求包含 referencedNodes 时，当前任务处于“引用节点聚焦模式”：快照与 canvas.inspect 只会返回被引用节点及本轮新建节点。不要推测、查找或修改画布中的其他既有节点；如用户明确要求全局编排，应让用户在新对话中不带 @ 引用发起。',
+      `如果缺失的信息会实质改变画布粒度、叙事方向或节点结构，不要猜；在写画布前调用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'}，每次只问一个问题并提供 1–4 个精简选项。收到回答后若仍有会改变结构的歧义，可以继续下一轮提问，直到颗粒度对齐；同一时刻只能等待一个问题。界面始终允许用户自己输入答案。对可逆的小细节不要频繁打断用户。`,
       `保持 DAG、无悬空边；缺少模型配置属于警告，不要伪造凭据。你可以自行委派审查类子 Agent；确认完成后必须调用 ${this.finishToolName(runtimeType)}。`,
     ].join('\n');
   }
 
-  private directorPrompt(prompt: string, context: AgentContextSnapshot, referencedNodes: AgentReferencedNode[], runtimeType: AgentSelection['runtimeProfile']['type']): string {
+  private directorPrompt(
+    prompt: string,
+    context: AgentContextSnapshot,
+    referencedNodes: AgentReferencedNode[],
+    runtimeType: AgentSelection['runtimeProfile']['type'],
+    workflowKind: CanvasWorkflowKind,
+    conversationHistory: Array<Record<string, unknown>> = [],
+  ): string {
     return JSON.stringify({
       request: prompt,
+      ...(conversationHistory.length ? { conversationHistory } : {}),
+      contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
+      canvasDeliverable: workflowKind === 'story-video'
+        ? '一个剧本概览；保留引用资产；先建立人物三视图、人物穿装三视图、场景与剧情物件锚点并分组；再为每镜建立 generate.image 关键帧与 generate.video。每个视频直接连入关键帧及本镜全部一致性资产，在提示词中完整 @ 绑定它们，并按 MiniMax H3 的 Subject/Picture/Video/Audio 语义引用；可选运镜预览遵循同一规则。分析阶段留在对话中。'
+        : '按用户目标创建最小可执行画布。',
       referencedNodes,
       snapshot: context,
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
-      instruction: `先用 ${runtimeType === 'responses' ? 'session_set_title' : 'session.set_title'} 归纳对话名称。先用简短 Markdown 告诉用户你的当前计划，再自行决定是否需要把具体分析任务委派给只读子 Agent，并亲自编写每个委派提示词。对故事或视频任务采用可检查的阶段化分工，分开静态画面与动作镜头提示词；随后一边播报一边渐进修改画布，不要运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+      instruction: `先用简短 Markdown 告诉用户你的当前计划，再自行决定是否需要把具体分析任务委派给只读子 Agent，并亲自编写每个委派提示词。存在会改变结构的歧义时使用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'} 逐轮对齐。分析阶段只出现在对话中；画布只保留最终生产节点。故事视频先创建并分组人物三视图、人物穿装三视图、场景和剧情物件锚点，再让每个 shot.keyframe 通过 continuityKeys 和连线消费所需锚点；每个 shot.video 及 camera.preview 都直接连入关键帧与本镜全部一致性资产。其输入边必须设置 referenceRole，config.content 既保存完整 @ 节点绑定，也写出与工作流输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用。新增节点使用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'}，与引用节点有关时务必传 sourceNodeId，并明确选择每个图片/视频的画幅与清晰度。随后一边播报一边渐进修改画布，不要运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
     });
   }
 
@@ -702,11 +1675,11 @@ export class AgentSessionsService {
   }
 
   private agentProgressMessage(): string {
-    return 'Director 正在分析下一步画布修改';
+    return '正在分析下一步画布修改';
   }
 
   private roleDisplayName(): string {
-    return 'Director';
+    return '主 Agent';
   }
 
   private toolEventResult(name: string, result: unknown): Prisma.InputJsonValue {

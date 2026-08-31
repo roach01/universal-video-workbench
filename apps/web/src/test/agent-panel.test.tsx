@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentPanel, { availableAgentBrains } from '../components/AgentPanel';
 
 afterEach(cleanup);
 
 describe('AgentPanel', () => {
-  it('shows canvas conversation history and can open a fresh conversation', () => {
+  it('uses a conversation-name list as level one and opens full content at level two', () => {
     const now = '2026-08-28T00:00:00.000Z';
     const current = {
       id: 'session-2', projectId: 'project-1', title: '三幕预告片编排', status: 'SUCCEEDED' as const, prompt: '做一条预告片',
@@ -17,21 +17,67 @@ describe('AgentPanel', () => {
     const onSelectSession = vi.fn();
     const onNewConversation = vi.fn();
 
-    render(<AgentPanel
+    const panel = <AgentPanel
       session={current}
       sessions={[current, previous]}
       events={[]}
       onSelectSession={onSelectSession}
       onNewConversation={onNewConversation}
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
-    />);
+    />;
+    const view = render(panel);
 
-    expect(screen.getAllByText('三幕预告片编排')).toHaveLength(2);
-    fireEvent.click(screen.getByLabelText('Agent 对话历史'));
-    fireEvent.click(screen.getByText('素材盘点与分镜'));
+    expect(screen.getByRole('list', { name: '会话名称列表' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '打开会话：三幕预告片编排' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '打开会话：素材盘点与分镜' })).toBeVisible();
+    expect(screen.queryByText('做一条预告片')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '打开会话：素材盘点与分镜' }));
     expect(onSelectSession).toHaveBeenCalledWith('session-1');
+    view.rerender(<AgentPanel
+      session={previous}
+      sessions={[current, previous]}
+      events={[]}
+      onSelectSession={onSelectSession}
+      onNewConversation={onNewConversation}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+    expect(screen.getByRole('button', { name: '返回会话列表：素材盘点与分镜' })).toBeVisible();
+    expect(screen.getByText('做一条预告片')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回会话列表：素材盘点与分镜' }));
+    expect(screen.getByRole('list', { name: '会话名称列表' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '新建 Agent 对话' }));
     expect(onNewConversation).toHaveBeenCalledOnce();
+    view.rerender(<AgentPanel
+      session={null}
+      sessions={[current, previous]}
+      events={[]}
+      onSelectSession={onSelectSession}
+      onNewConversation={onNewConversation}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+    expect(screen.getByRole('button', { name: '返回会话列表：新建会话' })).toBeVisible();
+    expect(screen.getByLabelText('Agent 任务')).toBeVisible();
+  });
+
+  it('keeps a compact continuation composer after stop and leaves undo as a secondary action', () => {
+    const now = '2026-08-31T04:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+        startRevision: 1, finalRevision: 3, brainType: 'codex', textProviderConfigId: null, lease: 2,
+        modelId: 'gpt-5.6-sol', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
+        startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const controls = screen.getByLabelText('继续 Agent 对话');
+    expect(within(controls).getByRole('button', { name: '发送补充要求' })).toBeInTheDocument();
+    expect(within(controls).getByRole('button', { name: '撤销本次修改' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '停止 Agent' })).not.toBeInTheDocument();
   });
 
   it('offers a DeepSeek Responses model as a brain without requiring Codex login', () => {
@@ -39,13 +85,14 @@ describe('AgentPanel', () => {
       codexConnected: false,
       textProviderConfigs: [{
         id: 'provider-1', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
-        models: [{ id: 'deepseek-chat', source: 'discovered' }, { id: 'deepseek-v4-pro', source: 'discovered' }],
+        models: [{ id: 'deepseek-chat', source: 'discovered', supportsVision: false }, { id: 'deepseek-v4-pro', source: 'discovered', supportsVision: true }],
         modelsFetchedAt: null, createdAt: '2026-08-28T00:00:00.000Z', updatedAt: '2026-08-28T00:00:00.000Z',
       }],
     });
 
     expect(options).toEqual([expect.objectContaining({
       label: 'DeepSeek / deepseek-v4-pro',
+      description: expect.stringContaining('已确认支持识图'),
       brain: { type: 'text', textProviderConfigId: 'provider-1', modelId: 'deepseek-v4-pro', reasoningEffort: 'high' },
     })]);
   });
@@ -65,7 +112,9 @@ describe('AgentPanel', () => {
     />);
 
     expect(screen.getByText('Story Planner')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '停止 Agent' }));
+    const controls = screen.getByLabelText('Agent 输入操作');
+    expect(within(controls).getByRole('button', { name: '发送补充要求' })).toBeInTheDocument();
+    fireEvent.click(within(controls).getByRole('button', { name: '停止 Agent' }));
     expect(onStop).toHaveBeenCalledOnce();
   });
 
@@ -160,6 +209,16 @@ describe('AgentPanel', () => {
     const second = screen.getByText('节点', { selector: 'strong' });
     expect(first.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(tool.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByLabelText('Agent 进行中')).toHaveTextContent('输出中');
+    expect(screen.queryByLabelText('Agent 运行状态')).not.toBeInTheDocument();
+    const transcript = within(screen.getByLabelText('Agent 主对话'));
+    expect(transcript.queryByText('Director')).not.toBeInTheDocument();
+    expect(transcript.queryByText('播报')).not.toBeInTheDocument();
+    const stamps = [...screen.getByLabelText('Agent 主对话').querySelectorAll('.agent-event-stamp')];
+    expect(stamps.length).toBeGreaterThan(0);
+    expect(stamps.every((stamp) => !stamp.textContent?.includes('#'))).toBe(true);
+    expect(stamps.some((stamp) => /\d{2}:\d{2}:\d{2}/.test(stamp.textContent ?? ''))).toBe(true);
+    expect(screen.queryByText('3 条')).not.toBeInTheDocument();
   });
 
   it('keeps child text and tools out of the main flow and shows them in the child detail', () => {
@@ -180,16 +239,18 @@ describe('AgentPanel', () => {
         { seq: 5, type: 'tool.started', payload: { role: 'subagent', agentId: 'child-1', agentName: '素材核查', name: 'agent.list', callId: 'child-tool' }, createdAt: now },
         { seq: 6, type: 'agent.text.delta', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', channel: 'reasoning', delta: '四张图的风格一致。' }, createdAt: now },
         { seq: 7, type: 'tool.completed', payload: { role: 'subagent', agentId: 'child-1', agentName: '素材核查', name: 'agent.list', callId: 'child-tool' }, createdAt: now },
-        { seq: 8, type: 'agent.completed', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', output: '素材足够。' }, createdAt: now },
+        { seq: 8, type: 'tool.completed', payload: { role: 'director', name: 'agent.spawn', callId: 'spawn-child-1' }, createdAt: now },
+        { seq: 9, type: 'agent.completed', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', output: '素材足够。' }, createdAt: now },
       ]}
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
     />);
 
     expect(screen.getByText('先检查画布结构。')).toBeInTheDocument();
-    expect(screen.getByText('规划')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Agent 主对话')).queryByText('规划')).not.toBeInTheDocument();
     expect(screen.getByText('canvas.inspect', { selector: 'code' })).toBeInTheDocument();
     expect(screen.queryByText('四张图的风格一致。')).not.toBeInTheDocument();
     expect(screen.queryByText('agent.list', { selector: 'code' })).not.toBeInTheDocument();
+    expect(screen.queryByText('agent.spawn', { selector: 'code' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '查看 素材核查 详情' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '查看 素材核查 事实输出' }));
@@ -197,6 +258,7 @@ describe('AgentPanel', () => {
     expect(screen.getByText('四张图的风格一致。')).toBeInTheDocument();
     expect(screen.getAllByText('agent.list', { selector: 'code' })).toHaveLength(2);
     expect(screen.getByText('正在逐项检查素材')).toBeInTheDocument();
+    expect(screen.queryByText('思考摘要')).not.toBeInTheDocument();
   });
 
   it('expands tool calls to show their arguments and returned facts', () => {
@@ -210,18 +272,22 @@ describe('AgentPanel', () => {
       events={[
         { seq: 1, type: 'tool.started', payload: { role: 'director', name: 'canvas.apply', callId: 'call-1', arguments: { requestId: 'write-1' } }, createdAt: now },
         { seq: 2, type: 'tool.completed', payload: { role: 'director', name: 'canvas.apply', callId: 'call-1', result: { status: '写入成功' } }, createdAt: now },
+        { seq: 3, type: 'canvas.operations', payload: { revision: 2, operations: [{ type: 'node.move' }] }, createdAt: now },
       ]}
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
     />);
 
     const tools = screen.getAllByText('canvas.apply', { selector: 'code' });
+    expect(tools).toHaveLength(1);
+    expect(screen.getByText('工具结果已返回，Agent 处理中')).toBeInTheDocument();
+    expect(screen.queryByText('工具调用完成')).not.toBeInTheDocument();
     fireEvent.click(tools[0]!);
     expect(screen.getByText('write-1')).toBeInTheDocument();
-    fireEvent.click(tools[1]!);
     expect(screen.getByText('写入成功')).toBeInTheDocument();
+    expect(screen.queryByText('画布已更新')).not.toBeInTheDocument();
   });
 
-  it('shows live phase timing and makes a quiet model wait explicit', () => {
+  it('shows only a compact live phase loader after the main conversation', () => {
     const now = Date.now();
     render(<AgentPanel
       session={{
@@ -248,13 +314,54 @@ describe('AgentPanel', () => {
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
     />);
 
-    expect(screen.getByLabelText('Agent 实时进度')).toHaveTextContent('Director 正在综合画布结构');
-    expect(screen.getByLabelText('Agent 实时进度')).not.toHaveTextContent('正在提炼叙事节拍与素材需求');
-    expect(screen.getByLabelText('Agent 实时进度')).toHaveTextContent(/已运行 00:4\d/);
-    expect(screen.getByLabelText('Agent 实时进度')).toHaveTextContent('仍在等待模型响应');
+    const transcript = screen.getByText('尚未发出可见内容').closest('.agent-transcript-empty')!;
+    const loader = screen.getByLabelText('Agent 进行中');
+    expect(loader).toHaveTextContent('思考中');
+    expect(transcript.compareDocumentPosition(loader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByLabelText('Agent 运行状态')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Agent 实时进度')).not.toBeInTheDocument();
   });
 
-  it('renders 1–3 alignment choices plus a free-form answer and submits either shape', () => {
+  it('keeps transport diagnostics out of the conversation UI', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '画布编排', status: 'RUNNING', prompt: '编排', startRevision: 1, finalRevision: null,
+        brainType: 'text', textProviderConfigId: 'provider-1', lease: 1, modelId: 'deepseek-v4-flash', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[]}
+      streamState="connected"
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.queryByLabelText('Agent SSE 状态')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Agent 诊断')).not.toBeInTheDocument();
+    expect(screen.queryByText('连接与事件诊断')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Agent 进行中')).toHaveTextContent('准备中');
+    expect(screen.queryByText(/SSE LIVE/)).not.toBeInTheDocument();
+  });
+
+  it('shows the model turn token count beside the message time', () => {
+    const now = '2026-08-31T07:35:10.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '画布编排', status: 'SUCCEEDED', prompt: '编排', startRevision: 1, finalRevision: 2,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.text.delta', payload: { role: 'director', turnId: 'turn-1', channel: 'message', delta: '已经整理好人物锚点。' }, createdAt: now },
+        { seq: 2, type: 'agent.usage', payload: { role: 'director', turnId: 'turn-1', totalTokens: 12_480, inputTokens: 10_000, outputTokens: 2_480 }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const message = screen.getByText('已经整理好人物锚点。').closest('.agent-message') as HTMLElement;
+    expect(within(message).getByText(/12\.5k Token/)).toHaveAttribute('title', '输入 10k · 输出 2.5k');
+  });
+
+  it('renders 1–4 alignment choices, keeps a free-form answer, and shows option submission immediately', () => {
     const onAnswer = vi.fn();
     const now = new Date().toISOString();
     render(<AgentPanel
@@ -271,6 +378,8 @@ describe('AgentPanel', () => {
           options: [
             { id: 'option-1', label: '精简', description: '只保留主干' },
             { id: 'option-2', label: '细致', description: '每个镜头拆分' },
+            { id: 'option-3', label: '镜头级', description: '关键帧与视频成对' },
+            { id: 'option-4', label: '资产级', description: '再补齐一致性锚点' },
           ],
         },
         createdAt: now,
@@ -280,12 +389,78 @@ describe('AgentPanel', () => {
 
     expect(screen.getByRole('button', { name: /精简/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /细致/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /镜头级/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /资产级/ })).toBeInTheDocument();
     expect(screen.getByLabelText('自己回答')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Agent 对齐问题')).getByRole('button', { name: '停止 Agent' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /细致/ }));
     expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-1', kind: 'option', optionId: 'option-2' });
+    expect(screen.getByRole('button', { name: /细致/ })).toHaveTextContent('正在提交');
+    expect(screen.getByRole('button', { name: /精简/ })).toBeDisabled();
+  });
+
+  it('shows loading while submitting a user-written alignment answer', () => {
+    const onAnswer = vi.fn();
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '画布编排', status: 'RUNNING', prompt: '编排', startRevision: 1, finalRevision: null,
+        brainType: 'text', textProviderConfigId: 'provider-1', lease: 1, modelId: 'deepseek-v4-pro', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[{
+        seq: 3,
+        type: 'agent.question',
+        payload: {
+          id: 'question-2', header: '补充说明', question: '还有哪些必须保留的内容？',
+          options: [{ id: 'option-1', label: '没有', description: '按当前信息继续' }],
+        },
+        createdAt: now,
+      }]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={onAnswer} onUndo={vi.fn()}
+    />);
 
     fireEvent.change(screen.getByLabelText('自己回答'), { target: { value: '按 45 秒成片拆分' } });
     fireEvent.click(screen.getByRole('button', { name: '提交自定义回答' }));
-    expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-1', kind: 'text', text: '按 45 秒成片拆分' });
+    expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-2', kind: 'text', text: '按 45 秒成片拆分' });
+    expect(screen.getByRole('button', { name: '提交自定义回答' })).toHaveTextContent('正在提交');
+    expect(screen.getByLabelText('自己回答')).toBeDisabled();
+  });
+
+  it('marks a historical alignment question as answered once its matching answer arrives', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '白白30秒短剧', status: 'RUNNING', prompt: '编排', startRevision: 1, finalRevision: null,
+        brainType: 'text', textProviderConfigId: 'provider-1', lease: 1, modelId: 'deepseek-v4-pro', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        {
+          seq: 3,
+          type: 'agent.question',
+          payload: {
+            id: 'question-1', header: '短剧基调', question: '你希望“白白”的30秒短剧是哪种方向？',
+            options: [{ id: 'option-1', label: '搞笑反转', description: '结尾制造反差' }],
+          },
+          createdAt: now,
+        },
+        {
+          seq: 4,
+          type: 'user.answer',
+          payload: { questionId: 'question-1', kind: 'option', optionId: 'option-1', answer: '搞笑反转' },
+          createdAt: now,
+        },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const question = screen.getByText('你希望“白白”的30秒短剧是哪种方向？').closest('.agent-timeline-question') as HTMLElement;
+    expect(question).toHaveTextContent('已回答');
+    expect(question).not.toHaveTextContent('等待你');
+    expect(within(question).getByText('搞笑反转')).toBeInTheDocument();
+    expect(question.querySelector('.agent-question-answer')).toHaveTextContent('你搞笑反转');
+    expect(document.querySelector('.agent-message.role-user')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
   });
 });

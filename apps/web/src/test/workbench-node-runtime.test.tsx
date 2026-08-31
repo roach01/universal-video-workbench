@@ -107,14 +107,15 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByText('@白白1.png')).toHaveClass('node-reference-token', 'flow-reference-token');
   });
 
-  it('marks reference images for intrinsic-ratio rendering', () => {
+  it('fits reference images inside the node viewport without intrinsic overflow', () => {
     const { container } = renderNode({
       name: '人物参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: {}, summary: 'asset.reference',
       previewAsset: { id: 'asset-1', kind: 'image', name: '人物.jpg', folderId: null, meta: '900 × 1600', mimeType: 'image/jpeg', size: '1 MB', url: 'https://r2.example/person.jpg' },
       onRename: vi.fn(),
     });
 
-    expect(container.querySelector('.progressive-image')).toHaveAttribute('data-layout', 'intrinsic');
+    expect(container.querySelector('.progressive-image')).not.toHaveAttribute('data-layout');
+    expect(screen.getByRole('img', { name: '人物.jpg' })).toHaveStyle({ objectFit: 'contain', maxWidth: '100%', maxHeight: '100%' });
   });
 
   it('runs an executable node through its upstream dependencies from the card', () => {
@@ -171,8 +172,8 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
   });
 
-  it('shows the resolved prompt and generated image as the node output', () => {
-    renderNode({
+  it('shows only the generated image after an image node succeeds', () => {
+    const { container } = renderNode({
           name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
           config: { prompt: '西装定妆照', size: '1:1', resolution: '1k', imageAssetIds: [] }, summary: 'generate.image',
           runtime: {
@@ -187,9 +188,14 @@ describe('WorkbenchNode runtime result', () => {
           onRename: vi.fn(),
     });
 
-    expect(screen.getByText('完成')).toBeInTheDocument();
-    expect(screen.getByText('西装定妆照')).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: '定妆图.png' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '定妆图.png' })).toHaveStyle({ objectFit: 'contain', maxWidth: '100%', maxHeight: '100%' });
+    expect(container.querySelector('.flow-card')).toHaveClass('media-only-result');
+    expect(container.querySelector('.flow-node-title')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-prompt')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-image-result footer')).not.toBeInTheDocument();
+    expect(screen.queryByText('完成')).not.toBeInTheDocument();
+    expect(screen.queryByText('西装定妆照')).not.toBeInTheDocument();
+    expect(screen.queryByText('定妆图.png')).not.toBeInTheDocument();
   });
 
   it('restores stable node references inside generated text output', () => {
@@ -248,7 +254,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('button', { name: '查看大图：定妆图.png' })).toBeInTheDocument();
   });
 
-  it('renders a completed video artifact with the shared player', () => {
+  it('shows only the shared player after a video node succeeds', () => {
     const { container } = renderNode({
       name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
       config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1' }, summary: 'generate.video',
@@ -261,7 +267,14 @@ describe('WorkbenchNode runtime result', () => {
     });
 
     expect(container.querySelector('.video-player-shell')).toBeInTheDocument();
-    expect(screen.getByText('镜头.mp4')).toBeInTheDocument();
+    expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-fit', 'contain');
+    expect(container.querySelector('.flow-card')).toHaveClass('media-only-result');
+    expect(container.querySelector('.flow-node-title')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-prompt')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-video-result footer')).not.toBeInTheDocument();
+    expect(screen.queryByText('视频生成')).not.toBeInTheDocument();
+    expect(screen.queryByText('镜头缓慢推进')).not.toBeInTheDocument();
+    expect(screen.queryByText('镜头.mp4')).not.toBeInTheDocument();
   });
 
   it('shows the concrete failure reason on the failed node', () => {

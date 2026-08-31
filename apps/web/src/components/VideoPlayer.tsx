@@ -77,7 +77,7 @@ export default function VideoPlayer({ src, title, compact = false, mimeType = 'v
     setLoadState(fallbackState);
   };
   return (
-    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerDown={(event) => event.stopPropagation()}>
+    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-fit="contain" data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerDown={(event) => event.stopPropagation()}>
       <MediaPlayer
         key={`${displaySource}:${reloadVersion}`}
         className="video-player"

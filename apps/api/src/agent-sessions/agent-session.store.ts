@@ -54,6 +54,17 @@ export interface AgentThreadTraceMetadata {
   input: Prisma.InputJsonValue;
 }
 
+function agentSessionTitle(prompt: string): string {
+  const normalized = prompt
+    .replace(/@([^\s，。！？,!?]+)/gu, (_match, mention: string) => mention.replace(/\.[^.\\/\s]{1,8}$/u, ''))
+    .replace(/(\d+(?:\.\d+)?)\s*(?:s|sec(?:ond)?s?)(?=\b|[^a-z])/giu, '$1秒')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .replace(/^[，。！？；、,!?;:\s]+|[，。！？；、,!?;:\s]+$/gu, '');
+  const characters = Array.from(normalized || '画布编排');
+  return characters.length <= 32 ? characters.join('') : `${characters.slice(0, 31).join('')}…`;
+}
+
 @Injectable()
 export class AgentSessionStore {
   constructor(private readonly prisma: PrismaService) {}
@@ -71,7 +82,7 @@ export class AgentSessionStore {
           data: {
             userId,
             projectId,
-            title: '正在归纳标题…',
+            title: agentSessionTitle(input.prompt),
             prompt: input.prompt,
             brainType: input.brainType,
             textProviderConfigId: input.textProviderConfigId,
@@ -126,6 +137,68 @@ export class AgentSessionStore {
       orderBy: { createdAt: 'desc' },
     });
     return session ? this.toDto(session) : null;
+  }
+
+  async resume(userId: string, sessionId: string): Promise<AgentSessionDto> {
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const current = await transaction.agentSession.findFirst({ where: { id: sessionId, userId } });
+        if (!current) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+        if (!['STOPPED', 'SUCCEEDED', 'FAILED'].includes(current.status) || current.finalRevision === null) {
+          throw new DomainError('AGENT_SESSION_NOT_RESUMABLE', '当前 Agent 会话不能继续', HttpStatus.CONFLICT);
+        }
+        if (current.undoneAt) throw new DomainError('AGENT_SESSION_ALREADY_UNDONE', '已撤销的 Agent 会话不能继续', HttpStatus.CONFLICT);
+        const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true } });
+        if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
+        if (canvas.revision !== current.finalRevision) {
+          throw new DomainError(
+            'AGENT_RESUME_REVISION_CONFLICT',
+            '画布在本轮 Agent 结束后已被修改；请新建对话，避免继续时覆盖后续修改',
+            HttpStatus.CONFLICT,
+            { expectedRevision: current.finalRevision, currentRevision: canvas.revision },
+          );
+        }
+        const nextLease = current.lease + 1;
+        await transaction.agentProjectLock.create({
+          data: { projectId: current.projectId, userId, sessionId, lease: nextLease },
+        });
+        const claimed = await transaction.agentSession.updateMany({
+          where: {
+            id: sessionId,
+            userId,
+            lease: current.lease,
+            status: { in: ['STOPPED', 'SUCCEEDED', 'FAILED'] },
+            undoneAt: null,
+          },
+          data: {
+            status: 'QUEUED',
+            lease: nextLease,
+            finalRevision: null,
+            warnings: Prisma.DbNull,
+            errorCode: null,
+            errorMessage: null,
+            directorThreadId: null,
+            storyThreadId: null,
+            architectThreadId: null,
+            reviewerThreadId: null,
+            startedAt: null,
+            finishedAt: null,
+          },
+        });
+        if (claimed.count !== 1) throw new DomainError('AGENT_SESSION_NOT_RESUMABLE', 'Agent 会话状态已变化，无法继续', HttpStatus.CONFLICT);
+        const resumed = await transaction.agentSession.findUniqueOrThrow({ where: { id: sessionId } });
+        await this.appendEvent(transaction, sessionId, 'session.status', { status: 'QUEUED', resumed: true, lease: nextLease });
+        await transaction.auditLog.create({
+          data: { userId, action: 'AGENT_SESSION_RESUMED', entityType: 'AgentSession', entityId: sessionId, data: { projectId: current.projectId, lease: nextLease } },
+        });
+        return this.toDto(resumed);
+      });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+        throw new DomainError('AGENT_SESSION_ACTIVE', '该项目已有活动中的 Agent', HttpStatus.CONFLICT);
+      }
+      throw error;
+    }
   }
 
   async listEvents(userId: string, sessionId: string, after = 0, limit = 500): Promise<AgentEventDto[]> {
@@ -204,22 +277,6 @@ export class AgentSessionStore {
       });
       if (!session) throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 工作流租约已失效', HttpStatus.CONFLICT);
       await this.appendEvent(transaction, sessionId, type, payload);
-    });
-  }
-
-  async setTitle(binding: AgentToolBinding, title: string): Promise<AgentSessionDto> {
-    return this.prisma.$transaction(async (transaction) => {
-      const session = await transaction.agentSession.findFirst({ where: { id: binding.sessionId, userId: binding.userId } });
-      if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
-      if (session.directorThreadId !== binding.threadId) {
-        throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有已登记的 Director 可以命名对话', HttpStatus.FORBIDDEN);
-      }
-      if (!['RUNNING', 'REVIEWING'].includes(session.status) || session.lease !== binding.lease) {
-        throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 工作流租约已失效', HttpStatus.CONFLICT);
-      }
-      const updated = await transaction.agentSession.update({ where: { id: session.id }, data: { title } });
-      await this.appendEvent(transaction, session.id, 'session.title', { title });
-      return this.toDto(updated);
     });
   }
 

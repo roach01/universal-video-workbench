@@ -108,6 +108,31 @@ describe('AssetsService', () => {
     expect(prisma.asset.update).toHaveBeenCalledWith({ where: { id: 'asset-1' }, data: { originalName: 'hero.png', folderId: 'folder-1' } });
   });
 
+  it('stores image recognition in asset metadata and can remove it without touching other metadata', async () => {
+    const createdAt = new Date('2026-08-25T00:00:00Z');
+    const asset = {
+      id: 'asset-1', userId: 'user-1', folderId: null, kind: 'IMAGE', status: 'READY', originalName: 'hero.png',
+      mimeType: 'image/png', size: 42n, sourceProjectId: null, sourceType: 'UPLOAD', deletedAt: null, createdAt,
+      metadata: { provider: 'upload' },
+    };
+    const update = vi.fn().mockImplementation(({ data }: { data: { metadata: Record<string, unknown> } }) => Promise.resolve({ ...asset, metadata: data.metadata }));
+    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue(asset), update } };
+    const service = new AssetsService(prisma as never, {} as never, {} as never);
+
+    const saved = await service.saveImageAnalysis('user-1', 'asset-1', '黑发青年，穿暗红色 T 恤。');
+    expect(saved.imageAnalysis).toMatchObject({ text: '黑发青年，穿暗红色 T 恤。' });
+    expect(update).toHaveBeenLastCalledWith({
+      where: { id: 'asset-1' },
+      data: { metadata: expect.objectContaining({ provider: 'upload', imageAnalysis: expect.objectContaining({ text: '黑发青年，穿暗红色 T 恤。' }) }) },
+    });
+
+    const storedMetadata = (update.mock.calls.at(-1)?.[0] as { data: { metadata: Record<string, unknown> } }).data.metadata;
+    prisma.asset.findFirst.mockResolvedValue({ ...asset, metadata: storedMetadata });
+    const cleared = await service.updateAsset('user-1', 'asset-1', { imageAnalysis: null });
+    expect(cleared.imageAnalysis).toBeNull();
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 'asset-1' }, data: { metadata: { provider: 'upload' } } });
+  });
+
   it('materializes ready R2 assets in the requested edge order', async () => {
     const prisma = { asset: { findMany: vi.fn().mockResolvedValue([
       { id: 'audio-1', kind: 'AUDIO', originalName: '旁白.wav', mimeType: 'audio/wav', r2Key: 'users/user-1/assets/audio-1' },

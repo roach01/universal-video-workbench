@@ -1,6 +1,6 @@
 import { videoDimensions, type VideoAspectRatio, type VideoResolution } from '@uvb/contracts';
 import { describe, expect, it } from 'vitest';
-import { buildMinimaxH3SystemPrompt, cleanFinalPrompt, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
+import { buildMinimaxH3SystemPrompt, buildPromptReferenceManifest, cleanFinalPrompt, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
 
 describe('MiniMax H3 prompt optimizer', () => {
   it('returns only the final prompt body from a wrapped model response', () => {
@@ -18,6 +18,8 @@ describe('MiniMax H3 prompt optimizer', () => {
       nodeType: 'asset.reference',
       mediaKinds: ['image'],
       role: 'subject',
+      mediaTags: [{ kind: 'image', tag: '<Picture 1>' }],
+      subjectTag: '<Subject 1>',
     }]);
 
     expect(systemPrompt).toContain('只输出最终提示词正文');
@@ -25,6 +27,44 @@ describe('MiniMax H3 prompt optimizer', () => {
     expect(systemPrompt).toContain('不得把它写成首帧');
     expect(systemPrompt).toContain('按 Ref2VA 编写');
     expect(systemPrompt).toContain('{{node:image-1}}');
+  });
+
+  it('numbers provider media by workflow input order while defining reusable subjects from pictures', () => {
+    const graph = {
+      nodes: [
+        { id: 'character', type: 'asset.reference', name: '人物三视图', position: { x: 0, y: 0 }, config: { assetIds: ['character-image'] } },
+        { id: 'scene', type: 'asset.reference', name: '客厅场景', position: { x: 0, y: 120 }, config: { assetIds: ['scene-image'] } },
+        { id: 'keyframe', type: 'generate.image', name: '镜头关键帧', position: { x: 0, y: 240 }, config: { prompt: '', size: '9:16', resolution: '2k', imageAssetIds: [] } },
+        { id: 'motion', type: 'asset.reference', name: '运镜参考', position: { x: 0, y: 360 }, config: { assetIds: ['motion-video'] } },
+        { id: 'video', type: 'generate.video', name: '视频', position: { x: 300, y: 120 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg', prompt: '', durationSeconds: 5, aspectRatio: '9:16', resolution: '720p' } },
+      ],
+      edges: [
+        { id: 'character-video', source: 'character', target: 'video', referenceRole: 'subject' },
+        { id: 'scene-video', source: 'scene', target: 'video', referenceRole: 'scene' },
+        { id: 'keyframe-video', source: 'keyframe', target: 'video', referenceRole: 'first-frame' },
+        { id: 'motion-video', source: 'motion', target: 'video', referenceRole: 'motion' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as const;
+
+    const references = buildPromptReferenceManifest(graph as never, 'video', [
+      { nodeId: 'character', mediaKinds: ['image'] },
+      { nodeId: 'scene', mediaKinds: ['image'] },
+      { nodeId: 'keyframe', mediaKinds: ['image'] },
+      { nodeId: 'motion', mediaKinds: ['video'] },
+    ]);
+
+    expect(references).toMatchObject([
+      { nodeId: 'character', businessTag: '<Subject 1>', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }] },
+      { nodeId: 'scene', businessTag: '<Subject 2>', mediaTags: [{ kind: 'image', tag: '<Picture 2>' }] },
+      { nodeId: 'keyframe', businessTag: '<Picture 3>', mediaTags: [{ kind: 'image', tag: '<Picture 3>' }] },
+      { nodeId: 'motion', businessTag: '<Video 1>', mediaTags: [{ kind: 'video', tag: '<Video 1>' }] },
+    ]);
+    const systemPrompt = buildMinimaxH3SystemPrompt(references);
+    expect(systemPrompt).toContain('<Subject N> is ... derived from <Picture N>');
+    expect(systemPrompt).toContain('Picture 编号严格对应工作流图片输入顺序');
+    expect(systemPrompt).toContain('subject_definitions');
+    expect(systemPrompt).toContain('retention_analysis');
   });
 
   it.each([
@@ -47,7 +87,7 @@ describe('MiniMax H3 prompt optimizer', () => {
   });
 
   it('drops hallucinated node tokens before they can render as deleted references', () => {
-    const references: PromptReferenceManifestItem[] = [{ token: '{{node:image-1}}', nodeId: 'image-1', nodeName: '人物.png', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject' }];
+    const references: PromptReferenceManifestItem[] = [{ token: '{{node:image-1}}', nodeId: 'image-1', nodeName: '人物.png', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>', businessTag: '<Subject 1>' }];
     expect(removeUnknownCanvasReferenceTokens('{{node:image-1}} <Subject 1> 与 {{node:invented}} 同行', references)).toBe('{{node:image-1}} <Subject 1> 与 同行');
   });
 });

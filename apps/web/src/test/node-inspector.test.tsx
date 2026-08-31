@@ -22,13 +22,85 @@ const node = {
 
 const textProviderConfig = {
   id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek' as const, baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
-  models: [{ id: 'deepseek-v4-flash', source: 'discovered' as const }], modelsFetchedAt: '2026-08-27T00:00:00Z',
+  models: [{ id: 'deepseek-v4-flash', source: 'discovered' as const, supportsVision: false }], modelsFetchedAt: '2026-08-27T00:00:00Z',
   createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z',
 };
 
 afterEach(cleanup);
 
 describe('NodeInspector', () => {
+  it('reads recognition from the selected library asset and clears the asset-level result', async () => {
+    const referenceNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '白白.png', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference',
+        assets: ['asset-output'], config: { assetIds: ['asset-output'] },
+      },
+    } as unknown as WorkflowNode;
+    const onClearAssetImageAnalysis = vi.fn(async () => undefined);
+
+    render(<NodeInspector
+      node={referenceNode}
+      upstream={[]}
+      assets={[{
+        id: 'asset-output', kind: 'image', name: '白白.png', folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42',
+        imageAnalysis: { text: '黑发年轻男性，红色短袖。', updatedAt: '2026-08-31T00:00:00.000Z' },
+      }]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+      onClearAssetImageAnalysis={onClearAssetImageAnalysis}
+    />);
+
+    expect(screen.getByText('黑发年轻男性，红色短袖。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '删除识图结果' }));
+    await waitFor(() => expect(onClearAssetImageAnalysis).toHaveBeenCalledWith('asset-output'));
+  });
+
+  it('shows Agent image recognition separately and lets the user delete it without changing the prompt', () => {
+    const imageNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '人物锚点', kind: 'IMAGE API', glyph: 'IMG', nodeType: 'generate.image',
+        config: {
+          prompt: '红衣少年三视图',
+          imageAnalysis: { assetId: 'asset-output', text: '黑发年轻男性，红色短袖，包含正侧背三视图。' },
+        },
+      },
+    } as unknown as WorkflowNode;
+    const onChange = vi.fn();
+
+    render(<NodeInspector
+      node={imageNode}
+      upstream={[]}
+      assets={[]}
+      onChange={onChange}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByText('识图结果')).toBeInTheDocument();
+    expect(screen.getByText('黑发年轻男性，红色短袖，包含正侧背三视图。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '删除识图结果' }));
+    expect(onChange).toHaveBeenCalledWith({
+      config: expect.objectContaining({ prompt: '红衣少年三视图', imageAnalysis: undefined }),
+    });
+  });
+
   it('edits the selected node name from the inspector and can remove a grouped node', () => {
     const onChange = vi.fn();
     const onRemoveFromGroup = vi.fn();
@@ -246,11 +318,15 @@ describe('NodeInspector', () => {
       ...node, id: 'image-node', parentId: undefined,
       data: { ...node.data, name: '全能参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: { assetIds: ['asset-1'] }, output: { port: 'output', kind: 'image', file: '全能参考.png' } },
     } as unknown as WorkflowNode;
+    const unusedAncestor = {
+      ...reference, id: 'unused-image',
+      data: { ...reference.data, name: '未被视频引用' },
+    } as unknown as WorkflowNode;
     const onChange = vi.fn();
     const onOptimizeVideoPrompt = vi.fn().mockResolvedValue({ text: '{{node:image-node}} <Subject 1> runs.', providerText: '<Subject 1> runs.' });
     const { container } = render(<NodeInspector
       node={videoNode}
-      upstream={[reference]}
+      upstream={[reference, unusedAncestor]}
       directUpstream={[reference]}
       assets={[]}
       comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z' }]}
@@ -268,8 +344,14 @@ describe('NodeInspector', () => {
     />);
 
     const roleRow = container.querySelector('.video-optimizer-reference-roles .optimizer-reference-role');
-    expect(roleRow?.children).toHaveLength(2);
+    expect(roleRow?.children).toHaveLength(3);
     expect(roleRow?.querySelector('.mention')).toHaveTextContent('@全能参考');
+    expect(roleRow?.querySelector('.h3-reference-tags')).toHaveTextContent('<Picture 1>');
+    expect(roleRow?.querySelector('.h3-reference-tags')).toHaveTextContent('<Subject 1>');
+    expect(within(container.querySelector('.video-optimizer-reference-roles') as HTMLElement).queryByText('@未被视频引用')).not.toBeInTheDocument();
+    expect(screen.getByText('先连接参考并用 @ 选择；H3 标签由引用用途和工作流输入顺序确定')).toBeInTheDocument();
+    expect(screen.getByText('H3 引用映射')).toBeInTheDocument();
+    expect(screen.getByText('@ 选择画布节点；Picture 编号不跟随文字中的 @ 顺序')).toBeInTheDocument();
     expect(screen.getByText('仅改写提示词，不改变视频模型')).toBeInTheDocument();
     expect(screen.getByText('MiniMax H3 · DeepSeek / deepseek-v4-flash')).toBeInTheDocument();
     expect(screen.getByText(/15 秒 · 9:16 · \d+ × \d+/)).toBeInTheDocument();

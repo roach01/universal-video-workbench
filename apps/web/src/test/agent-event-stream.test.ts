@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseAgentEventStream } from '../lib/agent-events';
+import { openAgentEventStream, parseAgentEventStream } from '../lib/agent-events';
 
 describe('parseAgentEventStream', () => {
   it('parses split fetch-SSE frames and reports sequence gaps', async () => {
@@ -22,5 +22,30 @@ describe('parseAgentEventStream', () => {
 
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ seq: 1, type: 'session.status' }));
     expect(onGap).toHaveBeenCalledWith({ expected: 2, actual: 4 });
+  });
+});
+
+describe('openAgentEventStream', () => {
+  it('reports a real connection only after the SSE response is open', async () => {
+    const encoder = new TextEncoder();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(': connected\n\n'));
+        controller.close();
+      },
+    }))));
+    const onOpen = vi.fn();
+
+    try {
+      await openAgentEventStream('session-1', 0, new AbortController().signal, {
+        onOpen,
+        onEvent: vi.fn(),
+        onGap: vi.fn(),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 });

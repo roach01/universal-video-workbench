@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { JsonValue } from './generated/serde_json/JsonValue.js';
 import type { DynamicToolCallParams } from './generated/v2/DynamicToolCallParams.js';
+import type { DynamicToolCallOutputContentItem } from './generated/v2/DynamicToolCallOutputContentItem.js';
 import type { DynamicToolCallResponse } from './generated/v2/DynamicToolCallResponse.js';
 import type { DynamicToolSpec } from './generated/v2/DynamicToolSpec.js';
 import type { ItemCompletedNotification } from './generated/v2/ItemCompletedNotification.js';
@@ -11,6 +12,7 @@ import type { ThreadStartParams } from './generated/v2/ThreadStartParams.js';
 import type { ThreadStartResponse } from './generated/v2/ThreadStartResponse.js';
 import type { TurnCompletedNotification } from './generated/v2/TurnCompletedNotification.js';
 import type { TurnStartedNotification } from './generated/v2/TurnStartedNotification.js';
+import type { ThreadTokenUsageUpdatedNotification } from './generated/v2/ThreadTokenUsageUpdatedNotification.js';
 import type { TurnStartParams } from './generated/v2/TurnStartParams.js';
 import type { TurnStartResponse } from './generated/v2/TurnStartResponse.js';
 import type { TurnStatus } from './generated/v2/TurnStatus.js';
@@ -24,6 +26,15 @@ export interface CodexDynamicToolContext {
   threadId: string;
   turnId: string;
   callId: string;
+}
+
+export interface CodexDynamicToolContent {
+  readonly __codexDynamicToolContent: true;
+  readonly contentItems: DynamicToolCallOutputContentItem[];
+}
+
+export function codexDynamicToolContent(contentItems: DynamicToolCallOutputContentItem[]): CodexDynamicToolContent {
+  return { __codexDynamicToolContent: true, contentItems };
 }
 
 export type CodexDynamicToolHandler = (name: string, input: JsonValue, context: CodexDynamicToolContext) => Promise<unknown>;
@@ -53,9 +64,21 @@ export interface RunCodexAgentTurn {
   message: string;
   outputSchema?: JsonValue;
   reasoningEffort?: string;
-  onDelta?: (delta: string, channel: CodexVisibleDeltaChannel) => unknown | Promise<unknown>;
+  onDelta?: (delta: string, channel: CodexVisibleDeltaChannel, context: { turnId: string }) => unknown | Promise<unknown>;
+  onUsage?: (usage: CodexTurnTokenUsage) => unknown | Promise<unknown>;
   firstActivityTimeoutMs?: number;
   timeoutMs?: number;
+}
+
+export interface CodexTurnTokenUsage {
+  turnId: string;
+  totalTokens: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  cumulativeTotalTokens: number;
+  modelContextWindow: number;
 }
 
 export interface CodexAgentTurnResult {
@@ -99,7 +122,8 @@ interface ClientState {
   activeTurns: Map<string, string>;
   completed: Map<string, TurnCompletedNotification>;
   deltas: Map<string, string>;
-  deltaListeners: Map<string, (delta: string, channel: CodexVisibleDeltaChannel) => unknown | Promise<unknown>>;
+  deltaListeners: Map<string, NonNullable<RunCodexAgentTurn['onDelta']>>;
+  usageListeners: Map<string, NonNullable<RunCodexAgentTurn['onUsage']>>;
   efforts: Map<string, string>;
   models: Map<string, string>;
   toolHandlers: Map<string, CodexDynamicToolHandler>;
@@ -134,6 +158,7 @@ export class CodexAgentRuntime {
           'Use only the supplied canvas dynamic tools and native collaboration tools.',
           'Subagents are advisory and read-only. Only the root Director may call canvas write tools.',
           'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
+          '画布节点名称和用户可见的图片、视频提示词默认使用中文；只保留必要模型标签、固定协议句式和原语言对白。引用节点必须使用工具协议要求的规范 token，禁止直接展示裸节点 ID。',
         ].join(' '),
         ephemeral: true,
         historyMode: 'paginated',
@@ -158,6 +183,7 @@ export class CodexAgentRuntime {
     return this.runtime.withClient(input.userId, async (client) => {
       const state = this.stateFor(client);
       if (input.onDelta) state.deltaListeners.set(input.threadId, input.onDelta);
+      if (input.onUsage) state.usageListeners.set(input.threadId, input.onUsage);
       const params: TurnStartParams = {
         threadId: input.threadId,
         input: [{ type: 'text', text: input.message, text_elements: [] }],
@@ -192,6 +218,7 @@ export class CodexAgentRuntime {
       } finally {
         state.activeTurns.delete(input.threadId);
         state.deltaListeners.delete(input.threadId);
+        state.usageListeners.delete(input.threadId);
       }
     }, profile);
   }
@@ -251,6 +278,7 @@ export class CodexAgentRuntime {
         state.efforts.delete(candidate);
         state.models.delete(candidate);
         state.deltaListeners.delete(candidate);
+        state.usageListeners.delete(candidate);
         state.activeTurns.delete(candidate);
         state.threadRoots.delete(candidate);
         state.threadChildren.delete(candidate);
@@ -282,6 +310,7 @@ export class CodexAgentRuntime {
       completed: new Map(),
       deltas: new Map(),
       deltaListeners: new Map(),
+      usageListeners: new Map(),
       efforts: new Map(),
       models: new Map(),
       toolHandlers: new Map(),
@@ -322,13 +351,13 @@ export class CodexAgentRuntime {
       const key = this.turnKey(delta.threadId, delta.turnId);
       this.markActivity(state, key);
       state.deltas.set(key, `${state.deltas.get(key) ?? ''}${delta.delta}`);
-      this.emitDelta(state, delta.threadId, delta.delta, 'message');
+      this.emitDelta(state, delta.threadId, delta.turnId, delta.delta, 'message');
       const trace = state.agents.get(delta.threadId);
       if (trace) {
         trace.output += delta.delta;
         this.emitCollaboration(state, trace.rootThreadId, {
           type: 'agent.text.delta',
-          payload: this.agentPayload(delta.threadId, trace, { delta: delta.delta, channel: 'message' }),
+          payload: this.agentPayload(delta.threadId, trace, { turnId: delta.turnId, delta: delta.delta, channel: 'message' }),
         });
       }
       return;
@@ -338,12 +367,12 @@ export class CodexAgentRuntime {
       if (typeof delta.threadId !== 'string' || typeof delta.turnId !== 'string' || typeof delta.delta !== 'string') return;
       const channel: CodexVisibleDeltaChannel = method === 'item/plan/delta' ? 'plan' : 'reasoning';
       this.markActivity(state, this.turnKey(delta.threadId, delta.turnId));
-      this.emitDelta(state, delta.threadId, delta.delta, channel);
+      this.emitDelta(state, delta.threadId, delta.turnId, delta.delta, channel);
       const trace = state.agents.get(delta.threadId);
       if (trace) {
         this.emitCollaboration(state, trace.rootThreadId, {
           type: 'agent.text.delta',
-          payload: this.agentPayload(delta.threadId, trace, { delta: delta.delta, channel }),
+          payload: this.agentPayload(delta.threadId, trace, { turnId: delta.turnId, delta: delta.delta, channel }),
         });
       }
       return;
@@ -366,18 +395,34 @@ export class CodexAgentRuntime {
         const missing = !received ? completedText : completedText.startsWith(received) ? completedText.slice(received.length) : '';
         if (missing) {
           state.deltas.set(key, `${received}${missing}`);
-          this.emitDelta(state, notification.threadId, missing, 'message');
+          this.emitDelta(state, notification.threadId, notification.turnId, missing, 'message');
           const trace = state.agents.get(notification.threadId);
           if (trace) {
             trace.output += missing;
             this.emitCollaboration(state, trace.rootThreadId, {
               type: 'agent.text.delta',
-              payload: this.agentPayload(notification.threadId, trace, { delta: missing, channel: 'message' }),
+              payload: this.agentPayload(notification.threadId, trace, { turnId: notification.turnId, delta: missing, channel: 'message' }),
             });
           }
         }
       }
       this.receiveThreadItem(state, notification.item, 'completed');
+      return;
+    }
+    if (method === 'thread/tokenUsage/updated') {
+      const notification = params as ThreadTokenUsageUpdatedNotification;
+      const usage = this.turnTokenUsage(notification);
+      this.markActivity(state, this.turnKey(notification.threadId, notification.turnId));
+      const rootThreadId = state.threadRoots.get(notification.threadId) ?? notification.threadId;
+      const listener = state.usageListeners.get(notification.threadId);
+      if (listener) this.enqueueCallback(state, rootThreadId, () => listener(usage));
+      const trace = state.agents.get(notification.threadId);
+      if (trace) {
+        this.emitCollaboration(state, trace.rootThreadId, {
+          type: 'agent.usage',
+          payload: this.agentPayload(notification.threadId, trace, { ...usage }),
+        });
+      }
       return;
     }
     if (method !== 'turn/completed') return;
@@ -556,11 +601,25 @@ export class CodexAgentRuntime {
     this.enqueueCallback(state, rootThreadId, () => observer(event));
   }
 
-  private emitDelta(state: ClientState, threadId: string, delta: string, channel: CodexVisibleDeltaChannel): void {
+  private emitDelta(state: ClientState, threadId: string, turnId: string, delta: string, channel: CodexVisibleDeltaChannel): void {
     const listener = state.deltaListeners.get(threadId);
     if (!listener) return;
     const rootThreadId = state.threadRoots.get(threadId) ?? threadId;
-    this.enqueueCallback(state, rootThreadId, () => listener(delta, channel));
+    this.enqueueCallback(state, rootThreadId, () => listener(delta, channel, { turnId }));
+  }
+
+  private turnTokenUsage(notification: ThreadTokenUsageUpdatedNotification): CodexTurnTokenUsage {
+    const last = notification.tokenUsage.last;
+    return {
+      turnId: notification.turnId,
+      totalTokens: last.totalTokens,
+      inputTokens: last.inputTokens,
+      cachedInputTokens: last.cachedInputTokens,
+      outputTokens: last.outputTokens,
+      reasoningOutputTokens: last.reasoningOutputTokens,
+      cumulativeTotalTokens: notification.tokenUsage.total.totalTokens,
+      modelContextWindow: notification.tokenUsage.modelContextWindow ?? 0,
+    };
   }
 
   private enqueueCallback(state: ClientState, rootThreadId: string, callback: () => unknown | Promise<unknown>): void {
@@ -583,7 +642,14 @@ export class CodexAgentRuntime {
       turnId: call.turnId,
       callId: call.callId,
     });
+    if (this.isDynamicToolContent(output)) return { contentItems: output.contentItems, success: true };
     return { contentItems: [{ type: 'inputText', text: JSON.stringify(output) }], success: true };
+  }
+
+  private isDynamicToolContent(value: unknown): value is CodexDynamicToolContent {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value)
+      && (value as Partial<CodexDynamicToolContent>).__codexDynamicToolContent === true
+      && Array.isArray((value as Partial<CodexDynamicToolContent>).contentItems));
   }
 
   private waitForCompletion(

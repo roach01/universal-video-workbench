@@ -12,6 +12,7 @@ export interface MediaAsset {
   mimeType: string;
   size: string;
   url?: string;
+  imageAnalysis?: { text: string; updatedAt: string } | null;
 }
 
 export type OutputKind = 'text' | 'json' | 'image' | 'audio' | 'video' | 'file' | 'media';

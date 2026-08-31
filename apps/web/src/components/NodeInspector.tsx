@@ -71,6 +71,7 @@ interface NodeInspectorProps {
   onHighlight: (id: string) => void;
   onReplaceReference?: (previousNodeId: string, nextNodeId: string) => void;
   onRenameAsset: (assetId: string, name: string) => Promise<void>;
+  onClearAssetImageAnalysis?: (assetId: string) => Promise<void>;
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
   textProviderConfigs?: TextProviderConfigDto[];
@@ -153,7 +154,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
@@ -165,6 +166,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const [optimizedPrompt, setOptimizedPrompt] = useState(false);
   const [optimizationSettingsOverride, setOptimizationSettingsOverride] = useState<boolean | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
+  const [clearingImageAnalysis, setClearingImageAnalysis] = useState(false);
   useEffect(() => {
     setOptimizingPrompt(false);
     setOptimizationError('');
@@ -172,6 +174,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     setOptimizedPrompt(false);
     setOptimizationSettingsOverride(null);
     setEditorRevision(0);
+    setClearingImageAnalysis(false);
   }, [node?.id]);
   useEffect(() => {
     if (!optimizationModelAvailable) setOptimizationSettingsOverride(null);
@@ -208,8 +211,31 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   });
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const selectedAsset = selectedAssets[0];
+  const generatedImageAssetId = node.data.nodeType === 'generate.image'
+    ? node.data.resultSnapshot?.artifacts.find((artifact) => artifact.kind === 'IMAGE' && artifact.assetId)?.assetId
+    : undefined;
+  const analysisAssetId = selectedAsset?.id ?? generatedImageAssetId;
+  const analysisAsset = analysisAssetId ? assets.find((asset) => asset.id === analysisAssetId) : undefined;
   const artifactMentionNames = referenceNamesForRun(node.data.runtime?.input, node.data.mentionNames);
   const updateConfig = (patch: Record<string, unknown>) => onChange({ config: { ...node.data.config, ...patch } });
+  const rawImageAnalysis = node.data.config.imageAnalysis;
+  const nodeImageAnalysis = rawImageAnalysis && typeof rawImageAnalysis === 'object' && !Array.isArray(rawImageAnalysis)
+    && typeof (rawImageAnalysis as { text?: unknown }).text === 'string'
+    ? rawImageAnalysis as { assetId?: string; text: string }
+    : null;
+  const matchingNodeImageAnalysis = nodeImageAnalysis && (!analysisAssetId || !nodeImageAnalysis.assetId || nodeImageAnalysis.assetId === analysisAssetId)
+    ? nodeImageAnalysis
+    : null;
+  const imageAnalysis = analysisAsset?.imageAnalysis ?? matchingNodeImageAnalysis;
+  const clearImageAnalysis = async () => {
+    if (analysisAsset?.imageAnalysis && onClearAssetImageAnalysis) {
+      setClearingImageAnalysis(true);
+      try { await onClearAssetImageAnalysis(analysisAsset.id); } catch { /* caller reports the API error */ }
+      finally { setClearingImageAnalysis(false); }
+      return;
+    }
+    updateConfig({ imageAnalysis: undefined });
+  };
   const parsedContent = richTextContentSchema.safeParse(node.data.config.content);
   const richContent = parsedContent.success ? parsedContent.data : undefined;
   const fallbackContent = node.data.nodeType === 'input.text' ? String(node.data.config.text ?? '')
@@ -231,13 +257,12 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const referenceKind = (item: WorkflowNode) => item.data.previewAsset?.kind ?? item.data.output?.kind;
   const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
   const referenceRoleOptions = (item: WorkflowNode) => referenceKind(item) === 'image'
-    ? [{ value: 'subject', label: '人物 / 主体' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
+    ? [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '关键帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
     : referenceKind(item) === 'video'
       ? [{ value: 'motion', label: '动作参考' }, { value: 'reference', label: '普通参考' }]
       : referenceKind(item) === 'audio'
         ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
         : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
-  const referencedInputs = [...new Map([...upstream, ...directUpstream].map((item) => [item.id, item])).values()];
   const parsedOptimizationTarget = promptOptimizerTargetSchema.safeParse(promptOptimization.targetModel);
   const optimizationTarget = parsedOptimizationTarget.success ? parsedOptimizationTarget.data : 'minimax-h3';
   const optimizationSettingsOpen = optimizationSettingsOverride ?? !optimizationModelAvailable;
@@ -247,6 +272,37 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
       ? '未配置生文模型'
       : !optimizationProvider ? '生文服务已失效' : '生文模型不可用';
   const currentEditorContent = richContent ?? richTextContentFromTemplate(fallbackContent, [...upstream, ...replacementCandidates]);
+  const referencedInputIds = new Set([
+    ...currentEditorContent.mentions,
+    ...directUpstream.map((item) => item.id),
+  ]);
+  const seenReferencedInputIds = new Set<string>();
+  const referencedInputs = [...upstream, ...directUpstream].filter((item) => {
+    if (!referencedInputIds.has(item.id) || seenReferencedInputIds.has(item.id)) return false;
+    seenReferencedInputIds.add(item.id);
+    return true;
+  });
+  let pictureIndex = 0;
+  let subjectIndex = 0;
+  let videoIndex = 0;
+  let audioIndex = 0;
+  const h3ReferenceTags = new Map(referencedInputs.map((item) => {
+    const kind = referenceKind(item);
+    const role = referenceRoles[item.id] ?? defaultReferenceRole(item);
+    const tags: string[] = [];
+    const mediaCount = item.data.nodeType === 'asset.reference' && Array.isArray(item.data.config.assetIds)
+      ? Math.max(1, item.data.config.assetIds.length)
+      : 1;
+    if (kind === 'image') {
+      for (let index = 0; index < mediaCount; index += 1) tags.push(`<Picture ${++pictureIndex}>`);
+      if (['subject', 'scene', 'style'].includes(role)) tags.push(`<Subject ${++subjectIndex}>`);
+    } else if (kind === 'video') {
+      for (let index = 0; index < mediaCount; index += 1) tags.push(`<Video ${++videoIndex}>`);
+    } else if (kind === 'audio') {
+      for (let index = 0; index < mediaCount; index += 1) tags.push(`<Audio ${++audioIndex}>`);
+    }
+    return [item.id, tags] as const;
+  }));
   const applyEditorContent = (content: RichTextContent) => {
     updateConfig({ content, prompt: content.template });
     setEditorRevision((revision) => revision + 1);
@@ -295,9 +351,16 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         <NodeNameField value={node.data.name} readOnly={readOnly} onCommit={(name) => onChange({ name })} />
         {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
-          <span className="rich-editor-label">节点内容{node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}</span>
+          <span className="rich-editor-label">节点内容
+            {node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}
+            {node.data.nodeType === 'generate.video' && <small>先连接参考并用 @ 选择；H3 标签由引用用途和工作流输入顺序确定</small>}
+          </span>
           <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} externalRevision={editorRevision} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
+        {imageAnalysis && (node.data.nodeType === 'asset.reference' || node.data.nodeType === 'generate.image') && <section className="image-analysis-card">
+          <header><span><Sparkles size={13} />识图结果</span><button type="button" aria-label="删除识图结果" title="删除识图结果" disabled={clearingImageAnalysis} onClick={() => void clearImageAnalysis()}>{clearingImageAnalysis ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}</button></header>
+          <p>{imageAnalysis.text}</p>
+        </section>}
         {node.data.nodeType === 'generate.video' && <>
         <section className="video-prompt-optimizer">
           <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅改写提示词，不改变视频模型</small></header>
@@ -315,7 +378,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </div>}
           <div className="optimizer-video-constraints"><span>当前视频</span><strong>{videoDurationSeconds} 秒 · {videoAspectRatio} · {currentVideoDimensions.width} × {currentVideoDimensions.height}</strong></div>
         </section>
-        <section className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>引用用途</span><small>决定当前视频中的主体、首帧、风格等语义</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</section>
+        <section className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>H3 引用映射</span><small>@ 选择画布节点；Picture 编号不跟随文字中的 @ 顺序</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><span className="h3-reference-tags">{h3ReferenceTags.get(item.id)?.map((tag) => <code key={tag}>{tag}</code>)}</span><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>先连接关键帧和本镜使用的人物、服装、场景、物件，再在提示词中用 @ 绑定。</p>}</section>
         </>}
         {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>提示词规范</span><AppSelect ariaLabel="提示词规范" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
         {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} />}

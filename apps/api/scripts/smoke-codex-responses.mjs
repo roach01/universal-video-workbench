@@ -60,12 +60,12 @@ try {
     runtimeWorkspaceRoots: [],
     dynamicTools: [
       { type: 'function', name: 'canvas_inspect', description: 'Inspect canvas', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+      { type: 'function', name: 'canvas_create', description: 'Create canvas nodes', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
       { type: 'function', name: 'canvas_apply', description: 'Apply canvas operations', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
       { type: 'function', name: 'canvas_validate', description: 'Validate canvas', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
       { type: 'function', name: 'canvas_finish', description: 'Finish canvas', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
       { type: 'function', name: 'assets_search', description: 'Search assets', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
       { type: 'function', name: 'user_ask', description: 'Ask the user', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
-      { type: 'function', name: 'session_set_title', description: 'Name the conversation', inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false } },
     ],
   }, 30_000);
   await client.request('turn/start', {
@@ -87,9 +87,9 @@ try {
     } : null).filter(Boolean)
     : [];
   const customToolNames = tools
-    .filter((tool) => tool.type === 'function' && /^(canvas_|assets_|user_|session_)/.test(String(tool.name)))
+    .filter((tool) => tool.type === 'function' && /^(canvas_|assets_|user_)/.test(String(tool.name)))
     .map((tool) => tool.name);
-  const expectedCustomToolNames = ['canvas_inspect', 'canvas_apply', 'canvas_validate', 'canvas_finish', 'assets_search', 'user_ask', 'session_set_title'];
+  const expectedCustomToolNames = ['canvas_inspect', 'canvas_create', 'canvas_apply', 'canvas_validate', 'canvas_finish', 'assets_search', 'user_ask'];
   const expectedCollaborationToolNames = [
     'collaboration.followup_task',
     'collaboration.interrupt_agent',

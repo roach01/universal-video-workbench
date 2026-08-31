@@ -6,6 +6,7 @@ const GROUP_HEADER = 48;
 const GROUP_PADDING = 22;
 const DEFAULT_GROUP_WIDTH = 360;
 const DEFAULT_GROUP_HEIGHT = 220;
+export const IMAGE_RESULT_NODE_SIZE = { width: 248, height: 328 } as const;
 export const VIDEO_RESULT_NODE_SIZE = { width: 320, height: 288 } as const;
 
 export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: number } {
@@ -19,7 +20,11 @@ export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: n
   const explicitHeight = node.height ?? numericDimension(node.style?.height);
   const measuredWidth = node.measured?.width;
   const measuredHeight = node.measured?.height;
-  const fallback = node.data.previewAsset
+  const hasImageResult = node.data.nodeType === 'generate.image'
+    && node.data.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'IMAGE');
+  const fallback = hasImageResult
+    ? IMAGE_RESULT_NODE_SIZE
+    : node.data.previewAsset
     ? { width: 232, height: node.data.previewAsset.kind === 'audio' ? 126 : 188 }
     : node.data.nodeType === 'input.text' ? { width: 248, height: 164 } : { width: 216, height: 98 };
   return {

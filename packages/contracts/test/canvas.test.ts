@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvasGraphSchema, createTextProviderConfigInputSchema, registerInputSchema, renderRichTextTemplate, validateRunnableGraph } from '../src/index.js';
+import { canvasGraphSchema, createTextProviderConfigInputSchema, registerInputSchema, renderRichTextTemplate, textProviderConfigSchema, validateRunnableGraph } from '../src/index.js';
 
 const textNode = {
   id: 'input-1',
@@ -113,6 +113,47 @@ describe('canvas contract', () => {
     expect(createTextProviderConfigInputSchema.safeParse({ ...common, baseUrl: 'https://example.com/v1?tenant=1' }).success).toBe(false);
   });
 
+  it('records image-input capability per text model', () => {
+    const common = { kind: 'openai-compatible' as const, name: '视觉网关', baseUrl: 'https://example.com/v1', apiKey: 'secret', manualModelIds: ['vision-model'] };
+
+    expect(createTextProviderConfigInputSchema.parse({ ...common, visionModelIds: ['vision-model'] })).toMatchObject({ visionModelIds: ['vision-model'] });
+    expect(createTextProviderConfigInputSchema.parse(common)).toMatchObject({ visionModelIds: [] });
+    expect(textProviderConfigSchema.parse({
+      id: 'provider-1', name: '视觉网关', kind: 'openai-compatible', baseUrl: 'https://example.com/v1', apiKeyHint: '••••1234',
+      models: [
+        { id: 'text-model', source: 'discovered', supportsVision: false },
+        { id: 'vision-model', source: 'manual', supportsVision: true },
+      ],
+      modelsFetchedAt: null, createdAt: '2026-08-31T00:00:00.000Z', updatedAt: '2026-08-31T00:00:00.000Z',
+    }).models).toEqual([
+      { id: 'text-model', source: 'discovered', supportsVision: false },
+      { id: 'vision-model', source: 'manual', supportsVision: true },
+    ]);
+  });
+
+  it('stores image recognition separately from the authored prompt', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'image-1',
+        type: 'generate.image',
+        name: '人物锚点',
+        position: { x: 0, y: 0 },
+        config: {
+          prompt: '红衣少年三视图',
+          imageAnalysis: { assetId: 'asset-output', text: '画面是一名黑发、红色短袖的年轻男性，包含正侧背视角。' },
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[0]).toMatchObject({
+      config: {
+        prompt: '红衣少年三视图',
+        imageAnalysis: { assetId: 'asset-output', text: '画面是一名黑发、红色短袖的年轻男性，包含正侧背视角。' },
+      },
+    });
+  });
+
   it('allows a text generation node configured only with a Skill', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{
@@ -150,12 +191,12 @@ describe('canvas contract', () => {
           },
         },
       ],
-      edges: [{ id: 'edge-1', source: 'image-1', target: 'optimizer-1', referenceRole: 'style' }],
+      edges: [{ id: 'edge-1', source: 'image-1', target: 'optimizer-1', referenceRole: 'keyframe' }],
       viewport: { x: 0, y: 0, zoom: 1 },
     });
 
     expect(graph.nodes[1]).toMatchObject({ type: 'optimize.prompt', config: { targetModel: 'minimax-h3', referenceRoles: { 'image-1': 'subject' } } });
-    expect(graph.edges[0]).toMatchObject({ referenceRole: 'style' });
+    expect(graph.edges[0]).toMatchObject({ referenceRole: 'keyframe' });
     expect(validateRunnableGraph(graph).errors).toEqual([]);
   });
 
@@ -167,6 +208,17 @@ describe('canvas contract', () => {
     });
 
     expect(graph.nodes[0]).toMatchObject({ width: 420, height: 260 });
+  });
+
+  it('persists an overview-scale canvas viewport down to five percent', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [],
+      edges: [],
+      viewport: { x: -320, y: 180, zoom: 0.05 },
+    });
+
+    expect(graph.viewport).toEqual({ x: -320, y: 180, zoom: 0.05 });
+    expect(canvasGraphSchema.safeParse({ ...graph, viewport: { ...graph.viewport, zoom: 0.049 } }).success).toBe(false);
   });
 
   it('allows rich-text mentions only when they point to an upstream node', () => {
@@ -188,6 +240,51 @@ describe('canvas contract', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     });
     expect(validateRunnableGraph(graph).errors).toContain('生图节点的参考图片必须来自上游素材节点');
+  });
+
+  it('preserves production roles and continuity keys for Agent-created media nodes', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        {
+          id: 'costume-anchor',
+          type: 'generate.image',
+          name: '白白红衣三视图',
+          position: { x: 0, y: 0 },
+          config: {
+            prompt: '角色穿红色短袖的正面、侧面、背面全身三视图',
+            size: '16:9',
+            resolution: '2k',
+            productionRole: 'character-costume.turnaround',
+            continuityKey: 'character:bai:red-shirt',
+            continuityKeys: ['character:bai'],
+          },
+        },
+        {
+          id: 'shot-video',
+          type: 'generate.video',
+          name: '镜头01视频',
+          position: { x: 320, y: 0 },
+          config: {
+            prompt: '镜头缓慢推进',
+            aspectRatio: '9:16',
+            resolution: '1080p',
+            productionRole: 'shot.video',
+          },
+        },
+      ],
+      edges: [],
+      groups: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[0]).toMatchObject({
+      config: {
+        productionRole: 'character-costume.turnaround',
+        continuityKey: 'character:bai:red-shirt',
+        continuityKeys: ['character:bai'],
+      },
+    });
+    expect(graph.nodes[1]).toMatchObject({ config: { productionRole: 'shot.video' } });
   });
 
   it('renders rich-text mention tokens at their authored position', () => {
