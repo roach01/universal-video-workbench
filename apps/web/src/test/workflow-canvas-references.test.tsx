@@ -346,4 +346,30 @@ describe('WorkflowCanvas node reference context', () => {
     expect(onRun).not.toHaveBeenCalled();
     expect(onGraphChange).not.toHaveBeenCalled();
   });
+
+  it('lets a large canvas zoom out to five percent', async () => {
+    const { container } = render(
+      <MemoryRouter>
+        <ReactFlowProvider>
+          <div style={{ width: 1200, height: 800 }}>
+            <WorkflowCanvas
+              assets={[]}
+              initialGraph={canvasGraphSchema.parse({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })}
+              onGraphChange={vi.fn()}
+              onUpload={vi.fn(async () => [])}
+              onRenameAsset={vi.fn(async () => undefined)}
+              onRun={vi.fn()}
+              onToast={vi.fn()}
+            />
+          </div>
+        </ReactFlowProvider>
+      </MemoryRouter>,
+    );
+
+    const zoomOut = container.querySelector<HTMLButtonElement>('.canvas-topbar .tool-group:last-child button:first-child');
+    expect(zoomOut).toBeTruthy();
+    for (let index = 0; index < 12; index += 1) fireEvent.click(zoomOut!);
+
+    await waitFor(() => expect(within(container).getByText('5%')).toBeVisible());
+  });
 });

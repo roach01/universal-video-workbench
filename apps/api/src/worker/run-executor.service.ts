@@ -87,16 +87,24 @@ export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string
     }
   };
   visit(nodeId);
-  const mentionedNodeIds = [...renderedPrompt.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!);
   const directNodeIds = graph.edges.filter((edge) => edge.target === nodeId).map((edge) => edge.source);
+  const selectedNodeIds = new Set([
+    ...[...renderedPrompt.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!),
+    ...directNodeIds,
+  ]);
   const states = new Map(upstream.map((state) => [state.nodeId, state]));
-  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
-  return uniq([...mentionedNodeIds, ...directNodeIds]
-    .filter((sourceId) => ancestorIds.has(sourceId))
-    .flatMap((sourceId) => {
-      const source = nodes.get(sourceId);
+  const hasCompiledPromptInput = directNodeIds.some((sourceId) => {
+    const source = graph.nodes.find((node) => node.id === sourceId);
+    return source && ['optimize.prompt', 'generate.text', 'skill.prompt'].includes(source.type);
+  });
+  return uniq(graph.nodes
+    .filter((source) => ancestorIds.has(source.id) && (
+      selectedNodeIds.has(source.id)
+      || (hasCompiledPromptInput && (source.type === 'asset.reference' || assetIdsFromOutput(states.get(source.id)?.output).length > 0))
+    ))
+    .flatMap((source) => {
       const staticAssetIds = source?.type === 'asset.reference' ? source.config.assetIds : [];
-      return [...staticAssetIds, ...assetIdsFromOutput(states.get(sourceId)?.output)];
+      return [...staticAssetIds, ...assetIdsFromOutput(states.get(source.id)?.output)];
     }));
 }
 
@@ -292,12 +300,13 @@ export class RunExecutorService {
       const configId = node.config.comfyUiConfigId;
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
-      const providerPrompt = stripCanvasReferenceTokens(content);
+      const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
+      const providerPrompt = this.renderVideoProviderContent(node, upstream, graph);
       const outputDimensions = videoDimensions(node.config.aspectRatio, node.config.resolution);
       let taskId = state.providerTaskId;
       if (!taskId) {
         if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
-        const upstreamAssetIds = resolveVideoInputAssetIds(node.id, content, graph, upstream);
+        const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
         const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
           where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
           select: { id: true, kind: true },
@@ -665,6 +674,36 @@ export class RunExecutorService {
     return JSON.stringify(output);
   }
 
+  private renderVideoReferenceContent(node: Extract<CanvasNode, { type: 'generate.video' }>, upstream: ExecutionNodeState[], graph: CanvasGraph): string {
+    const template = node.config.content?.template ?? node.config.prompt;
+    const byId = new Map(upstream.map((state) => [state.nodeId, state]));
+    return template.replace(/\{\{node:([^{}]+)\}\}/g, (token, nodeId: string) => {
+      const state = byId.get(nodeId);
+      if (!state || state.status !== 'SUCCEEDED') throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `引用的上游节点尚无可用输出：${nodeId}`);
+      if (assetIdsFromOutput(state.output).length) return token;
+      if (state.output && typeof state.output === 'object' && 'text' in state.output && typeof state.output.text === 'string') return state.output.text;
+      const nodeName = graph.nodes.find((item) => item.id === nodeId)?.name;
+      return this.renderOutput(state.output, nodeName);
+    });
+  }
+
+  private renderVideoProviderContent(node: Extract<CanvasNode, { type: 'generate.video' }>, upstream: ExecutionNodeState[], graph: CanvasGraph): string {
+    const template = node.config.content?.template ?? node.config.prompt;
+    const byId = new Map(upstream.map((state) => [state.nodeId, state]));
+    const rendered = template.replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => {
+      const state = byId.get(nodeId);
+      if (!state || state.status !== 'SUCCEEDED') throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `引用的上游节点尚无可用输出：${nodeId}`);
+      if (assetIdsFromOutput(state.output).length) return '';
+      if (state.output && typeof state.output === 'object') {
+        if ('providerText' in state.output && typeof state.output.providerText === 'string') return state.output.providerText;
+        if ('text' in state.output && typeof state.output.text === 'string') return stripCanvasReferenceTokens(state.output.text);
+      }
+      const nodeName = graph.nodes.find((item) => item.id === nodeId)?.name;
+      return stripCanvasReferenceTokens(this.renderOutput(state.output, nodeName));
+    });
+    return stripCanvasReferenceTokens(rendered).replace(/[ \t]{2,}/g, ' ').trim();
+  }
+
   private renderNodeContent(node: CanvasNode, upstream: ExecutionNodeState[], graph: CanvasGraph): string {
     const legacy = node.type === 'input.text' ? node.config.text
       : node.type === 'skill.prompt' ? node.config.input
@@ -697,11 +736,11 @@ export class RunExecutorService {
     const sources = successful.flatMap((state) => {
       const source = graph.nodes.find((candidate) => candidate.id === state.nodeId);
       if (!source) return [];
-      const mediaKinds = uniq(this.outputAssetIds(state.output)
-        .map((assetId) => kindByAssetId.get(assetId))
-        .filter((kind): kind is keyof typeof prismaKinds => Boolean(kind))
-        .map((kind) => prismaKinds[kind]));
-      return [{ nodeId: source.id, mediaKinds }];
+      const media = this.outputAssetIds(state.output).flatMap((assetId) => {
+        const kind = kindByAssetId.get(assetId);
+        return kind ? [{ assetId, kind: prismaKinds[kind] }] : [];
+      });
+      return [{ nodeId: source.id, mediaKinds: uniq(media.map((item) => item.kind)), media }];
     });
     return buildPromptReferenceManifest(graph, targetNodeId, sources, configuredRoles);
   }

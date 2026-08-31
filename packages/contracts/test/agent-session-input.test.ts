@@ -9,6 +9,10 @@ import {
 } from '../src/index.js';
 
 describe('Agent session inputs', () => {
+  it('accepts model token-usage events in the ordered Agent stream', () => {
+    expect(agentEventTypeSchema.parse('agent.usage')).toBe('agent.usage');
+  });
+
   it('accepts a Responses text-model brain and normalized node references', () => {
     expect(createAgentSessionInputSchema.parse({
       prompt: '围绕 @开场 继续编排',
@@ -38,7 +42,7 @@ describe('Agent session inputs', () => {
     expect(agentSessionMessageInputSchema.parse({ message: '调整节奏' })).toMatchObject({ referencedNodeIds: [] });
   });
 
-  it('limits alignment questions to 1–3 choices and accepts either a choice or free text', () => {
+  it('limits alignment questions to 1–4 choices and accepts either a choice or free text', () => {
     const question = {
       id: 'question-1',
       header: '时长对齐',
@@ -49,11 +53,20 @@ describe('Agent session inputs', () => {
       ],
     };
 
-    expect(agentQuestionSchema.parse(question)).toEqual(question);
+    const fourChoiceQuestion = {
+      ...question,
+      options: [
+        ...question.options,
+        { id: 'option-3', label: '45 秒', description: '适合更完整的情节推进' },
+        { id: 'option-4', label: '60 秒', description: '适合多场景叙事' },
+      ],
+    };
+
+    expect(agentQuestionSchema.parse(fourChoiceQuestion)).toEqual(fourChoiceQuestion);
     expect(agentQuestionSchema.safeParse({ ...question, options: [] }).success).toBe(false);
     expect(agentQuestionSchema.safeParse({
-      ...question,
-      options: [...question.options, question.options[0], question.options[1]],
+      ...fourChoiceQuestion,
+      options: [...fourChoiceQuestion.options, question.options[0]],
     }).success).toBe(false);
     expect(agentSessionAnswerInputSchema.parse({ questionId: 'question-1', kind: 'option', optionId: 'option-2' })).toEqual({
       questionId: 'question-1', kind: 'option', optionId: 'option-2',

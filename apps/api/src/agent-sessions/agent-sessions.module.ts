@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AgentProvidersModule } from '../agent-providers/agent-providers.module.js';
 import { AuthModule } from '../auth/auth.module.js';
+import { AssetsModule } from '../assets/assets.module.js';
 import { TextProviderConfigsModule } from '../text-provider-configs/text-provider-configs.module.js';
 import { AgentSessionRecoveryService } from './agent-session-recovery.service.js';
 import { AgentSessionStore } from './agent-session.store.js';
@@ -8,7 +9,7 @@ import { AgentSessionsController } from './agent-sessions.controller.js';
 import { AgentSessionsService } from './agent-sessions.service.js';
 
 @Module({
-  imports: [AuthModule, AgentProvidersModule, TextProviderConfigsModule],
+  imports: [AuthModule, AgentProvidersModule, TextProviderConfigsModule, AssetsModule],
   controllers: [AgentSessionsController],
   providers: [AgentSessionStore, AgentSessionsService, AgentSessionRecoveryService],
   exports: [AgentSessionStore, AgentSessionsService],

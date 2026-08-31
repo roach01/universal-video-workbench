@@ -84,13 +84,12 @@ export class AgentSessionsController {
   }
 
   @Post('agent-sessions/:sessionId/messages')
-  @HttpCode(HttpStatus.NO_CONTENT)
-  async message(
+  message(
     @CurrentUser() user: AuthenticatedUser,
     @Param('sessionId') sessionId: string,
     @Body(new ZodValidationPipe(agentSessionMessageInputSchema)) input: AgentSessionMessageInput,
-  ): Promise<void> {
-    await this.sessions.message(user.id, sessionId, input);
+  ) {
+    return this.sessions.message(user.id, sessionId, input);
   }
 
   @Post('agent-sessions/:sessionId/answers')

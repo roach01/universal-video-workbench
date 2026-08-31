@@ -25,7 +25,8 @@ describe('TextProviderConfigsService', () => {
   it('resolves only an owned DeepSeek model that supports the Responses API', async () => {
     const config = record({
       name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com',
-      discoveredModels: ['deepseek-chat', 'deepseek-v4-pro'], manualModels: [],
+      discoveredModels: ['deepseek-chat', 'deepseek-v4-flash', 'deepseek-v4-pro'], manualModels: [],
+      supportsVision: false, visionModelIds: ['deepseek-v4-pro'],
     });
     const prisma = { textProviderConfig: { findFirst: vi.fn().mockResolvedValue(config) } };
     const providers = { connection: vi.fn().mockReturnValue({ kind: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret' }) };
@@ -33,7 +34,11 @@ describe('TextProviderConfigsService', () => {
 
     await expect(service.resolveAgentConnection('user-1', 'text-config-1', 'deepseek-v4-pro')).resolves.toMatchObject({
       connection: { apiKey: 'secret' },
-      availableModels: ['deepseek-v4-pro'],
+      availableModels: ['deepseek-v4-flash', 'deepseek-v4-pro'],
+      supportsVision: true,
+    });
+    await expect(service.resolveAgentConnection('user-1', 'text-config-1', 'deepseek-v4-flash')).resolves.toMatchObject({
+      supportsVision: false,
     });
     await expect(service.resolveAgentConnection('user-1', 'text-config-1', 'deepseek-chat')).rejects.toMatchObject({
       code: 'AGENT_RESPONSES_MODEL_UNAVAILABLE',
@@ -49,13 +54,17 @@ describe('TextProviderConfigsService', () => {
     const providers = { listModels: vi.fn().mockResolvedValue(['deepseek-chat', 'deepseek-reasoner']) };
     const service = new TextProviderConfigsService(prisma as never, credentials as never, providers as never);
 
-    const result = await service.create('user-1', { kind: 'deepseek', apiKey: 'sk-deepseek-1234' });
+    const result = await service.create('user-1', { kind: 'deepseek', apiKey: 'sk-deepseek-1234', visionModelIds: [] });
 
     expect(providers.listModels).toHaveBeenCalledWith(expect.objectContaining({ kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-deepseek-1234' }));
-    expect(prisma.textProviderConfig.create).toHaveBeenCalledWith({ data: expect.objectContaining({ apiKeyCiphertext: 'cipher', apiKeyHint: '••••1234', discoveredModels: ['deepseek-chat', 'deepseek-reasoner'] }) });
+    expect(prisma.textProviderConfig.create).toHaveBeenCalledWith({ data: expect.objectContaining({ apiKeyCiphertext: 'cipher', apiKeyHint: '••••1234', discoveredModels: ['deepseek-chat', 'deepseek-reasoner'], visionModelIds: [] }) });
     expect(result).not.toHaveProperty('apiKey');
     expect(result).not.toHaveProperty('apiKeyCiphertext');
-    expect(result.models).toEqual([{ id: 'deepseek-chat', source: 'discovered' }, { id: 'deepseek-reasoner', source: 'discovered' }]);
+    expect(result).not.toHaveProperty('supportsVision');
+    expect(result.models).toEqual([
+      { id: 'deepseek-chat', source: 'discovered', supportsVision: false },
+      { id: 'deepseek-reasoner', source: 'discovered', supportsVision: false },
+    ]);
   });
 
   it('allows manual models for an OpenAI-compatible config when discovery fails', async () => {
@@ -67,11 +76,11 @@ describe('TextProviderConfigsService', () => {
     const service = new TextProviderConfigsService(prisma as never, credentials as never, providers as never);
 
     const result = await service.create('user-1', {
-      kind: 'openai-compatible', name: '公司网关', baseUrl: 'https://llm.example.com/v1/', apiKey: 'secret', manualModelIds: ['custom-model'],
+      kind: 'openai-compatible', name: '公司网关', baseUrl: 'https://llm.example.com/v1/', apiKey: 'secret', manualModelIds: ['custom-model'], visionModelIds: ['custom-model'],
     });
 
     expect(prisma.textProviderConfig.create).toHaveBeenCalledWith({ data: expect.objectContaining({ baseUrl: 'https://llm.example.com/v1', discoveredModels: [], manualModels: ['custom-model'], modelsFetchedAt: null }) });
-    expect(result.models).toEqual([{ id: 'custom-model', source: 'manual' }]);
+    expect(result.models).toEqual([{ id: 'custom-model', source: 'manual', supportsVision: true }]);
   });
 
   it('does not persist a DeepSeek config when model discovery fails', async () => {
@@ -79,8 +88,45 @@ describe('TextProviderConfigsService', () => {
     const providers = { listModels: vi.fn().mockRejectedValue(new DomainError('TEXT_PROVIDER_MODEL_DISCOVERY_FAILED', '连接失败', HttpStatus.BAD_GATEWAY)) };
     const service = new TextProviderConfigsService(prisma as never, { encrypt: vi.fn() } as never, providers as never);
 
-    await expect(service.create('user-1', { kind: 'deepseek', apiKey: 'invalid-key' })).rejects.toMatchObject({ code: 'TEXT_PROVIDER_MODEL_DISCOVERY_FAILED' });
+    await expect(service.create('user-1', { kind: 'deepseek', apiKey: 'invalid-key', visionModelIds: [] })).rejects.toMatchObject({ code: 'TEXT_PROVIDER_MODEL_DISCOVERY_FAILED' });
     expect(prisma.textProviderConfig.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects image-input selections that are not in the fetched model list', async () => {
+    const prisma = { textProviderConfig: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn() } };
+    const credentials = { encrypt: vi.fn().mockReturnValue({ ciphertext: 'cipher', iv: 'iv', authTag: 'tag' }) };
+    const providers = { listModels: vi.fn().mockResolvedValue(['deepseek-v4-pro']) };
+    const service = new TextProviderConfigsService(prisma as never, credentials as never, providers as never);
+
+    await expect(service.create('user-1', {
+      kind: 'deepseek', apiKey: 'sk-deepseek-1234', visionModelIds: ['missing-model'],
+    })).rejects.toMatchObject({ code: 'TEXT_PROVIDER_VISION_MODEL_UNAVAILABLE' });
+    expect(prisma.textProviderConfig.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps image-input selections only for models that still exist after refresh', async () => {
+    const config = record({
+      name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com',
+      apiKeyCiphertext: 'cipher', apiKeyIv: 'iv', apiKeyAuthTag: 'tag', apiKeyHint: '••••1234',
+      discoveredModels: ['deepseek-v4-flash', 'deepseek-v4-pro'], manualModels: [],
+      visionModelIds: ['deepseek-v4-flash', 'deepseek-v4-pro'], modelsFetchedAt: now,
+    });
+    const prisma = { textProviderConfig: {
+      findFirst: vi.fn().mockResolvedValue(config),
+      update: vi.fn(({ data }) => Promise.resolve({ ...config, ...data })),
+    } };
+    const providers = {
+      connection: vi.fn().mockReturnValue({ kind: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret' }),
+      listModels: vi.fn().mockResolvedValue(['deepseek-v4-pro']),
+    };
+    const service = new TextProviderConfigsService(prisma as never, {} as never, providers as never);
+
+    await expect(service.refreshModels('user-1', 'text-config-1')).resolves.toMatchObject({
+      models: [{ id: 'deepseek-v4-pro', source: 'discovered', supportsVision: true }],
+    });
+    expect(prisma.textProviderConfig.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ visionModelIds: ['deepseek-v4-pro'] }),
+    }));
   });
 
   it('scopes listing and hard deletion to the current user', async () => {

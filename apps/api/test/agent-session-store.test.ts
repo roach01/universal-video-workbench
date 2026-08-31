@@ -20,37 +20,6 @@ describe('AgentSessionStore', () => {
     expect(result).toMatchObject([{ id: 'session-2', title: '产品片镜头重排' }]);
   });
 
-  it('lets only the leased Director name its conversation and emits the title event', async () => {
-    const now = new Date('2026-08-28T02:00:00.000Z');
-    const active = {
-      id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '正在归纳标题…', status: 'RUNNING', prompt: '编排',
-      brainType: 'codex', textProviderConfigId: null, startRevision: 7, finalRevision: null, lease: 3,
-      modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null, errorMessage: null,
-      startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now, directorThreadId: 'director',
-    };
-    const named = { ...active, title: '三幕广告画布' };
-    const transaction = {
-      agentSession: {
-        findFirst: vi.fn().mockResolvedValue(active),
-        update: vi.fn().mockResolvedValueOnce(named).mockResolvedValueOnce({ nextEventSeq: 4 }),
-      },
-      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-4' }) },
-    };
-    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
-
-    const result = await new AgentSessionStore(prisma as never).setTitle({
-      userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3,
-    }, '三幕广告画布');
-
-    expect(transaction.agentSession.update).toHaveBeenNthCalledWith(1, {
-      where: { id: 'session-1' }, data: { title: '三幕广告画布' },
-    });
-    expect(transaction.agentEvent.create).toHaveBeenCalledWith({
-      data: { sessionId: 'session-1', seq: 4, type: 'session.title', payload: { title: '三幕广告画布' } },
-    });
-    expect(result.title).toBe('三幕广告画布');
-  });
-
   it('atomically snapshots the canvas and claims the project lock', async () => {
     const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const now = new Date('2026-08-28T02:00:00.000Z');
@@ -58,7 +27,7 @@ describe('AgentSessionStore', () => {
       project: { findFirst: vi.fn().mockResolvedValue({ id: 'project-1', canvas: { revision: 7, graph } }) },
       agentSession: {
         create: vi.fn().mockResolvedValue({
-          id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'QUEUED', prompt: '编排一条预告片',
+          id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '白白1 制作30秒短剧', status: 'QUEUED', prompt: '@白白1.png 制作30s短剧',
           brainType: 'text', textProviderConfigId: 'provider-1',
           startRevision: 7, finalRevision: null, lease: 1, modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
           warnings: null, errorCode: null, errorMessage: null, undoneAt: null, createdAt: now, updatedAt: now,
@@ -72,15 +41,15 @@ describe('AgentSessionStore', () => {
     const store = new AgentSessionStore(prisma as never);
 
     const result = await store.create('user-1', 'project-1', {
-      prompt: '编排一条预告片', brainType: 'text', textProviderConfigId: 'provider-1', modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
+      prompt: '@白白1.png 制作30s短剧', brainType: 'text', textProviderConfigId: 'provider-1', modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
     });
 
     expect(transaction.agentSession.create).toHaveBeenCalledWith({ data: expect.objectContaining({
-      userId: 'user-1', projectId: 'project-1', snapshotGraph: graph, startRevision: 7, lease: 1,
+      userId: 'user-1', projectId: 'project-1', title: '白白1 制作30秒短剧', snapshotGraph: graph, startRevision: 7, lease: 1,
       brainType: 'text', textProviderConfigId: 'provider-1',
     }) });
     expect(transaction.agentProjectLock.create).toHaveBeenCalledWith({ data: { projectId: 'project-1', userId: 'user-1', sessionId: 'session-1', lease: 1 } });
-    expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', startRevision: 7, brainType: 'text', textProviderConfigId: 'provider-1' });
+    expect(result).toMatchObject({ id: 'session-1', title: '白白1 制作30秒短剧', status: 'QUEUED', startRevision: 7, brainType: 'text', textProviderConfigId: 'provider-1' });
   });
 
   it('invalidates the lease before returning threads to interrupt', async () => {
@@ -115,6 +84,47 @@ describe('AgentSessionStore', () => {
       where: { sessionId: 'session-1', lease: 3 }, data: { lease: 4 },
     });
     expect(result).toMatchObject({ session: { status: 'STOPPING', lease: 4 }, threadIds: ['director', 'story', 'architect'] });
+  });
+
+  it('resumes a stopped conversation on the same unchanged canvas with a fresh lease and lock', async () => {
+    const now = new Date('2026-08-31T04:00:00.000Z');
+    const stopped = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, finalRevision: 9, lease: 4,
+      modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: ['旧提醒'], errorCode: null, errorMessage: null,
+      directorThreadId: 'old-director', storyThreadId: null, architectThreadId: null, reviewerThreadId: null,
+      startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const resumed = {
+      ...stopped, status: 'QUEUED', finalRevision: null, lease: 5, warnings: null,
+      directorThreadId: null, startedAt: null, finishedAt: null,
+    };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue(stopped),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(resumed),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 8 }),
+      },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
+      agentProjectLock: { create: vi.fn().mockResolvedValue({ projectId: 'project-1' }) },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-8' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-resume' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).resume('user-1', 'session-1');
+
+    expect(transaction.agentProjectLock.create).toHaveBeenCalledWith({
+      data: { projectId: 'project-1', userId: 'user-1', sessionId: 'session-1', lease: 5 },
+    });
+    expect(transaction.agentSession.updateMany).toHaveBeenCalledWith({
+      where: { id: 'session-1', userId: 'user-1', lease: 4, status: { in: ['STOPPED', 'SUCCEEDED', 'FAILED'] }, undoneAt: null },
+      data: expect.objectContaining({
+        status: 'QUEUED', lease: 5, finalRevision: null, directorThreadId: null, finishedAt: null,
+      }),
+    });
+    expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', lease: 5, finalRevision: null });
   });
 
   it('rejects a canvas write carrying a lease invalidated by stop', async () => {

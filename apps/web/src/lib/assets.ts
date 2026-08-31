@@ -67,6 +67,7 @@ export async function toMediaAsset(asset: AssetDto): Promise<MediaAsset> {
     mimeType: asset.mimeType,
     size: asset.size,
     meta: `${asset.mimeType} / ${formatBytes(asset.size)}`,
+    ...(asset.imageAnalysis === undefined ? {} : { imageAnalysis: asset.imageAnalysis }),
     ...(url ? { url } : {}),
   };
 }

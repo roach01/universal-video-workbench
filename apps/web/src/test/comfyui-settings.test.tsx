@@ -36,9 +36,22 @@ describe('ComfyUiSettings', () => {
     }));
   });
 
-  it('creates a dedicated DeepSeek text provider with only an API key', async () => {
+  it('fetches provider models before confirming image-input capability per model', async () => {
+    const provider = {
+      id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
+      models: [
+        { id: 'deepseek-v4-flash', source: 'discovered', supportsVision: false },
+        { id: 'deepseek-v4-pro', source: 'discovered', supportsVision: false },
+      ],
+      modelsFetchedAt: '2026-08-31T00:00:00.000Z', createdAt: '2026-08-31T00:00:00.000Z', updatedAt: '2026-08-31T00:00:00.000Z',
+    };
     apiJson.mockImplementation((path: string, options?: { method?: string }) => {
       if (!options && (path === 'comfyui-configs' || path === 'text-provider-configs')) return Promise.resolve([]);
+      if (path === 'text-provider-configs' && options?.method === 'post') return Promise.resolve(provider);
+      if (path === 'text-provider-configs/text-config-1' && options?.method === 'patch') return Promise.resolve({
+        ...provider,
+        models: provider.models.map((model) => ({ ...model, supportsVision: model.id === 'deepseek-v4-pro' })),
+      });
       return Promise.resolve({ id: 'text-config-1' });
     });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -46,12 +59,23 @@ describe('ComfyUiSettings', () => {
 
     fireEvent.click(within(container).getByRole('button', { name: '新增生文模型' }));
     expect(screen.getByText('官方自动对接，仅填写 API Key')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'sk-deepseek-1234' } });
     fireEvent.click(screen.getByRole('button', { name: '保存并获取模型' }));
 
     await waitFor(() => expect(apiJson).toHaveBeenCalledWith('text-provider-configs', {
       method: 'post',
-      json: { kind: 'deepseek', apiKey: 'sk-deepseek-1234' },
+      json: { kind: 'deepseek', apiKey: 'sk-deepseek-1234', visionModelIds: [] },
+    }));
+    expect(await screen.findByRole('checkbox', { name: 'deepseek-v4-flash 支持图片输入' })).not.toBeChecked();
+    const visionModel = screen.getByRole('checkbox', { name: 'deepseek-v4-pro 支持图片输入' });
+    fireEvent.click(visionModel);
+    expect(visionModel).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: '保存模型能力' }));
+
+    await waitFor(() => expect(apiJson).toHaveBeenCalledWith('text-provider-configs/text-config-1', {
+      method: 'patch',
+      json: { kind: 'deepseek', visionModelIds: ['deepseek-v4-pro'] },
     }));
   });
 
@@ -59,7 +83,7 @@ describe('ComfyUiSettings', () => {
     apiJson.mockImplementation((path: string) => {
       if (path === 'text-provider-configs') return Promise.resolve([{
         id: 'text-config-1', name: '内部小模型', kind: 'openai-compatible', baseUrl: 'https://llm.example.com/v1', apiKeyHint: '••••1234',
-        models: [{ id: 'naming-small', source: 'discovered' }], modelsFetchedAt: null, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
+        models: [{ id: 'naming-small', source: 'discovered', supportsVision: false }], modelsFetchedAt: null, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
       }]);
       if (path === 'text-provider-configs/media-naming-preference') return Promise.resolve({ textProviderConfigId: 'text-config-1', textModelId: 'naming-small' });
       if (path === 'comfyui-configs') return Promise.resolve([]);
@@ -81,7 +105,7 @@ describe('ComfyUiSettings', () => {
       });
       if (path === 'text-provider-configs') return Promise.resolve([{
         id: 'text-config-1', name: '默认文案模型', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: '••••1234',
-        models: [{ id: 'text-model', source: 'discovered' }], modelsFetchedAt: null, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
+        models: [{ id: 'text-model', source: 'discovered', supportsVision: false }], modelsFetchedAt: null, createdAt: '2026-08-27T00:00:00.000Z', updatedAt: '2026-08-27T00:00:00.000Z',
       }]);
       if (path === 'image-provider-configs') return Promise.resolve([{
         id: 'image-config-1', name: '默认生图模型', protocol: 'openai-images', baseUrl: 'https://images.example.com/v1', apiKeyHint: '••••5678', models: ['image-model'], enabled: true,

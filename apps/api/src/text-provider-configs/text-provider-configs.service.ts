@@ -10,7 +10,7 @@ function uniqueModels(models: string[]): string[] {
   return [...new Set(models.map((model) => model.trim()).filter(Boolean))].sort((left, right) => left.localeCompare(right));
 }
 
-function jsonStringArray(value: Prisma.JsonValue): string[] {
+function jsonStringArray(value: Prisma.JsonValue | undefined): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
@@ -36,6 +36,7 @@ export class TextProviderConfigsService {
   async resolveAgentConnection(userId: string, configId: string, modelId: string): Promise<{
     connection: TextProviderConnection;
     availableModels: string[];
+    supportsVision: boolean;
   }> {
     const config = await this.requireConfig(userId, configId);
     const responsesModels = this.modelIds(config).filter((model) => DEEPSEEK_RESPONSES_MODELS.includes(model as (typeof DEEPSEEK_RESPONSES_MODELS)[number]));
@@ -46,7 +47,11 @@ export class TextProviderConfigsService {
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
-    return { connection: this.providers.connection(config), availableModels: responsesModels };
+    return {
+      connection: this.providers.connection(config),
+      availableModels: responsesModels,
+      supportsVision: jsonStringArray(config.visionModelIds).includes(modelId),
+    };
   }
 
   async mediaNamingPreference(userId: string) {
@@ -96,6 +101,8 @@ export class TextProviderConfigsService {
     const baseUrl = input.kind === 'deepseek' ? DEEPSEEK_BASE_URL : this.normalizeBaseUrl(input.baseUrl);
     const manualModels = input.kind === 'deepseek' ? [] : uniqueModels(input.manualModelIds);
     const discovery = await this.discover({ kind: input.kind, name, baseUrl, apiKey: input.apiKey }, manualModels);
+    const availableModels = uniqueModels([...discovery.models, ...manualModels]);
+    const visionModelIds = this.requireAvailableVisionModels(input.visionModelIds, availableModels);
     const encrypted = this.credentials.encrypt(input.apiKey);
     try {
       return this.toDto(await this.prisma.textProviderConfig.create({
@@ -110,6 +117,7 @@ export class TextProviderConfigsService {
           apiKeyHint: this.keyHint(input.apiKey),
           discoveredModels: discovery.models as Prisma.InputJsonValue,
           manualModels: manualModels as Prisma.InputJsonValue,
+          visionModelIds: visionModelIds as Prisma.InputJsonValue,
           modelsFetchedAt: discovery.fetchedAt,
         },
       }));
@@ -127,6 +135,10 @@ export class TextProviderConfigsService {
     const apiKey = input.apiKey ?? this.providers.connection(current).apiKey;
     const manualModels = input.kind === 'deepseek' ? [] : uniqueModels(input.manualModelIds);
     const discovery = await this.discover({ kind: input.kind, name, baseUrl, apiKey }, manualModels);
+    const availableModels = uniqueModels([...discovery.models, ...manualModels]);
+    const visionModelIds = input.visionModelIds === undefined
+      ? jsonStringArray(current.visionModelIds).filter((modelId) => availableModels.includes(modelId))
+      : this.requireAvailableVisionModels(input.visionModelIds, availableModels);
     const encrypted = input.apiKey ? this.credentials.encrypt(input.apiKey) : null;
     try {
       return this.toDto(await this.prisma.textProviderConfig.update({
@@ -142,6 +154,7 @@ export class TextProviderConfigsService {
           } : {}),
           discoveredModels: discovery.models as Prisma.InputJsonValue,
           manualModels: manualModels as Prisma.InputJsonValue,
+          visionModelIds: visionModelIds as Prisma.InputJsonValue,
           modelsFetchedAt: discovery.fetchedAt,
         },
       }));
@@ -154,9 +167,15 @@ export class TextProviderConfigsService {
   async refreshModels(userId: string, configId: string) {
     const current = await this.requireConfig(userId, configId);
     const models = await this.providers.listModels(this.providers.connection(current));
+    const availableModels = uniqueModels([...models, ...jsonStringArray(current.manualModels)]);
+    const visionModelIds = jsonStringArray(current.visionModelIds).filter((modelId) => availableModels.includes(modelId));
     return this.toDto(await this.prisma.textProviderConfig.update({
       where: { id: configId },
-      data: { discoveredModels: models as Prisma.InputJsonValue, modelsFetchedAt: new Date() },
+      data: {
+        discoveredModels: models as Prisma.InputJsonValue,
+        visionModelIds: visionModelIds as Prisma.InputJsonValue,
+        modelsFetchedAt: new Date(),
+      },
     }));
   }
 
@@ -186,6 +205,19 @@ export class TextProviderConfigsService {
     return uniqueModels([...jsonStringArray(config.discoveredModels), ...jsonStringArray(config.manualModels)]);
   }
 
+  private requireAvailableVisionModels(requested: string[], available: string[]): string[] {
+    const selected = uniqueModels(requested);
+    const unavailable = selected.filter((modelId) => !available.includes(modelId));
+    if (unavailable.length) {
+      throw new DomainError(
+        'TEXT_PROVIDER_VISION_MODEL_UNAVAILABLE',
+        `以下图片输入模型不在当前供应商列表中：${unavailable.join('、')}`,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
+    return selected;
+  }
+
   private normalizeBaseUrl(value: string): string {
     const url = new URL(value);
     if (url.pathname === '/') url.pathname = '';
@@ -199,6 +231,7 @@ export class TextProviderConfigsService {
   private toDto(config: TextProviderConfig) {
     const discovered = jsonStringArray(config.discoveredModels);
     const discoveredSet = new Set(discovered);
+    const visionModels = new Set(jsonStringArray(config.visionModelIds));
     return {
       id: config.id,
       name: config.name,
@@ -206,8 +239,8 @@ export class TextProviderConfigsService {
       baseUrl: config.baseUrl,
       apiKeyHint: config.apiKeyHint,
       models: [
-        ...discovered.map((id) => ({ id, source: 'discovered' as const })),
-        ...jsonStringArray(config.manualModels).filter((id) => !discoveredSet.has(id)).map((id) => ({ id, source: 'manual' as const })),
+        ...discovered.map((id) => ({ id, source: 'discovered' as const, supportsVision: visionModels.has(id) })),
+        ...jsonStringArray(config.manualModels).filter((id) => !discoveredSet.has(id)).map((id) => ({ id, source: 'manual' as const, supportsVision: visionModels.has(id) })),
       ],
       modelsFetchedAt: config.modelsFetchedAt?.toISOString() ?? null,
       createdAt: config.createdAt.toISOString(),

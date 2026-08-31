@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCanvasOperations, canvasGraphSchema, canvasOperationSchema, type AgentEventDto, type AgentSessionAnswerInput, type AgentSessionDto, type AgentSessionMessageInput, type CanvasDto, type CanvasGraph, type CanvasNode, type CodexProviderStatus, type ComfyUiConfigDto, type CreateAgentSessionInput, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCanvasOperations, canvasGraphSchema, canvasOperationSchema, type AgentEventDto, type AgentSessionAnswerInput, type AgentSessionDto, type AgentSessionMessageInput, type AssetFolderDto, type CanvasDto, type CanvasGraph, type CanvasNode, type CodexProviderStatus, type ComfyUiConfigDto, type CreateAgentSessionInput, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import WorkflowCanvas from '../components/WorkflowCanvas';
 import AgentPanel from '../components/AgentPanel';
-import { openAgentEventStream } from '../lib/agent-events';
+import { openAgentEventStream, type AgentEventStreamState } from '../lib/agent-events';
 import { ApiClientError, apiJson, apiVoid } from '../lib/api';
 import { fetchMediaAssets, uploadMediaFiles, type MediaUploadProgressHandler } from '../lib/assets';
 import { useSessionStore } from '../store/session';
@@ -33,6 +33,8 @@ export default function CanvasPage() {
   const [agentSession, setAgentSession] = useState<AgentSessionDto | null>(null);
   const [agentStartingNew, setAgentStartingNew] = useState(false);
   const [agentEvents, setAgentEvents] = useState<AgentEventDto[]>([]);
+  const [agentStreamState, setAgentStreamState] = useState<AgentEventStreamState>('idle');
+  const [agentStreamEpoch, setAgentStreamEpoch] = useState(0);
   const [agentBusy, setAgentBusy] = useState<'start' | 'stop' | 'message' | 'answer' | 'undo' | null>(null);
   const [agentAuthoritativeRevision, setAgentAuthoritativeRevision] = useState<number>();
   const [agentMentionNodes, setAgentMentionNodes] = useState<CanvasNode[]>([]);
@@ -68,6 +70,7 @@ export default function CanvasPage() {
     refetchOnWindowFocus: false,
   });
   const assets = useQuery({ queryKey: ['assets'], queryFn: () => fetchMediaAssets(), staleTime: 30_000, refetchOnWindowFocus: false });
+  const assetFolders = useQuery({ queryKey: ['asset-folders'], queryFn: () => apiJson<AssetFolderDto[]>('asset-folders'), staleTime: 30_000, refetchOnWindowFocus: false });
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => apiJson<SkillDto[]>('skills'), staleTime: 30_000 });
   const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs'), staleTime: 30_000 });
   const textProviderConfigs = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs'), staleTime: 30_000 });
@@ -121,6 +124,7 @@ export default function CanvasPage() {
     setAgentSession(null);
     setAgentStartingNew(false);
     setAgentEvents([]);
+    setAgentStreamState('idle');
     agentSequenceRef.current = 0;
     agentStreamSessionRef.current = null;
     setAgentAuthoritativeRevision(undefined);
@@ -145,6 +149,7 @@ export default function CanvasPage() {
     const controller = new AbortController();
     let terminal = !streamWasActive;
     let firstRead = true;
+    let openedOnce = false;
     let reportedConnectionError = false;
     const onEvent = (event: AgentEventDto) => {
       if (event.seq <= agentSequenceRef.current) return;
@@ -155,6 +160,13 @@ export default function CanvasPage() {
         if (typeof payload.title === 'string') {
           setAgentSession((existing) => existing?.id === currentSession.id ? { ...existing, title: payload.title as string } : existing);
           queryClient.setQueryData<AgentSessionDto[]>(['agent-sessions', projectId], (existing) => existing?.map((item) => item.id === currentSession.id ? { ...item, title: payload.title as string } : item));
+        }
+      }
+      if (event.type === 'tool.completed') {
+        const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload) ? event.payload as Record<string, unknown> : {};
+        const result = payload.result && typeof payload.result === 'object' && !Array.isArray(payload.result) ? payload.result as Record<string, unknown> : {};
+        if (payload.name === 'canvas.image' && result.action === 'save' && result.storage === 'asset') {
+          void queryClient.invalidateQueries({ queryKey: ['assets'] });
         }
       }
       if (streamWasActive && event.type === 'canvas.operations') {
@@ -194,8 +206,13 @@ export default function CanvasPage() {
     const run = async () => {
       while (!controller.signal.aborted && (firstRead || !terminal)) {
         firstRead = false;
+        setAgentStreamState(openedOnce ? 'reconnecting' : 'connecting');
         try {
           await openAgentEventStream(currentSession.id, agentSequenceRef.current, controller.signal, {
+            onOpen: () => {
+              openedOnce = true;
+              setAgentStreamState('connected');
+            },
             onEvent,
             onGap: () => {
               agentGapRef.current = true;
@@ -205,6 +222,7 @@ export default function CanvasPage() {
           reportedConnectionError = false;
         } catch (error) {
           if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) break;
+          setAgentStreamState(streamWasActive ? 'reconnecting' : 'closed');
           if (streamWasActive && !reportedConnectionError) {
             notify('Agent 事件连接已中断，正在重连');
             reportedConnectionError = true;
@@ -219,6 +237,7 @@ export default function CanvasPage() {
         if (!terminal) await new Promise((resolve) => window.setTimeout(resolve, 1_000));
       }
       if (!controller.signal.aborted) {
+        setAgentStreamState('closed');
         const invalidations = [
           queryClient.invalidateQueries({ queryKey: ['agent-session', 'active', projectId] }),
           queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] }),
@@ -233,7 +252,7 @@ export default function CanvasPage() {
     };
     void run();
     return () => controller.abort();
-  }, [agentSession?.id, notify, projectId, queryClient]);
+  }, [agentSession?.id, agentStreamEpoch, notify, projectId, queryClient]);
 
   const saveCanvas = useMemo(() => debounce(async (graph: CanvasGraph) => {
     const current = canvasRef.current;
@@ -271,6 +290,7 @@ export default function CanvasPage() {
       setAgentStartingNew(false);
       agentStreamSessionRef.current = null;
       setAgentEvents([]);
+      setAgentStreamState('connecting');
       setAgentSession(session);
       queryClient.setQueryData(['agent-session', 'active', projectId], session);
       await queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] });
@@ -305,15 +325,24 @@ export default function CanvasPage() {
 
   const messageAgent = useCallback(async (input: AgentSessionMessageInput) => {
     if (!agentSession) return;
+    const wasTerminal = !activeAgentSessionStatuses.includes(agentSession.status as (typeof activeAgentSessionStatuses)[number]);
     setAgentBusy('message');
     try {
-      await apiVoid(`agent-sessions/${agentSession.id}/messages`, { method: 'post', json: input });
+      const updated = await apiJson<AgentSessionDto>(`agent-sessions/${agentSession.id}/messages`, { method: 'post', json: input });
+      setAgentSession(updated);
+      if (activeAgentSessionStatuses.includes(updated.status as (typeof activeAgentSessionStatuses)[number])) {
+        setAgentStreamState('connecting');
+        setAgentStreamEpoch((epoch) => epoch + 1);
+        queryClient.setQueryData(['agent-session', 'active', projectId], updated);
+        await queryClient.invalidateQueries({ queryKey: ['agent-sessions', projectId] });
+        if (wasTerminal) notify('Agent 已继续这段对话');
+      }
     } catch (error) {
       notify(error instanceof Error ? error.message : '消息发送失败');
     } finally {
       setAgentBusy(null);
     }
-  }, [agentSession, notify]);
+  }, [agentSession, notify, projectId, queryClient]);
 
   const answerAgent = useCallback(async (input: AgentSessionAnswerInput) => {
     if (!agentSession) return;
@@ -323,6 +352,7 @@ export default function CanvasPage() {
       notify('已回答，Director 正在继续');
     } catch (error) {
       notify(error instanceof Error ? error.message : '回答提交失败');
+      throw error;
     } finally {
       setAgentBusy(null);
     }
@@ -362,6 +392,7 @@ export default function CanvasPage() {
     setAgentStartingNew(false);
     setAgentSession(selected);
     setAgentEvents([]);
+    setAgentStreamState('closed');
     agentSequenceRef.current = 0;
     agentStreamSessionRef.current = null;
   }, [agentActive, agentSessions.data]);
@@ -371,12 +402,13 @@ export default function CanvasPage() {
     setAgentStartingNew(true);
     setAgentSession(null);
     setAgentEvents([]);
+    setAgentStreamState('idle');
     agentSequenceRef.current = 0;
     agentStreamSessionRef.current = null;
   }, [agentActive, notify]);
 
-  const uploadAssets = useCallback(async (files: File[], onProgress?: MediaUploadProgressHandler): Promise<MediaAsset[]> => {
-    const uploaded = await uploadMediaFiles(files, projectId ? { projectId } : {}, onProgress);
+  const uploadAssets = useCallback(async (files: File[], onProgress?: MediaUploadProgressHandler, folderId?: string): Promise<MediaAsset[]> => {
+    const uploaded = await uploadMediaFiles(files, { ...(projectId ? { projectId } : {}), ...(folderId ? { folderId } : {}) }, onProgress);
     await queryClient.invalidateQueries({ queryKey: ['assets'] });
     notify(`已导入 ${uploaded.length} 个素材`);
     return uploaded;
@@ -386,6 +418,17 @@ export default function CanvasPage() {
     await apiJson(`assets/${assetId}`, { method: 'patch', json: { name } });
     await queryClient.invalidateQueries({ queryKey: ['assets'] });
     notify('素材名称已更新');
+  }, [notify, queryClient]);
+
+  const clearAssetImageAnalysis = useCallback(async (assetId: string) => {
+    try {
+      await apiJson(`assets/${assetId}`, { method: 'patch', json: { imageAnalysis: null } });
+      await queryClient.invalidateQueries({ queryKey: ['assets'] });
+      notify('识图结果已删除');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '删除识图结果失败');
+      throw error;
+    }
   }, [notify, queryClient]);
 
   const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL', targetNodeId?: string) => {
@@ -466,6 +509,7 @@ export default function CanvasPage() {
             key={projectId}
             initialGraph={canvasGraphSchema.parse(canvas.data.graph)}
             assets={assets.data ?? []}
+            assetFolders={assetFolders.data ?? []}
             skills={skills.data ?? []}
             comfyUiConfigs={comfyUiConfigs.data ?? []}
             textProviderConfigs={textProviderConfigs.data ?? []}
@@ -475,6 +519,7 @@ export default function CanvasPage() {
             onGraphChange={onGraphChange}
             onUpload={uploadAssets}
             onRenameAsset={renameAsset}
+            onClearAssetImageAnalysis={clearAssetImageAnalysis}
             onRun={(mode, targetNodeId) => void createRun(mode, targetNodeId)}
             onToast={notify}
             runs={runtimeRuns}
@@ -484,6 +529,7 @@ export default function CanvasPage() {
               session={agentSession}
               sessions={agentSessions.data ?? []}
               events={agentEvents}
+              streamState={agentStreamState}
               busy={agentBusy}
               textProviderConfigs={textProviderConfigs.data ?? []}
               codexStatus={codexStatus.data ?? null}
@@ -492,7 +538,7 @@ export default function CanvasPage() {
               onStart={(input) => void startAgent(input)}
               onStop={() => void stopAgent()}
               onMessage={(input) => void messageAgent(input)}
-              onAnswer={(input) => void answerAgent(input)}
+              onAnswer={answerAgent}
               onUndo={() => void undoAgent()}
               onSelectSession={selectAgentConversation}
               onNewConversation={newAgentConversation}

@@ -99,9 +99,14 @@ export class PromptOptimizationsService {
     const kindMap = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
     const sources = ancestors.map((node) => {
       const ids = node.type === 'asset.reference' ? node.config.assetIds : assetIdsFromOutput(latestOutput.get(node.id) ?? null);
+      const media = ids.flatMap((assetId) => {
+        const kind = kindByAssetId.get(assetId);
+        return kind ? [{ assetId, kind: kindMap[kind] }] : [];
+      });
       return {
         nodeId: node.id,
-        mediaKinds: uniq(ids.map((id) => kindByAssetId.get(id)).filter((kind): kind is keyof typeof kindMap => Boolean(kind)).map((kind) => kindMap[kind])),
+        mediaKinds: uniq(media.map((item) => item.kind)),
+        media,
       };
     });
     const references = buildPromptReferenceManifest(graph, target.id, sources);

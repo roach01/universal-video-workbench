@@ -2,7 +2,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
 import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
-import { VIDEO_RESULT_NODE_SIZE } from '../lib/canvas-layout';
+import { IMAGE_RESULT_NODE_SIZE, VIDEO_RESULT_NODE_SIZE } from '../lib/canvas-layout';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
@@ -101,6 +101,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
+  const mediaOnlyResult = !failed && Boolean(imageArtifact || videoArtifact);
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
   const runnable = runnableNodeTypes.has(data.nodeType);
   const videoUnavailable = data.nodeType === 'generate.video' && (data.config.provider === 'libtv' || !data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured');
@@ -117,7 +118,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     : videoArtifact
       ? VIDEO_RESULT_NODE_SIZE.height
       : imageArtifact
-        ? 210
+        ? IMAGE_RESULT_NODE_SIZE.height
         : data.previewAsset?.kind === 'audio'
           ? 128
           : data.previewAsset
@@ -137,15 +138,15 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         nodeId={id}
         visible={selected && !data.interactionLocked}
         mode="corners"
-        minWidth={videoArtifact ? VIDEO_RESULT_NODE_SIZE.width : data.previewAsset ? 220 : 200}
+        minWidth={videoArtifact ? VIDEO_RESULT_NODE_SIZE.width : imageArtifact ? IMAGE_RESULT_NODE_SIZE.width : data.previewAsset ? 220 : 200}
         minHeight={minHeight}
         maxWidth={720}
         maxHeight={720}
         className="flow-node-resize-handle"
       />
-      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
+      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
-      <header className="flow-node-title">
+      {!mediaOnlyResult && <header className="flow-node-title">
         {isTextInput ? (
           <div className="flow-text-heading">
             <span className="flow-text-kicker"><Type size={10} />文本源</span>
@@ -163,7 +164,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
             onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
           >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>}
         </div>}
-      </header>
+      </header>}
       {failed ? (
         <div className="flow-node-runtime flow-node-failure">
           <PromptText data={data} value={prompt} className="flow-node-prompt" />
@@ -171,17 +172,13 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         </div>
       ) : imageArtifact ? (
         <div className="flow-node-runtime flow-node-image-result">
-          <PromptText data={data} value={prompt} className="flow-node-prompt" />
           <div className="flow-node-output-media">
-            {imageArtifact.url ? <ImageLightboxPreview src={imageArtifact.url} resourceKey={imageArtifact.assetId ?? imageArtifact.id} alt={imageArtifact.name} preserveAspectRatio showStatus expandable={selected} /> : <span>{imageArtifact.name}</span>}
+            {imageArtifact.url ? <ImageLightboxPreview src={imageArtifact.url} resourceKey={imageArtifact.assetId ?? imageArtifact.id} alt={imageArtifact.name} expandable={selected} /> : <span>{imageArtifact.name}</span>}
           </div>
-          <footer><AppTooltip content={imageArtifact.name}><span>{imageArtifact.name}</span></AppTooltip><strong>输出</strong></footer>
         </div>
       ) : videoArtifact ? (
         <div className="flow-node-runtime flow-node-video-result">
-          <PromptText data={data} value={prompt} className="flow-node-prompt" />
           <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
-          <footer><AppTooltip content={videoArtifact.name}><span>{videoArtifact.name}</span></AppTooltip><strong>{videoResolutionLabel(data.config)} / {String(data.config.durationSeconds ?? 5)}s</strong></footer>
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">
@@ -189,7 +186,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           <small>输出</small><PromptText data={data} value={outputText} template={outputText} className="flow-node-text-clamp output" />
         </div>
       ) : data.previewAsset ? (
-        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact preserveAspectRatio={data.previewAsset.kind === 'image'} showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
+        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
       ) : isTextInput ? (
         <div className="flow-text-input-preview" data-empty={characterCount === 0}>
           <PromptText data={data} value={authoredText || '在右侧面板写下正文'} />

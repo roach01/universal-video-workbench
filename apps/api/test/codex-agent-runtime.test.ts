@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CodexAgentRuntime } from '../src/codex/codex-agent-runtime.js';
+import { CodexAgentRuntime, codexDynamicToolContent } from '../src/codex/codex-agent-runtime.js';
 
-function fakeClient(options: { completionOnly?: boolean; neverCompletes?: boolean; visibleChannels?: boolean } = {}) {
+function fakeClient(options: { completionOnly?: boolean; neverCompletes?: boolean; visibleChannels?: boolean; tokenUsage?: boolean } = {}) {
   let notification: ((method: string, params: unknown) => void) | undefined;
   let requestHandler: ((method: string, params: unknown) => Promise<unknown>) | undefined;
   const request = vi.fn(async (method: string, _params?: unknown, _timeoutMs?: number) => {
@@ -29,6 +29,14 @@ function fakeClient(options: { completionOnly?: boolean; neverCompletes?: boolea
         notification?.('item/completed', {
           threadId: 'thread-1', turnId: 'turn-1', completedAtMs: Date.now(),
           item: { type: 'agentMessage', id: 'item-1', text: 'done', phase: null, memoryCitation: null, delivery: null },
+        });
+        if (options.tokenUsage) notification?.('thread/tokenUsage/updated', {
+          threadId: 'thread-1', turnId: 'turn-1',
+          tokenUsage: {
+            last: { totalTokens: 1_250, inputTokens: 1_000, cachedInputTokens: 200, cacheWriteInputTokens: 0, outputTokens: 250, reasoningOutputTokens: 50 },
+            total: { totalTokens: 4_500, inputTokens: 3_600, cachedInputTokens: 800, cacheWriteInputTokens: 0, outputTokens: 900, reasoningOutputTokens: 200 },
+            modelContextWindow: 128_000,
+          },
         });
         notification?.('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed', error: null } });
       });
@@ -143,6 +151,47 @@ describe('CodexAgentRuntime', () => {
 
     expect(toolHandler).toHaveBeenCalledWith('canvas.inspect', {}, expect.objectContaining({ threadId, turnId: 'turn-1' }));
     expect(response).toEqual({ contentItems: [{ type: 'inputText', text: '{"revision":2}' }], success: true });
+  });
+
+  it('forwards app-server token usage for the matching model turn', async () => {
+    const client = fakeClient({ tokenUsage: true });
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+    });
+    const usage = vi.fn();
+
+    await runtime.runTurn({ userId: 'user-1', threadId, message: 'Plan.', onUsage: usage });
+
+    expect(usage).toHaveBeenCalledWith({
+      turnId: 'turn-1', totalTokens: 1_250, inputTokens: 1_000, cachedInputTokens: 200,
+      outputTokens: 250, reasoningOutputTokens: 50, cumulativeTotalTokens: 4_500, modelContextWindow: 128_000,
+    });
+  });
+
+  it('can return an image to a vision-capable Agent without serializing it as text', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.4', reasoningEffort: 'medium', baseInstructions: 'Director.',
+      dynamicTools: [{ type: 'namespace', name: 'canvas', description: 'Canvas tools', tools: [] }],
+      toolHandler: vi.fn().mockResolvedValue(codexDynamicToolContent([
+        { type: 'inputText', text: '{"nodeId":"image-1","assetId":"asset-1"}' },
+        { type: 'inputImage', imageUrl: 'data:image/png;base64,AAAA' },
+      ])),
+    });
+
+    await expect(client.callTool({
+      threadId, turnId: 'turn-1', callId: 'vision-1', namespace: 'canvas', tool: 'image', arguments: { action: 'inspect' },
+    })).resolves.toEqual({
+      contentItems: [
+        { type: 'inputText', text: '{"nodeId":"image-1","assetId":"asset-1"}' },
+        { type: 'inputImage', imageUrl: 'data:image/png;base64,AAAA' },
+      ],
+      success: true,
+    });
   });
 
   it('reports native subagent prompts, streamed output, and completion to the host in order', async () => {
