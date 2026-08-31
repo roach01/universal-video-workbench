@@ -676,21 +676,72 @@ export type AgentSessionMessageInput = z.infer<typeof agentSessionMessageInputSc
 const agentQuestionOptionContentSchema = z.object({
   label: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(240),
+  action: z.enum(['answer', 'approve', 'revise']).optional(),
 }).strict();
 
+export const agentQuestionPurposeSchema = z.enum(['clarification', 'story-approval']);
+export type AgentQuestionPurpose = z.infer<typeof agentQuestionPurposeSchema>;
+
+export const agentStoryProposalSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  logline: z.string().trim().min(1).max(1_000),
+  durationSeconds: z.number().int().min(5).max(3_600),
+  aspectRatio: videoAspectRatioSchema,
+  characters: z.array(z.object({
+    name: z.string().trim().min(1).max(80),
+    role: z.string().trim().min(1).max(120),
+    goal: z.string().trim().min(1).max(500),
+  }).strict()).min(1).max(24),
+  conflict: z.string().trim().min(1).max(1_000),
+  stakes: z.string().trim().min(1).max(1_000),
+  beats: z.array(z.object({
+    timecode: z.string().trim().min(1).max(40),
+    action: z.string().trim().min(1).max(1_000),
+    purpose: z.string().trim().min(1).max(500),
+  }).strict()).min(3).max(48),
+  ending: z.string().trim().min(1).max(1_000),
+  dialogueNotes: z.string().trim().min(1).max(1_000),
+  productionNotes: z.array(z.string().trim().min(1).max(500)).max(24),
+}).strict();
+export type AgentStoryProposal = z.infer<typeof agentStoryProposalSchema>;
+
+const validateStoryApprovalQuestion = (
+  value: {
+    purpose?: AgentQuestionPurpose | undefined;
+    proposal?: AgentStoryProposal | undefined;
+    options: Array<{ action?: 'answer' | 'approve' | 'revise' | undefined }>;
+  },
+  context: z.RefinementCtx,
+): void => {
+  if (value.purpose !== 'story-approval') return;
+  if (!value.proposal) {
+    context.addIssue({ code: 'custom', path: ['proposal'], message: '故事确认问题必须包含完整故事方案' });
+  }
+  if (!value.options.some((option) => option.action === 'approve')) {
+    context.addIssue({ code: 'custom', path: ['options'], message: '故事确认问题必须提供确认制作选项' });
+  }
+  if (!value.options.some((option) => option.action === 'revise')) {
+    context.addIssue({ code: 'custom', path: ['options'], message: '故事确认问题必须提供继续修改选项' });
+  }
+};
+
 export const agentQuestionDraftSchema = z.object({
+  purpose: agentQuestionPurposeSchema.optional(),
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
+  proposal: agentStoryProposalSchema.optional(),
   options: z.array(agentQuestionOptionContentSchema).min(1).max(4),
-}).strict();
+}).strict().superRefine(validateStoryApprovalQuestion);
 export type AgentQuestionDraft = z.infer<typeof agentQuestionDraftSchema>;
 
 export const agentQuestionSchema = z.object({
   id: idSchema,
+  purpose: agentQuestionPurposeSchema.optional(),
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
+  proposal: agentStoryProposalSchema.optional(),
   options: z.array(agentQuestionOptionContentSchema.extend({ id: idSchema })).min(1).max(4),
-}).strict();
+}).strict().superRefine(validateStoryApprovalQuestion);
 export type AgentQuestion = z.infer<typeof agentQuestionSchema>;
 
 export const agentSessionAnswerInputSchema = z.discriminatedUnion('kind', [

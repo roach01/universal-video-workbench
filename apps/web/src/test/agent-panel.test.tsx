@@ -4,6 +4,24 @@ import AgentPanel, { availableAgentBrains } from '../components/AgentPanel';
 
 afterEach(cleanup);
 
+const storyProposal = {
+  title: '神秘快递',
+  logline: '白白误以为快递里藏着危险，最后发现是朋友准备的减脂玩笑。',
+  durationSeconds: 30,
+  aspectRatio: '9:16',
+  characters: [{ name: '白白', role: '主角', goal: '安全打开来历不明的快递' }],
+  conflict: '白白越谨慎，快递盒表现得越像危险物。',
+  stakes: '判断错误就会当众出糗。',
+  beats: [
+    { timecode: '0–5s', action: '发现可疑快递', purpose: '建立悬念' },
+    { timecode: '5–22s', action: '全副武装拆箱', purpose: '升级冲突' },
+    { timecode: '22–30s', action: '胡萝卜弹出并揭示玩笑', purpose: '完成反转' },
+  ],
+  ending: '白白藏起薯片时，胡萝卜发出警报声。',
+  dialogueNotes: '以动作喜剧为主。',
+  productionNotes: ['单一客厅主场景', '快递盒跨镜一致'],
+};
+
 describe('AgentPanel', () => {
   it('uses a conversation-name list as level one and opens full content at level two', () => {
     const now = '2026-08-28T00:00:00.000Z';
@@ -399,6 +417,40 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('button', { name: /精简/ })).toBeDisabled();
   });
 
+  it('shows a complete story proposal together with approve, revise, and free-form controls', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '白白30秒短剧', status: 'RUNNING', prompt: '@白白.png 30秒短剧', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[{
+        seq: 3,
+        type: 'agent.question',
+        payload: {
+          id: 'story-question', purpose: 'story-approval', header: '确认剧本方案', question: '这个故事是否可以进入制作？',
+          proposal: storyProposal,
+          options: [
+            { id: 'approve', label: '确认制作', description: '按此方案进入画布制作', action: 'approve' },
+            { id: 'revise', label: '继续修改', description: '继续打磨故事', action: 'revise' },
+          ],
+        },
+        createdAt: now,
+      }]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const proposal = screen.getByLabelText('待确认剧本方案');
+    expect(within(proposal).getByText('神秘快递')).toBeInTheDocument();
+    expect(proposal).toHaveTextContent('30 秒 · 9:16 · 3 个节拍');
+    expect(proposal).toHaveTextContent('白白越谨慎，快递盒表现得越像危险物');
+    expect(proposal).toHaveTextContent('0–5s发现可疑快递建立悬念');
+    expect(screen.getByRole('button', { name: /确认制作/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /继续修改/ })).toBeInTheDocument();
+    expect(screen.getByLabelText('自己回答')).toHaveAttribute('placeholder', '说明希望怎么修改，或补充新的要求…');
+  });
+
   it('shows loading while submitting a user-written alignment answer', () => {
     const onAnswer = vi.fn();
     const now = new Date().toISOString();
@@ -461,6 +513,44 @@ describe('AgentPanel', () => {
     expect(within(question).getByText('搞笑反转')).toBeInTheDocument();
     expect(question.querySelector('.agent-question-answer')).toHaveTextContent('你搞笑反转');
     expect(document.querySelector('.agent-message.role-user')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
+  });
+
+  it('keeps the approved story proposal in history and marks it as confirmed', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '白白30秒短剧', status: 'RUNNING', prompt: '@白白.png 30秒短剧', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        {
+          seq: 3,
+          type: 'agent.question',
+          payload: {
+            id: 'story-question', purpose: 'story-approval', header: '确认剧本方案', question: '这个故事是否可以进入制作？',
+            proposal: storyProposal,
+            options: [
+              { id: 'approve', label: '确认制作', description: '按此方案进入画布制作', action: 'approve' },
+              { id: 'revise', label: '继续修改', description: '继续打磨故事', action: 'revise' },
+            ],
+          },
+          createdAt: now,
+        },
+        {
+          seq: 4,
+          type: 'user.answer',
+          payload: { questionId: 'story-question', purpose: 'story-approval', kind: 'option', optionId: 'approve', action: 'approve', answer: '确认制作' },
+          createdAt: now,
+        },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const proposal = screen.getByLabelText('已确认剧本方案');
+    expect(proposal).toHaveTextContent('神秘快递');
+    expect(proposal.closest('.agent-timeline-question')).toHaveTextContent('已确认');
     expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
   });
 });

@@ -8,11 +8,13 @@ import {
   assetImageAnalysisSchema,
   generationDefaultsSchema,
   agentQuestionDraftSchema,
+  agentQuestionSchema,
   promptReferenceRoleSchema,
-   type AgentBrain,
-   type AgentEventDto,
-   type AgentEventType,
+  type AgentBrain,
+  type AgentEventDto,
+  type AgentEventType,
   type AgentQuestion,
+  type AgentStoryProposal,
   type AgentSessionDto,
   type AgentSessionAnswerInput,
   type AgentSessionMessageInput,
@@ -29,6 +31,7 @@ import {
   CodexAgentRuntime,
   codexDynamicToolContent,
   type CodexAgentTurnResult,
+  type CodexCollaborationEvent,
   type CodexDynamicToolContext,
 } from '../codex/codex-agent-runtime.js';
 import type { JsonValue } from '../codex/generated/serde_json/JsonValue.js';
@@ -216,6 +219,10 @@ interface DirectorControl {
   focusMode: boolean;
   focusNodeIds: Set<string>;
   workflowKind?: CanvasWorkflowKind;
+  storyApprovalRequired?: boolean;
+  storyApproved?: boolean;
+  approvedStoryProposal?: AgentStoryProposal;
+  completedSubagentIds?: Set<string>;
   createdNodeIds?: Set<string>;
   createdNodeTypes?: Map<string, CanvasGraph['nodes'][number]['type']>;
   referenceAssetNodeIds?: Set<string>;
@@ -226,7 +233,7 @@ interface AgentQuestionResult {
   questionId: string;
   kind: 'option' | 'text';
   answer: string;
-  selectedOption: { label: string; description: string } | null;
+  selectedOption: { label: string; description: string; action?: 'answer' | 'approve' | 'revise' } | null;
 }
 
 interface AgentContinuation {
@@ -236,6 +243,7 @@ interface AgentContinuation {
 interface PendingAgentQuestion {
   binding: AgentToolBinding;
   question: AgentQuestion;
+  control: DirectorControl;
   resolve: (result: AgentQuestionResult) => void;
   reject: (error: unknown) => void;
 }
@@ -334,6 +342,14 @@ export class AgentSessionsService {
       : input.message;
     const steered = await this.runtime.steer(userId, session.directorThreadId, modelMessage);
     if (!steered) throw new DomainError('AGENT_SESSION_NOT_STEERABLE', 'Director 当前没有活动 Turn', HttpStatus.CONFLICT);
+    if (control?.workflowKind === 'story-video'
+      && control.storyApprovalRequired
+      && control.storyApproved
+      && this.messageChangesApprovedStory(input.message)) {
+      control.storyApproved = false;
+      delete control.approvedStoryProposal;
+      control.completedSubagentIds?.clear();
+    }
     await this.store.appendSessionEvent(userId, sessionId, session.lease, 'agent.message', {
       role: 'user',
       text: input.message,
@@ -357,7 +373,11 @@ export class AgentSessionsService {
         questionId: pending.question.id,
         kind: 'option',
         answer: option.label,
-        selectedOption: { label: option.label, description: option.description },
+        selectedOption: {
+          label: option.label,
+          description: option.description,
+          ...(option.action ? { action: option.action } : {}),
+        },
       };
     } else {
       result = { questionId: pending.question.id, kind: 'text', answer: input.text, selectedOption: null };
@@ -369,11 +389,21 @@ export class AgentSessionsService {
         questionId: result.questionId,
         kind: result.kind,
         answer: result.answer,
+        ...(pending.question.purpose ? { purpose: pending.question.purpose } : {}),
+        ...(result.selectedOption?.action ? { action: result.selectedOption.action } : {}),
         ...(input.kind === 'option' ? { optionId: input.optionId } : {}),
       });
     } catch (error) {
       pending.reject(error);
       throw error;
+    }
+    if (pending.question.purpose === 'story-approval') {
+      pending.control.storyApproved = result.selectedOption?.action === 'approve';
+      if (pending.control.storyApproved && pending.question.proposal) {
+        pending.control.approvedStoryProposal = pending.question.proposal;
+      } else {
+        delete pending.control.approvedStoryProposal;
+      }
     }
     pending.resolve(result);
   }
@@ -402,12 +432,24 @@ export class AgentSessionsService {
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
         role: 'orchestrator', state: 'ready', message: '上下文快照已准备，正在启动主 Agent',
       });
+      const workflowRequest = `${record.prompt}\n${continuation?.message ?? ''}`;
+      const workflowKind = canvasWorkflowKind(workflowRequest);
+      const storyApprovalRequired = this.storyApprovalRequired(workflowRequest, workflowKind);
+      const restoredStoryState = continuation && storyApprovalRequired
+        ? await this.restoreStoryWorkflowState(userId, sessionId)
+        : null;
+      const storyChanged = continuation ? this.messageChangesApprovedStory(continuation.message) : false;
+      const restoredStoryProposal = storyChanged ? undefined : restoredStoryState?.approvedStoryProposal;
       const control: DirectorControl = {
         finishRequested: false,
         warnings: [],
         focusMode: focusNodeIds.size > 0,
         focusNodeIds,
-        workflowKind: canvasWorkflowKind(`${record.prompt}\n${continuation?.message ?? ''}`),
+        workflowKind,
+        storyApprovalRequired,
+        storyApproved: !storyApprovalRequired || Boolean(restoredStoryProposal),
+        ...(restoredStoryProposal ? { approvedStoryProposal: restoredStoryProposal } : {}),
+        completedSubagentIds: storyChanged ? new Set() : restoredStoryState?.completedSubagentIds ?? new Set(),
         createdNodeIds: new Set(),
         createdNodeTypes: new Map(),
         referenceAssetNodeIds: new Set(referencedNodes.filter((node) => node.type === 'asset.reference').map((node) => node.id)),
@@ -434,13 +476,16 @@ export class AgentSessionsService {
         runtimeProfile: selection.runtimeProfile,
         dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
         toolHandler: handler,
-        onCollaborationEvent: (event) => this.store.appendSessionEvent(
-          userId,
-          sessionId,
-          lease,
-          event.type as AgentEventType,
-          this.toInputJson(event.payload),
-        ),
+        onCollaborationEvent: (event) => {
+          this.recordCollaborationEvent(control, event);
+          return this.store.appendSessionEvent(
+            userId,
+            sessionId,
+            lease,
+            event.type as AgentEventType,
+            this.toInputJson(event.payload),
+          );
+        },
       });
       await this.store.registerThread(userId, sessionId, lease, 'director', directorThreadId, {
         parentRole: 'orchestrator',
@@ -465,6 +510,9 @@ export class AgentSessionsService {
         referencedNodes,
         selection.runtimeProfile.type,
         control.workflowKind ?? 'general',
+        Boolean(control.storyApprovalRequired),
+        Boolean(control.storyApproved),
+        control.approvedStoryProposal,
         conversationHistory,
       );
       for (let attempt = 0; attempt < 3 && !control.finishRequested; attempt += 1) {
@@ -571,11 +619,13 @@ export class AgentSessionsService {
       } else if (name === 'assets.search') {
         result = await this.searchAssets(binding.userId, assetSearchInputSchema.parse(args));
       } else if (name === 'canvas.create') {
+        this.assertStoryWriteApproved(control);
         const batch = this.parseCanvasCreateBatch(args);
         this.assertCreateMatchesWorkflow(batch, control);
         result = await this.store.applyOperations(binding, batch);
         this.updateFocusAfterApply(control, result);
       } else if (name === 'canvas.group') {
+        this.assertStoryWriteApproved(control);
         const batch = this.parseCanvasGroupBatch(args);
         this.assertCreateMatchesWorkflow(batch, control);
         result = await this.store.applyOperations(binding, batch);
@@ -585,16 +635,18 @@ export class AgentSessionsService {
         const imageInput = canvasImageInputSchema.parse(args);
         result = await this.handleCanvasImage(binding, imageInput);
       } else if (name === 'canvas.apply') {
+        this.assertStoryWriteApproved(control);
         result = await this.store.applyOperations(binding, this.parseCanvasOperationBatch(args));
         this.updateFocusAfterApply(control, result);
       } else if (name === 'canvas.validate') {
         emptyToolInputSchema.parse(args);
         result = await this.validateCanvas(binding.userId, binding.sessionId, control.focusMode ? control.focusNodeIds : undefined);
       } else if (name === 'canvas.finish') {
+        this.assertStoryWriteApproved(control);
         finishInputSchema.parse(args);
         result = await this.finishCanvas(binding, control);
       } else if (name === 'user.ask') {
-        result = await this.askUser(binding, agentQuestionDraftSchema.parse(args));
+        result = await this.askUser(binding, agentQuestionDraftSchema.parse(args), control);
       } else {
         throw new DomainError('AGENT_TOOL_FORBIDDEN', `未授权的动态工具：${name}`, HttpStatus.FORBIDDEN);
       }
@@ -616,6 +668,70 @@ export class AgentSessionsService {
       }).catch(() => undefined);
       throw error;
     }
+  }
+
+  private assertStoryWriteApproved(control: DirectorControl): void {
+    if (control.workflowKind !== 'story-video' || !control.storyApprovalRequired || control.storyApproved) return;
+    throw new DomainError(
+      'AGENT_STORY_APPROVAL_REQUIRED',
+      '短剧故事方案尚未获得用户确认。先完成必要的多轮对齐，委派子 Agent 打磨剧本，并通过 user.ask 提交故事方案供用户确认。',
+      HttpStatus.CONFLICT,
+    );
+  }
+
+  private storyApprovalRequired(prompt: string, workflowKind: CanvasWorkflowKind): boolean {
+    if (workflowKind !== 'story-video') return false;
+    return !/(?:无需|不需要|不用)(?:再)?确认|(?:直接|立即)(?:制作|生成|执行|落画布)/i.test(prompt);
+  }
+
+  private recordCollaborationEvent(control: DirectorControl, event: CodexCollaborationEvent): void {
+    if (event.type !== 'agent.completed' || event.payload.role !== 'subagent' || !this.isStoryReviewTask(event.payload.task)) return;
+    const id = typeof event.payload.agentId === 'string'
+      ? event.payload.agentId
+      : typeof event.payload.threadId === 'string' ? event.payload.threadId : null;
+    if (id) control.completedSubagentIds?.add(id);
+  }
+
+  private isStoryReviewTask(task: unknown): boolean {
+    return typeof task === 'string'
+      && task.trim().length >= 12
+      && /剧本|故事|叙事|剧情|情节|冲突|人物|角色|节拍|反转|结局|story|script|narrative|plot|character|conflict|beat|ending/i.test(task);
+  }
+
+  private messageChangesApprovedStory(message: string): boolean {
+    return /剧本|故事|剧情|情节|片名|人物设定|角色设定|人物目标|角色目标|冲突|反转|结局|结尾|节拍|桥段|对白|台词|时长/i.test(message);
+  }
+
+  private async restoreStoryWorkflowState(
+    userId: string,
+    sessionId: string,
+  ): Promise<{ approvedStoryProposal?: AgentStoryProposal; completedSubagentIds: Set<string> }> {
+    const events = await this.store.listEvents(userId, sessionId, 0, 500);
+    const control: DirectorControl = { finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set(), completedSubagentIds: new Set() };
+    const proposals = new Map<string, AgentStoryProposal>();
+    let approvedStoryProposal: AgentStoryProposal | undefined;
+    for (const event of events) {
+      const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+        ? event.payload as Record<string, unknown>
+        : {};
+      this.recordCollaborationEvent(control, { type: event.type, payload });
+      if (event.type === 'agent.question') {
+        const question = agentQuestionSchema.safeParse(event.payload);
+        if (question.success && question.data.purpose === 'story-approval' && question.data.proposal) {
+          proposals.set(question.data.id, question.data.proposal);
+          approvedStoryProposal = undefined;
+        }
+      }
+      if (event.type === 'user.answer') {
+        const proposal = typeof payload.questionId === 'string' ? proposals.get(payload.questionId) : undefined;
+        if (!proposal) continue;
+        approvedStoryProposal = payload.action === 'approve' ? proposal : undefined;
+      }
+    }
+    return {
+      ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
+      completedSubagentIds: control.completedSubagentIds ?? new Set(),
+    };
   }
 
   private parseCanvasCreateBatch(args: JsonValue): CanvasOperationBatch {
@@ -1009,12 +1125,35 @@ export class AgentSessionsService {
     const shotVideos = videoNodes.filter((node) => node.config.productionRole === 'shot.video');
     const cameraPreviews = videoNodes.filter((node) => node.config.productionRole === 'camera.preview');
     const consistencyAnchors = [...characterAnchors, ...costumeAnchors, ...propAnchors, ...sceneAnchors];
+    const costumeIds = new Set(costumeAnchors.map((node) => node.id));
+    const referencedCharacterSources = graph.nodes.filter((node) => node.type === 'asset.reference'
+      && graph.edges.some((edge) => edge.source === node.id
+        && costumeIds.has(edge.target)
+        && edge.referenceRole === 'subject'));
+    const referencedCharacterSourceIds = new Set(referencedCharacterSources.map((node) => node.id));
     const corrections: string[] = [];
 
     if (overviewNodes.length !== 1 || !overviewNodes.every((node) => /剧本(?:概览|概要|总览)/.test(node.name)) || intermediateTextNodes.length) {
       corrections.push('短剧画布只保留一个 input.text“剧本概览”；故事分析、分镜分析、静态提示词、动态提示词和交付清单属于对话过程，不要拆成文本阶段节点。');
     }
-    if (!characterAnchors.length) corrections.push('先创建 productionRole=character.turnaround 的人物三视图，固定角色脸、发型、体型和基础外观。');
+    const approvedProposal = control.approvedStoryProposal;
+    const overview = overviewNodes[0];
+    if (approvedProposal && overview) {
+      const overviewText = overview.config.text;
+      const requiredFragments = [
+        approvedProposal.title,
+        ...approvedProposal.characters.map((character) => character.name),
+        ...approvedProposal.beats.map((beat) => beat.timecode),
+        approvedProposal.ending,
+      ];
+      const missingFragments = requiredFragments.filter((fragment) => !overviewText.includes(fragment));
+      if (missingFragments.length) {
+        corrections.push(`剧本概览必须完整承载已确认故事方案，包括片名、人物、每个时间码节拍和结局；当前缺少：${missingFragments.join('、')}。`);
+      }
+    }
+    if (!characterAnchors.length && !referencedCharacterSources.length) {
+      corrections.push('每个主要人物都需要身份来源：优先直接使用用户提供并以 subject 连入穿搭锚点的 asset.reference；没有可用人物参考时才创建 productionRole=character.turnaround 的人物三视图。');
+    }
     if (!costumeAnchors.length) corrections.push('创建 productionRole=character-costume.turnaround 的人物穿装三视图，并由对应人物三视图连入。');
     if (!sceneAnchors.length) corrections.push('为主要空间创建 productionRole=scene.anchor 的场景锚点，固定布局、光线、色彩和空间关系。');
     if (!shotKeyframes.length) corrections.push('为每个镜头创建 productionRole=shot.keyframe 的 generate.image 剧本资产节点。');
@@ -1031,10 +1170,11 @@ export class AgentSessionsService {
     const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
     const costumeWithoutCharacter = costumeAnchors.filter((node) => !(incoming.get(node.id) ?? []).some((sourceId) => {
       const source = nodeById.get(sourceId);
-      return source?.type === 'generate.image' && source.config.productionRole === 'character.turnaround';
+      return (source?.type === 'generate.image' && source.config.productionRole === 'character.turnaround')
+        || referencedCharacterSourceIds.has(sourceId);
     }));
     if (costumeWithoutCharacter.length) {
-      corrections.push(`人物穿装三视图必须由对应人物三视图连入：${costumeWithoutCharacter.map((node) => node.name).join('、')}。`);
+      corrections.push(`人物穿装三视图必须由对应人物身份来源连入；优先使用用户已有 asset.reference，没有可用参考时才使用人物三视图：${costumeWithoutCharacter.map((node) => node.name).join('、')}。`);
     }
 
     const malformedShots = shotKeyframes.flatMap((shot) => {
@@ -1069,15 +1209,37 @@ export class AgentSessionsService {
     const requiredAssetsForKeyframe = (keyframe: typeof shotKeyframes[number]) => {
       const pending = [...(keyframe.config.continuityKeys ?? [])];
       const visitedKeys = new Set<string>();
-      const assets = [] as typeof consistencyAnchors;
+      const assets: CanvasGraph['nodes'] = [];
+      const assetIds = new Set<string>();
+      const addAsset = (asset: CanvasGraph['nodes'][number]): void => {
+        if (assetIds.has(asset.id)) return;
+        assetIds.add(asset.id);
+        assets.push(asset);
+      };
       while (pending.length) {
         const key = pending.shift()!;
         if (visitedKeys.has(key)) continue;
         visitedKeys.add(key);
         const anchor = anchorByContinuityKey.get(key);
         if (!anchor) continue;
-        assets.push(anchor);
+        addAsset(anchor);
         pending.push(...(anchor.config.continuityKeys ?? []));
+      }
+      const dependencyQueue = [...assets.map((asset) => asset.id)];
+      const visitedNodes = new Set<string>();
+      while (dependencyQueue.length) {
+        const targetId = dependencyQueue.shift()!;
+        if (visitedNodes.has(targetId)) continue;
+        visitedNodes.add(targetId);
+        for (const sourceId of incoming.get(targetId) ?? []) {
+          const source = nodeById.get(sourceId);
+          if (!source) continue;
+          const isConsistencyImage = source.type === 'generate.image'
+            && ['character.turnaround', 'character-costume.turnaround', 'prop.turnaround', 'scene.anchor'].includes(source.config.productionRole ?? '');
+          if (source.type !== 'asset.reference' && !isConsistencyImage) continue;
+          addAsset(source);
+          dependencyQueue.push(source.id);
+        }
       }
       return assets;
     };
@@ -1324,14 +1486,33 @@ export class AgentSessionsService {
     };
   }
 
-  private async askUser(binding: AgentToolBinding, draft: z.infer<typeof agentQuestionDraftSchema>): Promise<AgentQuestionResult> {
+  private async askUser(
+    binding: AgentToolBinding,
+    draft: z.infer<typeof agentQuestionDraftSchema>,
+    control: DirectorControl,
+  ): Promise<AgentQuestionResult> {
     if (this.pendingQuestions.has(binding.sessionId)) {
       throw new DomainError('AGENT_QUESTION_ALREADY_PENDING', '当前已有一个问题等待用户回答', HttpStatus.CONFLICT);
     }
+    if (draft.purpose === 'story-approval'
+      && control.storyApprovalRequired
+      && !control.completedSubagentIds?.size) {
+      throw new DomainError(
+        'AGENT_STORY_REVIEW_REQUIRED',
+        '提交短剧方案供用户确认前，必须先由 Director 自己编写任务提示词并完成至少一次只读子 Agent 剧本分析。',
+        HttpStatus.CONFLICT,
+      );
+    }
+    if (draft.purpose === 'story-approval') {
+      control.storyApproved = false;
+      delete control.approvedStoryProposal;
+    }
     const question: AgentQuestion = {
       id: globalThis.crypto.randomUUID(),
+      ...(draft.purpose ? { purpose: draft.purpose } : {}),
       header: draft.header,
       question: draft.question,
+      ...(draft.proposal ? { proposal: draft.proposal } : {}),
       options: draft.options.map((option) => ({ id: globalThis.crypto.randomUUID(), ...option })),
     };
     let resolve!: (result: AgentQuestionResult) => void;
@@ -1341,7 +1522,7 @@ export class AgentSessionsService {
       reject = rejectQuestion;
     });
     void answer.catch(() => undefined);
-    this.pendingQuestions.set(binding.sessionId, { binding, question, resolve, reject });
+    this.pendingQuestions.set(binding.sessionId, { binding, question, control, resolve, reject });
     try {
       await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.question', question as Prisma.InputJsonValue);
     } catch (error) {
@@ -1579,7 +1760,7 @@ export class AgentSessionsService {
         { type: 'function', name: 'canvas_validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
         { type: 'function', name: 'canvas_finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
         { type: 'function', name: 'assets_search', description: '按名称与类型搜索当前用户可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) },
-        { type: 'function', name: 'user_ask', description: '暂停并向用户询问一个会实质影响结果的问题，提供 1–4 个选项；回答后若仍有关键歧义可以再次调用，界面始终允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) },
+        { type: 'function', name: 'user_ask', description: '暂停并向用户询问一个会实质影响结果的问题，提供 1–4 个选项；回答后若仍有关键歧义可以再次调用。短剧最终确认必须使用 purpose=story-approval，附完整 proposal 及 approve/revise 动作。界面始终允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) },
       ];
     }
     return [
@@ -1607,7 +1788,7 @@ export class AgentSessionsService {
         type: 'namespace',
         name: 'user',
         description: '修改画布前，和用户对齐会实质影响结果的歧义。',
-        tools: [{ type: 'function', name: 'ask', description: '暂停并询问一个问题，提供 1–4 个选项；收到回答后若仍有关键歧义可以继续下一轮，界面也允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) }],
+        tools: [{ type: 'function', name: 'ask', description: '暂停并询问一个问题，提供 1–4 个选项；收到回答后若仍有关键歧义可以继续下一轮。短剧最终确认必须使用 purpose=story-approval，附完整 proposal 及 approve/revise 动作。界面也允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) }],
       },
     ];
   }
@@ -1623,10 +1804,13 @@ export class AgentSessionsService {
       '你自己决定是否以及何时委派子 Agent。后端不会预先替你创建、挑选或调度任何子 Agent。',
       '需要委派时，使用原生多 Agent 工具，并根据当前需求亲自编写具体任务提示词；只发送完成该子任务所需的上下文，不要机械转发原始用户提示词。',
       '子 Agent 仅提供只读分析。你要阅读它们的事实输出、综合判断，并由你自己决定下一步；只有你能调用画布写工具。',
+      '短剧默认处于协作确认模式，除非用户明确说“无需确认”或要求直接制作。协作确认模式下，你必须先逐轮澄清会改变人物目标、核心冲突、反转、结局、时长或交付结构的歧义。必须先完成至少一次只读子 Agent 剧本分析，并由你亲自根据已对齐的上下文编写具体任务提示词。',
+      '完成剧本分析后，用 user.ask 的 purpose=story-approval 提交结构化 proposal；proposal 必须包含片名、logline、时长、画幅、人物目标、冲突、风险、至少三个带时间码节拍、结局、对白说明和制作说明，并提供 action=approve 与 action=revise 两个选项。用户要求修改或自由输入时继续打磨并再次确认。',
+      '协作确认模式下，用户确认前不得创建、修改、分组或完成生产画布；可以读取画布、搜索素材、按需识图和委派子 Agent。不得把普通题材选择冒充完整剧本确认。',
       '每次调用工具或委派子 Agent 前，先输出 1–3 句简洁、用户可见的 Markdown，说明当前目标和即将做什么；收到结果后说明得到的事实和下一步。不要公开隐藏思维链，只输出可核查的计划、依据和结论。',
       '故事分析、分镜推导和提示词推导是你与子 Agent 的对话过程，不是画布节点模板；不要把“故事分析、剧本与分镜、静态提示词、动态提示词、交付清单”依次创建成文本节点。',
       '叙事视频或短剧的最终画布必须是可生产拓扑：一个 input.text“剧本概览”；用户 @ 引用的 asset.reference；可复用的一致性资产；逐镜的 generate.image 关键帧和 generate.video。分析过程不要拆成文本阶段链。',
-      '先做一致性资产：人物正面/侧面/背面全身三视图（character.turnaround）；人物穿最终服装的正侧背三视图（character-costume.turnaround）；主要场景空间锚点（scene.anchor）；所有跨镜头、参与情节或影响动作的物件三视图（prop.turnaround）。每项使用稳定 continuityKey。不要为无关背景摆件建锚点。',
+      '先评估用户已有参考素材，再规划一致性资产。已有 asset.reference 足以固定人物身份时，直接把它作为 subject 身份来源连入人物穿最终服装的正侧背三视图（character-costume.turnaround），不要重复生成人物基础三视图；只有没有可用人物参考时才创建 character.turnaround。穿搭锚点要结合剧情实际场景、服装和随身物件。简单场景可用一个 scene.anchor，复杂场景按空间区域、关键交互区或状态变化拆成多个 scene.anchor；只为跨镜头、参与情节或影响动作的物件创建 prop.turnaround。每项使用稳定 continuityKey，不要为无关背景摆件建锚点。',
       '再做镜头：每个 shot.keyframe 的 continuityKeys 必须完整列出本镜使用的人物穿装、场景和剧情物件，并通过边直接连入这些锚点；每个 shot.video 或 camera.preview 都是全能参考节点，关键帧和本镜实际使用的全部一致性资产都必须直接连入，包括服装锚点所依赖的人物本体。复杂推进、环绕、摇移或转场可额外创建 camera.preview。',
       '图片和视频节点的名称、用户可见提示词默认使用中文，仅保留必要的模型标签、MiniMax H3 固定句式和原语言对白；不要整段使用英文。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 content.mentions 和输入连线补齐规范绑定，但你仍应直接提交正确格式。',
       '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',
@@ -1636,15 +1820,15 @@ export class AgentSessionsService {
       `若所需连线使 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'} 超过 12 个原子操作，先原子创建并分组本镜新节点，再用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 的 edge.connect 和返回的真实 ID 补齐既有锚点连线；不要删减全能参考。`,
       `新建并分组时使用 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'} 在同一次调用中原子创建节点、连线和分组；只有把已经存在的真实节点归组时才使用 canvas.apply 的 group.create。临时 ID 绝不能跨工具调用复用。`,
       '一致性资产单独成组；每个镜头的关键帧、视频和可选运镜预览放在同一个镜头组。资产组与镜头组不要混在一起。',
-      '图片提示词只定义画面是什么（角色、场景、构图、风格、光线）；视频提示词只定义画面怎么动（动作、镜头、时序与连续性限制），不要混写。人物素材先连人物三视图，再由人物/服装/场景/物件锚点连镜头，不要把原图直接扇出到所有镜头。',
+      '图片提示词只定义画面是什么（角色、场景、构图、风格、光线）；视频提示词只定义画面怎么动（动作、镜头、时序与连续性限制），不要混写。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个镜头只连接实际使用的人物穿搭、场景区域和剧情物件，不要把所有锚点无差别扇出；但每个视频必须直接连接关键帧及其全部传递依赖，包括最初的 asset.reference。',
       '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 aspectRatio 与 resolution。竖屏短剧通常选择 9:16，但以用户目标为准；会实质改变交付时再询问用户。',
       '绝不运行节点、调用生成 Provider、Shell、文件、数据库、网络或审批工具。',
       ...(supportsVision ? [`视觉事实确有必要，且素材快照/素材搜索及参考节点都没有可信 imageAnalysis 时，先调用 ${runtimeType === 'responses' ? 'canvas_image' : 'canvas.image'} 的 inspect；识别后用同一工具的 save 保存客观结果。不要改写节点提示词，也不要重复识别已有可信结果。`] : []),
       `新增节点一律使用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'}：一批新节点共享同一引用来源时只传一次 sourceNodeId，服务端会自动为每个新节点建边；不同来源分批调用，真正独立的新节点才省略 sourceNodeId。单次最多新建 6 个节点。`,
       `修改既有画布时使用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'}，每次最多 12 个严格类型操作并使用唯一 requestId；操作 type 必须逐字使用 ${canvasOperationTypes.join('、')}，不要写蛇形或驼峰别名。`,
       '当请求包含 referencedNodes 时，当前任务处于“引用节点聚焦模式”：快照与 canvas.inspect 只会返回被引用节点及本轮新建节点。不要推测、查找或修改画布中的其他既有节点；如用户明确要求全局编排，应让用户在新对话中不带 @ 引用发起。',
-      `如果缺失的信息会实质改变画布粒度、叙事方向或节点结构，不要猜；在写画布前调用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'}，每次只问一个问题并提供 1–4 个精简选项。收到回答后若仍有会改变结构的歧义，可以继续下一轮提问，直到颗粒度对齐；同一时刻只能等待一个问题。界面始终允许用户自己输入答案。对可逆的小细节不要频繁打断用户。`,
-      `保持 DAG、无悬空边；缺少模型配置属于警告，不要伪造凭据。你可以自行委派审查类子 Agent；确认完成后必须调用 ${this.finishToolName(runtimeType)}。`,
+      `如果缺失的信息会实质改变画布粒度、叙事方向或节点结构，不要猜；在写画布前调用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'}，每次只问一个问题并提供 1–4 个精简选项。收到回答后只要仍有会改变结构的歧义，就必须继续下一轮提问，直到颗粒度对齐；同一时刻只能等待一个问题。界面始终允许用户自己输入答案。对可逆的小细节不要频繁打断用户。`,
+      `保持 DAG、无悬空边；缺少模型配置属于警告，不要伪造凭据。非短剧任务由你自行判断是否委派；短剧必须遵循上述剧本分析与确认门禁。确认完成后必须调用 ${this.finishToolName(runtimeType)}。`,
     ].join('\n');
   }
 
@@ -1654,19 +1838,33 @@ export class AgentSessionsService {
     referencedNodes: AgentReferencedNode[],
     runtimeType: AgentSelection['runtimeProfile']['type'],
     workflowKind: CanvasWorkflowKind,
+    storyApprovalRequired: boolean,
+    storyApproved: boolean,
+    approvedStoryProposal: AgentStoryProposal | undefined,
     conversationHistory: Array<Record<string, unknown>> = [],
   ): string {
+    const askToolName = runtimeType === 'responses' ? 'user_ask' : 'user.ask';
+    const createToolName = runtimeType === 'responses' ? 'canvas_create' : 'canvas.create';
+    const storyWorkflowPolicy = workflowKind !== 'story-video'
+      ? '非短剧任务，按实际歧义决定是否提问或委派。'
+      : storyApprovalRequired
+        ? storyApproved
+          ? `协作确认模式：用户此前已确认下方 approvedStoryProposal。当前要求未改变故事结构时沿用它继续制作；若要改变剧本、人物目标、冲突、节拍或结局，必须重新完成只读子 Agent 审查并调用 ${askToolName} 让用户确认新版 proposal。`
+          : `协作确认模式：逐轮对齐后，必须由你亲自编写提示词并完成只读子 Agent 剧本分析；再调用 ${askToolName} 的 purpose=story-approval 提交完整 proposal。用户确认前禁止任何生产画布写入。`
+        : '用户已明确要求直接制作：可以跳过故事确认等待，但仍应自行判断是否委派只读子 Agent 做快速剧本审查，不得降低剧本和资产规划质量。';
     return JSON.stringify({
       request: prompt,
       ...(conversationHistory.length ? { conversationHistory } : {}),
       contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
+      storyWorkflowPolicy,
+      ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
       canvasDeliverable: workflowKind === 'story-video'
-        ? '一个剧本概览；保留引用资产；先建立人物三视图、人物穿装三视图、场景与剧情物件锚点并分组；再为每镜建立 generate.image 关键帧与 generate.video。每个视频直接连入关键帧及本镜全部一致性资产，在提示词中完整 @ 绑定它们，并按 MiniMax H3 的 Subject/Picture/Video/Audio 语义引用；可选运镜预览遵循同一规则。分析阶段留在对话中。'
+        ? '一个已确认剧本的完整剧本概览；保留用户引用资产。已有 asset.reference 足以固定人物身份时直接作为身份来源，不重复生成基础人物三视图；按需生成场景穿搭三视图。简单场景一个锚点，复杂场景按空间区域、关键交互区或状态变化使用多个锚点；仅为剧情关键物件建锚点。再为每镜建立 generate.image 关键帧与 generate.video，每镜只消费实际使用的锚点。每个视频直接连入关键帧及其全部传递依赖（包括原始 asset.reference），在提示词中完整 @ 绑定它们，并按 MiniMax H3 的 Subject/Picture/Video/Audio 语义引用；可选运镜预览遵循同一规则。分析阶段留在对话中。'
         : '按用户目标创建最小可执行画布。',
       referencedNodes,
       snapshot: context,
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
-      instruction: `先用简短 Markdown 告诉用户你的当前计划，再自行决定是否需要把具体分析任务委派给只读子 Agent，并亲自编写每个委派提示词。存在会改变结构的歧义时使用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'} 逐轮对齐。分析阶段只出现在对话中；画布只保留最终生产节点。故事视频先创建并分组人物三视图、人物穿装三视图、场景和剧情物件锚点，再让每个 shot.keyframe 通过 continuityKeys 和连线消费所需锚点；每个 shot.video 及 camera.preview 都直接连入关键帧与本镜全部一致性资产。其输入边必须设置 referenceRole，config.content 既保存完整 @ 节点绑定，也写出与工作流输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用。新增节点使用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'}，与引用节点有关时务必传 sourceNodeId，并明确选择每个图片/视频的画幅与清晰度。随后一边播报一边渐进修改画布，不要运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构的歧义时使用 ${askToolName} 逐轮对齐。分析阶段只出现在对话中；画布只保留最终生产节点。根据已有素材充分度规划人物身份、穿搭、一个或多个场景区域与剧情物件锚点；让每个 shot.keyframe 通过 continuityKeys 和连线只消费本镜所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和这些锚点的全部上游一致性来源。输入边必须设置 referenceRole，config.content 既保存完整 @ 节点绑定，也写出与工作流输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用。新增节点使用 ${createToolName}，与引用节点有关时务必传 sourceNodeId，并明确选择每个图片/视频的画幅与清晰度。随后一边播报一边渐进修改画布，不要运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
     });
   }
 

@@ -2,6 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { applyCanvasOperationBatch, type CanvasGraph } from '@uvb/contracts';
 import { AgentSessionsService } from '../src/agent-sessions/agent-sessions.service.js';
 
+const storyProposal = {
+  title: '神秘快递',
+  logline: '白白误以为快递里藏着危险，最后发现是朋友准备的减脂玩笑。',
+  durationSeconds: 30,
+  aspectRatio: '9:16',
+  characters: [{ name: '白白', role: '主角', goal: '安全打开来历不明的快递' }],
+  conflict: '白白越谨慎，快递盒表现得越像危险物。',
+  stakes: '判断错误就会当众出糗。',
+  beats: [
+    { timecode: '0–5s', action: '发现可疑快递', purpose: '建立悬念' },
+    { timecode: '5–22s', action: '全副武装拆箱', purpose: '升级冲突' },
+    { timecode: '22–30s', action: '胡萝卜弹出并揭示玩笑', purpose: '完成反转' },
+  ],
+  ending: '白白藏起薯片时，胡萝卜发出警报声。',
+  dialogueNotes: '以动作喜剧为主。',
+  productionNotes: ['单一客厅主场景', '快递盒跨镜一致'],
+} as const;
+
 describe('AgentSessionsService', () => {
   it('stores model token usage with the matching Director turn', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
@@ -101,6 +119,242 @@ describe('AgentSessionsService', () => {
     ]);
   });
 
+  it('does not let a collaborative story workflow write production nodes before story approval', async () => {
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      applyOperations: vi.fn(),
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    await expect(invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.create',
+      {
+        requestId: 'write-before-approval',
+        nodes: [{
+          id: 'tmp-overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 },
+          config: { text: '一个尚未获得用户确认的故事方案。' },
+        }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'create-before-approval' },
+      {
+        finishRequested: false,
+        warnings: [],
+        focusMode: false,
+        focusNodeIds: new Set<string>(),
+        workflowKind: 'story-video',
+        storyApprovalRequired: true,
+        storyApproved: false,
+      },
+    )).rejects.toMatchObject({ code: 'AGENT_STORY_APPROVAL_REQUIRED' });
+
+    expect(store.applyOperations).not.toHaveBeenCalled();
+  });
+
+  it('keeps every production mutation and finish action behind the same story approval gate', async () => {
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      applyOperations: vi.fn(),
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+    const control = {
+      finishRequested: false,
+      warnings: [],
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      workflowKind: 'story-video',
+      storyApprovalRequired: true,
+      storyApproved: false,
+    };
+
+    for (const name of ['canvas.group', 'canvas.apply', 'canvas.finish']) {
+      await expect(invokeTool(
+        { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+        name,
+        {},
+        { threadId: 'director', turnId: 'turn-1', callId: `blocked-${name}` },
+        control,
+      )).rejects.toMatchObject({ code: 'AGENT_STORY_APPROVAL_REQUIRED' });
+    }
+
+    expect(store.applyOperations).not.toHaveBeenCalled();
+  });
+
+  it('unlocks story production only after the user approves the structured proposal', async () => {
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      applyOperations: vi.fn().mockResolvedValue({ applied: true, revision: 2, operations: [], idMap: {} }),
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+    const control = {
+      finishRequested: false,
+      warnings: [],
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      workflowKind: 'story-video',
+      storyApprovalRequired: true,
+      storyApproved: false,
+      completedSubagentIds: new Set(['story-planner-1']),
+    };
+
+    const approval = invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'user.ask',
+      {
+        purpose: 'story-approval',
+        header: '确认剧本方案',
+        question: '这个故事是否可以进入制作？',
+        proposal: storyProposal,
+        options: [
+          { label: '确认制作', description: '按此方案进入画布制作', action: 'approve' },
+          { label: '继续修改', description: '继续打磨故事', action: 'revise' },
+        ],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'approve-story' },
+      control,
+    );
+    await vi.waitFor(() => expect(store.appendSessionEvent).toHaveBeenCalledWith(
+      'user-1', 'session-1', 3, 'agent.question', expect.objectContaining({ purpose: 'story-approval' }),
+    ));
+    const question = store.appendSessionEvent.mock.calls.find((call) => call[3] === 'agent.question')?.[4] as {
+      id: string;
+      options: Array<{ id: string; action?: string }>;
+    };
+    const approveOption = question.options.find((option) => option.action === 'approve')!;
+
+    await service.answer('user-1', 'session-1', {
+      questionId: question.id, kind: 'option', optionId: approveOption.id,
+    });
+    await expect(approval).resolves.toMatchObject({ selectedOption: { action: 'approve' } });
+    expect(control.storyApproved).toBe(true);
+
+    await invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.create',
+      {
+        requestId: 'write-after-approval',
+        nodes: [{
+          id: 'tmp-overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 },
+          config: { text: '确认后的神秘快递故事。' },
+        }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'create-after-approval' },
+      control,
+    );
+
+    expect(store.applyOperations).toHaveBeenCalledOnce();
+  });
+
+  it('requires a completed Director-authored subagent review before presenting a story for approval', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    await expect(invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'user.ask',
+      {
+        purpose: 'story-approval',
+        header: '确认剧本方案',
+        question: '这个故事是否可以进入制作？',
+        proposal: storyProposal,
+        options: [
+          { label: '确认制作', description: '按此方案进入画布制作', action: 'approve' },
+          { label: '继续修改', description: '继续打磨故事', action: 'revise' },
+        ],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'approve-without-review' },
+      {
+        finishRequested: false,
+        warnings: [],
+        focusMode: false,
+        focusNodeIds: new Set<string>(),
+        workflowKind: 'story-video',
+        storyApprovalRequired: true,
+        storyApproved: false,
+        completedSubagentIds: new Set<string>(),
+      },
+    )).rejects.toMatchObject({ code: 'AGENT_STORY_REVIEW_REQUIRED' });
+  });
+
+  it('uses native child completion events as story-review evidence', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const recordCollaborationEvent = (service as unknown as {
+      recordCollaborationEvent: (control: unknown, event: unknown) => void;
+    }).recordCollaborationEvent.bind(service);
+    const control = { completedSubagentIds: new Set<string>() };
+
+    recordCollaborationEvent(control, {
+      type: 'agent.completed',
+      payload: { role: 'subagent', agentId: 'unrelated-1', name: '节点统计', task: '统计当前画布节点数量' },
+    });
+    recordCollaborationEvent(control, {
+      type: 'agent.completed',
+      payload: { role: 'subagent', agentId: 'story-planner-1', name: '剧本策划', task: '分析短剧的角色目标、核心冲突、节拍和反转是否成立' },
+    });
+    recordCollaborationEvent(control, {
+      type: 'agent.completed',
+      payload: { role: 'director', agentId: 'director', name: '主对话' },
+    });
+
+    expect([...control.completedSubagentIds]).toEqual(['story-planner-1']);
+  });
+
+  it('restores an approved story and its review evidence when a stopped run simply continues', async () => {
+    const events = [
+      {
+        seq: 8, type: 'agent.completed', createdAt: new Date().toISOString(),
+        payload: { role: 'subagent', agentId: 'story-planner-1', task: '检查剧本冲突、节拍与反转' },
+      },
+      {
+        seq: 9, type: 'agent.question', createdAt: new Date().toISOString(),
+        payload: {
+          id: 'story-question', purpose: 'story-approval', header: '确认剧本方案', question: '是否进入制作？', proposal: storyProposal,
+          options: [
+            { id: 'approve', label: '确认制作', description: '按此方案制作', action: 'approve' },
+            { id: 'revise', label: '继续修改', description: '继续打磨', action: 'revise' },
+          ],
+        },
+      },
+      {
+        seq: 10, type: 'user.answer', createdAt: new Date().toISOString(),
+        payload: { questionId: 'story-question', purpose: 'story-approval', action: 'approve', answer: '确认制作' },
+      },
+    ];
+    const store = { listEvents: vi.fn().mockResolvedValue(events) };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const restoreStoryWorkflowState = (service as unknown as {
+      restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{ approvedStoryProposal?: unknown; completedSubagentIds: Set<string> }>;
+    }).restoreStoryWorkflowState.bind(service);
+
+    const restored = await restoreStoryWorkflowState('user-1', 'session-1');
+
+    expect(restored.approvedStoryProposal).toEqual(storyProposal);
+    expect([...restored.completedSubagentIds]).toEqual(['story-planner-1']);
+  });
+
+  it('defaults story requests to collaborative approval unless the user explicitly waives confirmation', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const storyApprovalRequired = (service as unknown as {
+      storyApprovalRequired: (prompt: string, workflowKind: string) => boolean;
+    }).storyApprovalRequired.bind(service);
+
+    expect(storyApprovalRequired('@白白1.png 30秒短剧', 'story-video')).toBe(true);
+    expect(storyApprovalRequired('按这个完整剧本直接制作，无需确认', 'story-video')).toBe(false);
+    expect(storyApprovalRequired('把图片放大一点', 'general')).toBe(false);
+  });
+
   it('cancels a pending user question after the stop lease is invalidated', async () => {
     const store = {
       appendSessionEvent: vi.fn().mockResolvedValue(undefined),
@@ -162,6 +416,29 @@ describe('AgentSessionsService', () => {
     }));
     expect(control.workflowKind).toBe('story-video');
     expect(control.referenceAssetNodeIds.has('node-1')).toBe(true);
+  });
+
+  it('invalidates an approved story when an active steering message changes story structure', async () => {
+    const store = {
+      getRecord: vi.fn().mockResolvedValue({ directorThreadId: 'director', status: 'RUNNING', lease: 2 }),
+      get: vi.fn().mockResolvedValue({ id: 'session-1', status: 'RUNNING' }),
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+    };
+    const runtime = { steer: vi.fn().mockResolvedValue(true) };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
+    const control = {
+      finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set<string>(),
+      workflowKind: 'story-video' as const, storyApprovalRequired: true, storyApproved: true,
+      approvedStoryProposal: storyProposal, completedSubagentIds: new Set(['story-planner-1']),
+      createdNodeIds: new Set<string>(), createdNodeTypes: new Map(), referenceAssetNodeIds: new Set<string>(),
+    };
+    (service as unknown as { directorControls: Map<string, typeof control> }).directorControls.set('session-1', control);
+
+    await service.message('user-1', 'session-1', { message: '把结局改成白白真的拆出一个危险装置。', referencedNodeIds: [] });
+
+    expect(control.storyApproved).toBe(false);
+    expect(control.approvedStoryProposal).toBeUndefined();
+    expect([...control.completedSubagentIds]).toEqual([]);
   });
 
   it('continues a stopped conversation in the same session with a fresh Director turn', async () => {
@@ -839,6 +1116,87 @@ describe('AgentSessionsService', () => {
     expect(control.finishRequested).toBe(false);
   });
 
+  it('accepts an existing character reference as the identity source for a generated costume anchor', async () => {
+    const graph: CanvasGraph = {
+      nodes: [
+        { id: 'reference', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 240 }, config: { assetIds: ['asset-1'], imageAnalysis: { assetId: 'asset-1', text: '黑发青年，红色短袖，全身清晰可见。' } } },
+        { id: 'overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 }, config: { text: '白白在客厅发现一只可疑快递。' } },
+        { id: 'costume', type: 'generate.image', name: '白白客厅穿搭三视图', groupId: 'assets', position: { x: 20, y: 50 }, config: { prompt: '白白在客厅穿红色短袖的正侧背全身三视图', size: '3:2', resolution: '2k', imageAssetIds: [], productionRole: 'character-costume.turnaround', continuityKey: 'character:bai:living-room', continuityKeys: [] } },
+        { id: 'scene', type: 'generate.image', name: '客厅表演区锚点', groupId: 'assets', position: { x: 300, y: 50 }, config: { prompt: '客厅表演区空间关系', size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'scene.anchor', continuityKey: 'scene:living-room:action-zone', continuityKeys: [] } },
+        { id: 'shot', type: 'generate.image', name: '镜头01关键帧', groupId: 'shot-1', position: { x: 20, y: 50 }, config: { prompt: '白白在客厅查看快递', size: '9:16', resolution: '2k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: ['character:bai:living-room', 'scene:living-room:action-zone'] } },
+        { id: 'video', type: 'generate.video', name: '镜头01视频', groupId: 'shot-1', position: { x: 300, y: 50 }, config: { prompt: '白白谨慎靠近快递', provider: 'libtv', libtvModel: 'seedance-2.5', aspectRatio: '9:16', resolution: '1080p', durationSeconds: 5, productionRole: 'shot.video' } },
+      ],
+      edges: [
+        { id: 'reference-costume', source: 'reference', target: 'costume', referenceRole: 'subject' },
+        { id: 'costume-shot', source: 'costume', target: 'shot', referenceRole: 'subject' },
+        { id: 'scene-shot', source: 'scene', target: 'shot', referenceRole: 'scene' },
+        { id: 'shot-video', source: 'shot', target: 'video', referenceRole: 'first-frame' },
+      ],
+      groups: [
+        { id: 'assets', name: '一致性资产', position: { x: 80, y: 80 }, width: 700, height: 420 },
+        { id: 'shot-1', name: '镜头 01', position: { x: 850, y: 80 }, width: 620, height: 420 },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      inspectCanvas: vi.fn().mockResolvedValue({ revision: 4, graph }),
+    };
+    const prisma = {
+      user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: { text: null, image: null, video: null } }) },
+      skillVersion: { count: vi.fn().mockResolvedValue(0) },
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, prisma as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    const result = await invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.finish',
+      {},
+      { threadId: 'director', turnId: 'turn-1', callId: 'finish-reference-identity' },
+      {
+        finishRequested: false,
+        warnings: [],
+        focusMode: true,
+        focusNodeIds: new Set(graph.nodes.map((node) => node.id)),
+        workflowKind: 'story-video',
+        createdNodeIds: new Set(graph.nodes.filter((node) => node.id !== 'reference').map((node) => node.id)),
+        referenceAssetNodeIds: new Set<string>(),
+      },
+    ) as { approved: boolean; corrections: string[] };
+
+    expect(result.corrections.join('\n')).not.toContain('人物三视图');
+    expect(result.corrections.join('\n')).not.toContain('必须由对应人物三视图连入');
+    expect(result.corrections.join('\n')).toContain('白白.png');
+  });
+
+  it('requires the canvas overview to preserve the user-approved story proposal', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const graph: CanvasGraph = {
+      nodes: [{
+        id: 'overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 },
+        config: { text: '白白收到一个快递，最后发生反转。' },
+      }],
+      edges: [],
+      groups: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    const corrections = workflowCorrections(graph, {
+      workflowKind: 'story-video',
+      createdNodeIds: new Set(['overview']),
+      referenceAssetNodeIds: new Set<string>(),
+      approvedStoryProposal: storyProposal,
+    });
+
+    expect(corrections.join('\n')).toContain('剧本概览必须完整承载已确认故事方案');
+  });
+
   it('requires every shot video to connect and @ mention its keyframe and original consistency assets', async () => {
     const graph = {
       nodes: [
@@ -921,20 +1279,21 @@ describe('AgentSessionsService', () => {
     const video = graph.nodes.find((node) => node.id === 'video')!;
     const h3Prompt = [
       'subject_definitions:',
-      '{{node:character}} <Subject 1> is the fixed character identity derived from <Picture 1>.',
-      '{{node:costume}} <Subject 2> is the fixed red-shirt appearance derived from <Picture 2>.',
-      '{{node:scene}} <Subject 3> is the living-room location derived from <Picture 3>.',
-      '{{node:prop}} <Subject 4> is the yellow package derived from <Picture 4>.',
+      '{{node:reference}} <Subject 1> is the original character identity derived from <Picture 1>.',
+      '{{node:character}} <Subject 2> is the fixed character turnaround derived from <Picture 2>.',
+      '{{node:costume}} <Subject 3> is the fixed red-shirt appearance derived from <Picture 3>.',
+      '{{node:scene}} <Subject 4> is the living-room location derived from <Picture 4>.',
+      '{{node:prop}} <Subject 5> is the yellow package derived from <Picture 5>.',
       '',
       'summary:',
-      'Generate one continuous shot using all defined subjects and {{node:shot}} <Picture 5> as the opening frame.',
+      'Generate one continuous shot using all defined subjects and {{node:shot}} <Picture 6> as the opening frame.',
       '',
       'retention_analysis:',
-      '<Subject 1>, <Subject 2>, <Subject 3>, and <Subject 4>: fully_preserved.',
-      '<Picture 5>: fully_preserved at 0.00 seconds.',
+      '<Subject 1>, <Subject 2>, <Subject 3>, <Subject 4>, and <Subject 5>: fully_preserved.',
+      '<Picture 6>: fully_preserved at 0.00 seconds.',
       '',
       'detailed_description:',
-      'For the target video, at 0.00 seconds into the target video, <Picture 5> (from [Shot 1]) is fully referenced. The camera slowly pushes in as <Subject 1> bends down to inspect <Subject 4>.',
+      'For the target video, at 0.00 seconds into the target video, <Picture 6> (from [Shot 1]) is fully referenced. The camera slowly pushes in as <Subject 2> bends down to inspect <Subject 5>.',
       '',
       'overall_soundscape:',
       'Quiet room tone, cloth movement, and package rustle.',
@@ -946,14 +1305,15 @@ describe('AgentSessionsService', () => {
       ...video.config,
       prompt: h3Prompt,
       content: {
-        html: '<p><span data-type="mention" data-id="shot"></span> <span data-type="mention" data-id="character"></span> <span data-type="mention" data-id="costume"></span> <span data-type="mention" data-id="scene"></span> <span data-type="mention" data-id="prop"></span> 镜头缓慢推进</p>',
+        html: '<p><span data-type="mention" data-id="shot"></span> <span data-type="mention" data-id="reference"></span> <span data-type="mention" data-id="character"></span> <span data-type="mention" data-id="costume"></span> <span data-type="mention" data-id="scene"></span> <span data-type="mention" data-id="prop"></span> 镜头缓慢推进</p>',
         template: h3Prompt,
-        mentions: ['shot', 'character', 'costume', 'scene', 'prop'],
+        mentions: ['shot', 'reference', 'character', 'costume', 'scene', 'prop'],
       },
     };
     const keyframeEdge = graph.edges.find((edge) => edge.id === 'edge-shot-video')!;
     keyframeEdge.referenceRole = 'first-frame';
     graph.edges.push(
+      { id: 'edge-reference-video', source: 'reference', target: 'video', referenceRole: 'subject' },
       { id: 'edge-character-video', source: 'character', target: 'video', referenceRole: 'subject' },
       { id: 'edge-costume-video', source: 'costume', target: 'video', referenceRole: 'subject' },
       { id: 'edge-scene-video', source: 'scene', target: 'video', referenceRole: 'scene' },
@@ -1144,9 +1504,16 @@ describe('AgentSessionsService', () => {
     const director = started[0]!;
     expect(director.input.runtimeProfile).toMatchObject({ type: 'responses', id: 'provider-1', proxyUrl: 'http://127.0.0.1:7890' });
     expect(director.input.baseInstructions).toContain('你自己决定是否以及何时委派子 Agent');
+    expect(director.input.baseInstructions).toContain('短剧默认处于协作确认模式');
+    expect(director.input.baseInstructions).toContain('必须先完成至少一次只读子 Agent 剧本分析');
+    expect(director.input.baseInstructions).toContain('purpose=story-approval');
+    expect(director.input.baseInstructions).toContain('用户确认前不得创建、修改、分组或完成生产画布');
     expect(director.input.baseInstructions).toContain('每次调用工具或委派子 Agent 前');
     expect(director.input.baseInstructions).toContain('不是画布节点模板');
     expect(director.input.baseInstructions).toContain('人物穿最终服装的正侧背三视图');
+    expect(director.input.baseInstructions).toContain('已有 asset.reference 足以固定人物身份时');
+    expect(director.input.baseInstructions).toContain('不要重复生成人物基础三视图');
+    expect(director.input.baseInstructions).toContain('复杂场景按空间区域、关键交互区或状态变化拆成多个 scene.anchor');
     expect(director.input.baseInstructions).toContain('continuityKeys');
     expect(director.input.baseInstructions).toContain('group.create');
     expect(director.input.baseInstructions).toContain('具体 size 与 resolution');

@@ -76,6 +76,39 @@ describe('Agent session inputs', () => {
     });
   });
 
+  it('carries a structured story proposal in an approval question', () => {
+    const approvalQuestion = {
+      id: 'question-story-1',
+      purpose: 'story-approval',
+      header: '确认剧本方案',
+      question: '这个故事方向是否可以进入画布制作？',
+      proposal: {
+        title: '神秘快递',
+        logline: '白白误以为快递里藏着危险，最后发现是朋友准备的减脂玩笑。',
+        durationSeconds: 30,
+        aspectRatio: '9:16',
+        characters: [{ name: '白白', role: '主角', goal: '安全打开来历不明的快递' }],
+        conflict: '白白越谨慎，快递盒表现得越像危险物。',
+        stakes: '如果判断错误，白白可能当众出糗。',
+        beats: [
+          { timecode: '0–5s', action: '发现写着严禁打开的快递', purpose: '建立悬念' },
+          { timecode: '5–22s', action: '全副武装拆箱，异动不断升级', purpose: '升级冲突并铺垫反转' },
+          { timecode: '22–30s', action: '弹出胡萝卜并揭示减脂玩笑', purpose: '完成反转与笑点回收' },
+        ],
+        ending: '白白试图藏起薯片，胡萝卜玩具发出警报声，尴尬定格。',
+        dialogueNotes: '以动作喜剧为主，只保留便签文字和结尾短促反应。',
+        productionNotes: ['单一客厅主场景', '快递盒和弹簧胡萝卜需要跨镜一致'],
+      },
+      options: [
+        { id: 'approve', label: '确认制作', description: '按这个故事进入资产和镜头规划', action: 'approve' },
+        { id: 'revise', label: '继续修改', description: '根据我的补充继续打磨剧本', action: 'revise' },
+      ],
+    };
+
+    expect(agentQuestionSchema.parse(approvalQuestion)).toEqual(approvalQuestion);
+    expect(agentQuestionSchema.safeParse({ ...approvalQuestion, proposal: undefined }).success).toBe(false);
+  });
+
   it('carries an AI-authored conversation title and its live rename event', () => {
     const now = '2026-08-28T00:00:00.000Z';
     expect(agentSessionSchema.parse({
