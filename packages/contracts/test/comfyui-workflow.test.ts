@@ -104,7 +104,7 @@ describe('ComfyUI workflow analysis', () => {
 
     expect(template.prompt).toMatchObject({ nodeId: '138', inputName: 'value' });
     expect(template.media.map((group) => ({ kind: group.kind, capacity: group.capacity, examples: group.slots.length }))).toEqual([
-      { kind: 'image', capacity: 10, examples: 6 },
+      { kind: 'image', capacity: 9, examples: 6 },
       { kind: 'video', capacity: 1, examples: 1 },
       { kind: 'audio', capacity: 3, examples: 1 },
     ]);
@@ -130,13 +130,25 @@ describe('ComfyUI workflow analysis', () => {
     expect(instantiated.mediaBindings).toEqual([]);
   });
 
-  it('rejects invocation media counts above the platform limit', async () => {
+  it('rejects invocation media counts above the workflow node limit', async () => {
     const workflow = loadFixture();
     const template = compileComfyUiWorkflowTemplate(workflow);
 
-    expect(() => instantiateComfyUiWorkflow(workflow, template, { image: 11 })).toThrow('image 输入数量超过模板支持范围 0-10');
+    expect(() => instantiateComfyUiWorkflow(workflow, template, { image: 10 })).toThrow('image 输入数量超过模板支持范围 0-9');
     expect(() => instantiateComfyUiWorkflow(workflow, template, { video: 2 })).toThrow('video 输入数量超过模板支持范围 0-1');
     expect(() => instantiateComfyUiWorkflow(workflow, template, { audio: 4 })).toThrow('audio 输入数量超过模板支持范围 0-3');
+  });
+
+  it('protects a frozen legacy template from emitting MiniMax H3 ref_image_9', () => {
+    const workflow = loadFixture();
+    const staleTemplate = structuredClone(compileComfyUiWorkflowTemplate(workflow));
+    staleTemplate.media.find((group) => group.kind === 'image')!.capacity = 10;
+
+    expect(() => instantiateComfyUiWorkflow(workflow, staleTemplate, { image: 10 })).toThrow('image 输入数量超过模板支持范围 0-9');
+    const instantiated = instantiateComfyUiWorkflow(workflow, staleTemplate, { image: 9 });
+    const inputs = (instantiated.workflow['136'] as { inputs: Record<string, unknown> }).inputs;
+    expect(inputs['ref_images.ref_image_8']).toEqual(['uvb_image_8_142', 0]);
+    expect(inputs).not.toHaveProperty('ref_images.ref_image_9');
   });
 
   it('removes unsupported surplus targets and avoids generated node id collisions', () => {

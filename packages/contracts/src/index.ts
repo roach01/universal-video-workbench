@@ -1065,7 +1065,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_CONFIG_SNAPSHOT_INVALID: { suggestion: '在系统设置中重新粘贴有效的 API Format JSON，保存画布后创建新运行。', retryable: true },
     COMFYUI_PROMPT_SLOT_MISSING: { suggestion: '在工作流中保留一个可识别的正向提示词输入，然后重新保存 ComfyUI 配置。', retryable: true },
     COMFYUI_INPUT_TYPE_UNSUPPORTED: { suggestion: '当前工作流缺少对应媒体分支原型；加入该类型的参考输入后重新导出 API Format JSON。', retryable: true },
-    COMFYUI_INPUT_LIMIT_EXCEEDED: { suggestion: '减少直接连接到视频节点的素材数量：最多 10 图、1 视频、3 音频。', retryable: true },
+    COMFYUI_INPUT_LIMIT_EXCEEDED: { suggestion: '减少直接连接到视频节点的素材数量；具体上限以当前 ComfyUI 工作流节点为准。', retryable: true },
     COMFYUI_INPUT_BINDING_FAILED: { suggestion: '检查视频节点的直接上游连接及工作流动态输入原型，然后重新运行。', retryable: true },
     COMFYUI_INPUT_UPLOAD_FAILED: { suggestion: '根据返回文字检查上传接口、工作流输入、文件大小和 ComfyUI 存储权限。', retryable: true },
     COMFYUI_OUTPUT_DOWNLOAD_FAILED: { suggestion: '检查 ComfyUI 输出文件是否存在、下载接口是否可达，然后重试。', retryable: true },
@@ -1174,6 +1174,9 @@ export const comfyUiWorkflowSchema = z.record(z.string(), z.unknown())
 export const comfyUiInputKindSchema = z.enum(['prompt', 'image', 'video', 'audio']);
 export type ComfyUiInputKind = z.infer<typeof comfyUiInputKindSchema>;
 export const COMFYUI_MEDIA_INPUT_LIMITS = { image: 10, video: 1, audio: 3 } as const;
+const COMFYUI_NODE_MEDIA_INPUT_LIMITS: Record<string, Partial<Record<AssetKind, number>>> = {
+  MiniMaxH3ReferenceToVideo: { image: 9, video: 3, audio: 3 },
+};
 export const comfyUiInputBindingSchema = z.object({
   id: z.string().min(1).max(64),
   kind: comfyUiInputKindSchema,
@@ -1395,6 +1398,29 @@ function dynamicComfyTarget(targetNodeId: string, inputName: string, value: unkn
   return null;
 }
 
+function dynamicComfyTargets(nodes: Map<string, ComfyUiApiNode>): DynamicComfyTarget[] {
+  return [...nodes.entries()].flatMap(([targetNodeId, node]) => Object.entries(node.inputs)
+    .map(([inputName, value]) => dynamicComfyTarget(targetNodeId, inputName, value))
+    .filter((target): target is DynamicComfyTarget => Boolean(target)));
+}
+
+function comfyUiMediaInputLimitFromTargets(
+  kind: AssetKind,
+  nodes: Map<string, ComfyUiApiNode>,
+  targets: DynamicComfyTarget[],
+): number {
+  const nodeLimits = targets
+    .filter((target) => target.kind === kind && target.role === 'primary')
+    .map((target) => COMFYUI_NODE_MEDIA_INPUT_LIMITS[nodes.get(target.targetNodeId)?.classType ?? '']?.[kind])
+    .filter((limit): limit is number => limit !== undefined);
+  return Math.min(COMFYUI_MEDIA_INPUT_LIMITS[kind], ...nodeLimits);
+}
+
+export function comfyUiMediaInputLimit(workflow: Record<string, unknown>, kind: AssetKind): number {
+  const nodes = comfyUiApiNodes(workflow);
+  return comfyUiMediaInputLimitFromTargets(kind, nodes, dynamicComfyTargets(nodes));
+}
+
 function findMediaBranch(nodes: Map<string, ComfyUiApiNode>, sourceNodeId: string, kind: AssetKind, visiting = new Set<string>()): string[] | null {
   if (visiting.has(sourceNodeId)) return null;
   const node = nodes.get(sourceNodeId);
@@ -1417,9 +1443,7 @@ export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>
   const duration = findComfyUiVideoParameter(nodes, 'duration');
   const aspectRatio = findComfyUiVideoParameter(nodes, 'aspectRatio');
   const resolution = findComfyUiVideoParameter(nodes, 'resolution');
-  const targets = [...nodes.entries()].flatMap(([targetNodeId, node]) => Object.entries(node.inputs)
-    .map(([inputName, value]) => dynamicComfyTarget(targetNodeId, inputName, value))
-    .filter((target): target is DynamicComfyTarget => Boolean(target)));
+  const targets = dynamicComfyTargets(nodes);
   const media: ComfyUiTemplateMediaGroup[] = [];
 
   for (const kind of ['image', 'video', 'audio'] as const) {
@@ -1452,7 +1476,8 @@ export function compileComfyUiWorkflowTemplate(workflow: Record<string, unknown>
         })),
       });
     }
-    if (slots.length) media.push({ kind, capacity: COMFYUI_MEDIA_INPUT_LIMITS[kind], slots: slots.slice(0, COMFYUI_MEDIA_INPUT_LIMITS[kind]) });
+    const capacity = comfyUiMediaInputLimitFromTargets(kind, nodes, primaryTargets);
+    if (slots.length) media.push({ kind, capacity, slots: slots.slice(0, capacity) });
   }
   return comfyUiWorkflowTemplateSchema.parse({
     ...(prompt ? { prompt } : {}),
@@ -1555,7 +1580,8 @@ export function instantiateComfyUiWorkflow(
   removeDynamicComfyTargets(graph);
   for (const group of template.media) {
     const count = counts[group.kind] ?? 0;
-    if (!Number.isInteger(count) || count < 0 || count > group.capacity) throw new Error(`${group.kind} 输入数量超过模板支持范围 0-${group.capacity}`);
+    const capacity = Math.min(group.capacity, comfyUiMediaInputLimit(workflow, group.kind));
+    if (!Number.isInteger(count) || count < 0 || count > capacity) throw new Error(`${group.kind} 输入数量超过模板支持范围 0-${capacity}`);
     for (let index = 0; index < count; index += 1) {
       const sourceSlot = group.slots[index] ?? group.slots[0]!;
       let loaderNodeId = sourceSlot.loaderNodeId;

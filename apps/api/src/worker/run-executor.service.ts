@@ -8,6 +8,7 @@ import {
   canvasGraphSchema,
   comfyUiSeedValuesSchema,
   comfyUiVideoAssetMetadataSchema,
+  comfyUiMediaInputLimit,
   comfyUiWorkflowSchema,
   comfyUiWorkflowTemplateSchema,
   compileComfyUiWorkflowTemplate,
@@ -355,7 +356,8 @@ export class RunExecutorService {
       for (const kind of ['image', 'video', 'audio'] as const) {
         const group = snapshot.template.media.find((candidate) => candidate.kind === kind);
         if (groupedIds[kind].length && !group) throw new DomainError('COMFYUI_INPUT_TYPE_UNSUPPORTED', `当前模板没有识别到${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入原型`);
-        if (group && groupedIds[kind].length > group.capacity) throw new DomainError('COMFYUI_INPUT_LIMIT_EXCEEDED', `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入最多支持 ${group.capacity} 个`);
+        const capacity = group ? Math.min(group.capacity, comfyUiMediaInputLimit(snapshot.workflow, kind)) : 0;
+        if (group && groupedIds[kind].length > capacity) throw new DomainError('COMFYUI_INPUT_LIMIT_EXCEEDED', `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入最多支持 ${capacity} 个`);
       }
       const instantiated = instantiateComfyUiWorkflow(snapshot.workflow, snapshot.template, {
         image: groupedIds.image.length,
