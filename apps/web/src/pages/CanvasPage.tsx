@@ -344,6 +344,7 @@ export default function CanvasPage() {
     const wasTerminal = !activeAgentSessionStatuses.includes(agentSession.status as (typeof activeAgentSessionStatuses)[number]);
     setAgentBusy('message');
     try {
+      if (wasTerminal && await saveCanvas.flush() === false) throw new Error('画布保存失败，未继续 Agent');
       const updated = await apiJson<AgentSessionDto>(`agent-sessions/${agentSession.id}/messages`, { method: 'post', json: input });
       setAgentSession(updated);
       if (activeAgentSessionStatuses.includes(updated.status as (typeof activeAgentSessionStatuses)[number])) {
@@ -358,7 +359,7 @@ export default function CanvasPage() {
     } finally {
       setAgentBusy(null);
     }
-  }, [agentSession, notify, projectId, queryClient]);
+  }, [agentSession, notify, projectId, queryClient, saveCanvas]);
 
   const answerAgent = useCallback(async (input: AgentSessionAnswerInput) => {
     if (!agentSession) return;

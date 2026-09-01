@@ -88,6 +88,7 @@ describe('AgentSessionStore', () => {
 
   it('resumes a stopped conversation on the same unchanged canvas with a fresh lease and lock', async () => {
     const now = new Date('2026-08-31T04:00:00.000Z');
+    const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const stopped = {
       id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
       brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, finalRevision: 9, lease: 4,
@@ -96,7 +97,7 @@ describe('AgentSessionStore', () => {
       startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
     };
     const resumed = {
-      ...stopped, status: 'QUEUED', finalRevision: null, lease: 5, warnings: null,
+      ...stopped, status: 'QUEUED', startRevision: 9, finalRevision: null, lease: 5, warnings: null,
       directorThreadId: null, startedAt: null, finishedAt: null,
     };
     const transaction = {
@@ -106,7 +107,7 @@ describe('AgentSessionStore', () => {
         findUniqueOrThrow: vi.fn().mockResolvedValue(resumed),
         update: vi.fn().mockResolvedValue({ nextEventSeq: 8 }),
       },
-      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9, graph }) },
       agentProjectLock: { create: vi.fn().mockResolvedValue({ projectId: 'project-1' }) },
       agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-8' }) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-resume' }) },
@@ -121,10 +122,49 @@ describe('AgentSessionStore', () => {
     expect(transaction.agentSession.updateMany).toHaveBeenCalledWith({
       where: { id: 'session-1', userId: 'user-1', lease: 4, status: { in: ['STOPPED', 'SUCCEEDED', 'FAILED'] }, undoneAt: null },
       data: expect.objectContaining({
-        status: 'QUEUED', lease: 5, finalRevision: null, directorThreadId: null, finishedAt: null,
+        status: 'QUEUED', startRevision: 9, snapshotGraph: graph, lease: 5, finalRevision: null, directorThreadId: null, finishedAt: null,
       }),
     });
-    expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', lease: 5, finalRevision: null });
+    expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', startRevision: 9, lease: 5, finalRevision: null });
+  });
+
+  it('continues after manual canvas edits and preserves them as the next undo baseline', async () => {
+    const now = new Date('2026-09-01T02:00:00.000Z');
+    const editedGraph = {
+      nodes: [{ id: 'manual-node', type: 'input.text', name: '人工调整', position: { x: 0, y: 0 }, config: { text: '保留这次修改' } }],
+      edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const stopped = {
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, finalRevision: 9, lease: 4,
+      modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: null, errorCode: null, errorMessage: null,
+      directorThreadId: null, storyThreadId: null, architectThreadId: null, reviewerThreadId: null,
+      startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const resumed = {
+      ...stopped, status: 'QUEUED', startRevision: 12, finalRevision: null, lease: 5,
+      startedAt: null, finishedAt: null,
+    };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue(stopped),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue(resumed),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 8 }),
+      },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 12, graph: editedGraph }) },
+      agentProjectLock: { create: vi.fn().mockResolvedValue({ projectId: 'project-1' }) },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-8' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-resume' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).resume('user-1', 'session-1');
+
+    expect(transaction.agentSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ startRevision: 12, snapshotGraph: editedGraph }),
+    }));
+    expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', startRevision: 12, lease: 5 });
   });
 
   it('rejects a canvas write carrying a lease invalidated by stop', async () => {

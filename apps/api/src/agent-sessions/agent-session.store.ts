@@ -148,16 +148,8 @@ export class AgentSessionStore {
           throw new DomainError('AGENT_SESSION_NOT_RESUMABLE', '当前 Agent 会话不能继续', HttpStatus.CONFLICT);
         }
         if (current.undoneAt) throw new DomainError('AGENT_SESSION_ALREADY_UNDONE', '已撤销的 Agent 会话不能继续', HttpStatus.CONFLICT);
-        const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true } });
+        const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true, graph: true } });
         if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
-        if (canvas.revision !== current.finalRevision) {
-          throw new DomainError(
-            'AGENT_RESUME_REVISION_CONFLICT',
-            '画布在本轮 Agent 结束后已被修改；请新建对话，避免继续时覆盖后续修改',
-            HttpStatus.CONFLICT,
-            { expectedRevision: current.finalRevision, currentRevision: canvas.revision },
-          );
-        }
         const nextLease = current.lease + 1;
         await transaction.agentProjectLock.create({
           data: { projectId: current.projectId, userId, sessionId, lease: nextLease },
@@ -172,6 +164,8 @@ export class AgentSessionStore {
           },
           data: {
             status: 'QUEUED',
+            startRevision: canvas.revision,
+            snapshotGraph: canvas.graph as Prisma.InputJsonValue,
             lease: nextLease,
             finalRevision: null,
             warnings: Prisma.DbNull,
@@ -505,7 +499,7 @@ export class AgentSessionStore {
       const canvas = await transaction.canvas.findUnique({ where: { projectId: session.projectId } });
       if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
       if (canvas.revision !== session.finalRevision) {
-        throw new DomainError('AGENT_UNDO_REVISION_CONFLICT', '画布在 Agent 结束后已被修改，无法整次撤销', HttpStatus.CONFLICT, {
+        throw new DomainError('AGENT_UNDO_REVISION_CONFLICT', '画布在本轮 Agent 结束后已被修改，无法撤销本轮修改', HttpStatus.CONFLICT, {
           expectedRevision: session.finalRevision,
           currentRevision: canvas.revision,
         });
@@ -524,7 +518,7 @@ export class AgentSessionStore {
         where: { id: canvas.id, revision: session.finalRevision },
         data: { graph: graph as Prisma.InputJsonValue, revision: { increment: 1 } },
       });
-      if (claimed.count !== 1) throw new DomainError('AGENT_UNDO_REVISION_CONFLICT', '画布已被其他修改更新，无法整次撤销', HttpStatus.CONFLICT);
+      if (claimed.count !== 1) throw new DomainError('AGENT_UNDO_REVISION_CONFLICT', '画布已被其他修改更新，无法撤销本轮修改', HttpStatus.CONFLICT);
       await transaction.assetReference.deleteMany({ where: { canvasId: canvas.id } });
       if (references.length) {
         await transaction.assetReference.createMany({ data: references.map((reference) => ({ ...reference, canvasId: canvas.id })) });
