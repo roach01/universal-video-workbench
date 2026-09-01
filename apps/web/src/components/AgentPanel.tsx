@@ -636,6 +636,7 @@ export default function AgentPanel({
   }, undefined);
   const activity = session ? activityFromEvent(latestEvent, session.status) : null;
   const livePhase: AgentLivePhase = session?.status === 'STOPPING' ? '停止中' : pendingQuestion ? '等待你' : activity?.phase ?? '准备中';
+  const liveStatusText = livePhase === '调用工具' ? activity?.message ?? livePhase : livePhase;
   const warningEvents = events.filter((event) => event.type === 'warning').flatMap((event) => {
     const payload = record(event.payload);
     return typeof payload.message === 'string' ? [payload.message] : [];
@@ -778,7 +779,7 @@ export default function AgentPanel({
         </div>}
         {timeline.length === 0 && <div className="agent-transcript-empty"><Bot size={14} /><span><strong>尚未发出可见内容</strong><small>模型文本或工具调用到达后，会按发生顺序显示在这里。</small></span></div>}
         {(warnings.length > 0 || session.errorMessage) && <div className="agent-warnings"><span>提醒</span>{session.errorMessage && <p><CircleAlert size={12} />{session.errorMessage}</p>}{warnings.map((warning) => <p key={warning}><CircleAlert size={12} />{warning}</p>)}</div>}
-        {active && <div className={`agent-transcript-loading phase-${livePhase}`} aria-label="Agent 进行中"><LoaderCircle className="spin" size={14} /><span>{livePhase}</span></div>}
+        {active && <div className={`agent-transcript-loading phase-${livePhase}`} aria-label="Agent 进行中"><LoaderCircle className="spin" size={14} /><span>{liveStatusText}</span></div>}
       </>}
     </div>
     {active && pendingQuestion ? <AgentQuestionComposer question={pendingQuestion} busy={busy === 'answer'} stopping={busy === 'stop' || session.status === 'STOPPING'} onAnswer={onAnswer} onStop={onStop} /> : active ? <div className="agent-steer" aria-label="Agent 输入操作">

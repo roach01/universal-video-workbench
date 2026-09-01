@@ -364,6 +364,27 @@ describe('AgentPanel', () => {
     expect(screen.queryByLabelText('Agent 实时进度')).not.toBeInTheDocument();
   });
 
+  it('shows the exact tool name in the live loader while a tool call is pending', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '画布编排', status: 'RUNNING', prompt: '编排', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[{
+        seq: 1,
+        type: 'tool.started',
+        payload: { role: 'director', name: 'canvas.inspect', callId: 'inspect-1' },
+        createdAt: now,
+      }]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.getByLabelText('Agent 进行中')).toHaveTextContent('正在调用 canvas.inspect');
+  });
+
   it('keeps transport diagnostics out of the conversation UI', () => {
     const now = new Date().toISOString();
     render(<AgentPanel
