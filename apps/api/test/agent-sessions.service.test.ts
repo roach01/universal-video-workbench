@@ -190,10 +190,20 @@ describe('AgentSessionsService', () => {
       appendSessionEvent: vi.fn().mockResolvedValue(undefined),
       applyOperations: vi.fn(),
     };
-    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const runtime = { interrupt: vi.fn().mockResolvedValue(true) };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
     const invokeTool = (service as unknown as {
       handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
     }).handleDirectorTool.bind(service);
+    const control = {
+      finishRequested: false,
+      warnings: [],
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      workflowKind: 'story-video',
+      storyApprovalRequired: true,
+      storyApproved: false,
+    } as Record<string, unknown> & { blockingError?: { code?: string } };
 
     await expect(invokeTool(
       { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
@@ -206,18 +216,12 @@ describe('AgentSessionsService', () => {
         }],
       },
       { threadId: 'director', turnId: 'turn-1', callId: 'create-before-approval' },
-      {
-        finishRequested: false,
-        warnings: [],
-        focusMode: false,
-        focusNodeIds: new Set<string>(),
-        workflowKind: 'story-video',
-        storyApprovalRequired: true,
-        storyApproved: false,
-      },
+      control,
     )).rejects.toMatchObject({ code: 'AGENT_STORY_APPROVAL_REQUIRED' });
 
     expect(store.applyOperations).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director'));
+    expect(control.blockingError?.code).toBe('AGENT_STORY_APPROVAL_REQUIRED');
   });
 
   it('keeps every production mutation and finish action behind the same story approval gate', async () => {
@@ -1452,6 +1456,81 @@ describe('AgentSessionsService', () => {
     expect(order.slice(1, 3).sort()).toEqual(['interrupt:director', 'interrupt:story']);
     expect(order[3]).toBe('finish');
     expect(result).toBe(stopped);
+  });
+
+  it('fails after the first blocked story approval instead of retrying or asking a fallback question', async () => {
+    const graph: CanvasGraph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => { settle = resolve; });
+    const now = new Date('2026-09-01T00:00:00.000Z').toISOString();
+    const queued = {
+      id: 'session-story-blocked', projectId: 'project-1', title: '制作短剧', status: 'QUEUED', prompt: '制作一部竖屏短剧',
+      brainType: 'codex', textProviderConfigId: null, startRevision: 1, finalRevision: null, lease: 1,
+      modelId: 'gpt-5.6-sol', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
+      startedAt: null, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+    } as const;
+    const store = {
+      create: vi.fn().mockResolvedValue(queued),
+      getRecord: vi.fn().mockResolvedValue(queued),
+      transition: vi.fn().mockResolvedValue(queued),
+      registerThread: vi.fn().mockResolvedValue(undefined),
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      inspectCanvas: vi.fn().mockResolvedValue({ revision: 1, graph }),
+      complete: vi.fn().mockResolvedValue(queued),
+      fail: vi.fn(async () => { settle(); return queued; }),
+    };
+    let toolHandler!: (name: string, args: unknown, context: { threadId: string; turnId: string; callId: string }) => Promise<unknown>;
+    const runtime = {
+      startThread: vi.fn(async (input: { toolHandler: typeof toolHandler }) => {
+        toolHandler = input.toolHandler;
+        return 'director-thread';
+      }),
+      retainThread: vi.fn().mockResolvedValue(vi.fn()),
+      runTurn: vi.fn(async () => {
+        await toolHandler('user.ask', {
+          purpose: 'story-approval', header: '确认剧本方案', question: '是否进入制作？', proposal: storyProposal,
+          options: [
+            { label: '确认制作', description: '按方案制作', action: 'approve' },
+            { label: '继续修改', description: '先调整剧本', action: 'revise' },
+          ],
+        }, { threadId: 'director-thread', turnId: 'turn-1', callId: 'approval-without-review' }).catch(() => undefined);
+        return { turnId: 'turn-1', status: 'completed', text: '', error: null };
+      }),
+      flushCollaborationEvents: vi.fn().mockResolvedValue(undefined),
+      interrupt: vi.fn().mockResolvedValue(true),
+      forgetThreadTree: vi.fn().mockResolvedValue(undefined),
+    };
+    const providers = {
+      getStatus: vi.fn().mockResolvedValue({ state: 'CONNECTED', proxyUrl: null }),
+      models: vi.fn().mockResolvedValue([{
+        id: 'gpt-5.6-sol', isDefault: true, defaultReasoningEffort: 'high',
+        supportedReasoningEfforts: [{ effort: 'high', description: '' }],
+      }]),
+    };
+    const prisma = {
+      agentProviderSetting: {
+        findUnique: vi.fn().mockResolvedValue({ modelId: 'gpt-5.6-sol', reasoningEffort: 'high', proxyUrl: null }),
+        upsert: vi.fn(),
+      },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      skill: { findMany: vi.fn().mockResolvedValue([]) },
+      user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: null }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const service = new AgentSessionsService(store as never, runtime as never, providers as never, {} as never, prisma as never);
+
+    await service.start('user-1', 'project-1', { prompt: queued.prompt, brain: { type: 'codex' }, referencedNodeIds: [] });
+    await settled;
+
+    expect(runtime.runTurn).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director-thread'));
+    expect(store.fail).toHaveBeenCalledWith(
+      'user-1', queued.id, 1, 'AGENT_STORY_REVIEW_REQUIRED',
+      expect.stringContaining('必须先由 Director 自己编写任务提示词'),
+    );
+    expect(store.appendSessionEvent.mock.calls.some((call) => call[3] === 'agent.question')).toBe(false);
+    expect(store.complete).not.toHaveBeenCalled();
   });
 
   it('starts Director first and lets Director create the subagent task prompt', async () => {

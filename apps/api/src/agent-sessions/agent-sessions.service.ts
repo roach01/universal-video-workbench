@@ -228,6 +228,7 @@ interface DirectorControl {
   referenceAssetNodeIds?: Set<string>;
   visionEnabled?: boolean;
   waitingForAnswer?: Promise<AgentQuestionResolution>;
+  blockingError?: DomainError;
 }
 
 interface AgentQuestionResult {
@@ -541,6 +542,7 @@ export class AgentSessionsService {
       while (completionAttempts < 3 && !control.finishRequested) {
         const turn = await this.runAgentTurn(userId, sessionId, lease, 'director', directorThreadId, nextMessage, control);
         await this.runtime.flushCollaborationEvents(userId, directorThreadId);
+        if (control.blockingError) throw control.blockingError;
         const waitingForAnswer = control.waitingForAnswer;
         if (waitingForAnswer) {
           const resolution = await waitingForAnswer;
@@ -709,6 +711,12 @@ export class AgentSessionsService {
         role: 'director', name, callId: toolContext.callId,
         message: error instanceof Error ? error.message.slice(0, 2_000) : '工具调用失败',
       }).catch(() => undefined);
+      if (error instanceof DomainError
+        && (error.code === 'AGENT_STORY_REVIEW_REQUIRED' || error.code === 'AGENT_STORY_APPROVAL_REQUIRED')
+        && !control.blockingError) {
+        control.blockingError = error;
+        setImmediate(() => { void this.runtime.interrupt?.(binding.userId, binding.threadId).catch(() => false); });
+      }
       throw error;
     }
   }

@@ -1,11 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CodexAgentRuntime, codexDynamicToolContent } from '../src/codex/codex-agent-runtime.js';
 
-function fakeClient(options: { completionOnly?: boolean; neverCompletes?: boolean; visibleChannels?: boolean; tokenUsage?: boolean } = {}) {
+function fakeClient(options: {
+  completionOnly?: boolean;
+  neverCompletes?: boolean;
+  visibleChannels?: boolean;
+  tokenUsage?: boolean;
+  persistedItems?: unknown[];
+} = {}) {
   let notification: ((method: string, params: unknown) => void) | undefined;
   let requestHandler: ((method: string, params: unknown) => Promise<unknown>) | undefined;
   const request = vi.fn(async (method: string, _params?: unknown, _timeoutMs?: number) => {
     if (method === 'thread/start') return { thread: { id: 'thread-1' } };
+    if (method === 'thread/items/list') return {
+      data: (options.persistedItems ?? []).map((item) => ({ turnId: 'turn-1', item })),
+      nextCursor: null,
+      backwardsCursor: null,
+    };
     if (method === 'turn/start') {
       if (options.neverCompletes) {
         queueMicrotask(() => {
@@ -262,6 +273,46 @@ describe('CodexAgentRuntime', () => {
     });
     expect(events[2]?.payload).toMatchObject({ agentId: 'child-1', delta: '素材足够。' });
     expect(events[4]?.payload).toMatchObject({ agentId: 'child-1', output: '素材足够。' });
+  });
+
+  it('restores a completed native subagent from durable thread items before story approval', async () => {
+    const client = fakeClient({
+      persistedItems: [
+        {
+          type: 'collabAgentToolCall', id: 'spawn-1', tool: 'spawnAgent', status: 'completed',
+          senderThreadId: 'thread-1', receiverThreadIds: ['child-1'], prompt: '只读分析短剧剧本的冲突、节拍与结局',
+          model: 'gpt-5.6-sol', reasoningEffort: 'low', agentsStates: {},
+        },
+        { type: 'subAgentActivity', id: 'activity-1', kind: 'completed', agentThreadId: 'child-1', agentPath: '剧本分析' },
+      ],
+    });
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const toolHandler = vi.fn(async () => ({ observedEvents: events.map((event) => event.type) }));
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      dynamicTools: [{ type: 'namespace', name: 'user', description: 'User tools', tools: [] }],
+      toolHandler,
+      onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+
+    const response = await client.callTool({
+      threadId, turnId: 'turn-1', callId: 'approve-1', namespace: 'user', tool: 'ask',
+      arguments: { purpose: 'story-approval' },
+    });
+
+    expect(client.request).toHaveBeenCalledWith('thread/items/list', {
+      threadId, cursor: null, limit: 100, sortDirection: 'asc',
+    }, 10_000);
+    expect(events.map((event) => event.type)).toEqual(['agent.started', 'tool.completed', 'agent.completed']);
+    expect(events[2]?.payload).toMatchObject({
+      agentId: 'child-1', task: '只读分析短剧剧本的冲突、节拍与结局',
+    });
+    expect(response).toEqual({
+      contentItems: [{ type: 'inputText', text: '{"observedEvents":["agent.started","tool.completed","agent.completed"]}' }],
+      success: true,
+    });
   });
 
   it('reports a failed spawn as both a failed tool call and a failed child Agent', async () => {
