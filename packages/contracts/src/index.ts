@@ -390,6 +390,65 @@ function assertCanvasOperationGraph(graph: CanvasGraph): void {
   if (graph.nodes.some((node) => visit(node.id))) throw new Error('画布操作会产生循环依赖');
 }
 
+const CANVAS_LAYOUT_DENSE_LAYER_THRESHOLD = 4;
+const CANVAS_LAYOUT_ITEMS_PER_BAND = 4;
+const CANVAS_LAYOUT_MIN_GUTTER = 40;
+
+type CanvasLayoutOperation = Extract<CanvasOperation, { type: 'canvas.layout' }>;
+
+function canvasOperationNodeSize(node: CanvasNode): { width: number; height: number } {
+  const hasImageResult = node.type === 'generate.image'
+    && node.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'IMAGE');
+  const hasVideoResult = node.type === 'generate.video'
+    && node.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'VIDEO');
+  const fallback = hasVideoResult
+    ? { width: 320, height: 288 }
+    : hasImageResult
+      ? { width: 248, height: 328 }
+      : node.type === 'asset.reference'
+        ? { width: 232, height: 188 }
+        : node.type === 'input.text'
+          ? { width: 248, height: 164 }
+          : { width: 216, height: 98 };
+  return { width: node.width ?? fallback.width, height: node.height ?? fallback.height };
+}
+
+function packCanvasOperationLayer(nodes: CanvasNode[], operation: CanvasLayoutOperation): {
+  positions: Map<string, { primary: number; cross: number }>;
+  primaryExtent: number;
+} {
+  const itemsPerBand = nodes.length > CANVAS_LAYOUT_DENSE_LAYER_THRESHOLD ? CANVAS_LAYOUT_ITEMS_PER_BAND : nodes.length;
+  const bands = Array.from({ length: Math.ceil(nodes.length / itemsPerBand) }, (_, index) => {
+    const items = nodes.slice(index * itemsPerBand, (index + 1) * itemsPerBand);
+    let cross = 0;
+    const positions = items.map((node, itemIndex) => {
+      const size = canvasOperationNodeSize(node);
+      const position = cross;
+      if (itemIndex < items.length - 1) {
+        const crossSize = operation.direction === 'RIGHT' ? size.height : size.width;
+        cross += Math.max(operation.nodeGap, crossSize + CANVAS_LAYOUT_MIN_GUTTER);
+      }
+      return { node, size, cross: position };
+    });
+    const last = positions.at(-1)!;
+    const lastCrossSize = operation.direction === 'RIGHT' ? last.size.height : last.size.width;
+    return {
+      positions,
+      primarySize: Math.max(...positions.map(({ size }) => operation.direction === 'RIGHT' ? size.width : size.height)),
+      crossExtent: last.cross + lastCrossSize,
+    };
+  });
+  const crossExtent = Math.max(...bands.map((band) => band.crossExtent));
+  const positions = new Map<string, { primary: number; cross: number }>();
+  let primary = 0;
+  bands.forEach((band, bandIndex) => {
+    const crossOffset = (crossExtent - band.crossExtent) / 2;
+    for (const item of band.positions) positions.set(item.node.id, { primary, cross: crossOffset + item.cross });
+    if (bandIndex < bands.length - 1) primary += Math.max(operation.layerGap, band.primarySize + CANVAS_LAYOUT_MIN_GUTTER);
+  });
+  return { positions, primaryExtent: primary + bands.at(-1)!.primarySize };
+}
+
 function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<string, string>>): CanvasNode {
   const resolveId = (id: string) => idMap[id] ?? id;
   const rewriteTokens = (value: unknown) => typeof value === 'string'
@@ -559,14 +618,21 @@ export function applyCanvasOperationBatch(
             if (remaining === 0) queue.push(target);
           }
         }
-        const layerCounts = new Map<number, number>();
+        const layers = new Map<number, CanvasNode[]>();
         for (const node of graph.nodes) {
           const layerIndex = layer.get(node.id) ?? 0;
-          const itemIndex = layerCounts.get(layerIndex) ?? 0;
-          layerCounts.set(layerIndex, itemIndex + 1);
-          node.position = operation.direction === 'RIGHT'
-            ? { x: operation.origin.x + layerIndex * operation.layerGap, y: operation.origin.y + itemIndex * operation.nodeGap }
-            : { x: operation.origin.x + itemIndex * operation.nodeGap, y: operation.origin.y + layerIndex * operation.layerGap };
+          layers.set(layerIndex, [...(layers.get(layerIndex) ?? []), node]);
+        }
+        let primary = operation.direction === 'RIGHT' ? operation.origin.x : operation.origin.y;
+        for (const [, nodes] of [...layers.entries()].sort(([left], [right]) => left - right)) {
+          const packed = packCanvasOperationLayer(nodes, operation);
+          for (const node of nodes) {
+            const position = packed.positions.get(node.id)!;
+            node.position = operation.direction === 'RIGHT'
+              ? { x: primary + position.primary, y: operation.origin.y + position.cross }
+              : { x: operation.origin.x + position.cross, y: primary + position.primary };
+          }
+          primary += Math.max(operation.layerGap, packed.primaryExtent + CANVAS_LAYOUT_MIN_GUTTER);
         }
         operations.push(operation);
         break;

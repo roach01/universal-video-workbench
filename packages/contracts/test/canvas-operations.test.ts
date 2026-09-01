@@ -232,4 +232,51 @@ describe('canvas agent operations', () => {
       'node.update', 'canvas.move', 'group.create', 'group.remove', 'edge.disconnect', 'node.delete', 'canvas.layout',
     ]);
   });
+
+  it('wraps dense generated layers and keeps large result nodes from overlapping', () => {
+    const images: CanvasGraph['nodes'] = Array.from({ length: 10 }, (_, index) => ({
+      id: `image-${index + 1}`,
+      type: 'generate.image' as const,
+      name: `图片 ${index + 1}`,
+      position: { x: 0, y: 0 },
+      width: 248,
+      height: 328,
+      config: { prompt: `镜头 ${index + 1}`, size: '9:16' as const, resolution: '1k' as const, imageAssetIds: [] },
+    }));
+    const graph: CanvasGraph = {
+      ...emptyGraph,
+      nodes: [
+        { id: 'source', type: 'input.text', name: '剧本', position: { x: 0, y: 0 }, width: 248, height: 164, config: { text: '十个镜头' } },
+        ...images,
+        { id: 'sink', type: 'output', name: '成片', position: { x: 0, y: 0 }, width: 216, height: 98, config: {} },
+      ],
+      edges: images.flatMap((node) => [
+        { id: `source-${node.id}`, source: 'source', target: node.id },
+        { id: `${node.id}-sink`, source: node.id, target: 'sink' },
+      ]),
+    };
+
+    const result = applyCanvasOperationBatch(graph, {
+      requestId: 'layout-dense-artifacts',
+      operations: [{ type: 'canvas.layout', direction: 'RIGHT', origin: { x: 10, y: 20 }, layerGap: 300, nodeGap: 160 }],
+    });
+    const placed = result.graph.nodes.filter((node) => node.id.startsWith('image-'));
+    const xCounts = new Map<number, number>();
+    for (const node of placed) xCounts.set(node.position.x, (xCounts.get(node.position.x) ?? 0) + 1);
+
+    expect(xCounts.size).toBeGreaterThan(1);
+    expect(Math.max(...xCounts.values())).toBeLessThanOrEqual(4);
+    for (let index = 0; index < placed.length; index += 1) {
+      const current = placed[index]!;
+      for (const other of placed.slice(index + 1)) {
+        const separate = current.position.x + current.width! <= other.position.x
+          || other.position.x + other.width! <= current.position.x
+          || current.position.y + current.height! <= other.position.y
+          || other.position.y + other.height! <= current.position.y;
+        expect(separate).toBe(true);
+      }
+    }
+    const sink = result.graph.nodes.find((node) => node.id === 'sink')!;
+    expect(sink.position.x).toBeGreaterThan(Math.max(...placed.map((node) => node.position.x + node.width!)));
+  });
 });
