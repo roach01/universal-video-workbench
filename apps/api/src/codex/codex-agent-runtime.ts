@@ -736,6 +736,16 @@ export class CodexAgentRuntime {
           if (entry.item.type === 'collabAgentToolCall') {
             this.receiveThreadItem(state, entry.item, entry.item.status === 'inProgress' ? 'started' : 'completed');
           } else if (entry.item.type === 'subAgentActivity') {
+            const childRootThreadId = state.threadRoots.get(entry.item.agentThreadId) ?? rootThreadId;
+            state.threadRoots.set(entry.item.agentThreadId, childRootThreadId);
+            this.ensureAgent(state, entry.item.agentThreadId, {
+              rootThreadId: childRootThreadId,
+              parentThreadId: rootThreadId,
+              name: entry.item.agentPath.split('/').filter(Boolean).at(-1) ?? '子 Agent',
+              taskPrompt: entry.item.agentPath,
+              modelId: state.models.get(rootThreadId) ?? null,
+              reasoningEffort: 'low',
+            });
             this.receiveThreadItem(state, entry.item, 'completed');
           }
         }

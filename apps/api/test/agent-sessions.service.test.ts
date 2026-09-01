@@ -374,7 +374,7 @@ describe('AgentSessionsService', () => {
     });
     recordCollaborationEvent(control, {
       type: 'agent.completed',
-      payload: { role: 'subagent', agentId: 'story-planner-1', name: '剧本策划', task: '分析短剧的角色目标、核心冲突、节拍和反转是否成立' },
+      payload: { role: 'subagent', agentId: 'story-planner-1', name: 'script_analysis', task: '/root/script_analysis' },
     });
     recordCollaborationEvent(control, {
       type: 'agent.completed',

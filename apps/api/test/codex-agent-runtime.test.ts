@@ -278,12 +278,8 @@ describe('CodexAgentRuntime', () => {
   it('restores a completed native subagent from durable thread items before story approval', async () => {
     const client = fakeClient({
       persistedItems: [
-        {
-          type: 'collabAgentToolCall', id: 'spawn-1', tool: 'spawnAgent', status: 'completed',
-          senderThreadId: 'thread-1', receiverThreadIds: ['child-1'], prompt: '只读分析短剧剧本的冲突、节拍与结局',
-          model: 'gpt-5.6-sol', reasoningEffort: 'low', agentsStates: {},
-        },
-        { type: 'subAgentActivity', id: 'activity-1', kind: 'completed', agentThreadId: 'child-1', agentPath: '剧本分析' },
+        { type: 'subAgentActivity', id: 'activity-started', kind: 'started', agentThreadId: 'child-1', agentPath: '/root/script_analysis' },
+        { type: 'subAgentActivity', id: 'activity-completed', kind: 'completed', agentThreadId: 'child-1', agentPath: '/root/script_analysis' },
       ],
     });
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
@@ -305,12 +301,12 @@ describe('CodexAgentRuntime', () => {
     expect(client.request).toHaveBeenCalledWith('thread/items/list', {
       threadId, cursor: null, limit: 100, sortDirection: 'asc',
     }, 10_000);
-    expect(events.map((event) => event.type)).toEqual(['agent.started', 'tool.completed', 'agent.completed']);
+    expect(events.map((event) => event.type)).toEqual(['agent.started', 'agent.progress', 'agent.completed']);
     expect(events[2]?.payload).toMatchObject({
-      agentId: 'child-1', task: '只读分析短剧剧本的冲突、节拍与结局',
+      agentId: 'child-1', task: '/root/script_analysis',
     });
     expect(response).toEqual({
-      contentItems: [{ type: 'inputText', text: '{"observedEvents":["agent.started","tool.completed","agent.completed"]}' }],
+      contentItems: [{ type: 'inputText', text: '{"observedEvents":["agent.started","agent.progress","agent.completed"]}' }],
       success: true,
     });
   });
