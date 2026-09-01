@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useState } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CanvasGraph } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 
 const { apiJsonMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn() }));
@@ -22,11 +23,12 @@ vi.mock('../store/session', () => ({
 }));
 
 vi.mock('../components/WorkflowCanvas', () => ({
-  default: (props: { runs?: Array<{ id: string }> }) => {
+  default: (props: { runs?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void }) => {
     const [selected, setSelected] = useState(false);
     const runtimeRuns = props.runs ?? [];
     return <>
       <button type="button" onClick={() => setSelected(true)}>{selected ? '测试节点已选中' : '选择测试节点'}</button>
+      <button type="button" onClick={() => props.onGraphChange({ ...graph, nodes: graph.nodes.map((node) => ({ ...node, config: { text: 'changed' } })) })}>修改测试画布</button>
       <output aria-label="画布运行">{runtimeRuns.map((run) => run.id).join(',')}</output>
     </>;
   },
@@ -98,5 +100,36 @@ describe('CanvasPage state continuity', () => {
     );
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
+  });
+
+  it('saves the latest local graph immediately when requested', async () => {
+    const now = '2026-08-25T00:00:00.000Z';
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph: CanvasGraph } }) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvas' && options?.method === 'put') {
+        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: options.json?.graph, updatedAt: now });
+      }
+      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
+      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
+          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await within(view.container).findByRole('button', { name: '修改测试画布' }));
+    fireEvent.click(within(view.container).getByRole('button', { name: '立即保存' }));
+
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/canvas', expect.objectContaining({
+      method: 'put',
+      json: expect.objectContaining({ revision: 1, graph: expect.objectContaining({ nodes: [expect.objectContaining({ config: { text: 'changed' } })] }) }),
+    })));
+    expect(within(view.container).getByText('已自动保存')).toBeVisible();
   });
 });

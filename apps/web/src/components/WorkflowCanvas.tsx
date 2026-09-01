@@ -189,7 +189,7 @@ const toGroupNode = (group: CanvasGroup, childCount: number): WorkflowGroupNode 
   data: { name: group.name, childCount },
 });
 
-const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasGraph['viewport']): CanvasGraph => {
+export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasGraph['viewport']): CanvasGraph => {
   const content = nodes.filter(isWorkflowNode);
   const groups = nodes.filter(isWorkflowGroup);
   return canvasGraphSchema.parse({
@@ -202,8 +202,8 @@ const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasG
         ...(node.data.resultSnapshot ? { resultSnapshot: node.data.resultSnapshot } : {}),
         type: node.data.nodeType,
         position: node.position,
-        width: size.width,
-        ...(node.height ? { height: size.height } : {}),
+        width: clamp(size.width, 200, 1_600),
+        ...(node.height ? { height: clamp(size.height, 96, 1_600) } : {}),
         ...(node.parentId ? { groupId: node.parentId } : {}),
         disabled: Boolean(node.data.disabled),
         config: node.data.config,
@@ -446,10 +446,14 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   useEffect(() => {
     if (readOnly) return undefined;
     const timer = window.setTimeout(() => {
-      try { onGraphChange(toCanvasGraph(nodes, edges, canvasViewport)); } catch { /* incomplete edits remain local until valid */ }
+      try {
+        onGraphChange(toCanvasGraph(nodes, edges, canvasViewport));
+      } catch (error) {
+        onToast(error instanceof Error ? `画布暂时无法保存：${error.message}` : '画布暂时无法保存：数据校验失败');
+      }
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [canvasViewport, edges, nodes, onGraphChange, readOnly]);
+  }, [canvasViewport, edges, nodes, onGraphChange, onToast, readOnly]);
 
   useEffect(() => {
     setNodes((items) => items.map((node) => {

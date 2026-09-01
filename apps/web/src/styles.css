@@ -400,6 +400,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-project small { margin-top: 1px; color: var(--muted); font-size: var(--font-size-caption); }
 .save-state { display: flex; align-items: center; gap: 6px; padding: 0 7px; color: var(--muted); font-size: var(--font-size-label); }
 .save-state.error { color: var(--danger); }
+.save-now-button { display: inline-flex; min-height: 30px; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--muted-strong); font-size: var(--font-size-caption); }
+.save-now-button:hover { border-color: var(--border-strong); background: var(--fg-soft); color: var(--fg); }
+.save-now-button:disabled { opacity: .38; cursor: not-allowed; }
 .latest-run { display: flex; min-height: 36px; align-items: center; gap: 7px; padding: 0 9px; border-radius: 8px; background: transparent; color: var(--muted); font-size: var(--font-size-label); }
 .latest-run:hover { background: var(--fg-soft); color: var(--fg); }
 .latest-run > span, .run-dot { width: 6px; height: 6px; border-radius: 50%; background: #66716c; }
