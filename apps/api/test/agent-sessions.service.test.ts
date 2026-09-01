@@ -463,7 +463,7 @@ describe('AgentSessionsService', () => {
     expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director');
   });
 
-  it('resolves @ node references against the bound canvas before steering Director', async () => {
+  it('automatically resolves an exact @ filename against the bound canvas before steering Director', async () => {
     const store = {
       getRecord: vi.fn().mockResolvedValue({ directorThreadId: 'director', status: 'RUNNING', lease: 2 }),
       get: vi.fn().mockResolvedValue({ id: 'session-1', status: 'RUNNING' }),
@@ -484,7 +484,7 @@ describe('AgentSessionsService', () => {
     };
     (service as unknown as { directorControls: Map<string, typeof control> }).directorControls.set('session-1', control);
 
-    await service.message('user-1', 'session-1', { message: '用 @白白.png 制作30秒短剧', referencedNodeIds: ['node-1'] });
+    await service.message('user-1', 'session-1', { message: '用 @白白.png 制作30秒短剧', referencedNodeIds: [] });
 
     expect(runtime.steer).toHaveBeenCalledWith('user-1', 'director', expect.stringContaining('"id":"node-1"'));
     expect(runtime.steer.mock.calls[0]?.[2]).toContain('"name":"白白.png"');
@@ -493,6 +493,93 @@ describe('AgentSessionsService', () => {
     }));
     expect(control.workflowKind).toBe('story-video');
     expect(control.referenceAssetNodeIds.has('node-1')).toBe(true);
+  });
+
+  it('automatically resolves exact @ filenames when starting a new Agent session', async () => {
+    const graph: CanvasGraph = {
+      nodes: [
+        { id: 'male-lead', type: 'asset.reference', name: '白白1.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        { id: 'villain', type: 'asset.reference', name: '姚昊2.png', position: { x: 200, y: 0 }, config: { assetIds: ['asset-2'] } },
+      ],
+      edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const store = { create: vi.fn().mockResolvedValue({ id: 'session-1' }) };
+    const textProviders = { resolveAgentConnection: vi.fn().mockResolvedValue({
+      connection: { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret' },
+      availableModels: ['deepseek-v4-pro'], supportsVision: true,
+    }) };
+    const prisma = {
+      project: { findFirst: vi.fn().mockResolvedValue({ canvas: { graph } }) },
+      agentProviderSetting: { findUnique: vi.fn().mockResolvedValue({ proxyUrl: null }) },
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, textProviders as never, prisma as never);
+    const execute = vi.fn().mockResolvedValue(undefined);
+    Reflect.set(service, 'execute', execute);
+
+    await service.start('user-1', 'project-1', {
+      prompt: '@白白1.png 为男主，@姚昊2.png 为反派，制作古装武侠短剧',
+      brain: { type: 'text', textProviderConfigId: 'provider-1', modelId: 'deepseek-v4-pro', reasoningEffort: 'high' },
+      referencedNodeIds: [],
+    });
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+
+    expect(execute.mock.calls[0]?.[3]).toEqual([
+      expect.objectContaining({ id: 'male-lead', name: '白白1.png' }),
+      expect.objectContaining({ id: 'villain', name: '姚昊2.png' }),
+    ]);
+  });
+
+  it('rejects an unknown @ image filename before steering Director', async () => {
+    const store = {
+      getRecord: vi.fn().mockResolvedValue({ directorThreadId: 'director', status: 'RUNNING', lease: 2 }),
+      get: vi.fn().mockResolvedValue({ id: 'session-1', status: 'RUNNING' }),
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      inspectCanvas: vi.fn().mockResolvedValue({
+        revision: 4,
+        graph: {
+          nodes: [{ id: 'node-1', type: 'asset.reference', name: '白白1.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } }],
+          edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+        },
+      }),
+    };
+    const runtime = { steer: vi.fn().mockResolvedValue(true) };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
+
+    await expect(service.message('user-1', 'session-1', {
+      message: '@nanka2.png 为女主', referencedNodeIds: [],
+    })).rejects.toMatchObject({ code: 'AGENT_NODE_REFERENCE_NAME_NOT_FOUND', status: 422 });
+    expect(runtime.steer).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit @ selection when multiple canvas nodes have the same filename', async () => {
+    const store = {
+      getRecord: vi.fn().mockResolvedValue({ directorThreadId: 'director', status: 'RUNNING', lease: 2 }),
+      get: vi.fn().mockResolvedValue({ id: 'session-1', status: 'RUNNING' }),
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      inspectCanvas: vi.fn().mockResolvedValue({
+        revision: 4,
+        graph: {
+          nodes: [
+            { id: 'node-1', type: 'asset.reference', name: '白白1.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+            { id: 'node-2', type: 'asset.reference', name: '白白1.png', position: { x: 200, y: 0 }, config: { assetIds: ['asset-2'] } },
+          ],
+          edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+        },
+      }),
+    };
+    const runtime = { steer: vi.fn().mockResolvedValue(true) };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
+
+    await expect(service.message('user-1', 'session-1', {
+      message: '@白白1.png 为男主', referencedNodeIds: [],
+    })).rejects.toMatchObject({ code: 'AGENT_NODE_REFERENCE_AMBIGUOUS', status: 422 });
+    expect(runtime.steer).not.toHaveBeenCalled();
+
+    await service.message('user-1', 'session-1', {
+      message: '@白白1.png 为男主', referencedNodeIds: ['node-2'],
+    });
+    expect(runtime.steer.mock.calls[0]?.[2]).toContain('"id":"node-2"');
+    expect(runtime.steer.mock.calls[0]?.[2]).not.toContain('"id":"node-1"');
   });
 
   it('invalidates an approved story when an active steering message changes story structure', async () => {

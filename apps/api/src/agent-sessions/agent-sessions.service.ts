@@ -272,7 +272,7 @@ export class AgentSessionsService {
   ) {}
 
   async start(userId: string, projectId: string, input: CreateAgentSessionInput): Promise<AgentSessionDto> {
-    const referencedNodes = await this.projectReferencedNodes(userId, projectId, input.referencedNodeIds);
+    const referencedNodes = await this.projectReferencedNodes(userId, projectId, input.referencedNodeIds, input.prompt);
     const selection = await this.resolveSelection(userId, input.brain);
     const session = await this.store.create(userId, projectId, {
       prompt: input.prompt,
@@ -324,7 +324,8 @@ export class AgentSessionsService {
         HttpStatus.CONFLICT,
       );
     }
-    const referencedNodes = await this.sessionReferencedNodes(userId, sessionId, input.referencedNodeIds);
+    const referencedNodes = await this.sessionReferencedNodes(userId, sessionId, input.referencedNodeIds, input.message);
+    const referencedNodeIds = referencedNodes.map((node) => node.id);
     if (['STOPPED', 'SUCCEEDED', 'FAILED'].includes(session.status)) {
       const selection = await this.resolveStoredSelection(userId, session);
       const resumed = await this.store.resume(userId, sessionId);
@@ -332,7 +333,7 @@ export class AgentSessionsService {
         role: 'user',
         text: input.message,
         continued: true,
-        referencedNodeIds: input.referencedNodeIds,
+        referencedNodeIds,
         referencedNodes: referencedNodes.map(({ id, name, type }) => ({ id, name, type })),
       });
       queueMicrotask(() => { void this.execute(userId, sessionId, selection, referencedNodes, { message: input.message }); });
@@ -369,7 +370,7 @@ export class AgentSessionsService {
     await this.store.appendSessionEvent(userId, sessionId, session.lease, 'agent.message', {
       role: 'user',
       text: input.message,
-      referencedNodeIds: input.referencedNodeIds,
+      referencedNodeIds,
       referencedNodes: referencedNodes.map(({ id, name, type }) => ({ id, name, type })),
     });
     return this.store.get(userId, sessionId);
@@ -1793,25 +1794,57 @@ export class AgentSessionsService {
     };
   }
 
-  private async projectReferencedNodes(userId: string, projectId: string, nodeIds: string[]): Promise<AgentReferencedNode[]> {
-    if (!nodeIds.length) return [];
+  private async projectReferencedNodes(userId: string, projectId: string, nodeIds: string[], prompt = ''): Promise<AgentReferencedNode[]> {
+    if (!nodeIds.length && !prompt.includes('@')) return [];
     const project = await this.prisma.project.findFirst({
       where: { id: projectId, userId, deletedAt: null },
       select: { canvas: { select: { graph: true } } },
     });
     if (!project?.canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
-    return this.resolveReferencedNodes(canvasGraphSchema.parse(project.canvas.graph), nodeIds);
+    return this.resolveReferencedNodes(canvasGraphSchema.parse(project.canvas.graph), nodeIds, prompt);
   }
 
-  private async sessionReferencedNodes(userId: string, sessionId: string, nodeIds: string[]): Promise<AgentReferencedNode[]> {
-    if (!nodeIds.length) return [];
+  private async sessionReferencedNodes(userId: string, sessionId: string, nodeIds: string[], prompt = ''): Promise<AgentReferencedNode[]> {
+    if (!nodeIds.length && !prompt.includes('@')) return [];
     const { graph } = await this.store.inspectCanvas(userId, sessionId);
-    return this.resolveReferencedNodes(graph, nodeIds);
+    return this.resolveReferencedNodes(graph, nodeIds, prompt);
   }
 
-  private resolveReferencedNodes(graph: CanvasGraph, nodeIds: string[]): AgentReferencedNode[] {
+  private resolveReferencedNodes(graph: CanvasGraph, nodeIds: string[], prompt = ''): AgentReferencedNode[] {
     const byId = new Map(graph.nodes.map((node) => [node.id, node]));
-    return [...new Set(nodeIds)].map((id) => {
+    const normalizedPrompt = prompt.normalize('NFKC');
+    const nodesByName = new Map<string, CanvasGraph['nodes']>();
+    for (const node of graph.nodes) {
+      const name = node.name.normalize('NFKC').toLocaleLowerCase();
+      nodesByName.set(name, [...(nodesByName.get(name) ?? []), node]);
+    }
+    const explicitIds = new Set(nodeIds);
+    const imageMentions = [...normalizedPrompt.matchAll(/@([^\s@，。！？、；：,!?;:"“”'‘’()<>\[\]{}]+?\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?))(?=$|[^A-Za-z0-9._-])/giu)]
+      .map((match) => match[1]!)
+      .filter((name, index, names) => names.findIndex((candidate) => candidate.toLocaleLowerCase() === name.toLocaleLowerCase()) === index);
+    const autoIds = imageMentions.map((name) => {
+      const matches = nodesByName.get(name.toLocaleLowerCase()) ?? [];
+      if (!matches.length) {
+        throw new DomainError(
+          'AGENT_NODE_REFERENCE_NAME_NOT_FOUND',
+          `画布中找不到“@${name}”，请先把同名图片素材放到画布，或从 @ 列表中选择`,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      if (matches.length === 1) return matches[0]!.id;
+      const selected = matches.filter((node) => explicitIds.has(node.id));
+      if (selected.length === 1) return selected[0]!.id;
+      throw new DomainError(
+        'AGENT_NODE_REFERENCE_AMBIGUOUS',
+        `“@${name}”匹配到多个同名画布节点，请从 @ 列表中手动选择`,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    });
+    const resolvedIds = [...new Set([...nodeIds, ...autoIds])];
+    if (resolvedIds.length > 40) {
+      throw new DomainError('AGENT_NODE_REFERENCE_LIMIT', '单次最多引用 40 个画布节点', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    return resolvedIds.map((id) => {
       const node = byId.get(id);
       if (!node) throw new DomainError('AGENT_NODE_REFERENCE_NOT_FOUND', `引用的画布节点“${id}”不存在`, HttpStatus.UNPROCESSABLE_ENTITY);
       return { id: node.id, name: node.name, type: node.type, config: node.config, resultSnapshot: node.resultSnapshot ?? null };
