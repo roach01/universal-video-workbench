@@ -113,17 +113,25 @@ const canvasApplyDescription = [
   '只能使用 canvas.inspect 已返回的真实 ID；临时 ID 仅在单次创建请求内有效，不能跨调用复用。',
   '需要新建节点并分组时使用 canvas.group，让临时 ID 在一次原子调用中完成解析。',
 ].join(' ');
+const gptImage2PromptPolicy = [
+  'generate.image 使用 GPT Image 2 生图提示词方案：先说明用途，再按“场景与背景 → 主体 → 关键细节 → 构图与镜头 → 光线与色彩 → 约束”的稳定顺序描述。',
+  '复杂画面使用简短中文标签和分段，写清材质、纹理、景别、视角、透视、主体位置、人物视线与互动；真人实拍要保留真实皮肤、织物、环境纹理和自然瑕疵，避免空泛的“高清、精美”。',
+  '多张参考图要逐个用 {{node:节点ID}} 指明职责及相互关系；编辑、换装或合成任务必须明确“只改变 X”，并列出身份、脸部、体型、姿态、发型、表情、背景、机位、构图、光线中必须保持的项目。',
+  'generate.image 严禁使用 MiniMax H3 的 <Subject N>、<Picture N>、subject_definitions、retention_analysis 或 Ref2VA 六段结构；这些格式只属于 MiniMax H3 视频。',
+].join(' ');
+const minimaxH3OnlyPromptPattern = /<(?:Subject|Picture|Video|Audio)\s+\d+>|(?:^|\n)\s*(?:subject_definitions|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)\s*:/i;
 const canvasCreateDescription = [
-  '一次原子创建 1–6 个画布节点。节点名称和用户可见的图片/视频提示词默认使用中文，仅保留必要模型标签、固定句式和原语言对白。',
-  '当全部新节点都要使用或承接同一个既有引用节点时，只传一次 sourceNodeId，服务端会自动创建每条边；该来源有 H3 用途时同时传 sourceReferenceRole。',
+  '一次原子创建 1–6 个画布节点。节点名称和用户可见的图片/视频提示词默认使用中文，仅保留所属模型必要的标签、固定句式和原语言对白。',
+  gptImage2PromptPolicy,
+  '当全部新节点都要使用或承接同一个既有引用节点时，只传一次 sourceNodeId，服务端会自动创建每条边；视频来源有 H3 用途时同时传 sourceReferenceRole。',
   '只有真正独立的节点才省略 sourceNodeId。',
-  '每个 generate.image 必须明确设置 config.size（auto、1:1、3:2、2:3、4:3、3:4、5:4、4:5、16:9、9:16、2:1、1:2、21:9、9:21）和 config.resolution（1k、2k、4k）。',
-  '每个 generate.video 必须明确设置 config.aspectRatio（16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9）、config.resolution（480p、720p、1080p）和 config.durationSeconds（5–15）；不得使用 config.duration。',
+  '每个 generate.image 必须明确设置 config.size（auto、1:1、3:2、2:3、4:3、3:4、5:4、4:5、16:9、9:16、2:1、1:2、21:9、9:21）和 config.resolution（1k、2k、4k）；需要多抽时设置 config.generationCount（1–10，省略为 1）。',
+  '每个 generate.video 必须明确设置 config.aspectRatio（16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9）、config.resolution（480p、720p、1080p）和 config.durationSeconds（5–15）；需要多抽时设置 config.generationCount（1–10，省略为 1），不得使用 config.duration。',
   '所有生成字段都放进 node.config。短剧图片的 config.productionRole 使用 character.turnaround、character-costume.turnaround、prop.turnaround、scene.anchor 或 shot.keyframe；可复用锚点写 config.continuityKey，镜头在 config.continuityKeys 写入实际消费的全部锚点。视频使用 camera.preview 或 shot.video。',
   '短剧视频是全能参考节点：关键帧以及本镜使用的人物、服装、场景、物件锚点都直接连入视频。sourceNodeId 只能生成一种共享来源，其余来源通过 canvas.group connections 或后续 canvas.apply edge.connect 补齐。',
   '每个视频输入都必须同时写成富文本 @ 引用。{{node:节点ID}} 绑定画布节点，但不定义 MiniMax H3 编号，也不决定 Provider 输入顺序；服务端会把连线来源规范成可见的 @节点。',
-  'MiniMax H3 的每条输入边都设置 referenceRole：人物、服装、物件用 subject，场景用 scene，时间锚点用 first-frame 或 last-frame，非首尾构图用 keyframe，动作视频用 motion，声音用 audio。',
-  '每个图片输入按工作流输入顺序获得 <Picture N>。可复用人物、服装、物件、场景和风格还获得 <Subject M>，并写明 <Subject M> is ... derived from <Picture N>；@ 顺序不会改变 Picture、Video、Audio 编号。',
+  'MiniMax H3 的每条输入边都设置 referenceRole。当前 ComfyUI 视频统一使用全能参考：人物、服装、物件用 subject，场景用 scene，关键画面与构图用 keyframe，动作视频用 motion，声音用 audio；不得使用 first-frame 或 last-frame。',
+  '每个 generate.video 的图片输入按工作流输入顺序获得 <Picture N>。可复用人物、服装、物件、场景和风格还获得 <Subject M>，并写明 <Subject M> is ... derived from <Picture N>；@ 顺序不会改变 Picture、Video、Audio 编号。',
   '短剧剧本概览及每个图片/视频提示词必须逐字复用同一行“视觉风格基线：...”。每个 shot.keyframe、shot.video 和 camera.preview 还必须逐字复用概览中的“镜头语言基线：...”；关键帧另写“本镜构图：...”，视频与运镜预览另写“本镜运镜：...”。',
   '视觉风格基线要明确媒介、质感、光线、色彩和禁用画风；只有 referenceRole=style 的输入能定义画风，其他参考只继承人物身份、服装、物件结构或场景布局，不继承原图画风。每镜只使用一个主运镜，或明确固定机位。',
   'MiniMax H3 多参考提示词包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。config.prompt 与 config.content.template 使用同一份最终文字，config.content.mentions 列出节点 ID，config.content.html 保存对应 mention span。',
@@ -137,11 +145,12 @@ const canvasImageDescription = [
 ].join(' ');
 const canvasGroupDescription = [
   '一次原子创建 1–6 个新节点、节点间连线和一个分组；不要先创建节点，再在后续调用中用临时 ID 分组。节点名称和用户可见提示词默认中文。',
+  gptImage2PromptPolicy,
   '节点顶层只能放 id、type、name、position、width、height。所有生成字段都放进 node.config：config.productionRole、config.continuityKey 或 config.continuityKeys、config.size、config.aspectRatio、config.resolution、config.durationSeconds、config.prompt；不得使用 config.duration。',
   '节点 position 相对分组左上角；connection 两端可以引用本次调用的临时 ID 或既有真实 ID。',
   '每个 shot.video 或 camera.preview 都必须直接连接关键帧及该关键帧消费的全部一致性锚点，包括服装锚点背后的人物本体等传递依赖。',
-  '每条 connection 必须包含 referenceRole。准确结构：{"source":"tmp-keyframe","target":"tmp-video","referenceRole":"first-frame"}；人物、服装和物件用 subject，场景用 scene。',
-  '同一份视频提示词同时保存完整画布绑定和 H3 语义。Subject 示例：“{{node:anchor-id}} <Subject 1> 是固定人物，derived from <Picture 1>。”首帧固定句式示例：“{{node:tmp-keyframe}} For the target video, at 0.00 seconds into the target video, <Picture 2> (from [Shot 1]) is fully referenced.” Picture 编号按工作流图片输入顺序，而不是 token 顺序。',
+  '每条 connection 必须包含 referenceRole。当前 ComfyUI 的准确结构：{"source":"tmp-keyframe","target":"tmp-video","referenceRole":"keyframe"}；人物、服装和物件用 subject，场景用 scene，不得使用 first-frame 或 last-frame。',
+  '同一份视频提示词同时保存完整画布绑定和 H3 语义。Subject 示例：“{{node:anchor-id}} <Subject 1> 是固定人物，derived from <Picture 1>。”关键画面示例：“{{node:tmp-keyframe}} <Picture 2> 作为本镜整体构图与视觉状态参考，不绑定起始或结束时刻。”Picture 编号按工作流图片输入顺序，而不是 token 顺序。',
   '短剧生产节点必须遵循概览中已锁定的画风与镜头语言：所有图片/视频逐字复用“视觉风格基线：...”；shot.keyframe、shot.video、camera.preview 逐字复用“镜头语言基线：...”，并分别补充“本镜构图：...”或“本镜运镜：...”。非 style 参考不得改变画风。',
   'config.prompt 必须等于 config.content.template；config.content.mentions 列出每个引用节点；config.content.html 为每个 token 保存匹配的 mention span。服务端会把所有字段中的临时 ID 规范成真实 ID。',
   '如果完整连线超过 12 个原子操作，先创建并分组本镜新节点，再用 canvas.apply edge.connect 和返回的真实 ID 补齐既有锚点。',
@@ -958,6 +967,25 @@ export class AgentSessionsService {
 
   private assertReadableGenerationPrompts(args: JsonValue): void {
     if (!args || typeof args !== 'object' || Array.isArray(args) || !Array.isArray(args.nodes)) return;
+    const h3Images = args.nodes.flatMap((node, index) => {
+      if (!node || typeof node !== 'object' || Array.isArray(node)
+        || node.type !== 'generate.image'
+        || !node.config || typeof node.config !== 'object' || Array.isArray(node.config)) return [];
+      const content = node.config.content && typeof node.config.content === 'object' && !Array.isArray(node.config.content)
+        ? node.config.content
+        : null;
+      const prompt = typeof content?.template === 'string' ? content.template : node.config.prompt;
+      return typeof prompt === 'string' && minimaxH3OnlyPromptPattern.test(prompt)
+        ? [`nodes[${index}] ${String(node.name ?? node.type)}`]
+        : [];
+    });
+    if (h3Images.length) {
+      throw new DomainError(
+        'AGENT_IMAGE_PROMPT_MODEL_MISMATCH',
+        `图片节点不能使用 MiniMax H3 的 Subject/Picture 或 Ref2VA 结构；请按 GPT Image 2 的中文生图结构重写：${h3Images.join('、')}。MiniMax H3 只用于视频提示词。`,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
     const englishOnly = args.nodes.flatMap((node, index) => {
       if (!node || typeof node !== 'object' || Array.isArray(node)
         || (node.type !== 'generate.image' && node.type !== 'generate.video')
@@ -1262,6 +1290,10 @@ export class AgentSessionsService {
     if (!shotVideos.length) corrections.push('为每个镜头创建 productionRole=shot.video 的 generate.video 视频节点。');
     const unclassifiedMedia = [...imageNodes, ...videoNodes].filter((node) => !node.config.productionRole);
     if (unclassifiedMedia.length) corrections.push(`为生成节点标明 productionRole：${unclassifiedMedia.map((node) => node.name).join('、')}。`);
+    const h3Images = imageNodes.filter((node) => minimaxH3OnlyPromptPattern.test(generationPrompt(node)));
+    if (h3Images.length) {
+      corrections.push(`图片节点必须改用 GPT Image 2 生图结构，不能包含 MiniMax H3 的 Subject/Picture 或 Ref2VA 六段标签：${h3Images.map((node) => node.name).join('、')}。`);
+    }
     const anchorsWithoutKey = consistencyAnchors.filter((node) => !node.config.continuityKey);
     if (anchorsWithoutKey.length) corrections.push(`可复用人物、服装、场景和物件锚点必须有 continuityKey：${anchorsWithoutKey.map((node) => node.name).join('、')}。`);
 
@@ -1401,8 +1433,9 @@ export class AgentSessionsService {
       const edges = incomingEdges.get(video.id) ?? [];
       const directIds = new Set(edges.map((edge) => edge.source));
       const directImages = graph.nodes.filter((node) => directIds.has(node.id) && (node.type === 'generate.image' || node.type === 'asset.reference'));
+      const comfyUiOmniReference = video.config.provider === 'comfyui';
       const expectedRole = (node: CanvasGraph['nodes'][number]) => node.type === 'generate.image'
-        ? node.config.productionRole === 'shot.keyframe' ? 'first-frame'
+        ? node.config.productionRole === 'shot.keyframe' ? (comfyUiOmniReference ? 'keyframe' : 'first-frame')
           : node.config.productionRole === 'scene.anchor' ? 'scene'
             : ['character.turnaround', 'character-costume.turnaround', 'prop.turnaround'].includes(node.config.productionRole ?? '') ? 'subject'
               : undefined
@@ -1416,7 +1449,9 @@ export class AgentSessionsService {
         const pictureNumber = directImages.indexOf(node) + 1;
         const role = expectedRole(node);
         const edgeRole = edges.find((edge) => edge.source === node.id)?.referenceRole;
-        if (role && edgeRole !== role) issues.push(`${node.name} 的 referenceRole 应为 ${role}`);
+        if (comfyUiOmniReference && (edgeRole === 'first-frame' || edgeRole === 'last-frame')) {
+          issues.push(`${node.name} 的 ComfyUI 全能参考 referenceRole 应为 keyframe，不得使用 ${edgeRole}`);
+        } else if (role && edgeRole !== role) issues.push(`${node.name} 的 referenceRole 应为 ${role}`);
         if (!template.includes(`<Picture ${pictureNumber}>`)) issues.push(`${node.name} 缺少 <Picture ${pictureNumber}>`);
         const subjectNumber = subjectNodes.indexOf(node) + 1;
         if (subjectNumber > 0 && (!template.includes(`<Subject ${subjectNumber}>`) || !template.includes(`derived from <Picture ${pictureNumber}>`))) {
@@ -1428,7 +1463,7 @@ export class AgentSessionsService {
       return issues.length ? [{ video, issues }] : [];
     });
     if (h3Problems.length) {
-      corrections.push(`MiniMax H3 引用必须按工作流输入顺序编号：@ 只绑定画布节点；每个图片输入使用对应 <Picture N>，可复用人物、服装、物件和场景再定义为 <Subject M> derived from <Picture N>，并保留 Ref2VA 六段结构。待修正：${h3Problems.map(({ video, issues }) => `${video.name}（${issues.join('；')}）`).join('；')}。`);
+      corrections.push(`MiniMax H3 引用必须按工作流输入顺序编号：@ 只绑定画布节点；每个图片输入使用对应 <Picture N>，可复用人物、服装、物件和场景再定义为 <Subject M> derived from <Picture N>，并保留 Ref2VA 六段结构。ComfyUI 使用全能参考，关键画面只能标为 keyframe，不绑定首帧、尾帧或具体时刻。待修正：${h3Problems.map(({ video, issues }) => `${video.name}（${issues.join('；')}）`).join('；')}。`);
     }
 
     const referenceAssetNodeIds = control.referenceAssetNodeIds ?? new Set<string>();
@@ -1984,18 +2019,19 @@ export class AgentSessionsService {
       '故事分析、分镜推导和提示词推导是你与子 Agent 的对话过程，不是画布节点模板；不要把“故事分析、剧本与分镜、静态提示词、动态提示词、交付清单”依次创建成文本节点。',
       '叙事视频或短剧的最终画布必须是可生产拓扑：一个 input.text“剧本概览”；用户 @ 引用的 asset.reference；可复用的一致性资产；逐镜的 generate.image 关键帧和 generate.video。分析过程不要拆成文本阶段链。',
       '先评估用户已有参考素材，再规划一致性资产。已有 asset.reference 足以固定人物身份时，直接把它作为 subject 身份来源连入人物穿最终服装的正侧背三视图（character-costume.turnaround），不要重复生成人物基础三视图；只有没有可用人物参考时才创建 character.turnaround。穿搭锚点要结合剧情实际场景、服装和随身物件。简单场景可用一个 scene.anchor，复杂场景按空间区域、关键交互区或状态变化拆成多个 scene.anchor；只为跨镜头、参与情节或影响动作的物件创建 prop.turnaround。每项使用稳定 continuityKey，不要为无关背景摆件建锚点。',
-      '生产前先锁定唯一的视觉风格基线，并把完全相同的一行“视觉风格基线：...”写入剧本概览和每个 generate.image/generate.video 提示词。基线必须明确媒介（真人实拍、电影 CG、卡通、动漫或用户自定义）、材质与皮肤表现、光线、色彩、成像质感和禁用画风。只有 referenceRole=style 的输入可以定义画风；subject、scene、first-frame、keyframe 等非 style 参考只继承身份、服装、物件结构、场景布局或构图，不继承来源图片自身的画风。',
+      '生产前先锁定唯一的视觉风格基线，并把完全相同的一行“视觉风格基线：...”写入剧本概览和每个 generate.image/generate.video 提示词。基线必须明确媒介（真人实拍、电影 CG、卡通、动漫或用户自定义）、材质与皮肤表现、光线、色彩、成像质感和禁用画风。只有 referenceRole=style 的输入可以定义画风；subject、scene、keyframe 等非 style 参考只继承身份、服装、物件结构、场景布局或构图，不继承来源图片自身的画风。',
       '同时锁定唯一的镜头语言基线，并把完全相同的一行“镜头语言基线：...”写入剧本概览及每个 shot.keyframe、shot.video、camera.preview。基线固定画幅、180 度轴线、人物屏幕方向与空间关系、主光方向及整体运镜克制度。每个关键帧另写“本镜构图：景别、机位、主体站位、视线方向”；每个视频或预览另写“本镜运镜：...”，每镜只有一个主运镜或明确固定机位，禁止无动机环绕、变焦、甩镜和跳轴。',
       '再做镜头：每个 shot.keyframe 的 continuityKeys 必须完整列出本镜使用的人物穿装、场景和剧情物件，并通过边直接连入这些锚点；每个 shot.video 或 camera.preview 都是全能参考节点，关键帧和本镜实际使用的全部一致性资产都必须直接连入，包括服装锚点所依赖的人物本体。复杂推进、环绕、摇移或转场可额外创建 camera.preview。',
-      '图片和视频节点的名称、用户可见提示词默认使用中文，仅保留必要的模型标签、MiniMax H3 固定句式和原语言对白；不要整段使用英文。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 content.mentions 和输入连线补齐规范绑定，但你仍应直接提交正确格式。',
+      '图片和视频节点的名称、用户可见提示词默认使用中文，仅保留所属模型必要的标签、固定句式和原语言对白；不要整段使用英文。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 content.mentions 和输入连线补齐规范绑定，但你仍应直接提交正确格式。',
+      gptImage2PromptPolicy,
       '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',
-      '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。人物、服装和物件用 subject，场景用 scene，起始关键帧用 first-frame，非首尾构图用 keyframe，尾帧用 last-frame，动作视频用 motion，声音用 audio。',
-      '工作流中的每个图片输入按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“<Subject N> is ... derived from <Picture N>”；两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
-      '多参考 H3 提示词先保留视觉风格基线、镜头语言基线和本镜运镜，再依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。retention_analysis 必须说明非 style 参考不转移原图画风。首帧保留固定句式“For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.”；首尾帧同时存在时明确两张 Picture 对齐 0 秒和视频结束时刻。除固定标签与必要句式外，其余结构说明默认中文，对白保持用户原语言。',
+      '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。当前 ComfyUI 不区分首帧和尾帧，人物、服装和物件用 subject，场景用 scene，关键画面与构图统一用 keyframe，动作视频用 motion，声音用 audio；严禁 first-frame 和 last-frame。',
+      'MiniMax H3 视频工作流中的每个图片输入按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“<Subject N> is ... derived from <Picture N>”；两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
+      '多参考 H3 提示词先保留视觉风格基线、镜头语言基线和本镜运镜，再依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。retention_analysis 必须说明非 style 参考不转移原图画风。ComfyUI 所有 <Picture N> 都是不绑定时间的全能参考，不得写 0.00 seconds、opening frame、first-frame、last-frame、final-frame 或任何起止帧对齐句式。除固定标签外，其余结构说明默认中文，对白保持用户原语言。',
       `若所需连线使 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'} 超过 12 个原子操作，先原子创建并分组本镜新节点，再用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 的 edge.connect 和返回的真实 ID 补齐既有锚点连线；不要删减全能参考。`,
       `新建并分组时使用 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'} 在同一次调用中原子创建节点、连线和分组；只有把已经存在的真实节点归组时才使用 canvas.apply 的 group.create。临时 ID 绝不能跨工具调用复用。`,
       '一致性资产单独成组；每个镜头的关键帧、视频和可选运镜预览放在同一个镜头组。资产组与镜头组不要混在一起。',
-      '图片提示词只定义画面是什么（角色、场景、本镜构图、光线），并继承共享视觉风格基线；视频提示词只定义画面怎么动（动作、本镜运镜、时序与连续性限制），并继承同一视觉与镜头语言基线。不要让二者互相发明新画风或新机位。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个镜头只连接实际使用的人物穿搭、场景区域和剧情物件，不要把所有锚点无差别扇出；但每个视频必须直接连接关键帧及其全部传递依赖，包括最初的 asset.reference。',
+      '图片提示词只定义画面是什么（角色、场景、本镜构图、光线），并按 GPT Image 2 结构继承共享视觉风格基线；视频提示词只定义画面怎么动（动作、本镜运镜、时序与连续性限制），并继承同一视觉与镜头语言基线。不要让二者互相发明新画风或新机位。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个镜头只连接实际使用的人物穿搭、场景区域和剧情物件，不要把所有锚点无差别扇出；但每个视频必须直接连接关键帧及其全部传递依赖，包括最初的 asset.reference。',
       '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 aspectRatio 与 resolution。竖屏短剧通常选择 9:16，但以用户目标为准；会实质改变交付时再询问用户。',
       '绝不运行节点、调用生成 Provider、Shell、文件、数据库、网络或审批工具。',
       ...(supportsVision ? [`视觉事实确有必要，且素材快照/素材搜索及参考节点都没有可信 imageAnalysis 时，先调用 ${runtimeType === 'responses' ? 'canvas_image' : 'canvas.image'} 的 inspect；识别后用同一工具的 save 保存客观结果。不要改写节点提示词，也不要重复识别已有可信结果。`] : []),
@@ -2039,7 +2075,7 @@ export class AgentSessionsService {
       referencedNodes,
       snapshot: context,
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
-      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先在概览中锁定唯一的“视觉风格基线：...”和“镜头语言基线：...”，再逐字复制到对应媒体提示词；非 style 参考只继承内容事实，不继承原图画风，每个镜头明确本镜构图与唯一主运镜或固定机位。根据已有素材充分度规划人物身份、穿搭、一个或多个场景区域与剧情物件锚点；让每个 shot.keyframe 通过 continuityKeys 和连线只消费本镜所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和这些锚点的全部上游一致性来源。输入边必须设置 referenceRole，config.content 既保存完整 @ 节点绑定，也写出与工作流输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用。新增节点使用 ${createToolName}，与引用节点有关时务必传 sourceNodeId，并明确选择每个图片/视频的画幅与清晰度。随后一边播报一边渐进修改画布，不要运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先在概览中锁定唯一的“视觉风格基线：...”和“镜头语言基线：...”，再逐字复制到对应媒体提示词；非 style 参考只继承内容事实，不继承原图画风，每个镜头明确本镜构图与唯一主运镜或固定机位。根据已有素材充分度规划人物身份、穿搭、一个或多个场景区域与剧情物件锚点；让每个 shot.keyframe 通过 continuityKeys 和连线只消费本镜所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和这些锚点的全部上游一致性来源。每个 generate.video 的输入边必须设置 referenceRole，其 config.content 既保存完整 @ 节点绑定，也写出与工作流输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}，与引用节点有关时务必传 sourceNodeId，并明确选择每个图片/视频的画幅与清晰度。随后一边播报一边渐进修改画布，不要运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
     });
   }
 

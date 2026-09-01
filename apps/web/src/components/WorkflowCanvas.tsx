@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
-import { canvasGraphSchema, resolveCanvasNodeNameMode, type AssetFolderDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { canvasGraphSchema, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, resolveCanvasNodeNameMode, type AssetFolderDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
-import { canvasNodeSize, groupDimensions, IMAGE_RESULT_NODE_SIZE, layoutCanvasNodes, VIDEO_RESULT_NODE_SIZE } from '../lib/canvas-layout';
+import { canvasNodeSize, generatedNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
 import { decorateCanvasNodes, runtimeByNodeFromRuns, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
 import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type ReferencePreview, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
@@ -18,7 +18,7 @@ import WorkflowGroupNodeView from './WorkflowGroupNode';
 import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
 const nodeTypes: NodeTypes = { workbench: WorkbenchNode, group: WorkflowGroupNodeView };
-const defaultEdgeOptions = { zIndex: 1 };
+const defaultEdgeOptions = { zIndex: 0 };
 const emptySkills: SkillOption[] = [];
 const emptyComfyUiConfigs: ComfyUiConfigDto[] = [];
 const emptyTextProviderConfigs: TextProviderConfigDto[] = [];
@@ -28,7 +28,7 @@ const CANVAS_MIN_ZOOM = 0.05;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const generatedNodeTitleFromArtifact = (name: string, multiple: boolean) => {
   const withoutExtension = name.replace(/\.[^.]+$/, '');
-  return multiple ? withoutExtension.replace(/-1$/, '') : withoutExtension;
+  return multiple ? withoutExtension.replace(/-(?:0?1)$/, '') : withoutExtension;
 };
 const shallowObjectEqual = (left: object, right: object) => {
   const leftKeys = Object.keys(left);
@@ -107,10 +107,10 @@ const defaultConfig = (type: CanvasNode['type'], generationDefaults?: Generation
   'asset.reference': { assetIds: [] },
   'generate.text': { prompt: '请填写提示词', ...textDefaults },
   'optimize.prompt': { targetModel: 'minimax-h3', prompt: '描述希望生成的视频', referenceRoles: {}, ...textDefaults },
-  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', imageAssetIds: [], ...imageDefaults },
+  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', generationCount: 1, imageAssetIds: [], ...imageDefaults },
   'skill.prompt': { skillVersionId: 'unconfigured', input: '', ...textDefaults },
   output: {},
-  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
+  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, generationCount: 1, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
   }[type]);
 };
 
@@ -142,27 +142,42 @@ const defaultNodeWidth = (node: CanvasNode, previewAsset?: MediaAsset) => previe
   ? 232
   : node.type === 'input.text' ? 248 : 216;
 
+function normalizeComfyUiVideoConfig(config: Record<string, unknown>): Record<string, unknown> {
+  if (config.provider !== 'comfyui') return config;
+  const content = config.content;
+  const normalizedContent = content && typeof content === 'object' && !Array.isArray(content)
+    ? {
+        ...content,
+        ...('template' in content && typeof content.template === 'string' ? { template: normalizeComfyUiOmniReferencePrompt(content.template) } : {}),
+        ...('html' in content && typeof content.html === 'string' ? { html: normalizeComfyUiOmniReferencePrompt(content.html) } : {}),
+      }
+    : content;
+  return {
+    ...config,
+    ...(typeof config.prompt === 'string' ? { prompt: normalizeComfyUiOmniReferencePrompt(config.prompt) } : {}),
+    ...(normalizedContent ? { content: normalizedContent } : {}),
+  };
+}
+
 const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode => {
   const visual = visuals[node.type];
   const configuredAssets = node.type === 'asset.reference' && Array.isArray(node.config.assetIds) ? node.config.assetIds.slice(0, 1) : undefined;
   const legacyTextModelId = (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt') && !node.config.textModelId ? node.config.model : undefined;
   const config = node.type === 'generate.image' ? { ...node.config, imageAssetIds: [] }
     : node.type === 'asset.reference' ? { ...node.config, assetIds: configuredAssets ?? [] }
-      : node.type === 'generate.video' ? { ...node.config, promptOptimization: node.config.promptOptimization ?? { targetModel: 'minimax-h3' } }
+      : node.type === 'generate.video' ? normalizeComfyUiVideoConfig({ ...node.config, promptOptimization: node.config.promptOptimization ?? { targetModel: 'minimax-h3' } })
         : legacyTextModelId ? { ...node.config, textModelId: legacyTextModelId }
           : node.config;
   const assets = configuredAssets;
   const previewAsset = assets?.length ? allAssets.find((asset) => asset.id === assets[0]) : undefined;
-  const hasImageResult = node.type === 'generate.image' && node.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'IMAGE');
-  const hasVideoResult = node.type === 'generate.video' && node.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'VIDEO');
-  const width = node.width ?? defaultNodeWidth(node, previewAsset);
-  const resultSize = hasVideoResult ? VIDEO_RESULT_NODE_SIZE : hasImageResult ? IMAGE_RESULT_NODE_SIZE : null;
+  const mediaSize = generatedNodeSize(node.type, config);
   return {
     id: node.id,
     type: 'workbench',
     position: node.position,
-    width: resultSize ? Math.max(width, resultSize.width) : width,
-    ...(resultSize ? { height: Math.max(node.height ?? 0, resultSize.height) } : node.height ? { height: node.height } : {}),
+    zIndex: 2,
+    width: mediaSize?.width ?? node.width ?? defaultNodeWidth(node, previewAsset),
+    ...(mediaSize ? { height: mediaSize.height } : node.height ? { height: node.height } : {}),
     ...(node.groupId ? { parentId: node.groupId, extent: 'parent' as const, expandParent: true } : {}),
     data: {
       name: node.name,
@@ -192,6 +207,7 @@ const toGroupNode = (group: CanvasGroup, childCount: number): WorkflowGroupNode 
 export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasGraph['viewport']): CanvasGraph => {
   const content = nodes.filter(isWorkflowNode);
   const groups = nodes.filter(isWorkflowGroup);
+  const comfyUiVideoIds = new Set(content.filter((node) => node.data.nodeType === 'generate.video' && node.data.config.provider === 'comfyui').map((node) => node.id));
   return canvasGraphSchema.parse({
     nodes: content.map((node) => {
       const size = canvasNodeSize(node);
@@ -206,12 +222,13 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
         ...(node.height ? { height: Math.max(size.height, 96) } : {}),
         ...(node.parentId ? { groupId: node.parentId } : {}),
         disabled: Boolean(node.data.disabled),
-        config: node.data.config,
+        config: node.data.nodeType === 'generate.video' ? normalizeComfyUiVideoConfig(node.data.config) : node.data.config,
       };
     }),
     edges: edges.map((edge) => {
       const referenceRole = (edge.data as { referenceRole?: PromptReferenceRole } | undefined)?.referenceRole;
-      return { id: edge.id, source: edge.source, target: edge.target, ...(referenceRole ? { referenceRole } : {}) };
+      const normalizedRole = referenceRole && comfyUiVideoIds.has(edge.target) ? normalizeComfyUiReferenceRole(referenceRole) : referenceRole;
+      return { id: edge.id, source: edge.source, target: edge.target, ...(normalizedRole ? { referenceRole: normalizedRole } : {}) };
     }),
     groups: groups.map((group) => {
       const size = canvasNodeSize(group);
@@ -330,7 +347,6 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         const runtime = runtimeByNode.get(node.id);
         if (!runtime || runtime.status !== 'SUCCEEDED') return node;
         let data = node.data;
-        const hasVideoResult = node.data.nodeType === 'generate.video' && runtime.artifacts.some((artifact) => artifact.kind === 'VIDEO');
         const resultSnapshot = resultSnapshotFromRuntime(runtime);
         if (resultSnapshot && !isEqual(resultSnapshot, node.data.resultSnapshot)) {
           data = { ...data, resultSnapshot };
@@ -339,13 +355,9 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           const name = generatedNodeTitleFromArtifact(runtime.artifacts[0]!.name, runtime.artifacts.length > 1);
           if (name && name !== data.name) data = { ...data, name };
         }
-        const hasImageResult = node.data.nodeType === 'generate.image' && runtime.artifacts.some((artifact) => artifact.kind === 'IMAGE');
-        const resultSize = hasVideoResult ? VIDEO_RESULT_NODE_SIZE : hasImageResult ? IMAGE_RESULT_NODE_SIZE : null;
-        const width = resultSize ? Math.max(node.width ?? node.measured?.width ?? 0, resultSize.width) : node.width;
-        const height = resultSize ? Math.max(node.height ?? node.measured?.height ?? 0, resultSize.height) : node.height;
-        if (data === node.data && width === node.width && height === node.height) return node;
+        if (data === node.data) return node;
         changed = true;
-        return { ...node, data, ...(width === undefined ? {} : { width }), ...(height === undefined ? {} : { height }) };
+        return { ...node, data };
       });
       return changed ? next : items;
     });
@@ -507,9 +519,15 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const updateSelected = useCallback((patch: Partial<WorkflowNodeData>) => {
     const id = selectedIdRef.current;
     if (!id) return;
-    setNodes((items) => items.map((node) => isWorkflowNode(node) && node.id === id
-      ? { ...node, data: { ...node.data, ...patch, ...('name' in patch ? { nameMode: 'manual' as const } : {}) } }
-      : node));
+    setNodes((items) => items.map((node) => {
+      if (!isWorkflowNode(node) || node.id !== id) return node;
+      const patchedData = { ...node.data, ...patch, ...('name' in patch ? { nameMode: 'manual' as const } : {}) };
+      const data = patchedData.nodeType === 'generate.video'
+        ? { ...patchedData, config: normalizeComfyUiVideoConfig(patchedData.config) }
+        : patchedData;
+      const mediaSize = generatedNodeSize(data.nodeType, data.config);
+      return { ...node, data, ...(mediaSize ? { width: mediaSize.width, height: mediaSize.height } : {}) };
+    }));
   }, [setNodes]);
   const updateSelectedReferenceRole = useCallback((sourceNodeId: string, role: PromptReferenceRole) => {
     const targetNodeId = selectedIdRef.current;
@@ -579,13 +597,17 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     if (!position) return;
     const id = `n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const outputKind: OutputKind = visuals[item.nodeType].output;
+    const config = defaultConfig(item.nodeType, generationDefaults);
+    const mediaSize = generatedNodeSize(item.nodeType, config);
     const node: WorkflowNode = {
       id,
       type: 'workbench',
       position,
-      width: item.nodeType === 'input.text' ? 248 : item.nodeType === 'asset.reference' ? 232 : 216,
+      zIndex: 2,
+      width: mediaSize?.width ?? (item.nodeType === 'input.text' ? 248 : item.nodeType === 'asset.reference' ? 232 : 216),
+      ...(mediaSize ? { height: mediaSize.height } : {}),
       selected: true,
-      data: { ...item, nameMode: item.nodeType === 'generate.image' || item.nodeType === 'generate.video' ? 'auto' : 'manual', config: defaultConfig(item.nodeType, generationDefaults), summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
+      data: { ...item, nameMode: item.nodeType === 'generate.image' || item.nodeType === 'generate.video' ? 'auto' : 'manual', config, summary: '等待配置输入与输出', ...(item.nodeType === 'asset.reference' ? { assets: [] } : {}), output: { port: 'output', kind: outputKind, file: `${item.name}_输出.dat` } },
     };
     setNodes((items) => [...items.map((current) => ({ ...current, selected: false })), node]);
     setSelectedId(id);
@@ -601,6 +623,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       id,
       type: 'workbench',
       position,
+      zIndex: 2,
       width: 232,
       selected: true,
       data: { name: asset.name, kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: { assetIds: [asset.id] }, assets: [asset.id], previewAsset: asset, summary: asset.meta, output: { port: 'media', kind: asset.kind, file: asset.name } },

@@ -1218,6 +1218,33 @@ describe('AgentSessionsService', () => {
     expect(store.applyOperations).not.toHaveBeenCalled();
   });
 
+  it('rejects MiniMax H3-only syntax in an image-generation prompt', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined), applyOperations: vi.fn() };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    await expect(invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.create',
+      {
+        requestId: 'h3-image-prompt',
+        nodes: [{
+          id: 'tmp-image', type: 'generate.image', name: '人物锚点', position: { x: 0, y: 0 },
+          config: {
+            prompt: 'subject_definitions:\n<Subject 1> 是人物，derived from <Picture 1>。\n生成中文人物三视图。',
+            size: '3:2', resolution: '2k',
+          },
+        }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'h3-image' },
+      { finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set<string>() },
+    )).rejects.toMatchObject({ code: 'AGENT_IMAGE_PROMPT_MODEL_MISMATCH' });
+
+    expect(store.applyOperations).not.toHaveBeenCalled();
+  });
+
   it('requires one shared visual style and camera language across the short-drama graph', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const workflowCorrections = (service as unknown as {
@@ -1252,6 +1279,32 @@ describe('AgentSessionsService', () => {
     expect(corrections.join('\n')).toContain('镜头语言基线');
     expect(corrections.join('\n')).toContain('本镜构图');
     expect(corrections.join('\n')).toContain('本镜运镜');
+  });
+
+  it('rejects frame-bound roles on ComfyUI omni-reference videos', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const graph: CanvasGraph = {
+      nodes: [
+        { id: 'shot', type: 'generate.image', name: '镜头关键画面', groupId: 'shot-group', position: { x: 20, y: 50 }, config: { prompt: '关键画面', size: '1:1', resolution: '1k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: [] } },
+        { id: 'video', type: 'generate.video', name: 'ComfyUI 视频', groupId: 'shot-group', position: { x: 320, y: 50 }, config: { prompt: '', provider: 'comfyui', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } } },
+      ],
+      edges: [{ id: 'shot-video', source: 'shot', target: 'video', referenceRole: 'first-frame' }],
+      groups: [{ id: 'shot-group', name: '镜头', position: { x: 0, y: 0 }, width: 620, height: 420 }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    const corrections = workflowCorrections(graph, {
+      workflowKind: 'story-video',
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      createdNodeIds: new Set<string>(),
+      referenceAssetNodeIds: new Set<string>(),
+    });
+
+    expect(corrections.join('\n')).toContain('ComfyUI 全能参考 referenceRole 应为 keyframe，不得使用 first-frame');
   });
 
   it('refuses to finish a short-drama canvas made from analysis text stages instead of production nodes', async () => {
@@ -1841,6 +1894,9 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).toContain('group.create');
     expect(director.input.baseInstructions).toContain('具体 size 与 resolution');
     expect(director.input.baseInstructions).toContain('图片提示词只定义画面是什么');
+    expect(director.input.baseInstructions).toContain('GPT Image 2');
+    expect(director.input.baseInstructions).toContain('场景与背景 → 主体 → 关键细节 → 构图与镜头 → 光线与色彩 → 约束');
+    expect(director.input.baseInstructions).toContain('generate.image 严禁使用 MiniMax H3');
     expect(director.input.baseInstructions).toContain('视频提示词只定义画面怎么动');
     expect(director.input.baseInstructions).toContain('视觉风格基线');
     expect(director.input.baseInstructions).toContain('只有 referenceRole=style 的输入可以定义画风');

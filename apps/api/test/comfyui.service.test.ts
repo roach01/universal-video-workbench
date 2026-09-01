@@ -123,6 +123,25 @@ describe('ComfyUiService', () => {
     expect(workflow['20'].inputs.value).toBe('default prompt');
   });
 
+  it('uses a fresh seed on every submission while keeping the saved workflow fixed', async () => {
+    useV2Endpoint();
+    sdk.submit.mockResolvedValue({ id: 'job-seeded' });
+    const random = vi.spyOn(Math, 'random').mockReturnValueOnce(0.1).mockReturnValueOnce(0.2);
+    const service = new ComfyUiService(config as never);
+    const workflow = { '129': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } } };
+
+    await service.submit('http://127.0.0.1:8189', workflow);
+    await service.submit('http://127.0.0.1:8189', workflow);
+
+    const first = (sdk.fromJson.mock.calls[0]?.[0] as typeof workflow)['129'].inputs.noise_seed;
+    const second = (sdk.fromJson.mock.calls[1]?.[0] as typeof workflow)['129'].inputs.noise_seed;
+    expect(first).not.toBe(42);
+    expect(second).not.toBe(42);
+    expect(first).not.toBe(second);
+    expect(workflow['129'].inputs.noise_seed).toBe(42);
+    random.mockRestore();
+  });
+
   it('reports a refused ComfyUI connection as unavailable instead of an uncertain submission', async () => {
     useV2Endpoint();
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8189'), { code: 'ECONNREFUSED' });
@@ -246,14 +265,17 @@ describe('ComfyUiService', () => {
     expect(nativeSdk.fetchApi).toHaveBeenCalledWith('/history/prompt-2', { cache: 'no-store' });
   });
 
-  it('surfaces the native ComfyUI execution error instead of a generic failure', async () => {
+  it('surfaces the native ComfyUI execution error when failed history is not marked completed', async () => {
     nativeSdk.fetchApi.mockResolvedValue(response(200, JSON.stringify({
       'prompt-failed': {
-        status: { completed: true, status_str: 'error', messages: [['execution_error', { exception_message: '模型文件不存在', node_id: '42' }]] },
+        status: { completed: false, status_str: 'error', messages: [['execution_error', { exception_message: '模型文件不存在', node_id: '42' }]] },
         outputs: {},
       },
     })));
-    const service = new ComfyUiService(config as never);
+    const fastConfig = {
+      getOrThrow: (key: string) => key === 'COMFYUI_CONTROL_INTERVAL_MS' ? 1 : key === 'COMFYUI_JOB_TIMEOUT_MS' ? 25 : 1_000,
+    };
+    const service = new ComfyUiService(fastConfig as never);
 
     await expect(service.waitForVideos('http://127.0.0.1:8188', 'native:prompt-failed', async () => 'run')).rejects.toMatchObject({
       code: 'COMFYUI_TASK_FAILED',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, instantiateComfyUiWorkflow, videoDimensions } from '../src/index.js';
+import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, instantiateComfyUiWorkflow, randomizeComfyUiWorkflowSeeds, videoDimensions } from '../src/index.js';
 import fixture from './fixtures/video_minimax_h3_r2v_mix.json' with { type: 'json' };
 
 describe('ComfyUI workflow analysis', () => {
@@ -45,6 +45,19 @@ describe('ComfyUI workflow analysis', () => {
     expect((workflow['132'] as { inputs: Record<string, unknown> }).inputs.value).toBe(5);
     expect((workflow['115'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('16:9 (Widescreen)');
     expect((workflow['115'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.4);
+  });
+
+  it('randomizes direct ComfyUI seed inputs for each invocation without mutating the frozen workflow', () => {
+    const workflow = loadFixture();
+    const values = [101, 202];
+
+    const first = randomizeComfyUiWorkflowSeeds(workflow, () => values.shift()!);
+    const second = randomizeComfyUiWorkflowSeeds(workflow, () => values.shift()!);
+
+    expect((first.workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(101);
+    expect((second.workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(202);
+    expect(first.seeds).toEqual([{ nodeId: '129', inputName: 'noise_seed', value: 101 }]);
+    expect((workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(157368968253448);
   });
 
   it('keeps the public input contract stable when internal LoRA nodes change', async () => {

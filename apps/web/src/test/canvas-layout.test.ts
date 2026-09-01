@@ -42,6 +42,24 @@ describe('canvas auto layout', () => {
     })).toEqual({ width: 640, height: 420 });
   });
 
+  it('keeps generated media nodes at the configured aspect-ratio size before and after output', () => {
+    const before = imageResultNode('before');
+    const after: WorkflowNode = {
+      ...imageResultNode('after'),
+      data: {
+        ...imageResultNode('after').data,
+        resultSnapshot: {
+          output: { kind: 'assets', assetIds: ['asset-1'] },
+          artifacts: [{ assetId: 'asset-1', kind: 'IMAGE', name: '结果.png', mimeType: 'image/png', textContent: null, jsonContent: null, createdAt: '2026-09-01T00:00:00.000Z' }],
+          capturedAt: '2026-09-01T00:00:00.000Z',
+        },
+      },
+    };
+
+    expect(canvasNodeSize(before)).toEqual({ width: 200, height: 356 });
+    expect(canvasNodeSize(after)).toEqual(canvasNodeSize(before));
+  });
+
   it('lays out grouped children before arranging the group with the remaining graph', () => {
     const nodes: CanvasFlowNode[] = [
       { id: 'group-1', type: 'group', position: { x: 0, y: 0 }, style: { width: 300, height: 180 }, data: { name: '分组', childCount: 2 } },

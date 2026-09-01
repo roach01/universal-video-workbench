@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canvasGraphSchema, createTextProviderConfigInputSchema, registerInputSchema, renderRichTextTemplate, textProviderConfigSchema, validateRunnableGraph } from '../src/index.js';
+import { canvasGraphSchema, createTextProviderConfigInputSchema, generatedMediaNodeDimensions, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, registerInputSchema, renderRichTextTemplate, textProviderConfigSchema, validateRunnableGraph } from '../src/index.js';
 
 const textNode = {
   id: 'input-1',
@@ -64,6 +64,34 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph).errors).toEqual([]);
     expect(graph.nodes[1]?.type === 'generate.video' && graph.nodes[1].config.provider).toBe('comfyui');
     expect(graph.nodes[1]).toMatchObject({ type: 'generate.video', config: { aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 } });
+  });
+
+  it('supports one to ten grouped media draws and derives a stable media frame', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'image-1', type: 'generate.image', name: '连抽图片', position: { x: 0, y: 0 }, config: { prompt: '雨夜', size: '9:16', generationCount: 10 } },
+        { id: 'video-1', type: 'generate.video', name: '连抽视频', position: { x: 240, y: 0 }, config: { provider: 'comfyui', generationCount: 6 } },
+      ],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[0]).toMatchObject({ config: { generationCount: 10 } });
+    expect(graph.nodes[1]).toMatchObject({ config: { generationCount: 6 } });
+    expect(generatedMediaNodeDimensions('16:9')).toEqual({ width: 320, height: 180 });
+    expect(generatedMediaNodeDimensions('9:16')).toEqual({ width: 200, height: 356 });
+    expect(canvasGraphSchema.safeParse({
+      ...graph,
+      nodes: [{ ...graph.nodes[0], config: { ...graph.nodes[0]!.config, generationCount: 11 } }],
+    }).success).toBe(false);
+  });
+
+  it('normalizes legacy ComfyUI frame semantics without changing Picture order', () => {
+    expect(normalizeComfyUiReferenceRole('first-frame')).toBe('keyframe');
+    expect(normalizeComfyUiReferenceRole('last-frame')).toBe('keyframe');
+    expect(normalizeComfyUiReferenceRole('subject')).toBe('subject');
+    expect(normalizeComfyUiOmniReferencePrompt(
+      '<Picture 2> For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头推进',
+    )).toBe('<Picture 2> <Picture 1> 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 镜头推进');
   });
 
   it('allows LibTV configuration on the canvas but leaves execution policy to the API', () => {

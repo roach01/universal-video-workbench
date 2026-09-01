@@ -13,6 +13,7 @@ import {
   stripCanvasReferenceTokens,
   type PromptOptimizerVideoConstraints,
   type PromptReferenceManifestItem,
+  type PromptReferenceMode,
 } from '../worker/prompt-optimizer.js';
 
 function assetIdsFromOutput(output: Prisma.JsonValue | null): string[] {
@@ -40,9 +41,10 @@ export class PromptOptimizationsService {
     prompt: string;
     references: PromptReferenceManifestItem[];
     constraints?: PromptOptimizerVideoConstraints;
+    referenceMode?: PromptReferenceMode;
     onSubmitting?: (provider: TextProviderKind) => Promise<void>;
   }) {
-    const systemPrompt = buildMinimaxH3SystemPrompt(input.references, input.constraints);
+    const systemPrompt = buildMinimaxH3SystemPrompt(input.references, input.constraints, input.referenceMode ? { referenceMode: input.referenceMode } : {});
     const result = await this.textProviders.generate({
       userId: input.userId,
       configId: input.textProviderConfigId,
@@ -131,6 +133,7 @@ export class PromptOptimizationsService {
         resolution: target.config.resolution,
         ...dimensions,
       },
+      referenceMode: target.config.provider === 'comfyui' ? 'omni-reference' : 'frame-aware',
     });
     return { text: result.text, providerText: result.providerText };
   }

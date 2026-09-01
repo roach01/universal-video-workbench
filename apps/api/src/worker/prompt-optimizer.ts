@@ -1,4 +1,4 @@
-import type { CanvasGraph, PromptReferenceRole } from '@uvb/contracts';
+import { normalizeComfyUiReferenceRole, type CanvasGraph, type PromptReferenceRole } from '@uvb/contracts';
 
 export interface PromptReferenceManifestItem {
   token: string;
@@ -25,6 +25,8 @@ export interface PromptOptimizerVideoConstraints {
   width: number;
   height: number;
 }
+
+export type PromptReferenceMode = 'frame-aware' | 'omni-reference';
 
 function referenceRoleOnPath(sourceNodeId: string, targetNodeId: string, graph: CanvasGraph): PromptReferenceRole | undefined {
   const findPath = (currentNodeId: string, visited: Set<string>): CanvasGraph['edges'] | null => {
@@ -103,9 +105,16 @@ const roleInstructions: Record<PromptReferenceRole, string> = {
 export function buildMinimaxH3SystemPrompt(
   references: PromptReferenceManifestItem[],
   constraints?: PromptOptimizerVideoConstraints,
+  options: { referenceMode?: PromptReferenceMode } = {},
 ): string {
-  const roles = [...new Set(references.map((reference) => reference.role))]
-    .map((role) => `- ${role}: ${roleInstructions[role]}`)
+  const omniReference = options.referenceMode === 'omni-reference';
+  const effectiveReferences = omniReference
+    ? references.map((reference) => ({ ...reference, role: normalizeComfyUiReferenceRole(reference.role) }))
+    : references;
+  const roles = [...new Set(effectiveReferences.map((reference) => reference.role))]
+    .map((role) => `- ${role}: ${omniReference && role === 'keyframe'
+      ? '画面/构图参考：使用 <Picture N> 参考构图、主体位置和视觉状态；不得绑定 0 秒、结束时刻或任何指定时间。'
+      : roleInstructions[role]}`)
     .join('\n');
 
   return [
@@ -118,7 +127,9 @@ export function buildMinimaxH3SystemPrompt(
     '- 不要向用户追问；信息不足时做保守且不冲突的补全。',
     '- 使用清晰的英文镜头与动作描述；用户给出的对白保持原语言。',
     '- 描述连续时间内的主体动作、镜头运动、最终状态和必要声音，避免互相冲突的动作。',
-    '- 只有文字上下文时按 T2VA 编写；存在 subject/style/scene/reference 图片且没有 first-frame 时按 Ref2VA 编写；只有显式 first-frame 才按 I2VA 编写。不要在正文前打印模式名称。',
+    omniReference
+      ? '- 当前是 ComfyUI 全能参考模式：有图片时一律按 Ref2VA / 多参考编写；所有图片都是平等的参考输入，不存在首帧或尾帧插槽。'
+      : '- 只有文字上下文时按 T2VA 编写；存在 subject/style/scene/reference 图片且没有 first-frame 时按 Ref2VA 编写；只有显式 first-frame 才按 I2VA 编写。不要在正文前打印模式名称。',
     '- Ref2VA / 多参考必须依次使用 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music 六个字段，不要附加字段解释。',
     ...(constraints ? [
       '',
@@ -136,11 +147,16 @@ export function buildMinimaxH3SystemPrompt(
     '- mediaTags 是真实 Provider 输入标签。subjectTag 是从参考媒体提取的可复用人物、服装、物件、场景或风格实体。',
     '- 对带 subjectTag 的引用，在 subject_definitions 中使用“<Subject N> is ... derived from <Picture N>”结构；如果来源是视频或音频，则改用清单给出的 <Video N> 或 <Audio N>。不要把 Subject 编号当作媒体输入编号。',
     '- 使用某个引用时必须逐字保留它的 token，并紧挨清单给出的 subjectTag 与 mediaTags；不得自行重新编号或编造 token。',
-    '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.',
-    '- first-frame 与 last-frame 同时存在时，先声明 Picture 1 对齐 0.00 秒、尾帧 Picture N 对齐视频结束时刻，再描述连续过渡。',
-    '- 没有 first-frame 角色时，禁止输出 I2VA、0.00 seconds、opening frame fully references 或其他首帧锚点。',
+    ...(omniReference ? [
+      '- 不得输出 I2VA，也不得将任何图片声明为起始画面、结束画面或与具体时刻对齐。',
+      '- keyframe 只表示不绑定时间的画面构图参考；动作仍须描述清楚初始状态、连续变化和最终状态。',
+    ] : [
+      '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.',
+      '- first-frame 与 last-frame 同时存在时，先声明 Picture 1 对齐 0.00 秒、尾帧 Picture N 对齐视频结束时刻，再描述连续过渡。',
+      '- 没有 first-frame 角色时，禁止输出 I2VA、0.00 seconds、opening frame fully references 或其他首帧锚点。',
+    ]),
     roles || '- 当前没有可用引用。',
-    `引用清单：${JSON.stringify(references)}`,
+    `引用清单：${JSON.stringify(effectiveReferences)}`,
   ].join('\n');
 }
 

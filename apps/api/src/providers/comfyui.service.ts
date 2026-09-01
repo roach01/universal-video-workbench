@@ -7,7 +7,7 @@ import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type Workflow, type WorkflowGraph } from '@comfyorg/sdk';
 import { Client as NativeComfyUiClient, HttpError } from '@stable-canvas/comfyui-client';
-import type { ComfyUiInputBinding, ComfyUiMediaInputBinding } from '@uvb/contracts';
+import { randomizeComfyUiWorkflowSeeds, type ComfyUiInputBinding, type ComfyUiMediaInputBinding } from '@uvb/contracts';
 import { lookup as lookupMime } from 'mime-types';
 import { nanoid } from 'nanoid';
 import pRetry, { AbortError } from 'p-retry';
@@ -155,8 +155,9 @@ export class ComfyUiService {
   async submit(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
     await this.assertAllowedServer(serverUrl);
     const transport = await this.detectTransport(serverUrl);
-    if (transport === 'native') return this.submitNative(serverUrl, workflowJson, invocation);
-    return this.submitApiV2(serverUrl, workflowJson, invocation);
+    const workflow = randomizeComfyUiWorkflowSeeds(workflowJson).workflow;
+    if (transport === 'native') return this.submitNative(serverUrl, workflow, invocation);
+    return this.submitApiV2(serverUrl, workflow, invocation);
   }
 
   private async submitApiV2(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
@@ -360,10 +361,14 @@ export class ComfyUiService {
         if (errorMessage(error).includes('History not found')) queryFailures = 0;
         else if ((queryFailures += 1) >= 3) throw this.nativeQueryError(error);
       }
+      const executionError = history ? nativeExecutionError(history) : undefined;
+      if (executionError || history?.status?.status_str === 'error') {
+        const reason = typeof executionError?.exception_message === 'string' ? executionError.exception_message : history?.status?.status_str;
+        throw new DomainError('COMFYUI_TASK_FAILED', `ComfyUI 工作流执行失败：${reason}`, HttpStatus.BAD_GATEWAY, executionError);
+      }
       if (history?.status?.completed) {
-        const executionError = nativeExecutionError(history);
-        if (history.status.status_str !== 'success' || executionError) {
-          const reason = typeof executionError?.exception_message === 'string' ? executionError.exception_message : history.status.status_str;
+        if (history.status.status_str !== 'success') {
+          const reason = history.status.status_str;
           throw new DomainError('COMFYUI_TASK_FAILED', `ComfyUI 工作流执行失败：${reason}`, HttpStatus.BAD_GATEWAY, executionError);
         }
         const references = nativeVideoReferences(history);

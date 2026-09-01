@@ -1,5 +1,6 @@
 import dagre from '@dagrejs/dagre';
 import type { Edge, XYPosition } from '@xyflow/react';
+import { generatedMediaNodeDimensions, type CanvasNode } from '@uvb/contracts';
 import { isWorkflowGroup, isWorkflowNode, type CanvasFlowNode, type WorkflowNode } from '../types';
 
 const GROUP_HEADER = 48;
@@ -11,8 +12,11 @@ const NODE_GAP = 44;
 const DENSE_LAYER_THRESHOLD = 4;
 const DENSE_LAYER_MAX_ROWS = 4;
 const DENSE_LAYER_TARGET_ASPECT = 1.25;
-export const IMAGE_RESULT_NODE_SIZE = { width: 248, height: 328 } as const;
-export const VIDEO_RESULT_NODE_SIZE = { width: 320, height: 288 } as const;
+export function generatedNodeSize(nodeType: CanvasNode['type'], config: Record<string, unknown>): { width: number; height: number } | null {
+  if (nodeType === 'generate.image') return generatedMediaNodeDimensions(config.size === 'auto' ? '1:1' : typeof config.size === 'string' ? config.size : '1:1');
+  if (nodeType === 'generate.video') return generatedMediaNodeDimensions(typeof config.aspectRatio === 'string' ? config.aspectRatio : '16:9');
+  return null;
+}
 
 export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: number } {
   if (isWorkflowGroup(node)) {
@@ -21,19 +25,13 @@ export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: n
       height: node.height ?? numericDimension(node.style?.height) ?? DEFAULT_GROUP_HEIGHT,
     };
   }
+  const generatedSize = generatedNodeSize(node.data.nodeType, node.data.config);
+  if (generatedSize) return generatedSize;
   const explicitWidth = node.width ?? numericDimension(node.style?.width);
   const explicitHeight = node.height ?? numericDimension(node.style?.height);
   const measuredWidth = node.measured?.width;
   const measuredHeight = node.measured?.height;
-  const hasImageResult = node.data.nodeType === 'generate.image'
-    && node.data.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'IMAGE');
-  const hasVideoResult = node.data.nodeType === 'generate.video'
-    && node.data.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'VIDEO');
-  const fallback = hasVideoResult
-    ? VIDEO_RESULT_NODE_SIZE
-    : hasImageResult
-    ? IMAGE_RESULT_NODE_SIZE
-    : node.data.previewAsset
+  const fallback = node.data.previewAsset
     ? { width: 232, height: node.data.previewAsset.kind === 'audio' ? 126 : 188 }
     : node.data.nodeType === 'input.text' ? { width: 248, height: 164 } : { width: 216, height: 98 };
   return {

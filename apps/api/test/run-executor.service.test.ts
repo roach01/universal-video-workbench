@@ -15,6 +15,19 @@ describe('RunExecutorService diagnostics', () => {
     expect(normalizeGeneratedAssetTitle('这是一个明显超过十六个字符限制的媒体文件名称')).toBeNull();
   });
 
+  it('uses one service-wide limiter for six concurrent node groups', () => {
+    const service = new RunExecutorService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { getOrThrow: () => 6 } as never,
+      {} as never,
+    ) as unknown as { nodeLimit: { concurrency: number } };
+
+    expect(service.nodeLimit.concurrency).toBe(6);
+  });
+
   it('starts independent nodes together and waits only for their dependencies', async () => {
     const graph = {
       nodes: [
@@ -178,6 +191,57 @@ describe('RunExecutorService diagnostics', () => {
     const success = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'image-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
     expect(success).toEqual({ kind: 'assets', assetIds: ['generated-image'] });
     expect(success).not.toHaveProperty('generatedName');
+  });
+
+  it('runs up to ten image draws inside one node and checkpoints every completed result', async () => {
+    const graph = {
+      nodes: [{
+        id: 'image-node', type: 'generate.image', name: '批量定妆', nameMode: 'manual', position: { x: 0, y: 0 },
+        config: { prompt: '同一人物的定妆照', size: '9:16', resolution: '2k', generationCount: 3, imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const generatedIds = ['generated-1', 'generated-2', 'generated-3'];
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-multi-image', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1', canvasVersion: { graph },
+          nodeRuns: [{ id: 'image-run', nodeId: 'image-node', nodeType: 'generate.image', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, sourceRunId: 'run-multi-image', kind: 'IMAGE', originalName: `${where.id}.png`, mimeType: 'image/png' })),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const imageProviders = { submit: vi.fn().mockResolvedValue({ body: new Uint8Array([1]), mimeType: 'image/png' }) };
+    const assets = { storeGenerated: vi.fn()
+      .mockResolvedValueOnce({ id: generatedIds[0] })
+      .mockResolvedValueOnce({ id: generatedIds[1] })
+      .mockResolvedValueOnce({ id: generatedIds[2] }) };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      imageProviders as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 6 : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-multi-image', 'worker-1');
+
+    expect(imageProviders.submit).toHaveBeenCalledTimes(3);
+    expect(assets.storeGenerated.mock.calls.map(([input]) => input.name)).toEqual(['批量定妆-01.png', '批量定妆-02.png', '批量定妆-03.png']);
+    const checkpoints = prisma.nodeRun.update.mock.calls
+      .map(([input]) => input.data.output)
+      .filter((output) => output && '_completedDraws' in output);
+    expect(checkpoints.map((output) => output._completedDraws)).toEqual([1, 2, 3]);
+    const success = prisma.nodeRun.update.mock.calls.find(([input]) => input.data.status === 'SUCCEEDED')?.[0].data.output;
+    expect(success).toEqual({ kind: 'assets', assetIds: generatedIds });
   });
 
   it('keeps the current name when the single naming request times out or the node was named manually', async () => {
@@ -519,10 +583,10 @@ describe('RunExecutorService diagnostics', () => {
     }));
   });
 
-  it('submits and resumes a frozen ComfyUI workflow, then stores its video output', async () => {
+  it('runs multiple ComfyUI draws from one frozen workflow and stores them as one node output', async () => {
     const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
     const graph = {
-      nodes: [{ id: 'video-node', type: 'generate.video', name: '成片', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '' } }],
+      nodes: [{ id: 'video-node', type: 'generate.video', name: '成片', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '', generationCount: 2 } }],
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -543,10 +607,7 @@ describe('RunExecutorService diagnostics', () => {
     const saveTo = vi.fn().mockResolvedValue(undefined);
     const comfyUi = {
       submit: vi.fn().mockResolvedValue('comfy-job-1'),
-      waitForVideos: vi.fn().mockResolvedValue([
-        { name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo },
-        { name: 'ComfyUI_00002.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo },
-      ]),
+      waitForVideos: vi.fn().mockResolvedValue([{ name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo }]),
     };
     const assets = { storeGeneratedFile: vi.fn().mockResolvedValueOnce({ id: 'video-asset-1' }).mockResolvedValueOnce({ id: 'video-asset-2' }) };
     const service = new RunExecutorService(
@@ -560,9 +621,10 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-video', 'worker-1');
 
+    expect(comfyUi.submit).toHaveBeenCalledTimes(2);
     expect(comfyUi.submit).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow, { prompt: '', assets: [] });
     expect(comfyUi.waitForVideos).toHaveBeenCalledWith('http://127.0.0.1:8189', 'comfy-job-1', expect.any(Function));
-    expect(assets.storeGeneratedFile.mock.calls.map(([input]) => input.name)).toEqual(['成片-1.mp4', '成片-2.mp4']);
+    expect(assets.storeGeneratedFile.mock.calls.map(([input]) => input.name)).toEqual(['成片-01.mp4', '成片-02.mp4']);
     expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset-1' }) });
     expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset-2' }) });
     const output = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'video-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
@@ -589,10 +651,10 @@ describe('RunExecutorService diagnostics', () => {
           id: 'video-node', type: 'generate.video', name: '视频生成', nameMode: 'auto', position: { x: 200, y: 50 },
           config: {
             provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5',
-            prompt: '{{node:asset-b}} <Picture 2> {{node:asset-a}} <Picture 1> 镜头缓慢推进',
+            prompt: '{{node:asset-b}} <Picture 2> {{node:asset-a}} For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头缓慢推进',
             content: {
               html: '<p><span data-type="mention" data-id="asset-b"></span> <span data-type="mention" data-id="asset-a"></span> 镜头缓慢推进</p>',
-              template: '{{node:asset-b}} <Picture 2> {{node:asset-a}} <Picture 1> 镜头缓慢推进',
+              template: '{{node:asset-b}} <Picture 2> {{node:asset-a}} For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头缓慢推进',
               mentions: ['asset-b', 'asset-a'],
             },
             durationSeconds: 12, aspectRatio: '9:16', resolution: '720p',
@@ -660,7 +722,7 @@ describe('RunExecutorService diagnostics', () => {
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('9:16 (Portrait Widescreen)');
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
     expect(invocation).toMatchObject({
-      prompt: '<Picture 2> <Picture 1> 镜头缓慢推进',
+      prompt: '<Picture 2> <Picture 1> 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 镜头缓慢推进',
       promptBinding: { nodeId: '1', inputName: 'value' },
       assets: [
         { binding: { nodeId: '10', kind: 'image' }, filePath: 'C:\\tmp\\image-a.png' },
@@ -668,7 +730,7 @@ describe('RunExecutorService diagnostics', () => {
       ],
     });
     expect(assets.materializeReadyAssets).toHaveBeenCalledWith('user-1', ['image-a', 'image-b'], expect.any(String));
-    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('<Picture 2> <Picture 1> 镜头缓慢推进') }));
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('不绑定起始或结束时刻') }));
     expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '双人篮球对决.mp4' }));
     expect(workflow).toEqual(frozenWorkflow);
   });

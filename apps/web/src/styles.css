@@ -772,12 +772,16 @@ details.agent-timeline-event[open] .agent-event-chevron { transform: rotate(90de
 .react-flow__edge-interaction { stroke-width: 18; cursor: pointer; }
 .react-flow__edge.selected .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.25; filter: drop-shadow(0 0 3px rgba(72, 169, 131, .28)); }
 .react-flow__edge.edge-running .react-flow__edge-path { stroke: var(--accent-strong); stroke-width: 2; filter: drop-shadow(0 0 3px rgba(72, 169, 131, .36)); }
+.react-flow__node-workbench { z-index: 2 !important; }
 .react-flow__handle { z-index: 12; width: 10px; height: 10px; border: 2px solid var(--surface-raised); background: #7f8d86; }
 .react-flow__handle::after { content: ''; position: absolute; inset: -6px; }
 .react-flow__handle:hover { background: var(--accent-strong); }
 .react-flow__minimap { right: 14px; bottom: 190px; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface) !important; box-shadow: 0 14px 34px rgba(0, 0, 0, .24); }
-.flow-node-shell { position: relative; width: 100%; height: 100%; }
-.flow-card { position: relative; display: flex; width: 100%; height: 100%; min-height: 98px; flex-direction: column; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: 0 10px 26px rgba(0, 0, 0, .2); transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease; }
+.flow-node-shell { position: relative; width: 100%; height: 100%; isolation: isolate; }
+.flow-node-shell.media-stack::before, .flow-node-shell.media-stack::after { content: ''; position: absolute; z-index: 0; inset: 0; border: 1px solid #435049; border-radius: 9px; background: #151a18; pointer-events: none; }
+.flow-node-shell.media-stack::before { transform: translate(5px, 5px); }
+.flow-node-shell.media-stack::after { border-color: #354039; background: #111513; transform: translate(10px, 10px); }
+.flow-card { position: relative; z-index: 1; display: flex; width: 100%; height: 100%; min-height: 98px; flex-direction: column; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-raised); box-shadow: 0 10px 26px rgba(0, 0, 0, .2); transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease; }
 .flow-card.media-image, .flow-card.media-video, .flow-card.media-audio { width: 100%; }
 .flow-card.node-input-text { position: relative; width: 100%; min-height: 164px; border-left: 3px solid var(--accent); border-radius: 5px 11px 11px 5px; background: #1b211e; box-shadow: 0 12px 28px rgba(3, 9, 6, .25); }
 .flow-card.node-input-text::before { content: ''; position: absolute; z-index: 1; top: 10px; bottom: 10px; left: 7px; border-left: 1px solid rgba(98, 193, 154, .22); pointer-events: none; }
@@ -858,6 +862,18 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-card.media-only-result .flow-node-output-media > .image-lightbox-preview > .progressive-image > img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; }
 .flow-card.media-only-result .video-player-shell, .flow-card.media-only-result .video-player, .flow-card.media-only-result [data-media-provider] { width: 100%; height: 100%; min-height: 0; }
 .flow-card.media-only-result [data-fit='contain'] video { width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; }
+.flow-generated-placeholder { display: grid; width: 100%; height: 100%; min-height: 0; place-content: center; justify-items: center; gap: 8px; padding: 18px; background: radial-gradient(circle at 50% 42%, rgba(72, 169, 131, .08), transparent 45%), #0d1110; color: #65726c; text-align: center; }
+.flow-generated-placeholder > svg { color: #708079; }
+.flow-generated-placeholder > strong { color: #aeb9b4; font-size: var(--font-size-label); font-weight: 620; }
+.flow-generated-placeholder > span { color: #6f7b75; font: var(--font-size-caption) 'Geist Mono Variable', monospace; }
+.flow-generated-placeholder.failed { background: radial-gradient(circle at 50% 42%, rgba(215, 119, 98, .09), transparent 45%), #120f0e; }
+.flow-generated-placeholder.failed > svg, .flow-generated-placeholder.failed > strong { color: #d89283; }
+.flow-generated-placeholder small { display: -webkit-box; max-width: 100%; overflow: hidden; color: #bb796d; font-size: var(--font-size-caption); line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.flow-generated-placeholder small svg { margin-right: 5px; vertical-align: -2px; }
+.flow-media-actions { position: absolute; z-index: 7; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px; }
+.flow-media-count { display: inline-flex; min-width: 28px; height: 26px; align-items: center; justify-content: center; padding: 0 7px; border: 1px solid rgba(235, 242, 238, .18); border-radius: 6px; background: rgba(9, 12, 11, .82); color: #e3eae6; font: 650 var(--font-size-caption) 'Geist Mono Variable', monospace; backdrop-filter: blur(8px); }
+.flow-node-run.media-run-control { border-color: rgba(235, 242, 238, .18); background: rgba(9, 12, 11, .82); color: #dfe8e3; opacity: 0; backdrop-filter: blur(8px); }
+.generated-media-node:hover .media-run-control, .generated-media-node.selected .media-run-control, .generated-media-node.runtime-waiting .media-run-control, .generated-media-node.runtime-submitting .media-run-control, .generated-media-node.runtime-running .media-run-control { opacity: 1; }
 .flow-node-runtime { min-width: 0; min-height: 0; flex: 1; }
 .flow-node-prompt { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted-strong); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .flow-node-image-result, .flow-node-video-result { display: flex; flex-direction: column; }
@@ -1103,13 +1119,20 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .video-player-shell { position: relative; width: 100%; height: 100%; min-height: 180px; overflow: hidden; background: #080a09; }
 .video-player-shell[data-compact] { min-height: 148px; }
 .video-player { width: 100%; height: 100%; min-height: inherit; background: #080a09; color: var(--fg); }
-.video-player video { width: 100%; height: 100%; object-fit: contain; background: #080a09; }
+.video-player video, video.video-player { display: block; width: 100%; height: 100%; object-fit: contain; background: #080a09; }
 .video-player-shell .vds-controls { --media-controls-color: #f2f6f3; }
 .video-player-recovery { position: absolute; z-index: 5; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; background: rgba(8, 10, 9, .88); color: var(--muted-strong); font-size: var(--font-size-caption); backdrop-filter: blur(6px); }
 .video-player-recovery button { display: inline-flex; min-height: 30px; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid rgba(72, 169, 131, .42); border-radius: 7px; background: var(--accent-soft); color: var(--accent-strong); font-size: var(--font-size-caption); }
 .video-player-recovery button:hover { border-color: var(--accent); background: rgba(72, 169, 131, .16); }
 .artifact-preview-list { display: flex; min-width: 0; gap: 10px; }
 .artifact-preview-list.compact { display: grid; gap: 8px; }
+.artifact-preview-list.carousel { display: grid; gap: 7px; }
+.artifact-carousel-nav { display: flex; min-height: 30px; align-items: center; justify-content: space-between; gap: 10px; }
+.artifact-carousel-nav > span { color: var(--muted); font: 600 var(--font-size-caption) 'Geist Mono Variable', monospace; }
+.artifact-carousel-nav > div { display: inline-flex; gap: 4px; }
+.artifact-carousel-nav button { display: grid; width: 30px; height: 28px; place-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted-strong); }
+.artifact-carousel-nav button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+.artifact-carousel-nav button:disabled { opacity: .35; cursor: default; }
 .artifact-preview { width: min(360px, 72vw); min-width: 250px; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); }
 .artifact-preview-list.compact .artifact-preview { width: 100%; min-width: 0; }
 .artifact-preview .progressive-image, .artifact-preview .video-player-shell { min-height: 150px; max-height: 260px; }

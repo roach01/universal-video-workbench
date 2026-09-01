@@ -208,7 +208,7 @@ describe('WorkflowCanvas node reference context', () => {
     });
   });
 
-  it('expands a completed video node so its prompt, player, and footer do not overlap', async () => {
+  it('keeps a completed video inside the same aspect-ratio frame reserved before generation', async () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{
         id: 'video-node', name: '视频生成', nameMode: 'auto', type: 'generate.video', position: { x: 0, y: 0 },
@@ -250,11 +250,11 @@ describe('WorkflowCanvas node reference context', () => {
 
     await waitFor(() => {
       const savedNode = onGraphChange.mock.calls.map(([savedGraph]) => savedGraph.nodes[0]).find((node) => node?.resultSnapshot);
-      expect(savedNode).toMatchObject({ width: 320, height: 288 });
+      expect(savedNode).toMatchObject({ width: 320, height: 180 });
     });
   });
 
-  it('upgrades an older saved video result that still has compact text-node dimensions', async () => {
+  it('upgrades an older saved video result to its configured aspect-ratio frame', async () => {
     const capturedAt = '2026-08-27T02:00:01Z';
     const graph = canvasGraphSchema.parse({
       nodes: [{
@@ -291,7 +291,7 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     await waitFor(() => {
-      expect(onGraphChange.mock.calls.at(-1)?.[0].nodes[0]).toMatchObject({ width: 320, height: 288 });
+      expect(onGraphChange.mock.calls.at(-1)?.[0].nodes[0]).toMatchObject({ width: 320, height: 180 });
     });
   });
 
