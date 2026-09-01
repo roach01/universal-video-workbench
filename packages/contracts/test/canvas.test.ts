@@ -202,12 +202,12 @@ describe('canvas contract', () => {
 
   it('preserves user-resized node dimensions', () => {
     const graph = canvasGraphSchema.parse({
-      nodes: [{ ...textNode, width: 420, height: 260 }],
+      nodes: [{ ...textNode, width: 2_420, height: 3_260 }],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
     });
 
-    expect(graph.nodes[0]).toMatchObject({ width: 420, height: 260 });
+    expect(graph.nodes[0]).toMatchObject({ width: 2_420, height: 3_260 });
   });
 
   it('persists an overview-scale canvas viewport down to five percent', () => {

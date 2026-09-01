@@ -3,7 +3,7 @@ import type { CanvasFlowNode } from '../types';
 import { toCanvasGraph } from '../components/WorkflowCanvas';
 
 describe('WorkflowCanvas serialization', () => {
-  it('clamps oversized node dimensions to the canvas schema limits', () => {
+  it('preserves freely resized node dimensions', () => {
     const node = {
       id: 'long-text',
       type: 'workbench',
@@ -24,6 +24,6 @@ describe('WorkflowCanvas serialization', () => {
 
     const serialized = toCanvasGraph([node], [], { x: 0, y: 0, zoom: 1 });
 
-    expect(serialized.nodes[0]).toMatchObject({ width: 720, height: 1_600 });
+    expect(serialized.nodes[0]).toMatchObject({ width: 720, height: 11_666 });
   });
 });

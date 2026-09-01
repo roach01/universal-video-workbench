@@ -137,11 +137,9 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       <NodeResizeHandles
         nodeId={id}
         visible={selected && !data.interactionLocked}
-        mode="corners"
+        mode="vertical"
         minWidth={videoArtifact ? VIDEO_RESULT_NODE_SIZE.width : imageArtifact ? IMAGE_RESULT_NODE_SIZE.width : data.previewAsset ? 220 : 200}
         minHeight={minHeight}
-        maxWidth={720}
-        maxHeight={720}
         className="flow-node-resize-handle"
       />
       <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>

@@ -4,7 +4,7 @@ interface NodeResizeHandlesProps {
   visible: boolean;
   nodeId: string;
   className: string;
-  mode?: 'all' | 'corners';
+  mode?: 'all' | 'corners' | 'vertical';
   minWidth: number;
   minHeight: number;
   maxWidth?: number;
@@ -26,6 +26,7 @@ const controls: ReadonlyArray<{
 ];
 
 const cornerControls = controls.filter(({ direction }) => !direction);
+const verticalControls = controls.filter(({ direction }) => direction !== 'horizontal');
 
 export default function NodeResizeHandles({
   visible,
@@ -38,7 +39,8 @@ export default function NodeResizeHandles({
   maxHeight,
 }: NodeResizeHandlesProps) {
   if (!visible) return null;
-  return (mode === 'corners' ? cornerControls : controls).map(({ position, direction }) => (
+  const visibleControls = mode === 'corners' ? cornerControls : mode === 'vertical' ? verticalControls : controls;
+  return visibleControls.map(({ position, direction }) => (
     <NodeResizeControl
       key={position}
       nodeId={nodeId}

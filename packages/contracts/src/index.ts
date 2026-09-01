@@ -144,8 +144,8 @@ const baseNode = {
   nameMode: canvasNodeNameModeSchema.optional(),
   resultSnapshot: canvasNodeResultSnapshotSchema.optional(),
   position: positionSchema,
-  width: z.number().min(200).max(1_600).optional(),
-  height: z.number().min(96).max(1_600).optional(),
+  width: z.number().min(200).optional(),
+  height: z.number().min(96).optional(),
   groupId: idSchema.optional(),
   disabled: z.boolean().optional(),
 };

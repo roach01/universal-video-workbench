@@ -792,11 +792,11 @@ details.agent-timeline-event[open] .agent-event-chevron { transform: rotate(90de
 @keyframes node-running-rail { from { transform: translateX(-115%); } to { transform: translateX(340%); } }
 .flow-node-resize-handle, .flow-group-resize-handle { z-index: 10; }
 .flow-node-resize-handle.handle, .flow-group-resize-handle.handle { width: 8px !important; height: 8px !important; border: 1px solid #9ccfbb !important; border-radius: 2px !important; background: #275c48 !important; box-shadow: 0 0 0 2px rgba(12, 15, 14, .78); }
-.flow-group-resize-handle.line { border-color: transparent !important; }
-.flow-group-resize-handle.line.top, .flow-group-resize-handle.line.bottom { height: 10px !important; }
+.flow-node-resize-handle.line, .flow-group-resize-handle.line { border-color: transparent !important; }
+.flow-node-resize-handle.line.top, .flow-node-resize-handle.line.bottom, .flow-group-resize-handle.line.top, .flow-group-resize-handle.line.bottom { height: 10px !important; }
 .flow-group-resize-handle.line.left, .flow-group-resize-handle.line.right { width: 10px !important; }
-.flow-group-resize-handle.line::after { content: ''; position: absolute; border: 1px solid #9ccfbb; border-radius: 2px; background: #275c48; box-shadow: 0 0 0 2px rgba(12, 15, 14, .78); pointer-events: none; }
-.flow-group-resize-handle.line.top::after, .flow-group-resize-handle.line.bottom::after { top: 50%; left: 50%; width: 18px; height: 6px; transform: translate(-50%, -50%); }
+.flow-node-resize-handle.line::after, .flow-group-resize-handle.line::after { content: ''; position: absolute; border: 1px solid #9ccfbb; border-radius: 2px; background: #275c48; box-shadow: 0 0 0 2px rgba(12, 15, 14, .78); pointer-events: none; }
+.flow-node-resize-handle.line.top::after, .flow-node-resize-handle.line.bottom::after, .flow-group-resize-handle.line.top::after, .flow-group-resize-handle.line.bottom::after { top: 50%; left: 50%; width: 18px; height: 6px; transform: translate(-50%, -50%); }
 .flow-group-resize-handle.line.left::after, .flow-group-resize-handle.line.right::after { top: 50%; left: 50%; width: 6px; height: 18px; transform: translate(-50%, -50%); }
 .flow-node-title { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 7px 6px 10px; border-bottom: 1px solid var(--border); }
 .node-input-text .flow-node-title { min-height: 58px; align-items: flex-start; padding: 11px 10px 7px 17px; border-bottom: 0; background: rgba(10, 14, 12, .16); }
