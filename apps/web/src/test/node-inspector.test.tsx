@@ -173,6 +173,7 @@ describe('NodeInspector', () => {
     expect(screen.getByText('图片 1 / 10')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '视频画幅' })).toHaveTextContent('16:9 横屏');
     expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('864 × 480');
+    expect(screen.getByRole('combobox', { name: '视频生成数量' })).toHaveTextContent('单张 / 单条');
     expect(screen.getByRole('slider', { name: '视频时长' })).toHaveValue('5');
     expect(screen.getByText('5 秒')).toBeInTheDocument();
   });
@@ -350,8 +351,13 @@ describe('NodeInspector', () => {
     expect(roleRow?.querySelector('.h3-reference-tags')).toHaveTextContent('<Subject 1>');
     expect(within(container.querySelector('.video-optimizer-reference-roles') as HTMLElement).queryByText('@未被视频引用')).not.toBeInTheDocument();
     expect(screen.getByText('先连接参考并用 @ 选择；H3 标签由引用用途和工作流输入顺序确定')).toBeInTheDocument();
-    expect(screen.getByText('H3 引用映射')).toBeInTheDocument();
-    expect(screen.getByText('@ 选择画布节点；Picture 编号不跟随文字中的 @ 顺序')).toBeInTheDocument();
+    expect(screen.getByText('全能参考映射')).toBeInTheDocument();
+    expect(screen.getByText('所有图片均为全能参考，不绑定首帧或尾帧；Picture 编号按工作流输入顺序')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('combobox', { name: '全能参考 引用用途' }));
+    expect(screen.getByText('画面 / 构图')).toBeInTheDocument();
+    expect(screen.queryByText('首帧')).not.toBeInTheDocument();
+    expect(screen.queryByText('尾帧')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: '画面 / 构图' }));
     expect(screen.getByText('仅改写提示词，不改变视频模型')).toBeInTheDocument();
     expect(screen.getByText('MiniMax H3 · DeepSeek / deepseek-v4-flash')).toBeInTheDocument();
     expect(screen.getByText(/15 秒 · 9:16 · \d+ × \d+/)).toBeInTheDocument();

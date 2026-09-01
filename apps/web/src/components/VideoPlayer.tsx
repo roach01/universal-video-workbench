@@ -7,6 +7,7 @@ interface VideoPlayerProps {
   src: string;
   title: string;
   compact?: boolean;
+  hoverPreview?: boolean;
   mimeType?: string;
   resourceKey?: string;
 }
@@ -36,10 +37,11 @@ function shouldAdoptRefreshedSource(current: string, next: string, now = Date.no
   return expiresAt !== null && expiresAt <= now + SIGNED_URL_REFRESH_MARGIN_MS;
 }
 
-export default function VideoPlayer({ src, title, compact = false, mimeType = 'video/mp4', resourceKey }: VideoPlayerProps) {
+export default function VideoPlayer({ src, title, compact = false, hoverPreview = false, mimeType = 'video/mp4', resourceKey }: VideoPlayerProps) {
   const [displaySource, setDisplaySource] = useState(src);
   const [loadState, setLoadState] = useState<VideoLoadState>('loading');
   const [reloadVersion, setReloadVersion] = useState(0);
+  const previewRef = useRef<HTMLVideoElement>(null);
   const activeResourceKey = useRef(resourceKey);
   const latestSource = useRef(src);
   const readySource = useRef<string | null>(null);
@@ -76,9 +78,33 @@ export default function VideoPlayer({ src, title, compact = false, mimeType = 'v
     }
     setLoadState(fallbackState);
   };
+  const playPreview = () => {
+    if (!hoverPreview || !previewRef.current) return;
+    void previewRef.current.play().catch(() => undefined);
+  };
+  const resetPreview = () => {
+    if (!hoverPreview || !previewRef.current) return;
+    previewRef.current.pause();
+    try { previewRef.current.currentTime = 0; } catch { /* metadata may not be available yet */ }
+  };
   return (
-    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-fit="contain" data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerDown={(event) => event.stopPropagation()}>
-      <MediaPlayer
+    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-hover-preview={hoverPreview || undefined} data-fit="contain" data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerEnter={playPreview} onPointerLeave={resetPreview} onPointerDown={(event) => event.stopPropagation()}>
+      {hoverPreview ? <video
+        key={`${displaySource}:${reloadVersion}`}
+        ref={previewRef}
+        className="video-player"
+        src={displaySource}
+        aria-label={title}
+        muted
+        loop
+        playsInline
+        preload="auto"
+        disablePictureInPicture
+        disableRemotePlayback
+        onCanPlay={() => { readySource.current = displaySource; setLoadState('ready'); }}
+        onStalled={() => recover('stalled')}
+        onError={() => recover('error')}
+      /> : <MediaPlayer
         key={`${displaySource}:${reloadVersion}`}
         className="video-player"
         title={title}
@@ -93,8 +119,8 @@ export default function VideoPlayer({ src, title, compact = false, mimeType = 'v
       >
         <MediaProvider />
         <DefaultVideoLayout icons={defaultLayoutIcons} />
-      </MediaPlayer>
-      {(loadState === 'stalled' || loadState === 'error') && <div className="video-player-recovery" role="alert"><strong>{loadState === 'error' ? '视频加载失败' : '视频加载超时'}</strong><button type="button" onClick={() => { setLoadState('loading'); setReloadVersion((value) => value + 1); }}><RefreshCw size={13} />重新加载</button></div>}
+      </MediaPlayer>}
+      {!hoverPreview && (loadState === 'stalled' || loadState === 'error') && <div className="video-player-recovery" role="alert"><strong>{loadState === 'error' ? '视频加载失败' : '视频加载超时'}</strong><button type="button" onClick={() => { setLoadState('loading'); setReloadVersion((value) => value + 1); }}><RefreshCw size={13} />重新加载</button></div>}
     </div>
   );
 }

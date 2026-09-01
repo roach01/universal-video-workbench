@@ -4,6 +4,24 @@ import AgentPanel, { availableAgentBrains } from '../components/AgentPanel';
 
 afterEach(cleanup);
 
+const storyProposal = {
+  title: '神秘快递',
+  logline: '白白误以为快递里藏着危险，最后发现是朋友准备的减脂玩笑。',
+  durationSeconds: 30,
+  aspectRatio: '9:16',
+  characters: [{ name: '白白', role: '主角', goal: '安全打开来历不明的快递' }],
+  conflict: '白白越谨慎，快递盒表现得越像危险物。',
+  stakes: '判断错误就会当众出糗。',
+  beats: [
+    { timecode: '0–5s', action: '发现可疑快递', purpose: '建立悬念' },
+    { timecode: '5–22s', action: '全副武装拆箱', purpose: '升级冲突' },
+    { timecode: '22–30s', action: '胡萝卜弹出并揭示玩笑', purpose: '完成反转' },
+  ],
+  ending: '白白藏起薯片时，胡萝卜发出警报声。',
+  dialogueNotes: '以动作喜剧为主。',
+  productionNotes: ['单一客厅主场景', '快递盒跨镜一致'],
+};
+
 describe('AgentPanel', () => {
   it('uses a conversation-name list as level one and opens full content at level two', () => {
     const now = '2026-08-28T00:00:00.000Z';
@@ -261,6 +279,30 @@ describe('AgentPanel', () => {
     expect(screen.queryByText('思考摘要')).not.toBeInTheDocument();
   });
 
+  it('shows a failed hidden confirmation tool instead of leaving only a loader', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '短剧编排', status: 'RUNNING', prompt: '生成短剧', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'tool.started', payload: { role: 'director', name: 'user.ask', callId: 'ask-1' }, createdAt: now },
+        { seq: 2, type: 'tool.failed', payload: {
+          role: 'director', name: 'user.ask', callId: 'ask-1',
+          message: '提交短剧方案前，必须先完成至少一次只读子 Agent 剧本分析。',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.getByText('工具调用失败')).toBeInTheDocument();
+    expect(screen.getByText('user.ask', { selector: 'code' })).toBeInTheDocument();
+    fireEvent.click(screen.getByText('user.ask', { selector: 'code' }));
+    expect(screen.getByText(/必须先完成至少一次只读子 Agent 剧本分析/)).toBeInTheDocument();
+  });
+
   it('expands tool calls to show their arguments and returned facts', () => {
     const now = new Date().toISOString();
     render(<AgentPanel
@@ -322,6 +364,27 @@ describe('AgentPanel', () => {
     expect(screen.queryByLabelText('Agent 实时进度')).not.toBeInTheDocument();
   });
 
+  it('shows the exact tool name in the live loader while a tool call is pending', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '画布编排', status: 'RUNNING', prompt: '编排', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[{
+        seq: 1,
+        type: 'tool.started',
+        payload: { role: 'director', name: 'canvas.inspect', callId: 'inspect-1' },
+        createdAt: now,
+      }]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.getByLabelText('Agent 进行中')).toHaveTextContent('正在调用 canvas.inspect');
+  });
+
   it('keeps transport diagnostics out of the conversation UI', () => {
     const now = new Date().toISOString();
     render(<AgentPanel
@@ -361,7 +424,7 @@ describe('AgentPanel', () => {
     expect(within(message).getByText(/12\.5k Token/)).toHaveAttribute('title', '输入 10k · 输出 2.5k');
   });
 
-  it('renders 1–4 alignment choices, keeps a free-form answer, and shows option submission immediately', () => {
+  it('renders 1–4 alignment choices plus an in-list user answer option', () => {
     const onAnswer = vi.fn();
     const now = new Date().toISOString();
     render(<AgentPanel
@@ -391,12 +454,51 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('button', { name: /细致/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /镜头级/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /资产级/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /用户作答/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText('自己回答')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
     expect(screen.getByLabelText('自己回答')).toBeInTheDocument();
+    expect(screen.getByLabelText('回答选项')).toContainElement(screen.getByLabelText('自己回答'));
     expect(within(screen.getByLabelText('Agent 对齐问题')).getByRole('button', { name: '停止 Agent' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /细致/ }));
     expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-1', kind: 'option', optionId: 'option-2' });
     expect(screen.getByRole('button', { name: /细致/ })).toHaveTextContent('正在提交');
     expect(screen.getByRole('button', { name: /精简/ })).toBeDisabled();
+  });
+
+  it('shows a complete story proposal together with approve, revise, and free-form controls', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '白白30秒短剧', status: 'RUNNING', prompt: '@白白.png 30秒短剧', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[{
+        seq: 3,
+        type: 'agent.question',
+        payload: {
+          id: 'story-question', purpose: 'story-approval', header: '确认剧本方案', question: '这个故事是否可以进入制作？',
+          proposal: storyProposal,
+          options: [
+            { id: 'approve', label: '确认制作', description: '按此方案进入画布制作', action: 'approve' },
+            { id: 'revise', label: '继续修改', description: '继续打磨故事', action: 'revise' },
+          ],
+        },
+        createdAt: now,
+      }]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const proposal = screen.getByLabelText('待确认剧本方案');
+    expect(within(proposal).getByText('神秘快递')).toBeInTheDocument();
+    expect(proposal).toHaveTextContent('30 秒 · 9:16 · 3 个节拍');
+    expect(proposal).toHaveTextContent('白白越谨慎，快递盒表现得越像危险物');
+    expect(proposal).toHaveTextContent('0–5s发现可疑快递建立悬念');
+    expect(screen.getByRole('button', { name: /确认制作/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /继续修改/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
+    expect(screen.getByLabelText('自己回答')).toHaveAttribute('placeholder', '说明希望怎么修改，或补充新的要求…');
   });
 
   it('shows loading while submitting a user-written alignment answer', () => {
@@ -420,6 +522,7 @@ describe('AgentPanel', () => {
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={onAnswer} onUndo={vi.fn()}
     />);
 
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
     fireEvent.change(screen.getByLabelText('自己回答'), { target: { value: '按 45 秒成片拆分' } });
     fireEvent.click(screen.getByRole('button', { name: '提交自定义回答' }));
     expect(onAnswer).toHaveBeenCalledWith({ questionId: 'question-2', kind: 'text', text: '按 45 秒成片拆分' });
@@ -461,6 +564,44 @@ describe('AgentPanel', () => {
     expect(within(question).getByText('搞笑反转')).toBeInTheDocument();
     expect(question.querySelector('.agent-question-answer')).toHaveTextContent('你搞笑反转');
     expect(document.querySelector('.agent-message.role-user')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
+  });
+
+  it('keeps the approved story proposal in history and marks it as confirmed', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '白白30秒短剧', status: 'RUNNING', prompt: '@白白.png 30秒短剧', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        {
+          seq: 3,
+          type: 'agent.question',
+          payload: {
+            id: 'story-question', purpose: 'story-approval', header: '确认剧本方案', question: '这个故事是否可以进入制作？',
+            proposal: storyProposal,
+            options: [
+              { id: 'approve', label: '确认制作', description: '按此方案进入画布制作', action: 'approve' },
+              { id: 'revise', label: '继续修改', description: '继续打磨故事', action: 'revise' },
+            ],
+          },
+          createdAt: now,
+        },
+        {
+          seq: 4,
+          type: 'user.answer',
+          payload: { questionId: 'story-question', purpose: 'story-approval', kind: 'option', optionId: 'approve', action: 'approve', answer: '确认制作' },
+          createdAt: now,
+        },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const proposal = screen.getByLabelText('已确认剧本方案');
+    expect(proposal).toHaveTextContent('神秘快递');
+    expect(proposal.closest('.agent-timeline-question')).toHaveTextContent('已确认');
     expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
   });
 });

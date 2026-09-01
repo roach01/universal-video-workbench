@@ -181,6 +181,9 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   await expect(page.getByLabel('Agent 主对话')).not.toContainText('现有素材可以支撑三幕主干。');
   await expect(page.getByLabel('Agent 主对话')).not.toContainText('agent.spawn');
   await expect(page.getByLabel('Agent 对齐问题')).toContainText('希望把城市故事拆到什么粒度');
+  await expect(page.getByLabel('Agent 输入操作')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '用户作答：输入自己的回答' })).toBeVisible();
+  await expect(page.getByLabel('自己回答')).toHaveCount(0);
   await page.getByRole('button', { name: /细致：每个镜头单独成节点/ }).click();
   await expect.poll(() => answerCount).toBe(1);
   const generatedCard = page.locator('.flow-card').filter({ hasText: '故事需求' });

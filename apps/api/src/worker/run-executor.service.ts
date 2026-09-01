@@ -10,6 +10,7 @@ import {
   comfyUiWorkflowTemplateSchema,
   compileComfyUiWorkflowTemplate,
   instantiateComfyUiWorkflow,
+  normalizeComfyUiOmniReferencePrompt,
   renderRichTextTemplate,
   resolveCanvasNodeNameMode,
   validateRunnableGraph,
@@ -23,7 +24,7 @@ import {
 import { uniq } from 'lodash-es';
 import { extension as extensionForMime } from 'mime-types';
 import Mustache from 'mustache';
-import pLimit from 'p-limit';
+import pLimit, { type LimitFunction } from 'p-limit';
 import sanitizeFilename from 'sanitize-filename';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -63,6 +64,12 @@ interface VideoInputState {
 function assetIdsFromOutput(output: unknown): string[] {
   if (!output || typeof output !== 'object' || !('assetIds' in output) || !Array.isArray(output.assetIds)) return [];
   return output.assetIds.filter((id): id is string => typeof id === 'string');
+}
+
+function completedMediaDrawsFromOutput(output: unknown, fallback: number): number {
+  if (!output || typeof output !== 'object' || !('_completedDraws' in output)) return fallback;
+  const value = output._completedDraws;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
 }
 
 export function normalizeGeneratedAssetTitle(value: string): string | null {
@@ -113,6 +120,8 @@ const failedDependencyStatuses = new Set(['FAILED', 'BLOCKED', 'CANCELLED', 'NEE
 
 @Injectable()
 export class RunExecutorService {
+  private readonly nodeLimit: LimitFunction;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly textProviders: TextProviderService,
@@ -121,7 +130,10 @@ export class RunExecutorService {
     private readonly config: ConfigService<Environment, true>,
     private readonly comfyUi: ComfyUiService,
     @Optional() private readonly promptOptimizations?: PromptOptimizationsService,
-  ) {}
+  ) {
+    const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 6;
+    this.nodeLimit = pLimit(concurrency);
+  }
 
   async execute(runId: string, workerId: string): Promise<void> {
     const completeRun = await this.prisma.run.findFirst({
@@ -152,7 +164,6 @@ export class RunExecutorService {
       errorMessage: node.errorMessage,
     }]));
     const activeNodeRunIds = new Set<string>();
-    const nodeLimit = pLimit(this.config.getOrThrow('WORKER_NODE_CONCURRENCY'));
     const heartbeat = setInterval(() => {
       void this.heartbeat(runId, workerId, [...activeNodeRunIds]).catch(() => undefined);
     }, this.config.getOrThrow('WORKER_HEARTBEAT_MS'));
@@ -189,7 +200,7 @@ export class RunExecutorService {
             return 'done';
           }
 
-          return nodeLimit(async (): Promise<NodeOutcome> => {
+          return this.nodeLimit(async (): Promise<NodeOutcome> => {
             const node = parsed.data.nodes.find((item) => item.id === nodeId);
             if (!node) return 'done';
             const taskControl = await this.controlState(runId, workerId);
@@ -301,104 +312,119 @@ export class RunExecutorService {
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
       const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
-      const providerPrompt = this.renderVideoProviderContent(node, upstream, graph);
+      const providerPrompt = normalizeComfyUiOmniReferencePrompt(this.renderVideoProviderContent(node, upstream, graph));
       const outputDimensions = videoDimensions(node.config.aspectRatio, node.config.resolution);
-      let taskId = state.providerTaskId;
-      if (!taskId) {
-        if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
-        const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
-        const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
-          where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
-          select: { id: true, kind: true },
-        }) : [];
-        const byId = new Map(records.map((asset) => [asset.id, asset.kind]));
-        const missing = [...new Set(upstreamAssetIds)].filter((id) => !byId.has(id));
-        if (missing.length) throw new DomainError('ASSET_NOT_FOUND', '连接到视频节点的素材不存在或尚未就绪', HttpStatus.NOT_FOUND, { assetIds: missing });
-        const groupedIds: Record<AssetKind, string[]> = { image: [], video: [], audio: [] };
-        const prismaKinds = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
-        for (const assetId of upstreamAssetIds) groupedIds[prismaKinds[byId.get(assetId)!]].push(assetId);
-        for (const kind of ['image', 'video', 'audio'] as const) {
-          const group = snapshot.template.media.find((candidate) => candidate.kind === kind);
-          if (groupedIds[kind].length && !group) throw new DomainError('COMFYUI_INPUT_TYPE_UNSUPPORTED', `当前模板没有识别到${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入原型`);
-          if (group && groupedIds[kind].length > group.capacity) throw new DomainError('COMFYUI_INPUT_LIMIT_EXCEEDED', `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入最多支持 ${group.capacity} 个`);
+      const generationCount = node.config.generationCount ?? 1;
+      if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
+      const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
+      const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
+        where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
+        select: { id: true, kind: true },
+      }) : [];
+      const byId = new Map(records.map((asset) => [asset.id, asset.kind]));
+      const missing = [...new Set(upstreamAssetIds)].filter((id) => !byId.has(id));
+      if (missing.length) throw new DomainError('ASSET_NOT_FOUND', '连接到视频节点的素材不存在或尚未就绪', HttpStatus.NOT_FOUND, { assetIds: missing });
+      const groupedIds: Record<AssetKind, string[]> = { image: [], video: [], audio: [] };
+      const prismaKinds = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
+      for (const assetId of upstreamAssetIds) groupedIds[prismaKinds[byId.get(assetId)!]].push(assetId);
+      for (const kind of ['image', 'video', 'audio'] as const) {
+        const group = snapshot.template.media.find((candidate) => candidate.kind === kind);
+        if (groupedIds[kind].length && !group) throw new DomainError('COMFYUI_INPUT_TYPE_UNSUPPORTED', `当前模板没有识别到${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入原型`);
+        if (group && groupedIds[kind].length > group.capacity) throw new DomainError('COMFYUI_INPUT_LIMIT_EXCEEDED', `${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入最多支持 ${group.capacity} 个`);
+      }
+      const instantiated = instantiateComfyUiWorkflow(snapshot.workflow, snapshot.template, {
+        image: groupedIds.image.length,
+        video: groupedIds.video.length,
+        audio: groupedIds.audio.length,
+      }, {
+        durationSeconds: node.config.durationSeconds,
+        aspectRatio: node.config.aspectRatio,
+        resolution: node.config.resolution,
+      });
+      await this.recordInput(state.id, {
+        prompt: content,
+        ...(providerPrompt !== content ? { providerPrompt } : {}),
+        provider: 'comfyui',
+        configId,
+        configName: snapshot.name,
+        serverUrl: snapshot.serverUrl,
+        durationSeconds: node.config.durationSeconds,
+        aspectRatio: node.config.aspectRatio,
+        resolution: node.config.resolution,
+        generationCount,
+        dimensions: outputDimensions,
+        mediaAssetIds: groupedIds,
+      });
+      const progress = await this.recoverMediaProgress(state, 'VIDEO');
+      const assetIds = [...progress.assetIds];
+      let completedDraws = progress.completedDraws;
+      const output = () => ({ kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount });
+      if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+      let assetBaseName: string | undefined;
+      while (completedDraws < generationCount) {
+        let taskId = state.providerTaskId;
+        if (!taskId) {
+          const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-input-'));
+          const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+          try {
+            const materialized = upstreamAssetIds.length
+              ? await this.assets.materializeReadyAssets(run.userId, upstreamAssetIds, temporaryDirectory)
+              : [];
+            const filesByKind: Record<AssetKind, typeof materialized> = { image: [], video: [], audio: [] };
+            for (const file of materialized) filesByKind[file.kind].push(file);
+            const invocationAssets = instantiated.mediaBindings.map((binding) => {
+              const file = filesByKind[binding.kind].shift();
+              if (!file) throw new DomainError('COMFYUI_INPUT_BINDING_FAILED', `无法为${binding.label}匹配上游素材`);
+              return { binding, filePath: file.filePath };
+            });
+            await this.markSubmitting(state.id, 'comfyui');
+            taskId = await this.comfyUi.submit(snapshot.serverUrl, instantiated.workflow, {
+              prompt: providerPrompt,
+              ...(providerPrompt && snapshot.template.prompt ? { promptBinding: snapshot.template.prompt } : {}),
+              assets: invocationAssets,
+            });
+            await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
+            state.providerTaskId = taskId;
+          } finally {
+            const checked = path.resolve(temporaryDirectory);
+            if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
+          }
         }
-        const instantiated = instantiateComfyUiWorkflow(snapshot.workflow, snapshot.template, {
-          image: groupedIds.image.length,
-          video: groupedIds.video.length,
-          audio: groupedIds.audio.length,
-        }, {
-          durationSeconds: node.config.durationSeconds,
-          aspectRatio: node.config.aspectRatio,
-          resolution: node.config.resolution,
-        });
-        await this.recordInput(state.id, {
-          prompt: content,
-          ...(providerPrompt !== content ? { providerPrompt } : {}),
-          provider: 'comfyui',
-          configId,
-          configName: snapshot.name,
-          serverUrl: snapshot.serverUrl,
-          durationSeconds: node.config.durationSeconds,
-          aspectRatio: node.config.aspectRatio,
-          resolution: node.config.resolution,
-          dimensions: outputDimensions,
-          mediaAssetIds: groupedIds,
-        });
-        const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-input-'));
+        const outputs = await this.comfyUi.waitForVideos(snapshot.serverUrl, taskId, () => this.controlState(run.id, workerId));
+        if (!outputs.length) throw new DomainError('COMFYUI_EMPTY_RESULT', 'ComfyUI 未返回视频产物', HttpStatus.BAD_GATEWAY);
+        assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
+        const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-output-'));
         const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
         try {
-          const materialized = upstreamAssetIds.length
-            ? await this.assets.materializeReadyAssets(run.userId, upstreamAssetIds, temporaryDirectory)
-            : [];
-          const filesByKind: Record<AssetKind, typeof materialized> = { image: [], video: [], audio: [] };
-          for (const file of materialized) filesByKind[file.kind].push(file);
-          const invocationAssets = instantiated.mediaBindings.map((binding) => {
-            const file = filesByKind[binding.kind].shift();
-            if (!file) throw new DomainError('COMFYUI_INPUT_BINDING_FAILED', `无法为${binding.label}匹配上游素材`);
-            return { binding, filePath: file.filePath };
-          });
-          await this.markSubmitting(state.id, 'comfyui');
-          taskId = await this.comfyUi.submit(snapshot.serverUrl, instantiated.workflow, {
-            prompt: providerPrompt,
-            ...(providerPrompt && snapshot.template.prompt ? { promptBinding: snapshot.template.prompt } : {}),
-            assets: invocationAssets,
-          });
-          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
-          state.providerTaskId = taskId;
+          for (const [index, generatedOutput] of outputs.entries()) {
+            if (generatedOutput.sizeBytes > this.config.getOrThrow('ASSET_VIDEO_MAX_BYTES')) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'ComfyUI 返回视频超过大小限制');
+            const mimeType = generatedOutput.mimeType.toLowerCase().startsWith('video/') ? generatedOutput.mimeType : 'video/mp4';
+            const extension = extensionForMime(mimeType) || path.extname(generatedOutput.name).slice(1) || 'mp4';
+            const filePath = path.join(temporaryDirectory, `${index + 1}.${extension}`);
+            await generatedOutput.saveTo(filePath);
+            const sequence = assetIds.length + 1;
+            const asset = await this.assets.storeGeneratedFile({
+              userId: run.userId,
+              projectId: run.projectId,
+              runId: run.id,
+              nodeRunId: state.id,
+              name: generationCount === 1
+                ? outputs.length === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${sequence}.${extension}`
+                : `${assetBaseName}-${String(sequence).padStart(2, '0')}.${extension}`,
+              mimeType,
+              filePath,
+              metadata: { aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds },
+            });
+            assetIds.push(asset.id);
+          }
         } finally {
           const checked = path.resolve(temporaryDirectory);
           if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
         }
+        completedDraws += 1;
+        await this.checkpointMediaProgress(state, output(), completedDraws);
       }
-      const outputs = await this.comfyUi.waitForVideos(snapshot.serverUrl, taskId, () => this.controlState(run.id, workerId));
-      const assetBaseName = await this.generatedAssetBaseName(run.userId, node, providerPrompt);
-      const assetIds: string[] = [];
-      const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-output-'));
-      const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
-      try {
-        for (const [index, output] of outputs.entries()) {
-          if (output.sizeBytes > this.config.getOrThrow('ASSET_VIDEO_MAX_BYTES')) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'ComfyUI 返回视频超过大小限制');
-          const mimeType = output.mimeType.toLowerCase().startsWith('video/') ? output.mimeType : 'video/mp4';
-          const extension = extensionForMime(mimeType) || path.extname(output.name).slice(1) || 'mp4';
-          const filePath = path.join(temporaryDirectory, `${index + 1}.${extension}`);
-          await output.saveTo(filePath);
-          const asset = await this.assets.storeGeneratedFile({
-            userId: run.userId,
-            projectId: run.projectId,
-            runId: run.id,
-            nodeRunId: state.id,
-            name: outputs.length === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${index + 1}.${extension}`,
-            mimeType,
-            filePath,
-            metadata: { aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds },
-          });
-          assetIds.push(asset.id);
-        }
-      } finally {
-        const checked = path.resolve(temporaryDirectory);
-        if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
-      }
-      return { kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds };
+      return output();
     }
 
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
@@ -514,56 +540,59 @@ export class RunExecutorService {
     if (node.type === 'generate.image') {
       const upstreamAssetIds = uniq(upstream.flatMap((item) => this.outputAssetIds(item.output)));
       const images = await this.prisma.asset.findMany({ where: { id: { in: upstreamAssetIds }, userId: run.userId, kind: 'IMAGE', status: 'READY', deletedAt: null }, select: { id: true } });
-      const assetIds = images.map((asset) => asset.id).slice(0, 16);
+      const referenceAssetIds = images.map((asset) => asset.id).slice(0, 16);
       const providerPrompt = stripCanvasReferenceTokens(content);
-      await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, referenceAssetIds: assetIds });
+      const generationCount = node.config.generationCount ?? 1;
+      await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, generationCount, referenceAssetIds });
       const imageReferences = [];
-      for (const assetId of assetIds) imageReferences.push(await this.assets.createProviderReference(run.userId, assetId));
-      let taskId = state.providerTaskId;
-      if (!taskId) {
-        const providerSelection = {
-          ...(node.config.imageProviderConfigId ? { providerConfigId: node.config.imageProviderConfigId } : {}),
-          ...(node.config.imageModelId ? { modelId: node.config.imageModelId } : {}),
-        };
-        const submission = await this.imageProviders.submit(
-          { prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...providerSelection, ...(imageReferences.length ? { imageReferences } : {}) },
-          (provider) => this.markSubmitting(state.id, provider),
-        );
-        if (typeof submission !== 'string') {
-          const assetBaseName = await this.generatedAssetBaseName(run.userId, node, providerPrompt);
-          const extension = extensionForMime(submission.mimeType) || 'png';
-          const asset = await this.assets.storeGenerated({
-            userId: run.userId,
-            projectId: run.projectId,
-            runId: run.id,
-            nodeRunId: state.id,
-            name: `${assetBaseName}.${extension}`,
-            mimeType: submission.mimeType,
-            body: submission.body,
-          });
-          return { kind: 'assets', assetIds: [asset.id] };
-        }
-        taskId = submission;
-        await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
-        state.providerTaskId = taskId;
-      }
-      const resultUrl = await this.imageProviders.poll(taskId, async () => (await this.controlState(run.id, workerId)) === 'run', {
+      for (const assetId of referenceAssetIds) imageReferences.push(await this.assets.createProviderReference(run.userId, assetId));
+      const providerSelection = {
         ...(node.config.imageProviderConfigId ? { providerConfigId: node.config.imageProviderConfigId } : {}),
         ...(node.config.imageModelId ? { modelId: node.config.imageModelId } : {}),
-      });
-      const downloaded = await this.imageProviders.downloadResult(resultUrl);
-      const assetBaseName = await this.generatedAssetBaseName(run.userId, node, providerPrompt);
-      const extension = extensionForMime(downloaded.mimeType) || 'png';
-      const asset = await this.assets.storeGenerated({
-        userId: run.userId,
-        projectId: run.projectId,
-        runId: run.id,
-        nodeRunId: state.id,
-        name: `${assetBaseName}.${extension}`,
-        mimeType: downloaded.mimeType,
-        body: downloaded.body,
-      });
-      return { kind: 'assets', assetIds: [asset.id] };
+      };
+      const progress = await this.recoverMediaProgress(state, 'IMAGE');
+      const assetIds = [...progress.assetIds];
+      let completedDraws = progress.completedDraws;
+      const output = () => ({ kind: 'assets', assetIds });
+      if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+      let assetBaseName: string | undefined;
+      while (completedDraws < generationCount) {
+        let taskId = state.providerTaskId;
+        let downloaded: { body: Uint8Array; mimeType: string };
+        if (!taskId) {
+          const submission = await this.imageProviders.submit(
+            { prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...providerSelection, ...(imageReferences.length ? { imageReferences } : {}) },
+            (provider) => this.markSubmitting(state.id, provider),
+          );
+          if (typeof submission !== 'string') downloaded = submission;
+          else {
+            taskId = submission;
+            await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
+            state.providerTaskId = taskId;
+            const resultUrl = await this.imageProviders.poll(taskId, async () => (await this.controlState(run.id, workerId)) === 'run', providerSelection);
+            downloaded = await this.imageProviders.downloadResult(resultUrl);
+          }
+        } else {
+          const resultUrl = await this.imageProviders.poll(taskId, async () => (await this.controlState(run.id, workerId)) === 'run', providerSelection);
+          downloaded = await this.imageProviders.downloadResult(resultUrl);
+        }
+        assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
+        const extension = extensionForMime(downloaded.mimeType) || 'png';
+        const sequence = assetIds.length + 1;
+        const asset = await this.assets.storeGenerated({
+          userId: run.userId,
+          projectId: run.projectId,
+          runId: run.id,
+          nodeRunId: state.id,
+          name: generationCount === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${String(sequence).padStart(2, '0')}.${extension}`,
+          mimeType: downloaded.mimeType,
+          body: downloaded.body,
+        });
+        assetIds.push(asset.id);
+        completedDraws += 1;
+        await this.checkpointMediaProgress(state, output(), completedDraws);
+      }
+      return output();
     }
     throw new Error(`不支持的节点类型：${(node as CanvasNode).type}`);
   }
@@ -624,6 +653,40 @@ export class RunExecutorService {
       where: { id: nodeRunId },
       data: { status: 'RUNNING', input: input as Prisma.InputJsonValue, startedAt: new Date(), heartbeatAt: new Date() },
     });
+  }
+
+  private async recoverMediaProgress(state: ExecutionNodeState, kind: 'IMAGE' | 'VIDEO'): Promise<{
+    assetIds: string[];
+    completedDraws: number;
+    recoveredCurrentDraw: boolean;
+  }> {
+    const checkpointAssetIds = assetIdsFromOutput(state.output);
+    const checkpointDraws = completedMediaDrawsFromOutput(state.output, kind === 'IMAGE' ? checkpointAssetIds.length : 0);
+    if (!checkpointAssetIds.length && !state.providerTaskId) return { assetIds: [], completedDraws: 0, recoveredCurrentDraw: false };
+    const stored = await this.prisma.asset.findMany({
+      where: { sourceNodeRunId: state.id, kind, status: 'READY', deletedAt: null },
+      select: { id: true, sourceNodeRunId: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    const storedIds = stored.filter((asset) => asset.sourceNodeRunId === state.id).map((asset) => asset.id);
+    const assetIds = storedIds.length >= checkpointAssetIds.length ? storedIds : checkpointAssetIds;
+    const recoveredCurrentDraw = Boolean(state.providerTaskId && assetIds.length > checkpointAssetIds.length);
+    return {
+      assetIds,
+      completedDraws: checkpointDraws + (recoveredCurrentDraw ? 1 : 0),
+      recoveredCurrentDraw,
+    };
+  }
+
+  private async checkpointMediaProgress(state: ExecutionNodeState, output: Record<string, unknown>, completedDraws: number): Promise<void> {
+    const checkpoint = { ...output, _completedDraws: completedDraws };
+    await this.prisma.nodeRun.update({
+      where: { id: state.id },
+      data: { status: 'RUNNING', output: checkpoint as Prisma.InputJsonValue, providerTaskId: null, heartbeatAt: new Date() },
+    });
+    state.status = 'RUNNING';
+    state.output = checkpoint;
+    state.providerTaskId = null;
   }
 
   private async persistArtifact(runId: string, nodeRunId: string, node: CanvasNode, output: Record<string, unknown>): Promise<void> {

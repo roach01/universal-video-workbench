@@ -46,19 +46,25 @@ describe('WorkbenchNode runtime result', () => {
     expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', renewed);
   });
 
-  it('does not autoplay or reset video progress on pointer hover', () => {
-    const { container } = render(<VideoPlayer src="https://r2.example/result.mp4" resourceKey="asset-1" title="成片" />);
+  it('plays a bare video preview on hover and pauses and resets it on leave', () => {
+    const { container } = render(<VideoPlayer src="https://r2.example/result.mp4" resourceKey="asset-1" title="成片" hoverPreview />);
     const shell = container.querySelector('.video-player-shell')!;
-    const player = container.querySelector('.video-player') as HTMLElement & { currentTime: number };
+    const player = container.querySelector('video.video-player') as HTMLVideoElement;
+    const play = vi.spyOn(player, 'play').mockResolvedValue(undefined);
+    const pause = vi.spyOn(player, 'pause').mockImplementation(() => undefined);
     Object.defineProperty(player, 'currentTime', { value: 7, writable: true });
 
     fireEvent.pointerEnter(shell);
+    expect(play).toHaveBeenCalledOnce();
     fireEvent.pointerLeave(shell);
 
-    expect(player.currentTime).toBe(7);
+    expect(pause).toHaveBeenCalledOnce();
+    expect(player.currentTime).toBe(0);
+    expect(player).not.toHaveAttribute('controls');
+    expect(container.querySelector('.vds-controls')).not.toBeInTheDocument();
   });
 
-  it('shows only corner resize handles while a connectable node is selected', () => {
+  it('adds top and bottom resize controls while keeping left and right free for connections', () => {
     const data = {
       name: '原始需求', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
       config: { text: '15 秒视频需求' }, summary: 'input.text', onRename: vi.fn(),
@@ -66,12 +72,15 @@ describe('WorkbenchNode runtime result', () => {
     const { container, unmount } = renderNode(data, true);
 
     const handles = container.querySelectorAll('.flow-node-resize-handle');
-    expect(handles).toHaveLength(4);
+    expect(handles).toHaveLength(6);
     expect(container.querySelector('.flow-node-resize-handle.handle.top.left')).toBeInTheDocument();
     expect(container.querySelector('.flow-node-resize-handle.handle.top.right')).toBeInTheDocument();
     expect(container.querySelector('.flow-node-resize-handle.handle.bottom.right')).toBeInTheDocument();
     expect(container.querySelector('.flow-node-resize-handle.handle.bottom.left')).toBeInTheDocument();
-    expect(container.querySelector('.flow-node-resize-handle.line')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.top')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.bottom')).toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.left')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-resize-handle.line.right')).not.toBeInTheDocument();
     unmount();
 
     const unselected = renderNode(data, false);
@@ -118,6 +127,18 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('img', { name: '人物.jpg' })).toHaveStyle({ objectFit: 'contain', maxWidth: '100%', maxHeight: '100%' });
   });
 
+  it('uses the same bare hover preview for a video reference on the canvas', () => {
+    const { container } = renderNode({
+      name: '动作参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference', config: { assetIds: ['asset-video'] }, summary: 'asset.reference',
+      previewAsset: { id: 'asset-video', kind: 'video', name: '动作.mp4', folderId: null, meta: '15 秒', mimeType: 'video/mp4', size: '2 MB', url: 'https://r2.example/motion.mp4' },
+      onRename: vi.fn(),
+    });
+
+    expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-hover-preview', 'true');
+    expect(container.querySelector('video.video-player')).toBeInTheDocument();
+    expect(container.querySelector('.vds-controls')).not.toBeInTheDocument();
+  });
+
   it('runs an executable node through its upstream dependencies from the card', () => {
     const onRun = vi.fn();
     renderNode({
@@ -151,7 +172,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByRole('button', { name: '运行到此节点' })).not.toBeInTheDocument();
   });
 
-  it('keeps the authored mention labels visible while a node is running', () => {
+  it('keeps a stable media placeholder instead of rendering the prompt while a node is running', () => {
     renderNode({
       name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
       config: {
@@ -167,8 +188,10 @@ describe('WorkbenchNode runtime result', () => {
       },
     });
 
-    expect(screen.getByLabelText('@人物参考 西装定妆照')).toBeInTheDocument();
-    expect(screen.getByText('@人物参考')).toHaveClass('flow-reference-token');
+    expect(screen.getByText('运行中…')).toBeInTheDocument();
+    expect(screen.getByText('1:1 · 1k · 1 抽')).toBeInTheDocument();
+    expect(screen.queryByText('@人物参考')).not.toBeInTheDocument();
+    expect(screen.queryByText('西装定妆照')).not.toBeInTheDocument();
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
   });
 
@@ -196,6 +219,25 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText('完成')).not.toBeInTheDocument();
     expect(screen.queryByText('西装定妆照')).not.toBeInTheDocument();
     expect(screen.queryByText('定妆图.png')).not.toBeInTheDocument();
+  });
+
+  it('renders multiple media results as one stacked canvas node', () => {
+    const { container } = renderNode({
+      name: '四连抽', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
+      config: { prompt: '定妆照', size: '9:16', resolution: '2k', generationCount: 2, imageAssetIds: [] }, summary: 'generate.image',
+      runtime: {
+        status: 'SUCCEEDED', input: { prompt: '定妆照' }, output: { kind: 'assets', assetIds: ['asset-1', 'asset-2'] },
+        errorCategory: null, errorMessage: null, diagnostic: null,
+        artifacts: [
+          { id: 'artifact-1', kind: 'IMAGE', name: '定妆图-01.png', mimeType: 'image/png', assetId: 'asset-1', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
+          { id: 'artifact-2', kind: 'IMAGE', name: '定妆图-02.png', mimeType: 'image/png', assetId: 'asset-2', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
+        ],
+      },
+    });
+
+    expect(container.querySelector('.flow-node-shell')).toHaveClass('media-stack');
+    expect(screen.getByLabelText('2 个生成结果')).toHaveTextContent('×2');
+    expect(screen.getAllByRole('img')).toHaveLength(1);
   });
 
   it('restores stable node references inside generated text output', () => {
@@ -254,7 +296,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('button', { name: '查看大图：定妆图.png' })).toBeInTheDocument();
   });
 
-  it('shows only the shared player after a video node succeeds', () => {
+  it('shows only a bare hover preview after a video node succeeds', () => {
     const { container } = renderNode({
       name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
       config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1' }, summary: 'generate.video',
@@ -268,6 +310,9 @@ describe('WorkbenchNode runtime result', () => {
 
     expect(container.querySelector('.video-player-shell')).toBeInTheDocument();
     expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-fit', 'contain');
+    expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-hover-preview', 'true');
+    expect(container.querySelector('video.video-player')).toBeInTheDocument();
+    expect(container.querySelector('.vds-controls')).not.toBeInTheDocument();
     expect(container.querySelector('.flow-card')).toHaveClass('media-only-result');
     expect(container.querySelector('.flow-node-title')).not.toBeInTheDocument();
     expect(container.querySelector('.flow-node-prompt')).not.toBeInTheDocument();
@@ -290,7 +335,7 @@ describe('WorkbenchNode runtime result', () => {
           onRename: vi.fn(),
     });
 
-    expect(screen.getByText('失败')).toBeInTheDocument();
+    expect(screen.getByText('生成失败')).toBeInTheDocument();
     expect(screen.getByText('APIMart 尚未配置')).toBeInTheDocument();
   });
 });

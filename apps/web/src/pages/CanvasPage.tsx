@@ -4,7 +4,7 @@ import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCa
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
-import { ArrowLeft, Check, ChevronDown, CircleAlert, LoaderCircle, Play, RotateCcw, Square } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, LoaderCircle, Play, RotateCcw, Save, Square } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
@@ -39,6 +39,7 @@ export default function CanvasPage() {
   const [agentAuthoritativeRevision, setAgentAuthoritativeRevision] = useState<number>();
   const [agentMentionNodes, setAgentMentionNodes] = useState<CanvasNode[]>([]);
   const canvasRef = useRef<CanvasDto | null>(null);
+  const latestGraphRef = useRef<{ projectId: string; graph: CanvasGraph } | null>(null);
   const syncedArtifactRunsRef = useRef(new Set<string>());
   const agentSequenceRef = useRef(0);
   const agentStreamSessionRef = useRef<string | null>(null);
@@ -105,12 +106,16 @@ export default function CanvasPage() {
   useEffect(() => {
     if (canvas.data) {
       const recoveredFromGap = agentGapRef.current;
-      canvasRef.current = { ...canvas.data, graph: canvasGraphSchema.parse(canvas.data.graph) };
-      setAgentMentionNodes(canvasGraphSchema.parse(canvas.data.graph).nodes);
+      const graph = canvasGraphSchema.parse(canvas.data.graph);
+      canvasRef.current = { ...canvas.data, graph };
+      if (agentActive || latestGraphRef.current?.projectId !== canvas.data.projectId) {
+        latestGraphRef.current = { projectId: canvas.data.projectId, graph };
+      }
+      setAgentMentionNodes(graph.nodes);
       agentGapRef.current = false;
       if (recoveredFromGap) setAgentAuthoritativeRevision(canvas.data.revision);
     }
-  }, [canvas.data]);
+  }, [agentActive, canvas.data]);
   useEffect(() => {
     if (!activeAgent.data) return;
     setAgentStartingNew(false);
@@ -254,9 +259,12 @@ export default function CanvasPage() {
     return () => controller.abort();
   }, [agentSession?.id, agentStreamEpoch, notify, projectId, queryClient]);
 
-  const saveCanvas = useMemo(() => debounce(async (graph: CanvasGraph) => {
+  const persistCanvas = useCallback(async (graph: CanvasGraph) => {
     const current = canvasRef.current;
-    if (!current || isEqual(current.graph, graph)) return true;
+    if (!current || isEqual(current.graph, graph)) {
+      setSaveStatus('saved');
+      return true;
+    }
     setSaveStatus('saving');
     try {
       const saved = await apiJson<CanvasDto>(`projects/${current.projectId}/canvas`, {
@@ -273,13 +281,21 @@ export default function CanvasPage() {
       }
       return false;
     }
-  }, 700), [projectId, notify, queryClient]);
+  }, [notify, queryClient]);
+  const saveCanvas = useMemo(() => debounce(persistCanvas, 700), [persistCanvas]);
   useEffect(() => () => saveCanvas.cancel(), [saveCanvas]);
   const onGraphChange = useCallback((graph: CanvasGraph) => {
     if (agentActive) return;
+    if (projectId) latestGraphRef.current = { projectId, graph };
     setAgentMentionNodes(graph.nodes);
     saveCanvas(graph);
-  }, [agentActive, saveCanvas]);
+  }, [agentActive, projectId, saveCanvas]);
+  const saveNow = useCallback(async () => {
+    const latest = latestGraphRef.current;
+    if (!projectId || latest?.projectId !== projectId) return;
+    saveCanvas.cancel();
+    if (await persistCanvas(latest.graph)) notify('画布已手动保存');
+  }, [notify, persistCanvas, projectId, saveCanvas]);
 
   const startAgent = useCallback(async (input: CreateAgentSessionInput) => {
     if (!projectId) return;
@@ -328,6 +344,7 @@ export default function CanvasPage() {
     const wasTerminal = !activeAgentSessionStatuses.includes(agentSession.status as (typeof activeAgentSessionStatuses)[number]);
     setAgentBusy('message');
     try {
+      if (wasTerminal && await saveCanvas.flush() === false) throw new Error('画布保存失败，未继续 Agent');
       const updated = await apiJson<AgentSessionDto>(`agent-sessions/${agentSession.id}/messages`, { method: 'post', json: input });
       setAgentSession(updated);
       if (activeAgentSessionStatuses.includes(updated.status as (typeof activeAgentSessionStatuses)[number])) {
@@ -342,7 +359,7 @@ export default function CanvasPage() {
     } finally {
       setAgentBusy(null);
     }
-  }, [agentSession, notify, projectId, queryClient]);
+  }, [agentSession, notify, projectId, queryClient, saveCanvas]);
 
   const answerAgent = useCallback(async (input: AgentSessionAnswerInput) => {
     if (!agentSession) return;
@@ -433,7 +450,13 @@ export default function CanvasPage() {
 
   const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL', targetNodeId?: string) => {
     if (!projectId) return;
-    if (agentActive) { notify('Agent 编排期间不能运行节点'); return; }
+    if (agentActive) {
+      const targetNode = targetNodeId ? canvasRef.current?.graph.nodes.find((node) => node.id === targetNodeId) : undefined;
+      if (!targetNode || !['NODE', 'THROUGH'].includes(mode) || (targetNode.type !== 'generate.image' && targetNode.type !== 'generate.video')) {
+        notify('Agent 编排期间只能运行已有的图片或视频节点');
+        return;
+      }
+    }
     if (await saveCanvas.flush() === false) {
       notify('画布保存失败，未创建运行');
       return;
@@ -488,6 +511,7 @@ export default function CanvasPage() {
         </div>
         <div className="canvas-header-actions">
           <span className={`save-state ${saveStatus}`}>{saveIcon}{saveStatus === 'saving' ? '保存中' : saveStatus === 'error' ? '保存失败' : '已自动保存'}</span>
+          <button type="button" className="save-now-button" disabled={agentActive || saveStatus === 'saving'} onClick={() => void saveNow()}><Save size={13} />立即保存</button>
           <div className="run-history-wrap">
             <button className={`latest-run ${latestRun?.status.toLowerCase() ?? ''}`} onClick={() => setRunsOpen((value) => !value)}>
               <span />{latestRun ? runLabels[latestRun.status] ?? latestRun.status : '暂无运行'}<ChevronDown size={14} />

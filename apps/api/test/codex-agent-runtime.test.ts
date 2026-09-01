@@ -1,11 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CodexAgentRuntime, codexDynamicToolContent } from '../src/codex/codex-agent-runtime.js';
 
-function fakeClient(options: { completionOnly?: boolean; neverCompletes?: boolean; visibleChannels?: boolean; tokenUsage?: boolean } = {}) {
+function fakeClient(options: {
+  completionOnly?: boolean;
+  neverCompletes?: boolean;
+  visibleChannels?: boolean;
+  tokenUsage?: boolean;
+  persistedItems?: unknown[];
+} = {}) {
   let notification: ((method: string, params: unknown) => void) | undefined;
   let requestHandler: ((method: string, params: unknown) => Promise<unknown>) | undefined;
   const request = vi.fn(async (method: string, _params?: unknown, _timeoutMs?: number) => {
     if (method === 'thread/start') return { thread: { id: 'thread-1' } };
+    if (method === 'thread/items/list') return {
+      data: (options.persistedItems ?? []).map((item) => ({ turnId: 'turn-1', item })),
+      nextCursor: null,
+      backwardsCursor: null,
+    };
     if (method === 'turn/start') {
       if (options.neverCompletes) {
         queueMicrotask(() => {
@@ -79,6 +90,32 @@ describe('CodexAgentRuntime', () => {
     }), 30_000);
   });
 
+  it('retains the runtime profile bound to a waiting thread', async () => {
+    const client = fakeClient();
+    const release = vi.fn();
+    const manager = {
+      withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)),
+      retain: vi.fn().mockResolvedValue(release),
+    };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const profile = {
+      type: 'responses' as const,
+      id: 'provider-1',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'secret',
+      models: [{ id: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro', efforts: ['low', 'high', 'max'] }],
+    };
+
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'deepseek-v4-pro', reasoningEffort: 'high', baseInstructions: 'Director.', runtimeProfile: profile,
+    });
+    const retainedRelease = await runtime.retainThread('user-1', threadId);
+
+    expect(manager.retain).toHaveBeenCalledWith('user-1', profile);
+    expect(retainedRelease).toBe(release);
+  });
+
   it('starts a read-only no-tool child thread and collects streamed text', async () => {
     const client = fakeClient();
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
@@ -92,6 +129,7 @@ describe('CodexAgentRuntime', () => {
 
     expect(client.request).toHaveBeenNthCalledWith(1, 'thread/start', expect.objectContaining({
       approvalPolicy: 'never', sandbox: 'read-only', environments: [], runtimeWorkspaceRoots: [],
+      ephemeral: false, historyMode: 'paginated',
     }), 30_000);
     expect(client.request.mock.calls[0]?.[1]).not.toHaveProperty('dynamicTools');
     expect(result).toMatchObject({ turnId: 'turn-1', status: 'completed', text: 'done' });
@@ -235,6 +273,93 @@ describe('CodexAgentRuntime', () => {
     });
     expect(events[2]?.payload).toMatchObject({ agentId: 'child-1', delta: '素材足够。' });
     expect(events[4]?.payload).toMatchObject({ agentId: 'child-1', output: '素材足够。' });
+  });
+
+  it('restores a completed native subagent from durable thread items before story approval', async () => {
+    const client = fakeClient({
+      persistedItems: [
+        { type: 'subAgentActivity', id: 'activity-started', kind: 'started', agentThreadId: 'child-1', agentPath: '/root/script_analysis' },
+        { type: 'subAgentActivity', id: 'activity-completed', kind: 'completed', agentThreadId: 'child-1', agentPath: '/root/script_analysis' },
+      ],
+    });
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const toolHandler = vi.fn(async () => ({ observedEvents: events.map((event) => event.type) }));
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      dynamicTools: [{ type: 'namespace', name: 'user', description: 'User tools', tools: [] }],
+      toolHandler,
+      onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+
+    const response = await client.callTool({
+      threadId, turnId: 'turn-1', callId: 'approve-1', namespace: 'user', tool: 'ask',
+      arguments: { purpose: 'story-approval' },
+    });
+
+    expect(client.request).toHaveBeenCalledWith('thread/items/list', {
+      threadId, cursor: null, limit: 100, sortDirection: 'asc',
+    }, 10_000);
+    expect(events.map((event) => event.type)).toEqual(['agent.started', 'agent.progress', 'agent.completed']);
+    expect(events[2]?.payload).toMatchObject({
+      agentId: 'child-1', task: '/root/script_analysis',
+    });
+    expect(response).toEqual({
+      contentItems: [{ type: 'inputText', text: '{"observedEvents":["agent.started","agent.progress","agent.completed"]}' }],
+      success: true,
+    });
+  });
+
+  it('reports a failed spawn as both a failed tool call and a failed child Agent', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+
+    await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+    client.emit('item/completed', {
+      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: Date.now(),
+      item: {
+        type: 'collabAgentToolCall', id: 'spawn-failed', tool: 'spawnAgent', status: 'failed',
+        senderThreadId: 'thread-1', receiverThreadIds: [], prompt: '分析剧本节拍、冲突与反转',
+        model: 'gpt-5.6-sol', reasoningEffort: 'low', agentsStates: {},
+      },
+    });
+    await runtime.flushCollaborationEvents('user-1', 'thread-1');
+
+    expect(events.map((event) => event.type)).toEqual(['agent.started', 'tool.failed', 'agent.failed']);
+    expect(events[1]?.payload).toMatchObject({
+      callId: 'spawn-failed', name: 'agent.spawn', message: expect.any(String),
+    });
+    expect(events[2]?.payload).toMatchObject({
+      role: 'subagent', task: '分析剧本节拍、冲突与反转', error: expect.any(String),
+    });
+  });
+
+  it('deletes durable child threads and their root when forgetting a Session tree', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+    });
+    client.emit('thread/started', {
+      thread: {
+        id: 'child-1', parentThreadId: threadId, preview: '只读检查剧本',
+        agentNickname: '剧本检查', agentRole: 'reviewer',
+      },
+    });
+
+    await runtime.forgetThreadTree('user-1', threadId);
+
+    expect(client.request.mock.calls.filter(([method]) => method === 'thread/delete').map(([, params]) => params)).toEqual([
+      { threadId: 'child-1' },
+      { threadId: 'thread-1' },
+    ]);
   });
 
   it('interrupts a silent turn after the first-activity deadline instead of waiting for an hour', async () => {

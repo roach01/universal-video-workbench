@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CanvasGraph } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 
 const { apiJsonMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn() }));
@@ -21,13 +22,25 @@ vi.mock('../store/session', () => ({
   useSessionStore: (selector: (state: { setCurrentProjectId: () => void }) => unknown) => selector({ setCurrentProjectId: vi.fn() }),
 }));
 
+vi.mock('../lib/agent-events', () => ({
+  openAgentEventStream: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('../components/AgentPanel', () => ({
+  default: (props: { session?: { id: string } | null; onMessage: (input: { message: string; referencedNodeIds: string[] }) => void }) => props.session
+    ? <button type="button" onClick={() => props.onMessage({ message: '按我的调整继续', referencedNodeIds: [] })}>继续测试对话</button>
+    : null,
+}));
+
 vi.mock('../components/WorkflowCanvas', () => ({
-  default: (props: { runs?: Array<{ id: string }> }) => {
+  default: (props: { runs?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void; agentPanel?: ReactNode }) => {
     const [selected, setSelected] = useState(false);
     const runtimeRuns = props.runs ?? [];
     return <>
       <button type="button" onClick={() => setSelected(true)}>{selected ? '测试节点已选中' : '选择测试节点'}</button>
+      <button type="button" onClick={() => props.onGraphChange({ ...graph, nodes: graph.nodes.map((node) => ({ ...node, config: { text: 'changed' } })) })}>修改测试画布</button>
       <output aria-label="画布运行">{runtimeRuns.map((run) => run.id).join(',')}</output>
+      {props.agentPanel}
     </>;
   },
 }));
@@ -98,5 +111,77 @@ describe('CanvasPage state continuity', () => {
     );
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
+  });
+
+  it('saves the latest local graph immediately when requested', async () => {
+    const now = '2026-08-25T00:00:00.000Z';
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph: CanvasGraph } }) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvas' && options?.method === 'put') {
+        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: options.json?.graph, updatedAt: now });
+      }
+      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
+      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
+          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await within(view.container).findByRole('button', { name: '修改测试画布' }));
+    fireEvent.click(within(view.container).getByRole('button', { name: '立即保存' }));
+
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/canvas', expect.objectContaining({
+      method: 'put',
+      json: expect.objectContaining({ revision: 1, graph: expect.objectContaining({ nodes: [expect.objectContaining({ config: { text: 'changed' } })] }) }),
+    })));
+    expect(within(view.container).getByText('已自动保存')).toBeVisible();
+  });
+
+  it('saves manual canvas edits before continuing a finished Agent conversation', async () => {
+    const now = '2026-09-01T02:00:00.000Z';
+    const order: string[] = [];
+    const stopped = {
+      id: 'session-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 1, finalRevision: 2, lease: 2,
+      modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
+      startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const resumed = { ...stopped, status: 'QUEUED', startRevision: 2, finalRevision: null, lease: 3, startedAt: null, finishedAt: null };
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph?: CanvasGraph } }) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvas' && options?.method === 'put') {
+        order.push('save');
+        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: options.json?.graph, updatedAt: now });
+      }
+      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
+      if (path === 'projects/project-1/agent-sessions/active') return Promise.resolve(null);
+      if (path === 'projects/project-1/agent-sessions') return Promise.resolve([stopped]);
+      if (path === 'agent-sessions/session-1/messages') { order.push('message'); return Promise.resolve(resumed); }
+      if (path === 'agent-sessions/session-1') return Promise.resolve(stopped);
+      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'generation-defaults' || path === 'agent-providers/codex') return Promise.resolve(null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
+          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await within(view.container).findByRole('button', { name: '修改测试画布' }));
+    fireEvent.click(await within(view.container).findByRole('button', { name: '继续测试对话' }));
+
+    await waitFor(() => expect(order).toHaveLength(2));
+    expect(order).toEqual(['save', 'message']);
   });
 });

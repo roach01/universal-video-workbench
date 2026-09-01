@@ -37,7 +37,10 @@ export class RunsService {
 
   async create(userId: string, input: CreateRunInput, batchId?: string) {
     const agentLock = await this.prisma.agentProjectLock.findUnique({ where: { projectId: input.projectId } });
-    if (agentLock) throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 正在编排该画布，请先停止 Agent', HttpStatus.CONFLICT);
+    const targetedMediaRun = Boolean(input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode));
+    if (agentLock && !targetedMediaRun) {
+      throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
+    }
     const canvas = await this.prisma.canvas.findFirst({
       where: { projectId: input.projectId, project: { userId, deletedAt: null } },
       include: { project: true },
@@ -53,6 +56,10 @@ export class RunsService {
       selectedIds = selectNodeIds(parsed.data, input.mode, input.targetNodeId);
     } catch (error) {
       throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
+    }
+    const targetNode = input.targetNodeId ? parsed.data.nodes.find((node) => node.id === input.targetNodeId) : undefined;
+    if (agentLock && targetNode?.type !== 'generate.image' && targetNode?.type !== 'generate.video') {
+      throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
     type TextCanvasNode = Extract<CanvasNode, { type: 'generate.text' | 'optimize.prompt' | 'skill.prompt' }>;

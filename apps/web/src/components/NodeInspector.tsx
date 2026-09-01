@@ -1,5 +1,6 @@
 import {
   VIDEO_RESOLUTION_MEGAPIXELS,
+  normalizeComfyUiReferenceRole,
   promptOptimizerTargetSchema,
   richTextContentSchema,
   videoAspectRatioSchema,
@@ -37,6 +38,10 @@ const videoAspectRatioOptions: Array<{ value: VideoAspectRatio; label: string; d
   { value: '2:3', label: '2:3 竖屏', description: '竖版照片画幅' },
   { value: '21:9', label: '21:9 超宽屏', description: '电影宽银幕' },
 ];
+const mediaGenerationCountOptions = Array.from({ length: 10 }, (_, index) => ({
+  value: String(index + 1),
+  label: index === 0 ? '单张 / 单条' : `${index + 1} 连抽`,
+}));
 
 function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: string) => void }) {
   const output = node.data.output;
@@ -184,6 +189,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
+  const isComfyUiOmniReference = node.data.nodeType === 'generate.video' && videoProvider === 'comfyui';
   const selectedComfyUiConfigId = String(node.data.config.comfyUiConfigId ?? 'unconfigured');
   const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
   const hasSelectedComfyUiConfig = Boolean(selectedComfyUiConfig);
@@ -192,7 +198,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
   const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
-  const runDisabledReason = readOnly ? 'Agent 正在编排，当前仅供查看'
+  const runDisabledReason = readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
+    ? 'Agent 编排期间只能运行图片或视频节点'
     : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'
       : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行'
@@ -204,6 +211,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
   const videoResolution = parsedVideoResolution.success ? parsedVideoResolution.data : '480p';
   const videoDurationSeconds = Math.min(15, Math.max(5, Number(node.data.config.durationSeconds) || 5));
+  const mediaGenerationCount = String(Math.min(10, Math.max(1, Number(node.data.config.generationCount) || 1)));
   const currentVideoDimensions = videoDimensions(videoAspectRatio, videoResolution);
   const videoResolutionOptions = (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).map((resolution) => {
     const dimensions = videoDimensions(videoAspectRatio, resolution);
@@ -256,8 +264,14 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const legacyReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, PromptReferenceRole>;
   const referenceKind = (item: WorkflowNode) => item.data.previewAsset?.kind ?? item.data.output?.kind;
   const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
+  const selectedReferenceRole = (item: WorkflowNode) => {
+    const role = referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item);
+    return isComfyUiOmniReference ? normalizeComfyUiReferenceRole(role) : role;
+  };
   const referenceRoleOptions = (item: WorkflowNode) => referenceKind(item) === 'image'
-    ? [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '关键帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
+    ? isComfyUiOmniReference
+      ? [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'keyframe', label: '画面 / 构图' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
+      : [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '关键帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
     : referenceKind(item) === 'video'
       ? [{ value: 'motion', label: '动作参考' }, { value: 'reference', label: '普通参考' }]
       : referenceKind(item) === 'audio'
@@ -288,7 +302,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   let audioIndex = 0;
   const h3ReferenceTags = new Map(referencedInputs.map((item) => {
     const kind = referenceKind(item);
-    const role = referenceRoles[item.id] ?? defaultReferenceRole(item);
+    const role = selectedReferenceRole(item);
     const tags: string[] = [];
     const mediaCount = item.data.nodeType === 'asset.reference' && Array.isArray(item.data.config.assetIds)
       ? Math.max(1, item.data.config.assetIds.length)
@@ -378,17 +392,24 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </div>}
           <div className="optimizer-video-constraints"><span>当前视频</span><strong>{videoDurationSeconds} 秒 · {videoAspectRatio} · {currentVideoDimensions.width} × {currentVideoDimensions.height}</strong></div>
         </section>
-        <section className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>H3 引用映射</span><small>@ 选择画布节点；Picture 编号不跟随文字中的 @ 顺序</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><span className="h3-reference-tags">{h3ReferenceTags.get(item.id)?.map((tag) => <code key={tag}>{tag}</code>)}</span><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>先连接关键帧和本镜使用的人物、服装、场景、物件，再在提示词中用 @ 绑定。</p>}</section>
+        <section className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>{isComfyUiOmniReference ? '全能参考映射' : 'H3 引用映射'}</span><small>{isComfyUiOmniReference ? '所有图片均为全能参考，不绑定首帧或尾帧；Picture 编号按工作流输入顺序' : '@ 选择画布节点；Picture 编号不跟随文字中的 @ 顺序'}</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><span className="h3-reference-tags">{h3ReferenceTags.get(item.id)?.map((tag) => <code key={tag}>{tag}</code>)}</span><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={selectedReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>先连接关键画面和本镜使用的人物、服装、场景、物件，再在提示词中用 @ 绑定。</p>}</section>
         </>}
         {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>提示词规范</span><AppSelect ariaLabel="提示词规范" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
         {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} />}
-        {node.data.nodeType === 'generate.image' && <><ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} /><div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div><div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div><div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div></>}
+        {node.data.nodeType === 'generate.image' && <>
+          <ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} />
+          <div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div>
+          <div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div>
+          <div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div>
+          <div className="field"><span>生成数量</span><AppSelect ariaLabel="图片生成数量" value={mediaGenerationCount} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
+        </>}
         {node.data.nodeType === 'skill.prompt' && <><div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div><TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} /></>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
           <header className="video-settings-section-header"><span>生成参数</span><small>控制实际视频生成</small></header>
           <div className="video-parameter-grid">
             <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoAspectRatioOptions} /></div>
             <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
+            <div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={mediaGenerationCount} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
           </div>
           <label className="field video-duration-field">
             <span className="video-duration-heading"><span>时长</span><output>{videoDurationSeconds} 秒</output></span>
@@ -409,7 +430,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>
           </>}
         </div>}
-        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} compact /></section>}
+        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} compact /></section>}
         {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
       </fieldset>
       <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>

@@ -60,4 +60,37 @@ describe('PromptOptimizationsService', () => {
     }));
     expect(graph.nodes[1]?.config).toMatchObject({ provider: 'comfyui', comfyUiConfigId: 'production-comfy', durationSeconds: 15, aspectRatio: '9:16', resolution: '1080p' });
   });
+
+  it('compiles ComfyUI video references as untimed Ref2VA inputs', async () => {
+    const graph = {
+      nodes: [
+        { id: 'keyframe', type: 'asset.reference', name: '镜头关键画面', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
+        {
+          id: 'video', type: 'generate.video', name: '视频生成', position: { x: 240, y: 0 },
+          config: { provider: 'comfyui', comfyUiConfigId: 'production-comfy', prompt: '{{node:keyframe}}', durationSeconds: 10, aspectRatio: '16:9', resolution: '720p' },
+        },
+      ],
+      edges: [{ id: 'keyframe-video', source: 'keyframe', target: 'video', referenceRole: 'first-frame' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ revision: 2, graph }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE' }]) },
+    };
+    const textProviders = { generate: vi.fn().mockResolvedValue({ text: '{{node:keyframe}} <Picture 1> 作为构图参考。', provider: 'deepseek', configName: 'DeepSeek' }) };
+    const service = new PromptOptimizationsService(prisma as never, textProviders as never);
+
+    await service.optimizeVideoPrompt('user-1', {
+      projectId: 'project-1', canvasRevision: 2, nodeId: 'video', targetModel: 'minimax-h3',
+      textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash',
+      content: { html: '<p>让画面自然运动</p>', template: '让画面自然运动', mentions: [] },
+    });
+
+    const systemPrompt = textProviders.generate.mock.calls[0]?.[0].systemPrompt as string;
+    expect(systemPrompt).toContain('ComfyUI 全能参考模式');
+    expect(systemPrompt).toContain('"role":"keyframe"');
+    expect(systemPrompt).not.toContain('first-frame 必须使用');
+    expect(systemPrompt).not.toContain('0.00 seconds');
+  });
 });

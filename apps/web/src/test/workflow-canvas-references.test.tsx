@@ -208,7 +208,7 @@ describe('WorkflowCanvas node reference context', () => {
     });
   });
 
-  it('expands a completed video node so its prompt, player, and footer do not overlap', async () => {
+  it('keeps a completed video inside the same aspect-ratio frame reserved before generation', async () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{
         id: 'video-node', name: '视频生成', nameMode: 'auto', type: 'generate.video', position: { x: 0, y: 0 },
@@ -250,11 +250,11 @@ describe('WorkflowCanvas node reference context', () => {
 
     await waitFor(() => {
       const savedNode = onGraphChange.mock.calls.map(([savedGraph]) => savedGraph.nodes[0]).find((node) => node?.resultSnapshot);
-      expect(savedNode).toMatchObject({ width: 320, height: 288 });
+      expect(savedNode).toMatchObject({ width: 320, height: 180 });
     });
   });
 
-  it('upgrades an older saved video result that still has compact text-node dimensions', async () => {
+  it('upgrades an older saved video result to its configured aspect-ratio frame', async () => {
     const capturedAt = '2026-08-27T02:00:01Z';
     const graph = canvasGraphSchema.parse({
       nodes: [{
@@ -291,11 +291,11 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     await waitFor(() => {
-      expect(onGraphChange.mock.calls.at(-1)?.[0].nodes[0]).toMatchObject({ width: 320, height: 288 });
+      expect(onGraphChange.mock.calls.at(-1)?.[0].nodes[0]).toMatchObject({ width: 320, height: 180 });
     });
   });
 
-  it('keeps selection and zoom controls while locking edits and run actions for an active Agent', async () => {
+  it('keeps selection and generation controls while an active Agent locks canvas edits', async () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{
         id: 'image-node', name: '分镜图', type: 'generate.image', position: { x: 0, y: 0 },
@@ -325,11 +325,11 @@ describe('WorkflowCanvas node reference context', () => {
 
     const view = within(container);
     expect(await view.findByText('Agent 正在编排')).toBeVisible();
-    await waitFor(() => {
-      const runButtons = [...container.querySelectorAll<HTMLButtonElement>('button.flow-node-run')];
-      expect(runButtons.length).toBeGreaterThan(0);
-      expect(runButtons.every((button) => button.disabled)).toBe(true);
-    });
+    const nodeRunButton = container.querySelector<HTMLButtonElement>('.flow-node-run');
+    expect(nodeRunButton).not.toBeNull();
+    expect(nodeRunButton).toBeEnabled();
+    fireEvent.click(nodeRunButton!);
+    expect(onRun).toHaveBeenCalledWith('THROUGH', 'image-node');
     expect(view.getByTitle('自动整理节点')).toBeDisabled();
     expect(container.querySelector('.palette-slot')).not.toHaveAttribute('inert');
     const sideTabs = within(container.querySelector('.canvas-side-tabs')!);
@@ -340,11 +340,59 @@ describe('WorkflowCanvas node reference context', () => {
     fireEvent.click(container.querySelector('.react-flow__node')!);
     await waitFor(() => expect(container.querySelector('.inspector-scroll')).toBeDisabled());
     expect(sideTabs.getByRole('button', { name: '节点' })).toHaveClass('active');
+    const inspectorRunButton = view.getByRole('button', { name: '运行此节点' });
+    expect(inspectorRunButton).toBeEnabled();
+    fireEvent.click(inspectorRunButton);
+    expect(onRun).toHaveBeenLastCalledWith('NODE', 'image-node');
 
     fireEvent.keyDown(window, { key: 'Delete' });
     fireEvent.click(view.getByRole('button', { name: '适应画布' }));
-    expect(onRun).not.toHaveBeenCalled();
     expect(onGraphChange).not.toHaveBeenCalled();
+  });
+
+  it('allows confirming regeneration of an existing image result while the Agent is active', async () => {
+    const capturedAt = '2026-08-31T09:00:00Z';
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'image-node', name: '分镜图', type: 'generate.image', position: { x: 0, y: 0 },
+        config: { prompt: '城市清晨', size: '1:1', resolution: '1k', imageAssetIds: [] },
+        resultSnapshot: {
+          output: { kind: 'assets', assetIds: ['asset-image'] },
+          artifacts: [{
+            assetId: 'asset-image', kind: 'IMAGE', name: '城市清晨.png', mimeType: 'image/png',
+            textContent: null, jsonContent: null, createdAt: capturedAt,
+          }],
+          capturedAt,
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const onRun = vi.fn();
+    const { container } = render(
+      <ReactFlowProvider>
+        <div style={{ width: 1200, height: 800 }}>
+          <WorkflowCanvas
+            assets={[]}
+            initialGraph={graph}
+            readOnly
+            agentPanel={<div>Agent 正在编排</div>}
+            onGraphChange={vi.fn()}
+            onUpload={vi.fn(async () => [])}
+            onRenameAsset={vi.fn(async () => undefined)}
+            onRun={onRun}
+            onToast={vi.fn()}
+          />
+        </div>
+      </ReactFlowProvider>,
+    );
+
+    fireEvent.click(container.querySelector('.react-flow__node')!);
+    fireEvent.click(within(container.querySelector('.canvas-side-tabs')!).getByRole('button', { name: '节点' }));
+    fireEvent.click(await within(container).findByRole('button', { name: '运行此节点' }));
+    expect(await within(container).findByRole('dialog', { name: '重新运行“分镜图”？' })).toBeVisible();
+
+    fireEvent.click(within(container).getByRole('button', { name: '覆盖并运行' }));
+    expect(onRun).toHaveBeenCalledWith('NODE', 'image-node');
   });
 
   it('lets a large canvas zoom out to five percent', async () => {

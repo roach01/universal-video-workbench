@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module.js';
@@ -9,7 +10,8 @@ import type { Environment } from './config/environment.js';
 import { ServerConfigService } from './server-config/server-config.service.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
+  app.useBodyParser('json', { limit: '16mb' });
   const config = app.get(ConfigService<Environment, true>);
   const serverConfig = app.get(ServerConfigService);
   await serverConfig.load();

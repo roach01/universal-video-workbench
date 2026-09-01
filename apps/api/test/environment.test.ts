@@ -10,11 +10,11 @@ describe('environment', () => {
   it('applies safe local defaults and numeric worker settings', () => {
     const env = parseEnvironment(valid);
     expect(env.API_PORT).toBe(55001);
-    expect(env.WORKER_CONCURRENCY).toBe(2);
+    expect(env.WORKER_CONCURRENCY).toBe(6);
     expect(env.ASSET_VIDEO_MAX_BYTES).toBe(2_147_483_648);
     expect(env.TEXT_PROVIDER_TIMEOUT_MS).toBe(120_000);
     expect(env.APIMART_JOB_TIMEOUT_MS).toBe(900_000);
-    expect(env.WORKER_NODE_CONCURRENCY).toBe(4);
+    expect(env.WORKER_NODE_CONCURRENCY).toBe(6);
   });
 
   it('allows production bootstrap before database, storage and providers are configured', () => {

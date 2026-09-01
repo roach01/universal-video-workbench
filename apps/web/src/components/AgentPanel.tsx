@@ -7,6 +7,7 @@ import {
   type AgentSessionDto,
   type AgentSessionAnswerInput,
   type AgentSessionMessageInput,
+  type AgentStoryProposal,
   type CanvasNode,
   type CodexProviderStatus,
   type CreateAgentSessionInput,
@@ -156,7 +157,7 @@ function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
       continue;
     }
     if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'tool.failed') {
-      if (hiddenMainTools.has(String(payload.name ?? ''))) continue;
+      if (event.type !== 'tool.failed' && hiddenMainTools.has(String(payload.name ?? ''))) continue;
       const id = typeof payload.callId === 'string'
         ? payload.callId
         : `${String(payload.role ?? 'director')}:${String(payload.name ?? 'tool')}`;
@@ -307,6 +308,26 @@ function outputSummary(output: unknown): string | null {
   return null;
 }
 
+function StoryProposalCard({ proposal, label }: { proposal: AgentStoryProposal; label: string }) {
+  return <div className="agent-story-proposal" aria-label={label}>
+    <header>
+      <div><small>剧本方案</small><strong>{proposal.title}</strong></div>
+      <span>{proposal.durationSeconds} 秒 · {proposal.aspectRatio} · {proposal.beats.length} 个节拍</span>
+    </header>
+    <p className="agent-story-logline">{proposal.logline}</p>
+    <dl className="agent-story-facts">
+      <div><dt>人物</dt><dd>{proposal.characters.map((character) => `${character.name}（${character.role}）：${character.goal}`).join('；')}</dd></div>
+      <div><dt>冲突</dt><dd>{proposal.conflict}</dd></div>
+      <div><dt>代价</dt><dd>{proposal.stakes}</dd></div>
+      <div><dt>结局</dt><dd>{proposal.ending}</dd></div>
+    </dl>
+    <ol className="agent-story-beats">{proposal.beats.map((beat) => <li key={`${beat.timecode}-${beat.action}`}>
+      <time>{beat.timecode}</time><span><strong>{beat.action}</strong><small>{beat.purpose}</small></span>
+    </li>)}</ol>
+    <div className="agent-story-notes"><strong>对白与制作</strong><span>{proposal.dialogueNotes}</span>{proposal.productionNotes.length > 0 && <span>{proposal.productionNotes.join(' · ')}</span>}</div>
+  </div>;
+}
+
 function TimelineEvent({ event, answer, onOpenAgent }: { event: AgentEventDto; answer?: AgentEventDto; onOpenAgent: (id: AgentTraceId) => void }) {
   const payload = record(event.payload);
   if (event.type === 'agent.started' || event.type === 'agent.completed' || event.type === 'agent.failed') {
@@ -341,7 +362,9 @@ function TimelineEvent({ event, answer, onOpenAgent }: { event: AgentEventDto; a
     const answered = Boolean(answer);
     const answerPayload = record(answer?.payload);
     const answerText = typeof answerPayload.answer === 'string' ? answerPayload.answer : '';
-    return <article className={`agent-timeline-event agent-timeline-question${answered ? ' answered' : ''}`}><Bot size={12} /><span className="agent-event-copy"><strong>{parsed.data.header}</strong><span>{parsed.data.question}</span>{answered && answerText && <span className="agent-question-answer"><strong>你</strong><span>{answerText}</span>{answer && <EventStamp event={answer} />}</span>}</span><small className="agent-question-state">{answered ? '已回答' : '等待你'}</small><EventStamp event={event} /></article>;
+    const action = answerPayload.action;
+    const state = answered ? action === 'approve' ? '已确认' : action === 'revise' ? '需调整' : '已回答' : '等待你';
+    return <article className={`agent-timeline-event agent-timeline-question${answered ? ' answered' : ''}`}><Bot size={12} /><div className="agent-event-copy"><strong>{parsed.data.header}</strong><span>{parsed.data.question}</span>{answered && parsed.data.proposal && <StoryProposalCard proposal={parsed.data.proposal} label={action === 'approve' ? '已确认剧本方案' : '待修改剧本方案'} />}{answered && answerText && <span className="agent-question-answer"><strong>你</strong><span>{answerText}</span>{answer && <EventStamp event={answer} />}</span>}</div><small className="agent-question-state">{state}</small><EventStamp event={event} /></article>;
   }
   if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'tool.failed') {
     const details = event.type === 'tool.started'
@@ -492,9 +515,10 @@ function AgentQuestionComposer({
   onStop,
 }: { question: AgentQuestion; busy: boolean; stopping: boolean; onAnswer: (input: AgentSessionAnswerInput) => void | Promise<void>; onStop: () => void }) {
   const [text, setText] = useState('');
+  const [customOpen, setCustomOpen] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
-  useEffect(() => { setText(''); setSubmitting(null); }, [question.id]);
-  const locked = busy || submitting !== null;
+  useEffect(() => { setText(''); setCustomOpen(false); setSubmitting(null); }, [question.id]);
+  const locked = busy || stopping || submitting !== null;
   const submit = (key: string, input: AgentSessionAnswerInput) => {
     if (locked) return;
     setSubmitting(key);
@@ -504,9 +528,11 @@ function AgentQuestionComposer({
       setSubmitting(null);
     }
   };
+  const storyApproval = question.purpose === 'story-approval' && question.proposal;
   return <section className="agent-question-composer" aria-label="Agent 对齐问题">
-    <div className="agent-question-heading"><span>{question.header}</span><strong>{question.question}</strong><small>选一个，或者用自己的话回答</small></div>
-    <div className="agent-question-options">{question.options.map((option) => <button
+    <div className="agent-question-heading"><span>{question.header}</span><strong>{question.question}</strong><small>选择或提交回答前，Agent 将保持暂停</small></div>
+    {storyApproval && <StoryProposalCard proposal={question.proposal!} label="待确认剧本方案" />}
+    <div className="agent-question-options" aria-label="回答选项">{question.options.map((option) => <button
       key={option.id}
       type="button"
       disabled={locked}
@@ -515,17 +541,26 @@ function AgentQuestionComposer({
       onClick={() => submit(option.id, { questionId: question.id, kind: 'option', optionId: option.id })}
     >{submitting === option.id
         ? <span className="agent-question-submitting"><LoaderCircle className="spin" size={14} />正在提交</span>
-        : <><strong>{option.label}</strong><small>{option.description}</small></>}</button>)}</div>
-    <div className="agent-question-own-answer">
-      <textarea aria-label="自己回答" value={text} disabled={locked} placeholder="输入你自己的回答…" onChange={(event) => setText(event.target.value)} />
-      <div className="agent-question-own-actions">
+        : <><strong>{option.label}</strong><small>{option.description}</small></>}</button>)}
+      {!customOpen ? <button
+        type="button"
+        className="agent-question-custom-trigger"
+        disabled={locked}
+        aria-label="用户作答：输入自己的回答"
+        aria-expanded="false"
+        onClick={() => setCustomOpen(true)}
+      ><strong>用户作答</strong><small>以上选项都不准确时，输入你自己的答案</small></button> : <div className="agent-question-custom-option">
+        <div><strong>用户作答</strong><small>这条内容将作为当前问题的唯一回答提交</small></div>
+        <div className="agent-question-own-answer">
+          <textarea aria-label="自己回答" value={text} disabled={locked} placeholder={storyApproval ? '说明希望怎么修改，或补充新的要求…' : '输入你自己的回答…'} onChange={(event) => setText(event.target.value)} />
         <button type="button" aria-label="提交自定义回答" aria-busy={submitting === 'custom'} disabled={locked || !text.trim()} onClick={() => {
           const answer = text.trim();
           if (answer) submit('custom', { questionId: question.id, kind: 'text', text: answer });
         }}>{submitting === 'custom' || busy ? <><LoaderCircle className="spin" size={14} /><span>正在提交</span></> : <Send size={14} />}</button>
-        <button type="button" className="agent-inline-stop" aria-label="停止 Agent" disabled={stopping} onClick={onStop}><Square size={12} fill="currentColor" /></button>
-      </div>
+        </div>
+      </div>}
     </div>
+    <div className="agent-question-footer"><span>未回答时不会继续运行</span><button type="button" className="agent-inline-stop" aria-label="停止 Agent" disabled={stopping} onClick={onStop}><Square size={12} fill="currentColor" /></button></div>
   </section>;
 }
 
@@ -601,6 +636,7 @@ export default function AgentPanel({
   }, undefined);
   const activity = session ? activityFromEvent(latestEvent, session.status) : null;
   const livePhase: AgentLivePhase = session?.status === 'STOPPING' ? '停止中' : pendingQuestion ? '等待你' : activity?.phase ?? '准备中';
+  const liveStatusText = livePhase === '调用工具' ? activity?.message ?? livePhase : livePhase;
   const warningEvents = events.filter((event) => event.type === 'warning').flatMap((event) => {
     const payload = record(event.payload);
     return typeof payload.message === 'string' ? [payload.message] : [];
@@ -743,7 +779,7 @@ export default function AgentPanel({
         </div>}
         {timeline.length === 0 && <div className="agent-transcript-empty"><Bot size={14} /><span><strong>尚未发出可见内容</strong><small>模型文本或工具调用到达后，会按发生顺序显示在这里。</small></span></div>}
         {(warnings.length > 0 || session.errorMessage) && <div className="agent-warnings"><span>提醒</span>{session.errorMessage && <p><CircleAlert size={12} />{session.errorMessage}</p>}{warnings.map((warning) => <p key={warning}><CircleAlert size={12} />{warning}</p>)}</div>}
-        {active && <div className={`agent-transcript-loading phase-${livePhase}`} aria-label="Agent 进行中"><LoaderCircle className="spin" size={14} /><span>{livePhase}</span></div>}
+        {active && <div className={`agent-transcript-loading phase-${livePhase}`} aria-label="Agent 进行中"><LoaderCircle className="spin" size={14} /><span>{liveStatusText}</span></div>}
       </>}
     </div>
     {active && pendingQuestion ? <AgentQuestionComposer question={pendingQuestion} busy={busy === 'answer'} stopping={busy === 'stop' || session.status === 'STOPPING'} onAnswer={onAnswer} onStop={onStop} /> : active ? <div className="agent-steer" aria-label="Agent 输入操作">

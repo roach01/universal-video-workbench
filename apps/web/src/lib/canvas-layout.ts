@@ -1,13 +1,22 @@
 import dagre from '@dagrejs/dagre';
 import type { Edge, XYPosition } from '@xyflow/react';
+import { generatedMediaNodeDimensions, type CanvasNode } from '@uvb/contracts';
 import { isWorkflowGroup, isWorkflowNode, type CanvasFlowNode, type WorkflowNode } from '../types';
 
 const GROUP_HEADER = 48;
 const GROUP_PADDING = 22;
 const DEFAULT_GROUP_WIDTH = 360;
 const DEFAULT_GROUP_HEIGHT = 220;
-export const IMAGE_RESULT_NODE_SIZE = { width: 248, height: 328 } as const;
-export const VIDEO_RESULT_NODE_SIZE = { width: 320, height: 288 } as const;
+const RANK_GAP = 92;
+const NODE_GAP = 44;
+const DENSE_LAYER_THRESHOLD = 4;
+const DENSE_LAYER_MAX_ROWS = 4;
+const DENSE_LAYER_TARGET_ASPECT = 1.25;
+export function generatedNodeSize(nodeType: CanvasNode['type'], config: Record<string, unknown>): { width: number; height: number } | null {
+  if (nodeType === 'generate.image') return generatedMediaNodeDimensions(config.size === 'auto' ? '1:1' : typeof config.size === 'string' ? config.size : '1:1');
+  if (nodeType === 'generate.video') return generatedMediaNodeDimensions(typeof config.aspectRatio === 'string' ? config.aspectRatio : '16:9');
+  return null;
+}
 
 export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: number } {
   if (isWorkflowGroup(node)) {
@@ -16,15 +25,13 @@ export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: n
       height: node.height ?? numericDimension(node.style?.height) ?? DEFAULT_GROUP_HEIGHT,
     };
   }
+  const generatedSize = generatedNodeSize(node.data.nodeType, node.data.config);
+  if (generatedSize) return generatedSize;
   const explicitWidth = node.width ?? numericDimension(node.style?.width);
   const explicitHeight = node.height ?? numericDimension(node.style?.height);
   const measuredWidth = node.measured?.width;
   const measuredHeight = node.measured?.height;
-  const hasImageResult = node.data.nodeType === 'generate.image'
-    && node.data.resultSnapshot?.artifacts.some((artifact) => artifact.kind === 'IMAGE');
-  const fallback = hasImageResult
-    ? IMAGE_RESULT_NODE_SIZE
-    : node.data.previewAsset
+  const fallback = node.data.previewAsset
     ? { width: 232, height: node.data.previewAsset.kind === 'audio' ? 126 : 188 }
     : node.data.nodeType === 'input.text' ? { width: 248, height: 164 } : { width: 216, height: 98 };
   return {
@@ -80,18 +87,89 @@ export function layoutCanvasNodes(nodes: CanvasFlowNode[], edges: Edge[]): Canva
 function layoutSet(nodes: CanvasFlowNode[], edges: Edge[]): Map<string, XYPosition> {
   if (!nodes.length) return new Map();
   const graph = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
-  graph.setGraph({ rankdir: 'LR', ranksep: 92, nodesep: 44, marginx: 0, marginy: 0 });
+  graph.setGraph({ rankdir: 'LR', ranksep: RANK_GAP, nodesep: NODE_GAP, marginx: 0, marginy: 0 });
   for (const node of nodes) graph.setNode(node.id, canvasNodeSize(node));
   const ids = new Set(nodes.map((node) => node.id));
   for (const edge of edges) {
     if (ids.has(edge.source) && ids.has(edge.target)) graph.setEdge(edge.source, edge.target);
   }
   dagre.layout(graph);
-  return new Map(nodes.map((node) => {
-    const point = graph.node(node.id) as { x: number; y: number };
-    const size = canvasNodeSize(node);
-    return [node.id, { x: point.x - size.width / 2, y: point.y - size.height / 2 }];
+
+  const layers = new Map<number, LayerItem[]>();
+  for (const node of nodes) {
+    const point = graph.node(node.id) as { x: number; y: number; rank?: number; order?: number };
+    const rank = point.rank ?? point.x;
+    const items = layers.get(rank) ?? [];
+    items.push({ node, size: canvasNodeSize(node), order: point.order ?? point.y });
+    layers.set(rank, items);
+  }
+  const packedLayers = [...layers.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([, items]) => packLayer(items.sort((left, right) => left.order - right.order)));
+  const canvasHeight = Math.max(...packedLayers.map((layer) => layer.height));
+  const positions = new Map<string, XYPosition>();
+  let x = 0;
+  for (const layer of packedLayers) {
+    const y = (canvasHeight - layer.height) / 2;
+    for (const item of layer.items) positions.set(item.id, { x: x + item.position.x, y: y + item.position.y });
+    x += layer.width + RANK_GAP;
+  }
+  return positions;
+}
+
+interface LayerItem {
+  node: CanvasFlowNode;
+  size: { width: number; height: number };
+  order: number;
+}
+
+interface PackedLayer {
+  width: number;
+  height: number;
+  items: Array<{ id: string; position: XYPosition }>;
+}
+
+function packLayer(items: LayerItem[]): PackedLayer {
+  const rows = items.length > DENSE_LAYER_THRESHOLD ? denseLayerRows(items) : items.length;
+  const columns = Array.from({ length: Math.ceil(items.length / rows) }, (_, index) => items.slice(index * rows, (index + 1) * rows));
+  const columnSizes = columns.map((column) => ({
+    width: Math.max(...column.map((item) => item.size.width)),
+    height: column.reduce((total, item) => total + item.size.height, 0) + NODE_GAP * Math.max(0, column.length - 1),
   }));
+  const width = columnSizes.reduce((total, column) => total + column.width, 0) + NODE_GAP * Math.max(0, columns.length - 1);
+  const height = Math.max(...columnSizes.map((column) => column.height));
+  const placed: PackedLayer['items'] = [];
+  let x = 0;
+  columns.forEach((column, columnIndex) => {
+    const columnSize = columnSizes[columnIndex]!;
+    let y = (height - columnSize.height) / 2;
+    for (const item of column) {
+      placed.push({ id: item.node.id, position: { x: x + (columnSize.width - item.size.width) / 2, y } });
+      y += item.size.height + NODE_GAP;
+    }
+    x += columnSize.width + NODE_GAP;
+  });
+  return { width, height, items: placed };
+}
+
+function denseLayerRows(items: LayerItem[]): number {
+  const maxRows = Math.min(DENSE_LAYER_MAX_ROWS, Math.ceil(items.length / 2));
+  const maxWidth = Math.max(...items.map((item) => item.size.width));
+  const maxHeight = Math.max(...items.map((item) => item.size.height));
+  let bestRows = 2;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (let rows = 2; rows <= maxRows; rows += 1) {
+    const columns = Math.ceil(items.length / rows);
+    const width = columns * maxWidth + (columns - 1) * NODE_GAP;
+    const height = rows * maxHeight + (rows - 1) * NODE_GAP;
+    const emptyRatio = (columns * rows - items.length) / (columns * rows);
+    const score = Math.abs(Math.log((width / height) / DENSE_LAYER_TARGET_ASPECT)) + emptyRatio * 0.08;
+    if (score < bestScore) {
+      bestRows = rows;
+      bestScore = score;
+    }
+  }
+  return bestRows;
 }
 
 function numericDimension(value: unknown): number | undefined {

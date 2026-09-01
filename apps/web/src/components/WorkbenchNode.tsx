@@ -1,8 +1,8 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
-import { CircleAlert, LoaderCircle, Play, Type } from 'lucide-react';
+import { CircleAlert, Film, Image as ImageIcon, LoaderCircle, Play, Type } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
-import { IMAGE_RESULT_NODE_SIZE, VIDEO_RESULT_NODE_SIZE } from '../lib/canvas-layout';
+import { generatedNodeSize } from '../lib/canvas-layout';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
@@ -96,12 +96,14 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const runtime = data.runtime;
   const runtimeLabel = runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
-  const imageArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
-  const videoArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'VIDEO');
+  const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video';
+  const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
+  const imageArtifact = data.nodeType === 'generate.image' ? mediaArtifacts[0] : undefined;
+  const videoArtifact = data.nodeType === 'generate.video' ? mediaArtifacts[0] : undefined;
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
-  const mediaOnlyResult = !failed && Boolean(imageArtifact || videoArtifact);
+  const mediaOnlyResult = generatedMediaNode;
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
   const runnable = runnableNodeTypes.has(data.nodeType);
   const videoUnavailable = data.nodeType === 'generate.video' && (data.config.provider === 'libtv' || !data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured');
@@ -113,17 +115,14 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     ? promptPreview((data.config.content as { template?: unknown } | undefined)?.template, data.mentionNames ?? {}) || plainText(data.config.text)
     : '';
   const characterCount = Array.from(authoredText).length;
-  const minHeight = isTextInput
+  const generatedSize = generatedNodeSize(data.nodeType, data.config);
+  const minHeight = generatedSize?.height ?? (isTextInput
     ? 164
-    : videoArtifact
-      ? VIDEO_RESULT_NODE_SIZE.height
-      : imageArtifact
-        ? IMAGE_RESULT_NODE_SIZE.height
-        : data.previewAsset?.kind === 'audio'
-          ? 128
-          : data.previewAsset
-            ? 188
-            : 98;
+    : data.previewAsset?.kind === 'audio'
+      ? 128
+      : data.previewAsset
+        ? 188
+        : 98);
   const renderedHeight = typeof height === 'number' && Number.isFinite(height) ? height : minHeight;
   const totalTextLines = Math.max(3, Math.floor((renderedHeight - 58) / 16));
   const inputTextLines = Math.min(4, Math.max(1, Math.floor(totalTextLines * 0.28)));
@@ -132,19 +131,29 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     '--node-input-lines': inputTextLines,
     '--node-output-lines': Math.max(2, totalTextLines - inputTextLines),
   } as CSSProperties;
+  const generationCount = Math.min(10, Math.max(1, Number(data.config.generationCount) || 1));
+  const placeholderMeta = data.nodeType === 'generate.video'
+    ? `${videoResolutionLabel(data.config)} · ${String(data.config.durationSeconds ?? 5)}s · ${generationCount} 抽`
+    : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
+  const runControl = runnable && <AppTooltip content={data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
+    type="button"
+    className={`flow-node-run nodrag nopan ${generatedMediaNode ? 'media-run-control' : ''}`}
+    aria-label="运行到此节点"
+    disabled={Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
+    onPointerDown={(event) => event.stopPropagation()}
+    onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
+  >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>;
   return (
-    <div className="flow-node-shell">
+    <div className={`flow-node-shell ${mediaArtifacts.length > 1 ? 'media-stack' : ''}`}>
       <NodeResizeHandles
         nodeId={id}
-        visible={selected && !data.interactionLocked}
-        mode="corners"
-        minWidth={videoArtifact ? VIDEO_RESULT_NODE_SIZE.width : imageArtifact ? IMAGE_RESULT_NODE_SIZE.width : data.previewAsset ? 220 : 200}
+        visible={selected && !data.interactionLocked && !generatedMediaNode}
+        mode="vertical"
+        minWidth={data.previewAsset ? 220 : 200}
         minHeight={minHeight}
-        maxWidth={720}
-        maxHeight={720}
         className="flow-node-resize-handle"
       />
-      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
+      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result generated-media-node' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
       {!mediaOnlyResult && <header className="flow-node-title">
         {isTextInput ? (
@@ -155,30 +164,26 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         ) : <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />}
         {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
-          {runnable && <AppTooltip content={data.interactionLocked ? 'Agent 正在编排画布' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
-            type="button"
-            className="flow-node-run nodrag nopan"
-            aria-label="运行到此节点"
-            disabled={Boolean(data.interactionLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
-          >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>}
+          {runControl}
         </div>}
       </header>}
-      {failed ? (
-        <div className="flow-node-runtime flow-node-failure">
-          <PromptText data={data} value={prompt} className="flow-node-prompt" />
-          <div role="alert"><CircleAlert size={13} /><AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><span>{runtime.errorMessage || '节点执行失败'}</span></AppTooltip></div>
-        </div>
-      ) : imageArtifact ? (
-        <div className="flow-node-runtime flow-node-image-result">
+      {generatedMediaNode ? (
+        imageArtifact ? <div className="flow-node-runtime flow-node-image-result">
           <div className="flow-node-output-media">
             {imageArtifact.url ? <ImageLightboxPreview src={imageArtifact.url} resourceKey={imageArtifact.assetId ?? imageArtifact.id} alt={imageArtifact.name} expandable={selected} /> : <span>{imageArtifact.name}</span>}
           </div>
+        </div> : videoArtifact ? <div className="flow-node-runtime flow-node-video-result">
+          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact hoverPreview /> : <span>{videoArtifact.name}</span>}</div>
+        </div> : <div className={`flow-generated-placeholder ${failed ? 'failed' : ''}`}>
+          {data.nodeType === 'generate.video' ? <Film size={24} /> : <ImageIcon size={24} />}
+          <strong>{failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'}…` : data.nodeType === 'generate.video' ? '视频占位' : '图片占位'}</strong>
+          <span>{placeholderMeta}</span>
+          {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
         </div>
-      ) : videoArtifact ? (
-        <div className="flow-node-runtime flow-node-video-result">
-          <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact /> : <span>{videoArtifact.name}</span>}</div>
+      ) : failed ? (
+        <div className="flow-node-runtime flow-node-failure">
+          <PromptText data={data} value={prompt} className="flow-node-prompt" />
+          <div role="alert"><CircleAlert size={13} /><AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><span>{runtime.errorMessage || '节点执行失败'}</span></AppTooltip></div>
         </div>
       ) : runtime?.status === 'SUCCEEDED' && outputText ? (
         <div className="flow-node-runtime flow-node-text-result">
@@ -186,7 +191,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           <small>输出</small><PromptText data={data} value={outputText} template={outputText} className="flow-node-text-clamp output" />
         </div>
       ) : data.previewAsset ? (
-        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
+        <div className="flow-node-media"><MediaPreview asset={data.previewAsset} compact hoverPreview showLoading expandable={selected && data.previewAsset.kind === 'image'} /></div>
       ) : isTextInput ? (
         <div className="flow-text-input-preview" data-empty={characterCount === 0}>
           <PromptText data={data} value={authoredText || '在右侧面板写下正文'} />
@@ -198,6 +203,10 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           {preview.meta && <small>{preview.meta}</small>}
         </div>
       )}
+        {generatedMediaNode && <div className="flow-media-actions">
+          {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}
+          {runControl}
+        </div>}
         {!targetOnly && <Handle type="source" position={Position.Right} />}
       </article>
     </div>

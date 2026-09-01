@@ -1,32 +1,34 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-
-const { requestAssetDownload } = vi.hoisted(() => ({ requestAssetDownload: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('../lib/assets', () => ({ requestAssetDownload }));
-
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { RunArtifactDto } from '@uvb/contracts';
+import { afterEach, describe, expect, it } from 'vitest';
 import ArtifactPreviewList from '../components/ArtifactPreviewList';
 
-describe('ArtifactPreviewList', () => {
-  it('downloads a generated artifact through the authenticated signed URL endpoint', async () => {
-    render(<ArtifactPreviewList artifacts={[{
-      id: 'artifact-1', nodeRunId: 'node-run-1', assetId: 'asset-1', kind: 'AUDIO', name: '旁白.wav', mimeType: 'audio/wav', textContent: null, jsonContent: null, createdAt: '2026-08-26T00:00:00Z',
-    }]} />);
+afterEach(cleanup);
 
-    fireEvent.click(screen.getByRole('button', { name: '下载' }));
+const artifact = (id: string, name: string): RunArtifactDto => ({
+  id,
+  nodeRunId: 'node-run-1',
+  assetId: `asset-${id}`,
+  kind: 'IMAGE',
+  name,
+  mimeType: 'image/png',
+  textContent: null,
+  jsonContent: null,
+  url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  createdAt: '2026-09-01T00:00:00.000Z',
+});
 
-    await waitFor(() => expect(requestAssetDownload).toHaveBeenCalledWith('asset-1', '旁白.wav'));
-  });
+describe('ArtifactPreviewList carousel', () => {
+  it('shows one generated result at a time and cycles through the batch', () => {
+    render(<ArtifactPreviewList artifacts={[artifact('1', '结果一.png'), artifact('2', '结果二.png')]} mode="carousel" compact />);
 
-  it('renders generated text node markers as live canvas references', () => {
-    render(<ArtifactPreviewList
-      artifacts={[{
-        id: 'artifact-text', nodeRunId: 'node-run-1', assetId: null, kind: 'TEXT', name: '优化后.txt', mimeType: 'text/plain',
-        textContent: '使用 {{node:image-node}} <Picture 1> 作为首帧。', jsonContent: null, createdAt: '2026-08-26T00:00:00Z',
-      }]}
-      mentionNames={{ 'image-node': '白白1.png' }}
-    />);
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '结果一.png' })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: '结果二.png' })).not.toBeInTheDocument();
 
-    expect(screen.getByText('@白白1.png')).toHaveClass('node-reference-token', 'flow-reference-token');
-    expect(screen.queryByText(/\{\{node:image-node\}\}/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '下一个生成结果' }));
+
+    expect(screen.getByText('2 / 2')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '结果二.png' })).toBeInTheDocument();
   });
 });

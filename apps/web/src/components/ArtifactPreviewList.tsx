@@ -1,6 +1,6 @@
 import type { RunArtifactDto } from '@uvb/contracts';
-import { Download, FileText, LoaderCircle } from 'lucide-react';
-import { useState } from 'react';
+import { ChevronLeft, ChevronRight, Download, FileText, LoaderCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { requestAssetDownload } from '../lib/assets';
 import type { ReferencePreview } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
@@ -10,13 +10,17 @@ import VideoPlayer from './VideoPlayer';
 interface ArtifactPreviewListProps {
   artifacts: RunArtifactDto[];
   compact?: boolean;
+  mode?: 'list' | 'carousel';
   mentionNames?: Record<string, string> | undefined;
   mentionSources?: Record<string, ReferencePreview> | undefined;
 }
 
-export default function ArtifactPreviewList({ artifacts, compact = false, mentionNames, mentionSources }: ArtifactPreviewListProps) {
+export default function ArtifactPreviewList({ artifacts, compact = false, mode = 'list', mentionNames, mentionSources }: ArtifactPreviewListProps) {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const carousel = mode === 'carousel' && artifacts.length > 0;
+  useEffect(() => setActiveIndex((index) => Math.min(index, Math.max(0, artifacts.length - 1))), [artifacts.length]);
   const download = async (artifact: RunArtifactDto) => {
     if (!artifact.assetId) return;
     setDownloadingId(artifact.id); setError('');
@@ -24,8 +28,13 @@ export default function ArtifactPreviewList({ artifacts, compact = false, mentio
     catch (current) { setError(current instanceof Error ? current.message : '产物下载失败'); }
     finally { setDownloadingId(null); }
   };
-  return <div className={`artifact-preview-list ${compact ? 'compact' : ''}`}>
-    {artifacts.map((artifact) => <article className="artifact-preview" key={artifact.id}>
+  const visibleArtifacts = carousel ? [artifacts[activeIndex]!] : artifacts;
+  return <div className={`artifact-preview-list ${compact ? 'compact' : ''} ${carousel ? 'carousel' : ''}`}>
+    {carousel && <div className="artifact-carousel-nav">
+      <span>{activeIndex + 1} / {artifacts.length}</span>
+      <div><button type="button" aria-label="上一个生成结果" disabled={artifacts.length < 2} onClick={() => setActiveIndex((index) => (index - 1 + artifacts.length) % artifacts.length)}><ChevronLeft size={15} /></button><button type="button" aria-label="下一个生成结果" disabled={artifacts.length < 2} onClick={() => setActiveIndex((index) => (index + 1) % artifacts.length)}><ChevronRight size={15} /></button></div>
+    </div>}
+    {visibleArtifacts.map((artifact) => <article className="artifact-preview" key={artifact.id}>
       {artifact.kind === 'IMAGE' && artifact.url ? <ImageLightboxPreview src={artifact.url} resourceKey={artifact.assetId ?? artifact.id} alt={artifact.name} preserveAspectRatio showStatus />
         : artifact.kind === 'VIDEO' && artifact.url ? <VideoPlayer src={artifact.url} mimeType={artifact.mimeType} resourceKey={artifact.assetId ?? artifact.id} title={artifact.name} compact={compact} />
           : artifact.kind === 'TEXT' ? <div className="artifact-text"><FileText size={15} /><NodeReferenceText value={artifact.textContent ?? ''} mentionNames={mentionNames} mentionSources={mentionSources} preformatted /></div>

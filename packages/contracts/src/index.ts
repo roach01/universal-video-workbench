@@ -9,6 +9,27 @@ export type PromptOptimizerTarget = z.infer<typeof promptOptimizerTargetSchema>;
 export const promptReferenceRoleSchema = z.enum(['context', 'subject', 'first-frame', 'last-frame', 'keyframe', 'style', 'scene', 'motion', 'audio', 'reference']);
 export type PromptReferenceRole = z.infer<typeof promptReferenceRoleSchema>;
 
+export function normalizeComfyUiReferenceRole(role: PromptReferenceRole): PromptReferenceRole {
+  return role === 'first-frame' || role === 'last-frame' ? 'keyframe' : role;
+}
+
+export function normalizeComfyUiOmniReferencePrompt(value: string): string {
+  return value
+    .replace(
+      /For the target video,\s*at 0\.00 seconds into the target video,\s*(<Picture\s+\d+>)\s*(?:\(from\s+\[Shot\s+\d+\]\))?\s*is fully referenced\.\s*/gi,
+      '$1 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 ',
+    )
+    .replace(
+      /How the reference pictures align with the target video\s*[—-]\s*Picture\s+(\d+)[^;]*?0\.00-second mark of the target video;\s*Picture\s+(\d+)[^.]*?(?:second mark|end) of the target video\.\s*/gi,
+      '<Picture $1> 与 <Picture $2> 均作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 ',
+    )
+    .replace(/首帧/g, '关键画面')
+    .replace(/尾帧/g, '关键画面')
+    .replace(/\bfirst-frame\b/gi, 'keyframe')
+    .replace(/\blast-frame\b/gi, 'keyframe')
+    .trim();
+}
+
 export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
@@ -18,6 +39,8 @@ export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;
 export const videoResolutionSchema = z.enum(['480p', '720p', '1080p']);
 export type VideoResolution = z.infer<typeof videoResolutionSchema>;
 export const videoDurationSecondsSchema = z.number().int().min(5).max(15);
+export const mediaGenerationCountSchema = z.number().int().min(1).max(10);
+export type MediaGenerationCount = z.infer<typeof mediaGenerationCountSchema>;
 export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '1080p': 2.1 };
 export const VIDEO_ASPECT_RATIO_COMFYUI_VALUES: Record<VideoAspectRatio, string> = {
   '16:9': '16:9 (Widescreen)',
@@ -144,8 +167,8 @@ const baseNode = {
   nameMode: canvasNodeNameModeSchema.optional(),
   resultSnapshot: canvasNodeResultSnapshotSchema.optional(),
   position: positionSchema,
-  width: z.number().min(200).max(1_600).optional(),
-  height: z.number().min(96).max(1_600).optional(),
+  width: z.number().min(200).optional(),
+  height: z.number().min(96).optional(),
   groupId: idSchema.optional(),
   disabled: z.boolean().optional(),
 };
@@ -188,6 +211,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       imageModelId: textModelIdSchema.optional(),
       size: z.enum(['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16', '2:1', '1:2', '21:9', '9:21']).default('1:1'),
       resolution: z.enum(['1k', '2k', '4k']).default('1k'),
+      generationCount: mediaGenerationCountSchema.optional(),
       imageAssetIds: z.array(z.string()).max(16).default([]),
       productionRole: canvasImageProductionRoleSchema.optional(),
       continuityKey: canvasContinuityKeySchema.optional(),
@@ -219,6 +243,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
+      generationCount: mediaGenerationCountSchema.optional(),
       productionRole: canvasVideoProductionRoleSchema.optional(),
       promptOptimization: z.object({
         targetModel: promptOptimizerTargetSchema.default('minimax-h3'),
@@ -390,6 +415,71 @@ function assertCanvasOperationGraph(graph: CanvasGraph): void {
   if (graph.nodes.some((node) => visit(node.id))) throw new Error('画布操作会产生循环依赖');
 }
 
+export function generatedMediaNodeDimensions(aspectRatio: string | undefined): { width: number; height: number } {
+  const match = /^(\d+):(\d+)$/.exec(aspectRatio ?? '');
+  const widthRatio = Number(match?.[1]) || 1;
+  const heightRatio = Number(match?.[2]) || 1;
+  const ratio = widthRatio / heightRatio;
+  if (ratio >= 1) return { width: 320, height: Math.round(320 / ratio) };
+  const proportionalWidth = Math.round(320 * ratio);
+  return proportionalWidth >= 200
+    ? { width: proportionalWidth, height: 320 }
+    : { width: 200, height: Math.round(200 / ratio) };
+}
+
+const CANVAS_LAYOUT_DENSE_LAYER_THRESHOLD = 4;
+const CANVAS_LAYOUT_ITEMS_PER_BAND = 4;
+const CANVAS_LAYOUT_MIN_GUTTER = 40;
+
+type CanvasLayoutOperation = Extract<CanvasOperation, { type: 'canvas.layout' }>;
+
+function canvasOperationNodeSize(node: CanvasNode): { width: number; height: number } {
+  if (node.type === 'generate.image') return generatedMediaNodeDimensions(node.config.size === 'auto' ? '1:1' : node.config.size);
+  if (node.type === 'generate.video') return generatedMediaNodeDimensions(node.config.aspectRatio);
+  const fallback = node.type === 'asset.reference'
+    ? { width: 232, height: 188 }
+    : node.type === 'input.text'
+      ? { width: 248, height: 164 }
+      : { width: 216, height: 98 };
+  return { width: node.width ?? fallback.width, height: node.height ?? fallback.height };
+}
+
+function packCanvasOperationLayer(nodes: CanvasNode[], operation: CanvasLayoutOperation): {
+  positions: Map<string, { primary: number; cross: number }>;
+  primaryExtent: number;
+} {
+  const itemsPerBand = nodes.length > CANVAS_LAYOUT_DENSE_LAYER_THRESHOLD ? CANVAS_LAYOUT_ITEMS_PER_BAND : nodes.length;
+  const bands = Array.from({ length: Math.ceil(nodes.length / itemsPerBand) }, (_, index) => {
+    const items = nodes.slice(index * itemsPerBand, (index + 1) * itemsPerBand);
+    let cross = 0;
+    const positions = items.map((node, itemIndex) => {
+      const size = canvasOperationNodeSize(node);
+      const position = cross;
+      if (itemIndex < items.length - 1) {
+        const crossSize = operation.direction === 'RIGHT' ? size.height : size.width;
+        cross += Math.max(operation.nodeGap, crossSize + CANVAS_LAYOUT_MIN_GUTTER);
+      }
+      return { node, size, cross: position };
+    });
+    const last = positions.at(-1)!;
+    const lastCrossSize = operation.direction === 'RIGHT' ? last.size.height : last.size.width;
+    return {
+      positions,
+      primarySize: Math.max(...positions.map(({ size }) => operation.direction === 'RIGHT' ? size.width : size.height)),
+      crossExtent: last.cross + lastCrossSize,
+    };
+  });
+  const crossExtent = Math.max(...bands.map((band) => band.crossExtent));
+  const positions = new Map<string, { primary: number; cross: number }>();
+  let primary = 0;
+  bands.forEach((band, bandIndex) => {
+    const crossOffset = (crossExtent - band.crossExtent) / 2;
+    for (const item of band.positions) positions.set(item.node.id, { primary, cross: crossOffset + item.cross });
+    if (bandIndex < bands.length - 1) primary += Math.max(operation.layerGap, band.primarySize + CANVAS_LAYOUT_MIN_GUTTER);
+  });
+  return { positions, primaryExtent: primary + bands.at(-1)!.primarySize };
+}
+
 function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<string, string>>): CanvasNode {
   const resolveId = (id: string) => idMap[id] ?? id;
   const rewriteTokens = (value: unknown) => typeof value === 'string'
@@ -418,12 +508,22 @@ function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<st
   return canvasNodeSchema.parse({ ...node, config });
 }
 
+function normalizeComfyUiReferenceEdges(graph: CanvasGraph): void {
+  const comfyUiVideoIds = new Set(graph.nodes
+    .filter((node) => node.type === 'generate.video' && node.config.provider === 'comfyui')
+    .map((node) => node.id));
+  graph.edges = graph.edges.map((edge) => edge.referenceRole && comfyUiVideoIds.has(edge.target)
+    ? { ...edge, referenceRole: normalizeComfyUiReferenceRole(edge.referenceRole) }
+    : edge);
+}
+
 export function applyCanvasOperationBatch(
   currentGraph: CanvasGraph,
   input: CanvasOperationBatch,
   options: { createId?: (temporaryId: string) => string; appliedRequestIds?: ReadonlySet<string> } = {},
 ): CanvasOperationResult {
   const graph = canvasGraphSchema.parse(currentGraph);
+  normalizeComfyUiReferenceEdges(graph);
   const batch = canvasOperationBatchSchema.parse(input);
   if (options.appliedRequestIds?.has(batch.requestId)) {
     return { applied: false, graph, operations: [], idMap: {} };
@@ -477,11 +577,17 @@ export function applyCanvasOperationBatch(
       }
       case 'edge.connect': {
         const id = allocateId(operation.edge.id);
+        const target = resolveId(operation.edge.target);
+        const targetNode = graph.nodes.find((node) => node.id === target);
+        const referenceRole = operation.edge.referenceRole && targetNode?.type === 'generate.video' && targetNode.config.provider === 'comfyui'
+          ? normalizeComfyUiReferenceRole(operation.edge.referenceRole)
+          : operation.edge.referenceRole;
         const edge: CanvasEdge = {
           ...operation.edge,
           id,
           source: resolveId(operation.edge.source),
-          target: resolveId(operation.edge.target),
+          target,
+          ...(referenceRole ? { referenceRole } : {}),
         };
         graph.edges.push(edge);
         operations.push({ type: 'edge.connect', edge });
@@ -542,6 +648,12 @@ export function applyCanvasOperationBatch(
       }
       case 'canvas.layout': {
         assertCanvasOperationGraph(canvasGraphSchema.parse(graph));
+        for (const node of graph.nodes) {
+          if (node.type !== 'generate.image' && node.type !== 'generate.video') continue;
+          const size = canvasOperationNodeSize(node);
+          node.width = size.width;
+          node.height = size.height;
+        }
         const incoming = new Map(graph.nodes.map((node) => [node.id, 0]));
         const outgoing = new Map<string, string[]>();
         for (const edge of graph.edges) {
@@ -559,14 +671,21 @@ export function applyCanvasOperationBatch(
             if (remaining === 0) queue.push(target);
           }
         }
-        const layerCounts = new Map<number, number>();
+        const layers = new Map<number, CanvasNode[]>();
         for (const node of graph.nodes) {
           const layerIndex = layer.get(node.id) ?? 0;
-          const itemIndex = layerCounts.get(layerIndex) ?? 0;
-          layerCounts.set(layerIndex, itemIndex + 1);
-          node.position = operation.direction === 'RIGHT'
-            ? { x: operation.origin.x + layerIndex * operation.layerGap, y: operation.origin.y + itemIndex * operation.nodeGap }
-            : { x: operation.origin.x + itemIndex * operation.nodeGap, y: operation.origin.y + layerIndex * operation.layerGap };
+          layers.set(layerIndex, [...(layers.get(layerIndex) ?? []), node]);
+        }
+        let primary = operation.direction === 'RIGHT' ? operation.origin.x : operation.origin.y;
+        for (const [, nodes] of [...layers.entries()].sort(([left], [right]) => left - right)) {
+          const packed = packCanvasOperationLayer(nodes, operation);
+          for (const node of nodes) {
+            const position = packed.positions.get(node.id)!;
+            node.position = operation.direction === 'RIGHT'
+              ? { x: primary + position.primary, y: operation.origin.y + position.cross }
+              : { x: operation.origin.x + position.cross, y: primary + position.primary };
+          }
+          primary += Math.max(operation.layerGap, packed.primaryExtent + CANVAS_LAYOUT_MIN_GUTTER);
         }
         operations.push(operation);
         break;
@@ -578,6 +697,7 @@ export function applyCanvasOperationBatch(
     operation.type === 'node.add' || operation.type === 'node.update' ? [operation.node.id] : []
   )));
   graph.nodes = graph.nodes.map((node) => touchedNodeIds.has(node.id) ? rewriteCanvasNodeReferences(node, idMap) : node);
+  normalizeComfyUiReferenceEdges(graph);
   for (const [index, operation] of operations.entries()) {
     if (operation.type === 'node.add' || operation.type === 'node.update') {
       operations[index] = { ...operation, node: rewriteCanvasNodeReferences(operation.node, idMap) };
@@ -676,21 +796,72 @@ export type AgentSessionMessageInput = z.infer<typeof agentSessionMessageInputSc
 const agentQuestionOptionContentSchema = z.object({
   label: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(240),
+  action: z.enum(['answer', 'approve', 'revise']).optional(),
 }).strict();
 
+export const agentQuestionPurposeSchema = z.enum(['clarification', 'story-approval']);
+export type AgentQuestionPurpose = z.infer<typeof agentQuestionPurposeSchema>;
+
+export const agentStoryProposalSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  logline: z.string().trim().min(1).max(1_000),
+  durationSeconds: z.number().int().min(5).max(3_600),
+  aspectRatio: videoAspectRatioSchema,
+  characters: z.array(z.object({
+    name: z.string().trim().min(1).max(80),
+    role: z.string().trim().min(1).max(120),
+    goal: z.string().trim().min(1).max(500),
+  }).strict()).min(1).max(24),
+  conflict: z.string().trim().min(1).max(1_000),
+  stakes: z.string().trim().min(1).max(1_000),
+  beats: z.array(z.object({
+    timecode: z.string().trim().min(1).max(40),
+    action: z.string().trim().min(1).max(1_000),
+    purpose: z.string().trim().min(1).max(500),
+  }).strict()).min(3).max(48),
+  ending: z.string().trim().min(1).max(1_000),
+  dialogueNotes: z.string().trim().min(1).max(1_000),
+  productionNotes: z.array(z.string().trim().min(1).max(500)).max(24),
+}).strict();
+export type AgentStoryProposal = z.infer<typeof agentStoryProposalSchema>;
+
+const validateStoryApprovalQuestion = (
+  value: {
+    purpose?: AgentQuestionPurpose | undefined;
+    proposal?: AgentStoryProposal | undefined;
+    options: Array<{ action?: 'answer' | 'approve' | 'revise' | undefined }>;
+  },
+  context: z.RefinementCtx,
+): void => {
+  if (value.purpose !== 'story-approval') return;
+  if (!value.proposal) {
+    context.addIssue({ code: 'custom', path: ['proposal'], message: '故事确认问题必须包含完整故事方案' });
+  }
+  if (!value.options.some((option) => option.action === 'approve')) {
+    context.addIssue({ code: 'custom', path: ['options'], message: '故事确认问题必须提供确认制作选项' });
+  }
+  if (!value.options.some((option) => option.action === 'revise')) {
+    context.addIssue({ code: 'custom', path: ['options'], message: '故事确认问题必须提供继续修改选项' });
+  }
+};
+
 export const agentQuestionDraftSchema = z.object({
+  purpose: agentQuestionPurposeSchema.optional(),
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
+  proposal: agentStoryProposalSchema.optional(),
   options: z.array(agentQuestionOptionContentSchema).min(1).max(4),
-}).strict();
+}).strict().superRefine(validateStoryApprovalQuestion);
 export type AgentQuestionDraft = z.infer<typeof agentQuestionDraftSchema>;
 
 export const agentQuestionSchema = z.object({
   id: idSchema,
+  purpose: agentQuestionPurposeSchema.optional(),
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
+  proposal: agentStoryProposalSchema.optional(),
   options: z.array(agentQuestionOptionContentSchema.extend({ id: idSchema })).min(1).max(4),
-}).strict();
+}).strict().superRefine(validateStoryApprovalQuestion);
 export type AgentQuestion = z.infer<typeof agentQuestionSchema>;
 
 export const agentSessionAnswerInputSchema = z.discriminatedUnion('kind', [
@@ -1296,6 +1467,37 @@ function uniqueComfyNodeId(graph: Record<string, unknown>, base: string): string
   let suffix = 2;
   while (`${base}_${suffix}` in graph) suffix += 1;
   return `${base}_${suffix}`;
+}
+
+const COMFYUI_MAX_SAFE_SEED = (2 ** 50) - 1;
+
+export interface ComfyUiSeedValue {
+  nodeId: string;
+  inputName: string;
+  value: number;
+}
+
+export function randomizeComfyUiWorkflowSeeds(
+  workflow: Record<string, unknown>,
+  nextSeed: () => number = () => Math.floor(Math.random() * (COMFYUI_MAX_SAFE_SEED + 1)),
+): { workflow: Record<string, unknown>; seeds: ComfyUiSeedValue[] } {
+  const graph = structuredClone(workflow);
+  const seeds: ComfyUiSeedValue[] = [];
+  for (const [nodeId, value] of Object.entries(graph)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const inputs = (value as { inputs?: unknown }).inputs;
+    if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) continue;
+    for (const [inputName, current] of Object.entries(inputs)) {
+      if (!/(?:^|_)seed$/i.test(inputName) || typeof current !== 'number') continue;
+      const generated = nextSeed();
+      if (!Number.isSafeInteger(generated) || generated < 0 || generated > COMFYUI_MAX_SAFE_SEED) {
+        throw new Error(`ComfyUI 随机种必须是 0-${COMFYUI_MAX_SAFE_SEED} 的安全整数`);
+      }
+      (inputs as Record<string, unknown>)[inputName] = generated;
+      seeds.push({ nodeId, inputName, value: generated });
+    }
+  }
+  return { workflow: graph, seeds };
 }
 
 export function instantiateComfyUiWorkflow(

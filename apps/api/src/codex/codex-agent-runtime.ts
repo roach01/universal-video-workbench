@@ -7,6 +7,7 @@ import type { DynamicToolSpec } from './generated/v2/DynamicToolSpec.js';
 import type { ItemCompletedNotification } from './generated/v2/ItemCompletedNotification.js';
 import type { ItemStartedNotification } from './generated/v2/ItemStartedNotification.js';
 import type { ThreadItem } from './generated/v2/ThreadItem.js';
+import type { ThreadItemsListResponse } from './generated/v2/ThreadItemsListResponse.js';
 import type { ThreadStartedNotification } from './generated/v2/ThreadStartedNotification.js';
 import type { ThreadStartParams } from './generated/v2/ThreadStartParams.js';
 import type { ThreadStartResponse } from './generated/v2/ThreadStartResponse.js';
@@ -134,6 +135,8 @@ interface ClientState {
   observers: Map<string, CodexCollaborationEventHandler>;
   eventQueues: Map<string, Promise<void>>;
   agents: Map<string, AgentTrace>;
+  processedCollaborationItems: Map<string, Set<string>>;
+  collaborationReconciliations: Map<string, Promise<void>>;
 }
 
 @Injectable()
@@ -160,7 +163,7 @@ export class CodexAgentRuntime {
           'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
           '画布节点名称和用户可见的图片、视频提示词默认使用中文；只保留必要模型标签、固定协议句式和原语言对白。引用节点必须使用工具协议要求的规范 token，禁止直接展示裸节点 ID。',
         ].join(' '),
-        ephemeral: true,
+        ephemeral: false,
         historyMode: 'paginated',
         environments: [],
         runtimeWorkspaceRoots: [],
@@ -223,6 +226,10 @@ export class CodexAgentRuntime {
     }, profile);
   }
 
+  retainThread(userId: string, threadId: string): Promise<() => void> {
+    return this.runtime.retain(userId, this.profileFor(userId, threadId));
+  }
+
   async steer(userId: string, threadId: string, message: string): Promise<boolean> {
     const profile = this.profileFor(userId, threadId);
     return this.runtime.withClient(userId, async (client) => {
@@ -273,6 +280,13 @@ export class CodexAgentRuntime {
         .filter(([, root]) => root === rootThreadId)
         .map(([candidate]) => candidate);
       if (!threads.includes(rootThreadId)) threads.push(rootThreadId);
+      const deletionOrder = [
+        ...threads.filter((candidate) => candidate !== rootThreadId).reverse(),
+        rootThreadId,
+      ];
+      for (const candidate of deletionOrder) {
+        await client.request('thread/delete', { threadId: candidate }, 10_000).catch(() => undefined);
+      }
       for (const candidate of threads) {
         state.toolHandlers.delete(candidate);
         state.efforts.delete(candidate);
@@ -285,8 +299,13 @@ export class CodexAgentRuntime {
         state.agents.delete(candidate);
         this.threadProfiles.delete(this.threadKey(userId, candidate));
       }
+      for (const [agentId, trace] of state.agents) {
+        if (trace.rootThreadId === rootThreadId) state.agents.delete(agentId);
+      }
       state.observers.delete(rootThreadId);
       state.eventQueues.delete(rootThreadId);
+      state.processedCollaborationItems.delete(rootThreadId);
+      state.collaborationReconciliations.delete(rootThreadId);
     }, profile);
   }
 
@@ -321,10 +340,12 @@ export class CodexAgentRuntime {
       observers: new Map(),
       eventQueues: new Map(),
       agents: new Map(),
+      processedCollaborationItems: new Map(),
+      collaborationReconciliations: new Map(),
     };
     this.clients.set(client, state);
     client.onNotification((method, params) => this.receiveNotification(state, method, params));
-    client.setRequestHandler((method, params) => this.handleServerRequest(state, method, params));
+    client.setRequestHandler((method, params) => this.handleServerRequest(state, client, method, params));
     return state;
   }
 
@@ -467,13 +488,21 @@ export class CodexAgentRuntime {
   private receiveThreadItem(state: ClientState, item: ThreadItem, lifecycle: 'started' | 'completed'): void {
     if (item.type === 'collabAgentToolCall') {
       const rootThreadId = state.threadRoots.get(item.senderThreadId) ?? item.senderThreadId;
+      const processedItems = state.processedCollaborationItems.get(rootThreadId) ?? new Set<string>();
+      const processedKey = `${lifecycle}:${item.id}`;
+      if (processedItems.has(processedKey)) return;
+      const failedAgentIds: string[] = [];
       if (item.tool === 'spawnAgent') {
-        for (const receiverThreadId of item.receiverThreadIds) {
-          state.threadRoots.set(receiverThreadId, rootThreadId);
+        const receiverThreadIds = item.receiverThreadIds.length
+          ? item.receiverThreadIds
+          : item.status === 'failed' || item.status === 'interrupted' ? [`spawn:${item.id}`] : [];
+        for (const receiverThreadId of receiverThreadIds) {
+          const synthetic = receiverThreadId.startsWith('spawn:');
+          if (!synthetic) state.threadRoots.set(receiverThreadId, rootThreadId);
           const trace = this.ensureAgent(state, receiverThreadId, {
             rootThreadId,
             parentThreadId: item.senderThreadId,
-            name: `子 Agent ${item.receiverThreadIds.indexOf(receiverThreadId) + 1}`,
+            name: `子 Agent ${Math.max(0, receiverThreadIds.indexOf(receiverThreadId)) + 1}`,
             taskPrompt: item.prompt ?? '',
             modelId: item.model ?? state.models.get(rootThreadId) ?? null,
             reasoningEffort: item.reasoningEffort,
@@ -481,6 +510,7 @@ export class CodexAgentRuntime {
           if (item.prompt) trace.taskPrompt = item.prompt;
           if (item.model) trace.modelId = item.model;
           if (item.reasoningEffort) trace.reasoningEffort = item.reasoningEffort;
+          if (item.status === 'failed' || item.status === 'interrupted') failedAgentIds.push(receiverThreadId);
         }
       }
       const eventType = lifecycle === 'started' || item.status === 'inProgress'
@@ -489,6 +519,7 @@ export class CodexAgentRuntime {
           ? 'tool.completed'
           : 'tool.failed';
       const toolName = this.collaborationToolName(item.tool);
+      const failureMessage = eventType === 'tool.failed' ? this.collaborationFailureMessage(item, toolName) : undefined;
       this.emitCollaboration(state, rootThreadId, {
         type: eventType,
         payload: {
@@ -503,13 +534,23 @@ export class CodexAgentRuntime {
           input: item.prompt ? { taskPrompt: item.prompt } : {},
           modelId: item.model,
           reasoningEffort: item.reasoningEffort,
+          ...(failureMessage ? { message: failureMessage } : {}),
         },
       });
+      for (const agentId of failedAgentIds) {
+        const trace = state.agents.get(agentId);
+        if (trace) this.completeAgent(state, agentId, trace, 'failed', failureMessage);
+      }
+      processedItems.add(processedKey);
+      state.processedCollaborationItems.set(rootThreadId, processedItems);
       return;
     }
     if (item.type !== 'subAgentActivity' || lifecycle !== 'completed') return;
     const rootThreadId = state.threadRoots.get(item.agentThreadId);
     if (!rootThreadId) return;
+    const processedItems = state.processedCollaborationItems.get(rootThreadId) ?? new Set<string>();
+    const processedKey = `${lifecycle}:${item.id}`;
+    if (processedItems.has(processedKey)) return;
     const trace = state.agents.get(item.agentThreadId);
     if (!trace) return;
     if (item.kind === 'completed') {
@@ -522,6 +563,8 @@ export class CodexAgentRuntime {
         payload: this.agentPayload(item.agentThreadId, trace, { message: `${trace.name} ${item.kind}` }),
       });
     }
+    processedItems.add(processedKey);
+    state.processedCollaborationItems.set(rootThreadId, processedItems);
   }
 
   private ensureAgent(
@@ -595,6 +638,19 @@ export class CodexAgentRuntime {
     return names[tool] ?? `agent.${tool}`;
   }
 
+  private collaborationFailureMessage(
+    item: Extract<ThreadItem, { type: 'collabAgentToolCall' }>,
+    toolName: string,
+  ): string {
+    const messages = [...new Set(Object.values(item.agentsStates)
+      .flatMap((state) => state?.message?.trim() ? [state.message.trim()] : []))];
+    if (messages.length) return messages.join('；');
+    if (item.tool === 'spawnAgent') {
+      return item.status === 'interrupted' ? '子 Agent 启动已被中断' : '子 Agent 启动失败，未创建可运行的子任务';
+    }
+    return item.status === 'interrupted' ? `${toolName} 调用已被中断` : `${toolName} 调用失败`;
+  }
+
   private emitCollaboration(state: ClientState, rootThreadId: string, event: CodexCollaborationEvent): void {
     const observer = state.observers.get(rootThreadId);
     if (!observer) return;
@@ -628,7 +684,12 @@ export class CodexAgentRuntime {
     state.eventQueues.set(rootThreadId, next);
   }
 
-  private async handleServerRequest(state: ClientState, method: string, params: unknown): Promise<DynamicToolCallResponse> {
+  private async handleServerRequest(
+    state: ClientState,
+    client: CodexAppServerClient,
+    method: string,
+    params: unknown,
+  ): Promise<DynamicToolCallResponse> {
     if (method !== 'item/tool/call') throw new CodexAppServerRpcError(-32601, `Unsupported app-server request: ${method}`);
     const call = params as DynamicToolCallParams;
     this.markActivity(state, this.turnKey(call.threadId, call.turnId));
@@ -637,6 +698,10 @@ export class CodexAgentRuntime {
     const handler = state.toolHandlers.get(call.threadId);
     if (!handler) throw new CodexAppServerRpcError(-32601, 'Dynamic tools are registered only for the root Director thread');
     const qualifiedName = call.namespace ? `${call.namespace}.${call.tool}` : call.tool;
+    if (this.isStoryApprovalCall(qualifiedName, call.arguments)) {
+      await this.reconcileCollaborationItems(state, client, rootThreadId);
+      await (state.eventQueues.get(rootThreadId) ?? Promise.resolve());
+    }
     const output = await handler(qualifiedName, call.arguments, {
       threadId: call.threadId,
       turnId: call.turnId,
@@ -644,6 +709,55 @@ export class CodexAgentRuntime {
     });
     if (this.isDynamicToolContent(output)) return { contentItems: output.contentItems, success: true };
     return { contentItems: [{ type: 'inputText', text: JSON.stringify(output) }], success: true };
+  }
+
+  private isStoryApprovalCall(name: string, input: JsonValue): boolean {
+    return (name === 'user.ask' || name === 'user_ask')
+      && Boolean(input && typeof input === 'object' && !Array.isArray(input) && input.purpose === 'story-approval');
+  }
+
+  private async reconcileCollaborationItems(
+    state: ClientState,
+    client: CodexAppServerClient,
+    rootThreadId: string,
+  ): Promise<void> {
+    const existing = state.collaborationReconciliations.get(rootThreadId);
+    if (existing) return existing;
+    const reconciliation = (async () => {
+      let cursor: string | null = null;
+      do {
+        const page: ThreadItemsListResponse = await client.request<ThreadItemsListResponse>('thread/items/list', {
+          threadId: rootThreadId,
+          cursor,
+          limit: 100,
+          sortDirection: 'asc',
+        }, 10_000);
+        for (const entry of page.data) {
+          if (entry.item.type === 'collabAgentToolCall') {
+            this.receiveThreadItem(state, entry.item, entry.item.status === 'inProgress' ? 'started' : 'completed');
+          } else if (entry.item.type === 'subAgentActivity') {
+            const childRootThreadId = state.threadRoots.get(entry.item.agentThreadId) ?? rootThreadId;
+            state.threadRoots.set(entry.item.agentThreadId, childRootThreadId);
+            this.ensureAgent(state, entry.item.agentThreadId, {
+              rootThreadId: childRootThreadId,
+              parentThreadId: rootThreadId,
+              name: entry.item.agentPath.split('/').filter(Boolean).at(-1) ?? '子 Agent',
+              taskPrompt: entry.item.agentPath,
+              modelId: state.models.get(rootThreadId) ?? null,
+              reasoningEffort: 'low',
+            });
+            this.receiveThreadItem(state, entry.item, 'completed');
+          }
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+    })();
+    state.collaborationReconciliations.set(rootThreadId, reconciliation);
+    try {
+      await reconciliation;
+    } finally {
+      state.collaborationReconciliations.delete(rootThreadId);
+    }
   }
 
   private isDynamicToolContent(value: unknown): value is CodexDynamicToolContent {
