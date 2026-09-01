@@ -20,6 +20,11 @@ const storyProposal = {
   productionNotes: ['单一客厅主场景', '快递盒跨镜一致'],
 } as const;
 
+const visualStyleBaseline = '真人实拍写实短剧；真实皮肤与布料纹理，自然柔光，统一暖中性色彩与电影成像；禁用 CG、卡通和动漫质感，非 style 参考不继承原图画风';
+const cameraLanguageBaseline = '9:16 竖屏；遵守 180 度轴线，固定人物屏幕方向、空间关系与右前方主光；使用稳定机位和克制的单一主运镜';
+const visualStyleLine = `视觉风格基线：${visualStyleBaseline}`;
+const cameraLanguageLine = `镜头语言基线：${cameraLanguageBaseline}`;
+
 describe('AgentSessionsService', () => {
   it('stores model token usage with the matching Director turn', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
@@ -1175,6 +1180,80 @@ describe('AgentSessionsService', () => {
     expect(failed.message).toContain('generate.image');
   });
 
+  it('rejects short-drama media creation without locked visual and camera baselines', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined), applyOperations: vi.fn() };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    await expect(invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.create',
+      {
+        requestId: 'create-unlocked-shot',
+        nodes: [{
+          id: 'tmp-shot', type: 'generate.image', name: '镜头01关键帧', position: { x: 0, y: 0 },
+          config: {
+            prompt: '白白在客厅查看快递', size: '9:16', resolution: '2k', imageAssetIds: [],
+            productionRole: 'shot.keyframe', continuityKeys: ['character:bai', 'scene:living-room'],
+          },
+        }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'create-unlocked-shot' },
+      {
+        finishRequested: false,
+        warnings: [],
+        focusMode: false,
+        focusNodeIds: new Set<string>(),
+        workflowKind: 'story-video',
+        storyApprovalRequired: false,
+        storyApproved: true,
+        createdNodeIds: new Set<string>(),
+        createdNodeTypes: new Map(),
+        referenceAssetNodeIds: new Set<string>(),
+      },
+    )).rejects.toMatchObject({ code: 'AGENT_VIDEO_WORKFLOW_STYLE_REQUIRED' });
+
+    expect(store.applyOperations).not.toHaveBeenCalled();
+  });
+
+  it('requires one shared visual style and camera language across the short-drama graph', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const graph: CanvasGraph = {
+      nodes: [
+        { id: 'overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 }, config: { text: `白白在客厅发现可疑快递。\n${visualStyleLine}\n${cameraLanguageLine}` } },
+        {
+          id: 'shot', type: 'generate.image', name: '镜头01关键帧', groupId: 'shot-1', position: { x: 20, y: 50 },
+          config: { prompt: `视觉风格基线：电影 CG 短剧；光滑数字材质，冷色体积光；禁用真人实拍、卡通与动漫画风\n${cameraLanguageLine}\n白白在客厅查看快递`, size: '9:16', resolution: '2k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: ['character:bai', 'scene:living-room'] },
+        },
+        {
+          id: 'video', type: 'generate.video', name: '镜头01视频', groupId: 'shot-1', position: { x: 300, y: 50 },
+          config: { prompt: `${visualStyleLine}\n镜头语言基线：9:16 竖屏；自由环绕并频繁变焦，允许跨越轴线与改变人物屏幕方向\n白白弯腰检查快递`, provider: 'libtv', libtvModel: 'seedance-2.5', aspectRatio: '9:16', resolution: '1080p', durationSeconds: 5, productionRole: 'shot.video' },
+        },
+      ],
+      edges: [{ id: 'shot-video', source: 'shot', target: 'video', referenceRole: 'first-frame' }],
+      groups: [{ id: 'shot-1', name: '镜头 01', position: { x: 0, y: 0 }, width: 620, height: 420 }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    const corrections = workflowCorrections(graph, {
+      workflowKind: 'story-video',
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      createdNodeIds: new Set<string>(),
+      referenceAssetNodeIds: new Set<string>(),
+    });
+
+    expect(corrections.join('\n')).toContain('视觉风格基线');
+    expect(corrections.join('\n')).toContain('镜头语言基线');
+    expect(corrections.join('\n')).toContain('本镜构图');
+    expect(corrections.join('\n')).toContain('本镜运镜');
+  });
+
   it('refuses to finish a short-drama canvas made from analysis text stages instead of production nodes', async () => {
     const graph: CanvasGraph = {
       nodes: [
@@ -1365,30 +1444,30 @@ describe('AgentSessionsService', () => {
     const graph = {
       nodes: [
         { id: 'reference', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 240 }, config: { assetIds: ['asset-1'] } },
-        { id: 'overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 }, config: { text: '白白收到可疑包裹的轻喜剧短片' } },
+        { id: 'overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 }, config: { text: `白白收到可疑包裹的轻喜剧短片\n${visualStyleLine}\n${cameraLanguageLine}` } },
         {
           id: 'character', type: 'generate.image', name: '白白人物三视图', groupId: 'assets', position: { x: 20, y: 50 },
-          config: { prompt: '白白正面、侧面、背面全身三视图', size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'character.turnaround', continuityKey: 'character:bai', continuityKeys: [] },
+          config: { prompt: `${visualStyleLine}\n白白正面、侧面、背面全身三视图`, size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'character.turnaround', continuityKey: 'character:bai', continuityKeys: [] },
         },
         {
           id: 'costume', type: 'generate.image', name: '白白红衣造型三视图', groupId: 'assets', position: { x: 280, y: 50 },
-          config: { prompt: '白白穿红色短袖的正面、侧面、背面全身三视图', size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'character-costume.turnaround', continuityKey: 'character:bai:red-shirt', continuityKeys: ['character:bai'] },
+          config: { prompt: `${visualStyleLine}\n白白穿红色短袖的正面、侧面、背面全身三视图`, size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'character-costume.turnaround', continuityKey: 'character:bai:red-shirt', continuityKeys: ['character:bai'] },
         },
         {
           id: 'scene', type: 'generate.image', name: '明亮客厅场景锚点', groupId: 'assets', position: { x: 540, y: 50 },
-          config: { prompt: '明亮客厅空间设定，多角度空间关系', size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'scene.anchor', continuityKey: 'scene:living-room', continuityKeys: [] },
+          config: { prompt: `${visualStyleLine}\n明亮客厅空间设定，多角度空间关系`, size: '16:9', resolution: '2k', imageAssetIds: [], productionRole: 'scene.anchor', continuityKey: 'scene:living-room', continuityKeys: [] },
         },
         {
           id: 'prop', type: 'generate.image', name: '可疑包裹三视图', groupId: 'assets', position: { x: 800, y: 50 },
-          config: { prompt: '黄色快递包裹正面、侧面、背面三视图', size: '3:2', resolution: '2k', imageAssetIds: [], productionRole: 'prop.turnaround', continuityKey: 'prop:package', continuityKeys: [] },
+          config: { prompt: `${visualStyleLine}\n黄色快递包裹正面、侧面、背面三视图`, size: '3:2', resolution: '2k', imageAssetIds: [], productionRole: 'prop.turnaround', continuityKey: 'prop:package', continuityKeys: [] },
         },
         {
           id: 'shot', type: 'generate.image', name: '镜头01锚点图', groupId: 'shot-1', position: { x: 20, y: 50 },
-          config: { prompt: '白白穿红衣在明亮客厅查看黄色包裹', size: '9:16', resolution: '2k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: ['character:bai:red-shirt', 'scene:living-room', 'prop:package'] },
+          config: { prompt: `${visualStyleLine}\n${cameraLanguageLine}\n本镜构图：中景平视，白白位于画面左侧并看向右下方包裹。\n白白穿红衣在明亮客厅查看黄色包裹`, size: '9:16', resolution: '2k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: ['character:bai:red-shirt', 'scene:living-room', 'prop:package'] },
         },
         {
           id: 'video', type: 'generate.video', name: '镜头01视频', groupId: 'shot-1', position: { x: 280, y: 50 },
-          config: { prompt: '镜头缓慢推进，白白弯腰检查包裹', provider: 'libtv', libtvModel: 'seedance-2.5', aspectRatio: '9:16', resolution: '1080p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } },
+          config: { prompt: `${visualStyleLine}\n${cameraLanguageLine}\n本镜运镜：单一主运镜，镜头缓慢推进。\n白白弯腰检查包裹`, provider: 'libtv', libtvModel: 'seedance-2.5', aspectRatio: '9:16', resolution: '1080p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } },
         },
       ],
       edges: [
@@ -1442,6 +1521,10 @@ describe('AgentSessionsService', () => {
 
     const video = graph.nodes.find((node) => node.id === 'video')!;
     const h3Prompt = [
+      visualStyleLine,
+      cameraLanguageLine,
+      '本镜运镜：单一主运镜，镜头缓慢推进。',
+      '',
       'subject_definitions:',
       '{{node:reference}} <Subject 1> is the original character identity derived from <Picture 1>.',
       '{{node:character}} <Subject 2> is the fixed character turnaround derived from <Picture 2>.',
@@ -1759,6 +1842,9 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).toContain('具体 size 与 resolution');
     expect(director.input.baseInstructions).toContain('图片提示词只定义画面是什么');
     expect(director.input.baseInstructions).toContain('视频提示词只定义画面怎么动');
+    expect(director.input.baseInstructions).toContain('视觉风格基线');
+    expect(director.input.baseInstructions).toContain('只有 referenceRole=style 的输入可以定义画风');
+    expect(director.input.baseInstructions).toContain('每镜只有一个主运镜或明确固定机位');
     expect(director.input.baseInstructions).toContain('关键帧和本镜实际使用的全部一致性资产都必须直接连入');
     expect(director.input.baseInstructions).toContain('{{node:节点ID}}');
     expect(director.input.baseInstructions).toContain('<Subject N>');
@@ -1779,6 +1865,8 @@ describe('AgentSessionsService', () => {
     expect(canvasGroupTool?.description).toContain('config.content.template');
     expect(canvasGroupTool?.description).toContain('{{node:tmp-keyframe}}');
     expect(canvasGroupTool?.description).toContain('referenceRole');
+    expect(canvasGroupTool?.description).toContain('本镜构图');
+    expect(canvasGroupTool?.description).toContain('本镜运镜');
     expect(store.registerThread).toHaveBeenCalledWith(
       'user-1', 'session-1', 1, 'director', 'director-thread', expect.any(Object),
     );
