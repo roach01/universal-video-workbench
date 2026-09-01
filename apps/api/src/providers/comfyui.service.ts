@@ -7,7 +7,7 @@ import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type Workflow, type WorkflowGraph } from '@comfyorg/sdk';
 import { Client as NativeComfyUiClient, HttpError } from '@stable-canvas/comfyui-client';
-import { randomizeComfyUiWorkflowSeeds, type ComfyUiInputBinding, type ComfyUiMediaInputBinding } from '@uvb/contracts';
+import { applyComfyUiWorkflowSeeds, randomizeComfyUiWorkflowSeeds, type ComfyUiInputBinding, type ComfyUiMediaInputBinding, type ComfyUiSeedValue } from '@uvb/contracts';
 import { lookup as lookupMime } from 'mime-types';
 import { nanoid } from 'nanoid';
 import pRetry, { AbortError } from 'p-retry';
@@ -31,6 +31,13 @@ export interface ComfyUiInvocation {
   prompt: string;
   promptBinding?: ComfyUiInputBinding;
   assets: Array<{ binding: ComfyUiMediaInputBinding; filePath: string }>;
+  seedValues?: ComfyUiSeedValue[];
+  excludedSeedValues?: number[];
+}
+
+export interface ComfyUiSubmission {
+  taskId: string;
+  seeds: ComfyUiSeedValue[];
 }
 
 type ComfyUiTransport = 'api-v2' | 'native';
@@ -153,11 +160,29 @@ export class ComfyUiService {
   ) {}
 
   async submit(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
+    return (await this.submitWithSeedInfo(serverUrl, workflowJson, invocation)).taskId;
+  }
+
+  async submitWithSeedInfo(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<ComfyUiSubmission> {
     await this.assertAllowedServer(serverUrl);
+    let seeded: { workflow: Record<string, unknown>; seeds: ComfyUiSeedValue[] };
+    try {
+      seeded = invocation && 'seedValues' in invocation
+        ? applyComfyUiWorkflowSeeds(workflowJson, invocation.seedValues ?? [])
+        : randomizeComfyUiWorkflowSeeds(workflowJson, undefined, invocation?.excludedSeedValues);
+    } catch (error) {
+      const replay = Boolean(invocation && 'seedValues' in invocation);
+      throw new DomainError(
+        replay ? 'COMFYUI_REPLAY_SEED_MISMATCH' : 'COMFYUI_REQUEST_PREPARATION_FAILED',
+        `${replay ? '无法复现所选抽卡结果' : 'ComfyUI 请求整理失败'}：${errorMessage(error)}`,
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
+    }
     const transport = await this.detectTransport(serverUrl);
-    const workflow = randomizeComfyUiWorkflowSeeds(workflowJson).workflow;
-    if (transport === 'native') return this.submitNative(serverUrl, workflow, invocation);
-    return this.submitApiV2(serverUrl, workflow, invocation);
+    const taskId = transport === 'native'
+      ? await this.submitNative(serverUrl, seeded.workflow, invocation)
+      : await this.submitApiV2(serverUrl, seeded.workflow, invocation);
+    return { taskId, seeds: seeded.seeds };
   }
 
   private async submitApiV2(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {

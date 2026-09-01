@@ -6,6 +6,8 @@ import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import {
   canvasGraphSchema,
+  comfyUiSeedValuesSchema,
+  comfyUiVideoAssetMetadataSchema,
   comfyUiWorkflowSchema,
   comfyUiWorkflowTemplateSchema,
   compileComfyUiWorkflowTemplate,
@@ -19,6 +21,7 @@ import {
   type CanvasGraph,
   type CanvasNode,
   type ComfyUiWorkflowTemplate,
+  type ComfyUiSeedValue,
   type PromptReferenceRole,
 } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
@@ -70,6 +73,24 @@ function completedMediaDrawsFromOutput(output: unknown, fallback: number): numbe
   if (!output || typeof output !== 'object' || !('_completedDraws' in output)) return fallback;
   const value = output._completedDraws;
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+interface ComfyUiDrawSeedRecord {
+  drawIndex: number;
+  seeds: ComfyUiSeedValue[];
+}
+
+function comfyUiDrawSeedRecordsFromOutput(output: unknown): ComfyUiDrawSeedRecord[] {
+  if (!output || typeof output !== 'object' || !('_comfyUiDraws' in output) || !Array.isArray(output._comfyUiDraws)) return [];
+  const records: ComfyUiDrawSeedRecord[] = [];
+  for (const candidate of output._comfyUiDraws) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+    const drawIndex = (candidate as { drawIndex?: unknown }).drawIndex;
+    const parsedSeeds = comfyUiSeedValuesSchema.safeParse((candidate as { seeds?: unknown }).seeds);
+    if (!Number.isInteger(drawIndex) || Number(drawIndex) < 1 || !parsedSeeds.success) continue;
+    records.push({ drawIndex: Number(drawIndex), seeds: parsedSeeds.data });
+  }
+  return records.sort((left, right) => left.drawIndex - right.drawIndex);
 }
 
 export function normalizeGeneratedAssetTitle(value: string): string | null {
@@ -311,10 +332,14 @@ export class RunExecutorService {
       const configId = node.config.comfyUiConfigId;
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
+      const comfyUiMode = node.config.comfyUiMode ?? 'draw';
+      const replaySourceAssetId = comfyUiMode === 'replay' ? node.config.replaySourceAssetId : undefined;
+      const replaySeeds = comfyUiMode === 'replay' ? this.comfyUiReplaySeeds(run.inputSnapshot, replaySourceAssetId) : undefined;
+      const resolution = comfyUiMode === 'replay' ? '1080p' : '480p';
       const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
       const providerPrompt = normalizeComfyUiOmniReferencePrompt(this.renderVideoProviderContent(node, upstream, graph));
-      const outputDimensions = videoDimensions(node.config.aspectRatio, node.config.resolution);
-      const generationCount = node.config.generationCount ?? 1;
+      const outputDimensions = videoDimensions(node.config.aspectRatio, resolution);
+      const generationCount = comfyUiMode === 'replay' ? 1 : node.config.generationCount ?? 1;
       if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
       const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
       const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
@@ -339,7 +364,7 @@ export class RunExecutorService {
       }, {
         durationSeconds: node.config.durationSeconds,
         aspectRatio: node.config.aspectRatio,
-        resolution: node.config.resolution,
+        resolution,
       });
       await this.recordInput(state.id, {
         prompt: content,
@@ -350,15 +375,22 @@ export class RunExecutorService {
         serverUrl: snapshot.serverUrl,
         durationSeconds: node.config.durationSeconds,
         aspectRatio: node.config.aspectRatio,
-        resolution: node.config.resolution,
+        resolution,
         generationCount,
+        comfyUiMode,
+        ...(replaySourceAssetId ? { replaySourceAssetId } : {}),
         dimensions: outputDimensions,
         mediaAssetIds: groupedIds,
       });
       const progress = await this.recoverMediaProgress(state, 'VIDEO');
       const assetIds = [...progress.assetIds];
       let completedDraws = progress.completedDraws;
-      const output = () => ({ kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount });
+      let seedDraws = comfyUiDrawSeedRecordsFromOutput(state.output);
+      const output = () => ({
+        kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+        dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
+        ...(seedDraws.length ? { _comfyUiDraws: seedDraws } : {}),
+      });
       if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
       let assetBaseName: string | undefined;
       while (completedDraws < generationCount) {
@@ -378,13 +410,23 @@ export class RunExecutorService {
               return { binding, filePath: file.filePath };
             });
             await this.markSubmitting(state.id, 'comfyui');
-            taskId = await this.comfyUi.submit(snapshot.serverUrl, instantiated.workflow, {
+            const excludedSeedValues = seedDraws.flatMap((record) => record.seeds.map((seed) => seed.value));
+            const submission = await this.comfyUi.submitWithSeedInfo(snapshot.serverUrl, instantiated.workflow, {
               prompt: providerPrompt,
               ...(providerPrompt && snapshot.template.prompt ? { promptBinding: snapshot.template.prompt } : {}),
               assets: invocationAssets,
+              ...(replaySeeds ? { seedValues: replaySeeds } : excludedSeedValues.length ? { excludedSeedValues } : {}),
             });
-            await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: taskId, heartbeatAt: new Date() } });
+            taskId = submission.taskId;
+            const drawIndex = completedDraws + 1;
+            seedDraws = [...seedDraws.filter((record) => record.drawIndex !== drawIndex), { drawIndex, seeds: submission.seeds }];
+            const pendingOutput = { ...output(), _completedDraws: completedDraws };
+            await this.prisma.nodeRun.update({
+              where: { id: state.id },
+              data: { status: 'RUNNING', output: pendingOutput as unknown as Prisma.InputJsonValue, providerTaskId: taskId, heartbeatAt: new Date() },
+            });
             state.providerTaskId = taskId;
+            state.output = pendingOutput;
           } finally {
             const checked = path.resolve(temporaryDirectory);
             if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
@@ -392,6 +434,11 @@ export class RunExecutorService {
         }
         const outputs = await this.comfyUi.waitForVideos(snapshot.serverUrl, taskId, () => this.controlState(run.id, workerId));
         if (!outputs.length) throw new DomainError('COMFYUI_EMPTY_RESULT', 'ComfyUI 未返回视频产物', HttpStatus.BAD_GATEWAY);
+        const drawIndex = completedDraws + 1;
+        const currentSeeds = seedDraws.find((record) => record.drawIndex === drawIndex)?.seeds ?? replaySeeds ?? [];
+        if (!seedDraws.some((record) => record.drawIndex === drawIndex) && currentSeeds.length) {
+          seedDraws = [...seedDraws, { drawIndex, seeds: currentSeeds }];
+        }
         assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
         const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-comfy-output-'));
         const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
@@ -413,7 +460,16 @@ export class RunExecutorService {
                 : `${assetBaseName}-${String(sequence).padStart(2, '0')}.${extension}`,
               mimeType,
               filePath,
-              metadata: { aspectRatio: node.config.aspectRatio, resolution: node.config.resolution, dimensions: outputDimensions, durationSeconds: node.config.durationSeconds },
+              metadata: {
+                aspectRatio: node.config.aspectRatio,
+                resolution,
+                dimensions: outputDimensions,
+                durationSeconds: node.config.durationSeconds,
+                comfyUiGeneration: {
+                  provider: 'comfyui', mode: comfyUiMode, drawIndex, seeds: currentSeeds,
+                  ...(replaySourceAssetId ? { sourceAssetId: replaySourceAssetId } : {}),
+                },
+              },
             });
             assetIds.push(asset.id);
           }
@@ -694,7 +750,11 @@ export class RunExecutorService {
       for (const assetId of this.outputAssetIds(output)) {
         const asset = await this.prisma.asset.findUnique({ where: { id: assetId } });
         if (asset?.sourceRunId === runId) {
-          await this.prisma.artifact.create({ data: { runId, nodeRunId, assetId, kind: asset.kind, name: asset.originalName, mimeType: asset.mimeType } });
+          const videoMetadata = comfyUiVideoAssetMetadataSchema.safeParse(asset.metadata);
+          await this.prisma.artifact.create({ data: {
+            runId, nodeRunId, assetId, kind: asset.kind, name: asset.originalName, mimeType: asset.mimeType,
+            ...(videoMetadata.success ? { jsonContent: { comfyUiGeneration: videoMetadata.data.comfyUiGeneration } as Prisma.InputJsonValue } : {}),
+          } });
         }
       }
       return;
@@ -837,6 +897,18 @@ export class RunExecutorService {
     const parsedTemplate = comfyUiWorkflowTemplateSchema.safeParse(record.template);
     const template = parsedTemplate.success ? parsedTemplate.data : compileComfyUiWorkflowTemplate(workflow.data);
     return { name: record.name, serverUrl: record.serverUrl, workflow: workflow.data, template };
+  }
+
+  private comfyUiReplaySeeds(inputSnapshot: unknown, sourceAssetId: string | undefined): ComfyUiSeedValue[] {
+    if (!sourceAssetId) throw new DomainError('COMFYUI_REPLAY_SOURCE_REQUIRED', '尚未选择要高清复现的抽卡结果');
+    if (!inputSnapshot || typeof inputSnapshot !== 'object') throw new DomainError('COMFYUI_REPLAY_SEED_UNAVAILABLE', '运行中缺少抽卡随机种快照');
+    const snapshots = (inputSnapshot as Record<string, unknown>).comfyUiReplaySeeds;
+    const seedValues = snapshots && typeof snapshots === 'object' && !Array.isArray(snapshots)
+      ? (snapshots as Record<string, unknown>)[sourceAssetId]
+      : undefined;
+    const parsed = comfyUiSeedValuesSchema.safeParse(seedValues);
+    if (!parsed.success || parsed.data.length === 0) throw new DomainError('COMFYUI_REPLAY_SEED_UNAVAILABLE', '运行中缺少所选抽卡结果的随机种快照');
+    return parsed.data;
   }
 
   private async syncBatch(batchId: string): Promise<void> {

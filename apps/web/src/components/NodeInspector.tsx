@@ -189,6 +189,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
+  const comfyUiMode = node.data.config.comfyUiMode === 'replay' ? 'replay' : 'draw';
+  const replaySourceAssetId = typeof node.data.config.replaySourceAssetId === 'string' ? node.data.config.replaySourceAssetId : undefined;
   const isComfyUiOmniReference = node.data.nodeType === 'generate.video' && videoProvider === 'comfyui';
   const selectedComfyUiConfigId = String(node.data.config.comfyUiConfigId ?? 'unconfigured');
   const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
@@ -204,14 +206,17 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     : textUnavailable ? '请选择生文服务和模型'
       : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行'
         : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
+          : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && comfyUiMode === 'replay' && !replaySourceAssetId ? '请先从抽卡产物中选择一条视频'
           : '';
   const runButtonLabel = isRunning ? '运行中' : '运行此节点';
   const parsedVideoAspectRatio = videoAspectRatioSchema.safeParse(node.data.config.aspectRatio);
   const videoAspectRatio = parsedVideoAspectRatio.success ? parsedVideoAspectRatio.data : '16:9';
   const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
-  const videoResolution = parsedVideoResolution.success ? parsedVideoResolution.data : '480p';
+  const configuredVideoResolution = parsedVideoResolution.success ? parsedVideoResolution.data : '480p';
+  const videoResolution = videoProvider === 'comfyui' ? comfyUiMode === 'replay' ? '1080p' : '480p' : configuredVideoResolution;
   const videoDurationSeconds = Math.min(15, Math.max(5, Number(node.data.config.durationSeconds) || 5));
   const mediaGenerationCount = String(Math.min(10, Math.max(1, Number(node.data.config.generationCount) || 1)));
+  const videoGenerationCount = comfyUiMode === 'replay' ? '1' : mediaGenerationCount;
   const currentVideoDimensions = videoDimensions(videoAspectRatio, videoResolution);
   const videoResolutionOptions = (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).map((resolution) => {
     const dimensions = videoDimensions(videoAspectRatio, resolution);
@@ -405,11 +410,22 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         </>}
         {node.data.nodeType === 'skill.prompt' && <><div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div><TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} /></>}
         {node.data.nodeType === 'generate.video' && <div className="video-provider-settings">
+          {videoProvider === 'comfyui' && <div className="comfy-generation-mode">
+            <div className="field"><span>生成模式</span><AppSelect ariaLabel="ComfyUI 生成模式" value={comfyUiMode} onValueChange={(value) => updateConfig(value === 'replay'
+              ? { comfyUiMode: 'replay', resolution: '1080p', generationCount: 1 }
+              : { comfyUiMode: 'draw', resolution: '480p' })} options={[
+              { value: 'draw', label: '抽卡模式', description: '低清、多次随机' },
+              { value: 'replay', label: '高清复现', description: '固定所选视频的随机种' },
+            ]} /></div>
+            <div className="provider-note">{comfyUiMode === 'draw'
+              ? '固定使用 480p；每一抽都会使用不同随机种。满意后可在下方产物中选择“高清复现”。'
+              : replaySourceAssetId ? '固定使用所选抽卡结果的随机种，以 1080p 单条生成。' : '请先从下方抽卡产物中选择一条视频作为复现来源。'}</div>
+          </div>}
           <header className="video-settings-section-header"><span>生成参数</span><small>控制实际视频生成</small></header>
           <div className="video-parameter-grid">
             <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoAspectRatioOptions} /></div>
-            <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
-            <div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={mediaGenerationCount} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
+            <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} disabled={videoProvider === 'comfyui'} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
+            <div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={videoGenerationCount} disabled={videoProvider === 'comfyui' && comfyUiMode === 'replay'} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
           </div>
           <label className="field video-duration-field">
             <span className="video-duration-heading"><span>时长</span><output>{videoDurationSeconds} 秒</output></span>
@@ -430,7 +446,13 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>
           </>}
         </div>}
-        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} compact /></section>}
+        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} {...(node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' ? { replaySelection: {
+          ...(replaySourceAssetId ? { selectedAssetId: replaySourceAssetId } : {}),
+          onSelect: (artifact: { assetId: string | null }) => {
+            if (!artifact.assetId) return;
+            updateConfig({ comfyUiMode: 'replay', replaySourceAssetId: artifact.assetId, resolution: '1080p', generationCount: 1 });
+          },
+        } } : {})} compact /></section>}
         {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
       </fieldset>
       <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>

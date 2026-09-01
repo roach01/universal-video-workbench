@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, instantiateComfyUiWorkflow, randomizeComfyUiWorkflowSeeds, videoDimensions } from '../src/index.js';
+import { applyComfyUiWorkflowSeeds, comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, instantiateComfyUiWorkflow, randomizeComfyUiWorkflowSeeds, videoDimensions } from '../src/index.js';
 import fixture from './fixtures/video_minimax_h3_r2v_mix.json' with { type: 'json' };
 
 describe('ComfyUI workflow analysis', () => {
@@ -53,11 +53,23 @@ describe('ComfyUI workflow analysis', () => {
 
     const first = randomizeComfyUiWorkflowSeeds(workflow, () => values.shift()!);
     const second = randomizeComfyUiWorkflowSeeds(workflow, () => values.shift()!);
+    const collision = randomizeComfyUiWorkflowSeeds(workflow, () => 101, [101]);
 
     expect((first.workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(101);
     expect((second.workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(202);
     expect(first.seeds).toEqual([{ nodeId: '129', inputName: 'noise_seed', value: 101 }]);
+    expect(collision.seeds).toEqual([{ nodeId: '129', inputName: 'noise_seed', value: 102 }]);
     expect((workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(157368968253448);
+  });
+
+  it('reapplies the exact seed recorded by a selected draw without mutating the frozen workflow', () => {
+    const workflow = loadFixture();
+    const replay = applyComfyUiWorkflowSeeds(workflow, [{ nodeId: '129', inputName: 'noise_seed', value: 987654321 }]);
+
+    expect((replay.workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(987654321);
+    expect(replay.seeds).toEqual([{ nodeId: '129', inputName: 'noise_seed', value: 987654321 }]);
+    expect((workflow['129'] as { inputs: Record<string, unknown> }).inputs.noise_seed).toBe(157368968253448);
+    expect(() => applyComfyUiWorkflowSeeds(workflow, [{ nodeId: 'missing', inputName: 'noise_seed', value: 1 }])).toThrow('找不到随机种节点 missing');
   });
 
   it('keeps the public input contract stable when internal LoRA nodes change', async () => {

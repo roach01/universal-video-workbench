@@ -66,6 +66,24 @@ describe('canvas contract', () => {
     expect(graph.nodes[1]).toMatchObject({ type: 'generate.video', config: { aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 } });
   });
 
+  it('preserves a selected ComfyUI draw as the source for high-resolution replay', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'video-1', type: 'generate.video', name: '高清视频复现', position: { x: 0, y: 0 },
+        config: {
+          provider: 'comfyui', comfyUiConfigId: 'comfy-config-1', comfyUiMode: 'replay',
+          replaySourceAssetId: 'low-resolution-candidate-3', resolution: '1080p', generationCount: 1,
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    expect(graph.nodes[0]).toMatchObject({
+      type: 'generate.video',
+      config: { comfyUiMode: 'replay', replaySourceAssetId: 'low-resolution-candidate-3', resolution: '1080p', generationCount: 1 },
+    });
+  });
+
   it('supports one to ten grouped media draws and derives a stable media frame', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [

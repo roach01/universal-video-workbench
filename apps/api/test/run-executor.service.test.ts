@@ -584,7 +584,9 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it('runs multiple ComfyUI draws from one frozen workflow and stores them as one node output', async () => {
-    const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
+    const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } }, '2': { class_type: 'SaveVideo', inputs: {} } };
+    const firstSeeds = [{ nodeId: '1', inputName: 'noise_seed', value: 101 }];
+    const secondSeeds = [{ nodeId: '1', inputName: 'noise_seed', value: 202 }];
     const graph = {
       nodes: [{ id: 'video-node', type: 'generate.video', name: '成片', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', libtvModel: 'seedance-2.5', prompt: '', generationCount: 2 } }],
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
@@ -601,12 +603,17 @@ describe('RunExecutorService diagnostics', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}) },
-      asset: { findUnique: vi.fn(({ where }: { where: { id: string } }) => Promise.resolve({ id: where.id, sourceRunId: 'run-video', kind: 'VIDEO', originalName: `${where.id}.mp4`, mimeType: 'video/mp4' })) },
+      asset: { findUnique: vi.fn(({ where }: { where: { id: string } }) => Promise.resolve({
+        id: where.id, sourceRunId: 'run-video', kind: 'VIDEO', originalName: `${where.id}.mp4`, mimeType: 'video/mp4',
+        metadata: { comfyUiGeneration: { provider: 'comfyui', mode: 'draw', drawIndex: where.id.endsWith('1') ? 1 : 2, seeds: where.id.endsWith('1') ? firstSeeds : secondSeeds } },
+      })) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
     const saveTo = vi.fn().mockResolvedValue(undefined);
     const comfyUi = {
-      submit: vi.fn().mockResolvedValue('comfy-job-1'),
+      submitWithSeedInfo: vi.fn()
+        .mockResolvedValueOnce({ taskId: 'comfy-job-1', seeds: firstSeeds })
+        .mockResolvedValueOnce({ taskId: 'comfy-job-2', seeds: secondSeeds }),
       waitForVideos: vi.fn().mockResolvedValue([{ name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo }]),
     };
     const assets = { storeGeneratedFile: vi.fn().mockResolvedValueOnce({ id: 'video-asset-1' }).mockResolvedValueOnce({ id: 'video-asset-2' }) };
@@ -621,15 +628,130 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-video', 'worker-1');
 
-    expect(comfyUi.submit).toHaveBeenCalledTimes(2);
-    expect(comfyUi.submit).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow, { prompt: '', assets: [] });
+    expect(comfyUi.submitWithSeedInfo).toHaveBeenCalledTimes(2);
+    expect(comfyUi.submitWithSeedInfo).toHaveBeenNthCalledWith(1, 'http://127.0.0.1:8189', workflow, { prompt: '', assets: [] });
+    expect(comfyUi.submitWithSeedInfo).toHaveBeenNthCalledWith(2, 'http://127.0.0.1:8189', workflow, { prompt: '', assets: [], excludedSeedValues: [101] });
     expect(comfyUi.waitForVideos).toHaveBeenCalledWith('http://127.0.0.1:8189', 'comfy-job-1', expect.any(Function));
     expect(assets.storeGeneratedFile.mock.calls.map(([input]) => input.name)).toEqual(['成片-01.mp4', '成片-02.mp4']);
-    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset-1' }) });
+    expect(assets.storeGeneratedFile.mock.calls.map(([input]) => input.metadata.comfyUiGeneration)).toEqual([
+      { provider: 'comfyui', mode: 'draw', drawIndex: 1, seeds: firstSeeds },
+      { provider: 'comfyui', mode: 'draw', drawIndex: 2, seeds: secondSeeds },
+    ]);
+    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      kind: 'VIDEO', assetId: 'video-asset-1',
+      jsonContent: { comfyUiGeneration: { provider: 'comfyui', mode: 'draw', drawIndex: 1, seeds: firstSeeds } },
+    }) });
     expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO', assetId: 'video-asset-2' }) });
     const output = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'video-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
     expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset-1', 'video-asset-2'] }));
     expect(output).not.toHaveProperty('generatedName');
+  });
+
+  it('replays one selected draw at high resolution with its frozen seed map', async () => {
+    const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } }, '2': { class_type: 'SaveVideo', inputs: {} } };
+    const seeds = [{ nodeId: '1', inputName: 'noise_seed', value: 987654321 }];
+    const graph = {
+      nodes: [{
+        id: 'video-node', type: 'generate.video', name: '高清复现', position: { x: 0, y: 0 },
+        config: {
+          provider: 'comfyui', comfyUiConfigId: 'cfg-1', comfyUiMode: 'replay', replaySourceAssetId: 'candidate-3',
+          prompt: '', resolution: '1080p', generationCount: 8,
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-replay', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: {
+            comfyUiConfigs: { 'cfg-1': { name: '本地工作站', serverUrl: 'http://127.0.0.1:8189', workflow } },
+            comfyUiReplaySeeds: { 'candidate-3': seeds },
+          },
+          canvasVersion: { graph },
+          nodeRuns: [{ id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: { findUnique: vi.fn().mockResolvedValue({ id: 'video-hd', sourceRunId: 'run-replay', kind: 'VIDEO', originalName: '高清复现.mp4', mimeType: 'video/mp4', metadata: null }) },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const comfyUi = {
+      submitWithSeedInfo: vi.fn().mockResolvedValue({ taskId: 'comfy-replay-job', seeds }),
+      waitForVideos: vi.fn().mockResolvedValue([{ name: 'output.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo: vi.fn() }]),
+    };
+    const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-hd' }) };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
+      comfyUi as never,
+    );
+
+    await service.execute('run-replay', 'worker-1');
+
+    expect(comfyUi.submitWithSeedInfo).toHaveBeenCalledOnce();
+    expect(comfyUi.submitWithSeedInfo).toHaveBeenCalledWith('http://127.0.0.1:8189', workflow, {
+      prompt: '', assets: [], seedValues: seeds,
+    });
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({
+        resolution: '1080p',
+        comfyUiGeneration: { provider: 'comfyui', mode: 'replay', drawIndex: 1, seeds, sourceAssetId: 'candidate-3' },
+      }),
+    }));
+  });
+
+  it('keeps the submitted draw seed when resuming an existing ComfyUI task', async () => {
+    const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } }, '2': { class_type: 'SaveVideo', inputs: {} } };
+    const seeds = [{ nodeId: '1', inputName: 'noise_seed', value: 24680 }];
+    const graph = {
+      nodes: [{ id: 'video-node', type: 'generate.video', name: '恢复抽卡', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', comfyUiMode: 'draw', prompt: '', generationCount: 1 } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-resume', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { comfyUiConfigs: { 'cfg-1': { name: '本地工作站', serverUrl: 'http://127.0.0.1:8189', workflow } } },
+          canvasVersion: { graph },
+          nodeRuns: [{
+            id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', providerTaskId: 'existing-job', errorCategory: null, errorMessage: null,
+            output: { kind: 'assets', assetIds: [], _completedDraws: 0, _comfyUiDraws: [{ drawIndex: 1, seeds }] },
+          }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn().mockResolvedValue({ id: 'video-resumed', sourceRunId: 'run-resume', kind: 'VIDEO', originalName: '恢复抽卡.mp4', mimeType: 'video/mp4', metadata: null }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const comfyUi = {
+      submitWithSeedInfo: vi.fn(),
+      waitForVideos: vi.fn().mockResolvedValue([{ name: 'output.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo: vi.fn() }]),
+    };
+    const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-resumed' }) };
+    const service = new RunExecutorService(
+      prisma as never, {} as never, {} as never, assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
+      comfyUi as never,
+    );
+
+    await service.execute('run-resume', 'worker-1');
+
+    expect(comfyUi.submitWithSeedInfo).not.toHaveBeenCalled();
+    expect(comfyUi.waitForVideos).toHaveBeenCalledWith('http://127.0.0.1:8189', 'existing-job', expect.any(Function));
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: expect.objectContaining({ comfyUiGeneration: { provider: 'comfyui', mode: 'draw', drawIndex: 1, seeds } }),
+    }));
   });
 
   it('expands a media prototype to the connected asset count without mutating the frozen workflow', async () => {
@@ -657,7 +779,7 @@ describe('RunExecutorService diagnostics', () => {
               template: '{{node:asset-b}} <Picture 2> {{node:asset-a}} For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头缓慢推进',
               mentions: ['asset-b', 'asset-a'],
             },
-            durationSeconds: 12, aspectRatio: '9:16', resolution: '720p',
+            comfyUiMode: 'draw', durationSeconds: 12, aspectRatio: '9:16', resolution: '720p',
           },
         },
       ],
@@ -698,7 +820,7 @@ describe('RunExecutorService diagnostics', () => {
       storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
     };
     const comfyUi = {
-      submit: vi.fn().mockResolvedValue('comfy-job-2'),
+      submitWithSeedInfo: vi.fn().mockResolvedValue({ taskId: 'comfy-job-2', seeds: [] }),
       waitForVideos: vi.fn().mockResolvedValue([{ name: 'output.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo: vi.fn() }]),
     };
     const textProviders = { generate: vi.fn().mockResolvedValue(textResult('双人篮球对决')) };
@@ -713,14 +835,14 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-video', 'worker-1');
 
-    const [, submittedWorkflow, invocation] = comfyUi.submit.mock.calls[0]!;
+    const [, submittedWorkflow, invocation] = comfyUi.submitWithSeedInfo.mock.calls[0]!;
     expect((submittedWorkflow['20'] as { inputs: Record<string, unknown> }).inputs).toMatchObject({
       'ref_images.ref_image_0': ['11', 0],
       'ref_images.ref_image_1': ['uvb_image_1_11', 0],
     });
     expect((submittedWorkflow['2'] as { inputs: Record<string, unknown> }).inputs.value).toBe(12);
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('9:16 (Portrait Widescreen)');
-    expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.9);
+    expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.4);
     expect(invocation).toMatchObject({
       prompt: '<Picture 2> <Picture 1> 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 镜头缓慢推进',
       promptBinding: { nodeId: '1', inputName: 'value' },

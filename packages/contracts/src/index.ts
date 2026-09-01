@@ -32,6 +32,8 @@ export function normalizeComfyUiOmniReferencePrompt(value: string): string {
 
 export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
+export const comfyUiVideoModeSchema = z.enum(['draw', 'replay']);
+export type ComfyUiVideoMode = z.infer<typeof comfyUiVideoModeSchema>;
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
 export type LibTvModel = z.infer<typeof libTvModelSchema>;
 export const videoAspectRatioSchema = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']);
@@ -78,6 +80,26 @@ export type AssetKind = z.infer<typeof assetKindSchema>;
 
 export const idSchema = z.string().min(1).max(128);
 export const emailSchema = z.string().trim().toLowerCase().email().max(191);
+
+export const COMFYUI_MAX_SAFE_SEED = (2 ** 50) - 1;
+export const comfyUiSeedValueSchema = z.object({
+  nodeId: z.string().min(1).max(128),
+  inputName: z.string().min(1).max(128),
+  value: z.number().int().min(0).max(COMFYUI_MAX_SAFE_SEED),
+});
+export type ComfyUiSeedValue = z.infer<typeof comfyUiSeedValueSchema>;
+export const comfyUiSeedValuesSchema = z.array(comfyUiSeedValueSchema).max(64);
+export const comfyUiVideoGenerationMetadataSchema = z.object({
+  provider: z.literal('comfyui'),
+  mode: comfyUiVideoModeSchema,
+  drawIndex: z.number().int().min(1).max(10),
+  seeds: comfyUiSeedValuesSchema,
+  sourceAssetId: idSchema.optional(),
+});
+export type ComfyUiVideoGenerationMetadata = z.infer<typeof comfyUiVideoGenerationMetadataSchema>;
+export const comfyUiVideoAssetMetadataSchema = z.object({
+  comfyUiGeneration: comfyUiVideoGenerationMetadataSchema,
+}).passthrough();
 
 export const canvasNodeNameModeSchema = z.enum(['auto', 'manual']);
 export type CanvasNodeNameMode = z.infer<typeof canvasNodeNameModeSchema>;
@@ -239,6 +261,8 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       content: richTextContentSchema.optional(),
       provider: videoProviderSchema.default('libtv'),
       comfyUiConfigId: idSchema.optional(),
+      comfyUiMode: comfyUiVideoModeSchema.optional(),
+      replaySourceAssetId: idSchema.optional(),
       libtvModel: libTvModelSchema.default('seedance-2.5'),
       aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
@@ -1469,33 +1493,53 @@ function uniqueComfyNodeId(graph: Record<string, unknown>, base: string): string
   return `${base}_${suffix}`;
 }
 
-const COMFYUI_MAX_SAFE_SEED = (2 ** 50) - 1;
-
-export interface ComfyUiSeedValue {
-  nodeId: string;
-  inputName: string;
-  value: number;
-}
-
 export function randomizeComfyUiWorkflowSeeds(
   workflow: Record<string, unknown>,
   nextSeed: () => number = () => Math.floor(Math.random() * (COMFYUI_MAX_SAFE_SEED + 1)),
+  excludedSeeds: Iterable<number> = [],
 ): { workflow: Record<string, unknown>; seeds: ComfyUiSeedValue[] } {
   const graph = structuredClone(workflow);
   const seeds: ComfyUiSeedValue[] = [];
+  const used = new Set(excludedSeeds);
   for (const [nodeId, value] of Object.entries(graph)) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
     const inputs = (value as { inputs?: unknown }).inputs;
     if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) continue;
     for (const [inputName, current] of Object.entries(inputs)) {
       if (!/(?:^|_)seed$/i.test(inputName) || typeof current !== 'number') continue;
-      const generated = nextSeed();
+      let generated = nextSeed();
       if (!Number.isSafeInteger(generated) || generated < 0 || generated > COMFYUI_MAX_SAFE_SEED) {
         throw new Error(`ComfyUI 随机种必须是 0-${COMFYUI_MAX_SAFE_SEED} 的安全整数`);
       }
+      while (used.has(generated)) generated = generated === COMFYUI_MAX_SAFE_SEED ? 0 : generated + 1;
+      used.add(generated);
       (inputs as Record<string, unknown>)[inputName] = generated;
       seeds.push({ nodeId, inputName, value: generated });
     }
+  }
+  return { workflow: graph, seeds };
+}
+
+export function applyComfyUiWorkflowSeeds(
+  workflow: Record<string, unknown>,
+  seedValues: readonly ComfyUiSeedValue[],
+): { workflow: Record<string, unknown>; seeds: ComfyUiSeedValue[] } {
+  const graph = structuredClone(workflow);
+  const seeds = comfyUiSeedValuesSchema.parse(seedValues);
+  const targets = new Set<string>();
+  for (const seed of seeds) {
+    const target = `${seed.nodeId}\u0000${seed.inputName}`;
+    if (targets.has(target)) throw new Error(`随机种目标重复：${seed.nodeId}.${seed.inputName}`);
+    targets.add(target);
+    const node = graph[seed.nodeId];
+    if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error(`找不到随机种节点 ${seed.nodeId}`);
+    const inputs = (node as { inputs?: unknown }).inputs;
+    if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) throw new Error(`随机种节点 ${seed.nodeId} 缺少 inputs`);
+    const current = (inputs as Record<string, unknown>)[seed.inputName];
+    if (!/(?:^|_)seed$/i.test(seed.inputName) || typeof current !== 'number') {
+      throw new Error(`找不到随机种输入 ${seed.nodeId}.${seed.inputName}`);
+    }
+    (inputs as Record<string, unknown>)[seed.inputName] = seed.value;
   }
   return { workflow: graph, seeds };
 }

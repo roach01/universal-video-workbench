@@ -178,6 +178,54 @@ describe('NodeInspector', () => {
     expect(screen.getByText('5 秒')).toBeInTheDocument();
   });
 
+  it('turns the active draw candidate into a single 1080p seed replay', () => {
+    const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } } };
+    const videoNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '视频抽卡', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+        config: {
+          prompt: '人物推门进入', provider: 'comfyui', comfyUiConfigId: 'cfg-1', comfyUiMode: 'draw',
+          durationSeconds: 5, aspectRatio: '16:9', resolution: '480p', generationCount: 4,
+        },
+        output: { port: 'output', kind: 'video', file: '视频抽卡.mp4' },
+        runtime: {
+          status: 'SUCCEEDED', input: null,
+          artifacts: [{
+            id: 'artifact-3', nodeRunId: 'node-run-1', assetId: 'candidate-3', kind: 'VIDEO', name: '视频抽卡-03.mp4', mimeType: 'video/mp4',
+            textContent: null,
+            jsonContent: { comfyUiGeneration: { provider: 'comfyui', mode: 'draw', drawIndex: 3, seeds: [{ nodeId: '1', inputName: 'noise_seed', value: 987654321 }] } },
+            createdAt: '2026-09-01T10:00:00.000Z',
+          }],
+        },
+      },
+    } as unknown as WorkflowNode;
+    const onChange = vi.fn();
+
+    render(<NodeInspector
+      node={videoNode}
+      upstream={[]}
+      assets={[]}
+      comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z' }]}
+      onChange={onChange}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByRole('combobox', { name: 'ComfyUI 生成模式' })).toHaveTextContent('抽卡模式');
+    fireEvent.click(screen.getByRole('button', { name: '用这条高清复现' }));
+    expect(onChange).toHaveBeenCalledWith({ config: expect.objectContaining({
+      comfyUiMode: 'replay', replaySourceAssetId: 'candidate-3', resolution: '1080p', generationCount: 1,
+    }) });
+  });
+
   it('configures MiniMax H3 reference images as subjects by default', () => {
     const optimizerNode = {
       ...node,

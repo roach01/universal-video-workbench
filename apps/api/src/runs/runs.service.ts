@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
-import { canvasGraphSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type CreateRunInput } from '@uvb/contracts';
+import { canvasGraphSchema, comfyUiVideoAssetMetadataSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type ComfyUiSeedValue, type CreateRunInput } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -117,6 +117,27 @@ export class RunsService {
       workflow: config.workflow,
       template: compileComfyUiWorkflowTemplate(config.workflow as Record<string, unknown>),
     }]));
+    const replayVideoNodes = selectedVideoNodes.filter((node) => node.config.provider === 'comfyui' && node.config.comfyUiMode === 'replay');
+    const missingReplaySource = replayVideoNodes.find((node) => !node.config.replaySourceAssetId);
+    if (missingReplaySource) {
+      throw new DomainError('COMFYUI_REPLAY_SOURCE_REQUIRED', `节点“${missingReplaySource.name}”尚未选择要高清复现的抽卡结果`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const replayAssetIds = uniq(replayVideoNodes.map((node) => node.config.replaySourceAssetId!));
+    const replayAssets = replayAssetIds.length ? await this.prisma.asset.findMany({
+      where: { id: { in: replayAssetIds }, userId, kind: 'VIDEO', status: 'READY', deletedAt: null },
+      select: { id: true, metadata: true },
+    }) : [];
+    if (replayAssets.length !== replayAssetIds.length) {
+      throw new DomainError('COMFYUI_REPLAY_SOURCE_UNAVAILABLE', '所选抽卡视频不存在、已删除或尚未就绪', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const comfyUiReplaySeeds: Record<string, ComfyUiSeedValue[]> = {};
+    for (const asset of replayAssets) {
+      const parsedMetadata = comfyUiVideoAssetMetadataSchema.safeParse(asset.metadata);
+      if (!parsedMetadata.success || parsedMetadata.data.comfyUiGeneration.seeds.length === 0) {
+        throw new DomainError('COMFYUI_REPLAY_SEED_UNAVAILABLE', '所选视频没有可复用的 ComfyUI 随机种，请先重新抽卡', HttpStatus.UNPROCESSABLE_ENTITY, { assetId: asset.id });
+      }
+      comfyUiReplaySeeds[asset.id] = parsedMetadata.data.comfyUiGeneration.seeds;
+    }
     const reusableIds = input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
       ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
       : [];
@@ -205,7 +226,7 @@ export class RunsService {
           targetNodeId: input.targetNodeId ?? null,
           progress: Math.round(reusedCount / executionIds.size * 100),
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
-          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {}, comfyUiConfigs: comfyUiConfigSnapshots, textProviderConfigs: textProviderConfigSnapshots } as Prisma.InputJsonValue,
+          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {}, comfyUiConfigs: comfyUiConfigSnapshots, comfyUiReplaySeeds, textProviderConfigs: textProviderConfigSnapshots } as Prisma.InputJsonValue,
           nodeRuns: {
             create: parsed.data.nodes.filter((node) => executionIds.has(node.id)).map((node) => {
               const cached = cachedByNode.get(node.id);

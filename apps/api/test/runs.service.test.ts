@@ -206,6 +206,40 @@ describe('RunsService detail', () => {
     }) }));
   });
 
+  it('validates the selected draw asset and freezes its seed map for replay', async () => {
+    const now = new Date('2026-08-26T01:00:00.000Z');
+    const workflow = { '129': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } } };
+    const seeds = [{ nodeId: '129', inputName: 'noise_seed', value: 987654321 }];
+    const graph = {
+      nodes: [{
+        id: 'video-1', type: 'generate.video', name: '高清复现', position: { x: 0, y: 0 },
+        config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', comfyUiMode: 'replay', replaySourceAssetId: 'candidate-3', resolution: '1080p', generationCount: 1 },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      run: { create: vi.fn().mockResolvedValue({ id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'node-run-1', nodeId: 'video-1' }] }) },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'candidate-3', kind: 'VIDEO', metadata: { comfyUiGeneration: { provider: 'comfyui', mode: 'draw', drawIndex: 3, seeds } } }]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' });
+
+    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: { in: ['candidate-3'] }, userId: 'user-1', kind: 'VIDEO' }),
+    }));
+    expect(transaction.run.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      inputSnapshot: expect.objectContaining({ comfyUiReplaySeeds: { 'candidate-3': seeds } }),
+    }) }));
+  });
+
   it('reuses successful ancestors from the same frozen canvas version and reruns the target', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {

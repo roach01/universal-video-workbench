@@ -142,6 +142,26 @@ describe('ComfyUiService', () => {
     random.mockRestore();
   });
 
+  it('returns the submitted seed map and reuses an exact seed for replay', async () => {
+    useV2Endpoint();
+    sdk.submit.mockResolvedValue({ id: 'job-replay' });
+    const service = new ComfyUiService(config as never);
+    const workflow = { '129': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } } };
+
+    await expect(service.submitWithSeedInfo('http://127.0.0.1:8189', workflow, {
+      prompt: '', assets: [], seedValues: [{ nodeId: '129', inputName: 'noise_seed', value: 987654321 }],
+    })).resolves.toEqual({
+      taskId: 'job-replay',
+      seeds: [{ nodeId: '129', inputName: 'noise_seed', value: 987654321 }],
+    });
+
+    expect((sdk.fromJson.mock.calls[0]?.[0] as typeof workflow)['129'].inputs.noise_seed).toBe(987654321);
+    expect(workflow['129'].inputs.noise_seed).toBe(42);
+    await expect(service.submitWithSeedInfo('http://127.0.0.1:8189', workflow, {
+      prompt: '', assets: [], seedValues: [{ nodeId: 'missing', inputName: 'noise_seed', value: 1 }],
+    })).rejects.toMatchObject({ code: 'COMFYUI_REPLAY_SEED_MISMATCH' });
+  });
+
   it('reports a refused ComfyUI connection as unavailable instead of an uncertain submission', async () => {
     useV2Endpoint();
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8189'), { code: 'ECONNREFUSED' });

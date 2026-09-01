@@ -1,5 +1,5 @@
-import type { RunArtifactDto } from '@uvb/contracts';
-import { ChevronLeft, ChevronRight, Download, FileText, LoaderCircle } from 'lucide-react';
+import { comfyUiVideoAssetMetadataSchema, type RunArtifactDto } from '@uvb/contracts';
+import { ChevronLeft, ChevronRight, Download, FileText, LoaderCircle, WandSparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { requestAssetDownload } from '../lib/assets';
 import type { ReferencePreview } from '../types';
@@ -13,9 +13,13 @@ interface ArtifactPreviewListProps {
   mode?: 'list' | 'carousel';
   mentionNames?: Record<string, string> | undefined;
   mentionSources?: Record<string, ReferencePreview> | undefined;
+  replaySelection?: {
+    selectedAssetId?: string;
+    onSelect: (artifact: RunArtifactDto) => void;
+  };
 }
 
-export default function ArtifactPreviewList({ artifacts, compact = false, mode = 'list', mentionNames, mentionSources }: ArtifactPreviewListProps) {
+export default function ArtifactPreviewList({ artifacts, compact = false, mode = 'list', mentionNames, mentionSources, replaySelection }: ArtifactPreviewListProps) {
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -34,13 +38,18 @@ export default function ArtifactPreviewList({ artifacts, compact = false, mode =
       <span>{activeIndex + 1} / {artifacts.length}</span>
       <div><button type="button" aria-label="上一个生成结果" disabled={artifacts.length < 2} onClick={() => setActiveIndex((index) => (index - 1 + artifacts.length) % artifacts.length)}><ChevronLeft size={15} /></button><button type="button" aria-label="下一个生成结果" disabled={artifacts.length < 2} onClick={() => setActiveIndex((index) => (index + 1) % artifacts.length)}><ChevronRight size={15} /></button></div>
     </div>}
-    {visibleArtifacts.map((artifact) => <article className="artifact-preview" key={artifact.id}>
+    {visibleArtifacts.map((artifact) => {
+      const generation = comfyUiVideoAssetMetadataSchema.safeParse(artifact.jsonContent);
+      const replayable = Boolean(artifact.assetId && artifact.kind === 'VIDEO' && generation.success && generation.data.comfyUiGeneration.seeds.length);
+      const selectedForReplay = Boolean(artifact.assetId && artifact.assetId === replaySelection?.selectedAssetId);
+      return <article className="artifact-preview" key={artifact.id}>
       {artifact.kind === 'IMAGE' && artifact.url ? <ImageLightboxPreview src={artifact.url} resourceKey={artifact.assetId ?? artifact.id} alt={artifact.name} preserveAspectRatio showStatus />
         : artifact.kind === 'VIDEO' && artifact.url ? <VideoPlayer src={artifact.url} mimeType={artifact.mimeType} resourceKey={artifact.assetId ?? artifact.id} title={artifact.name} compact={compact} />
           : artifact.kind === 'TEXT' ? <div className="artifact-text"><FileText size={15} /><NodeReferenceText value={artifact.textContent ?? ''} mentionNames={mentionNames} mentionSources={mentionSources} preformatted /></div>
             : <div className="artifact-file"><FileText size={18} /><span>{artifact.mimeType}</span></div>}
-      <footer><span><strong title={artifact.name}>{artifact.name}</strong><small>{artifact.mimeType}</small></span>{artifact.assetId && <button type="button" className="artifact-download" disabled={downloadingId === artifact.id} onClick={() => void download(artifact)}>{downloadingId === artifact.id ? <LoaderCircle className="spin" size={13} /> : <Download size={13} />}下载</button>}</footer>
-    </article>)}
+      <footer><span><strong title={artifact.name}>{artifact.name}</strong><small>{artifact.mimeType}</small></span><div className="artifact-actions">{replaySelection && replayable && <button type="button" className="artifact-replay" aria-label={selectedForReplay ? '已选为高清复现源' : '用这条高清复现'} disabled={selectedForReplay} onClick={() => replaySelection.onSelect(artifact)}><WandSparkles size={13} />{selectedForReplay ? '已选中' : '高清复现'}</button>}{artifact.assetId && <button type="button" className="artifact-download" disabled={downloadingId === artifact.id} onClick={() => void download(artifact)}>{downloadingId === artifact.id ? <LoaderCircle className="spin" size={13} /> : <Download size={13} />}下载</button>}</div></footer>
+    </article>;
+    })}
     {error && <div className="form-error">{error}</div>}
   </div>;
 }
