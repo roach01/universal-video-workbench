@@ -38,6 +38,7 @@ import { PromptOptimizationsService } from '../prompt-optimizations/prompt-optim
 import { ImageProviderService } from '../providers/image-provider.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
+import { selectVideoInputNodeIds } from '../runs/run-selection.js';
 import { TextProviderService } from '../providers/text-provider.service.js';
 import { renderSkillResources } from '../skills/skill-resources.js';
 import { isSystemSkillName, systemSkillVersionById } from '../skills/system-skills.js';
@@ -107,31 +108,11 @@ export function normalizeGeneratedAssetTitle(value: string): string | null {
 }
 
 export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string, graph: CanvasGraph, upstream: VideoInputState[]): string[] {
-  const ancestorIds = new Set<string>();
-  const visit = (targetId: string) => {
-    for (const edge of graph.edges.filter((candidate) => candidate.target === targetId)) {
-      if (ancestorIds.has(edge.source)) continue;
-      ancestorIds.add(edge.source);
-      visit(edge.source);
-    }
-  };
-  visit(nodeId);
-  const directNodeIds = graph.edges.filter((edge) => edge.target === nodeId).map((edge) => edge.source);
-  const selectedNodeIds = new Set([
-    ...[...renderedPrompt.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!),
-    ...directNodeIds,
-  ]);
   const states = new Map(upstream.map((state) => [state.nodeId, state]));
-  const hasCompiledPromptInput = directNodeIds.some((sourceId) => {
-    const source = graph.nodes.find((node) => node.id === sourceId);
-    return source && ['optimize.prompt', 'generate.text', 'skill.prompt'].includes(source.type);
-  });
-  return uniq(graph.nodes
-    .filter((source) => ancestorIds.has(source.id) && (
-      selectedNodeIds.has(source.id)
-      || (hasCompiledPromptInput && (source.type === 'asset.reference' || assetIdsFromOutput(states.get(source.id)?.output).length > 0))
-    ))
-    .flatMap((source) => {
+  return uniq(selectVideoInputNodeIds(graph, nodeId, renderedPrompt, (sourceId) => assetIdsFromOutput(states.get(sourceId)?.output).length > 0)
+    .flatMap((sourceId) => {
+      const source = graph.nodes.find((candidate) => candidate.id === sourceId);
+      if (!source) return [];
       const staticAssetIds = source?.type === 'asset.reference' ? source.config.assetIds : [];
       return [...staticAssetIds, ...assetIdsFromOutput(states.get(source.id)?.output)];
     }));

@@ -200,7 +200,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
   const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
-  const runDisabledReason = readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
+  const baseRunDisabledReason = readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
     ? 'Agent 编排期间只能运行图片或视频节点'
     : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'
@@ -350,14 +350,44 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     }
   };
   const referencedMediaCounts = referencedInputs.reduce((counts, item) => {
-    const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind;
+    const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind
+      ?? (item.data.nodeType === 'generate.image' ? 'image' : item.data.nodeType === 'generate.video' ? 'video' : undefined);
+    if (item.data.nodeType === 'asset.reference' && Array.isArray(item.data.config.assetIds)) {
+      let unresolved = item.data.config.assetIds.length;
+      for (const assetId of item.data.config.assetIds) {
+        const asset = assets.find((candidate) => candidate.id === assetId);
+        if (!asset || !['image', 'video', 'audio'].includes(asset.kind)) continue;
+        counts[asset.kind] += 1;
+        unresolved -= 1;
+      }
+      if (unresolved > 0 && (outputKind === 'image' || outputKind === 'video' || outputKind === 'audio')) counts[outputKind] += unresolved;
+      return counts;
+    }
     const runtimeOutput = item.data.runtime?.output;
-    const outputCount = runtimeOutput && typeof runtimeOutput === 'object' && 'assetIds' in runtimeOutput && Array.isArray(runtimeOutput.assetIds)
-      ? runtimeOutput.assetIds.length
-      : 1;
+    const runtimeAssetIds = runtimeOutput && typeof runtimeOutput === 'object' && 'assetIds' in runtimeOutput && Array.isArray(runtimeOutput.assetIds)
+      ? runtimeOutput.assetIds
+      : undefined;
+    const snapshotArtifacts = item.data.resultSnapshot?.artifacts.filter((artifact) => artifact.assetId && ['IMAGE', 'VIDEO', 'AUDIO'].includes(artifact.kind)) ?? [];
+    const outputCount = runtimeAssetIds
+      ? runtimeAssetIds.length
+      : snapshotArtifacts.length
+        ? snapshotArtifacts.length
+        : item.data.nodeType === 'generate.image' || item.data.nodeType === 'generate.video'
+          ? item.data.nodeType === 'generate.video' && item.data.config.comfyUiMode === 'replay' ? 1 : Number(item.data.config.generationCount) || 1
+          : 1;
     if (outputKind === 'image' || outputKind === 'video' || outputKind === 'audio') counts[outputKind] += outputCount;
     return counts;
   }, { image: 0, video: 0, audio: 0 });
+  const mediaLabels = { image: '图片', video: '视频', audio: '音频' } as const;
+  const comfyInputViolation = isComfyUiOmniReference && selectedComfyUiConfig
+    ? (['image', 'video', 'audio'] as const).map((kind) => {
+      const count = referencedMediaCounts[kind];
+      const group = selectedComfyUiConfig.template.media.find((item) => item.kind === kind);
+      if (count > 0 && !group) return `当前工作流不支持${mediaLabels[kind]}引用（本次 ${count} 个）`;
+      return group && count > group.capacity ? `${mediaLabels[kind]}引用 ${count} 个，当前工作流最多支持 ${group.capacity} 个` : '';
+    }).find(Boolean) ?? ''
+    : '';
+  const runDisabledReason = baseRunDisabledReason || comfyInputViolation;
   return (
     <aside className="node-inspector" data-od-id="node-inspector">
       <div className="panel-title">
@@ -437,9 +467,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
             {selectedComfyUiConfig && <><div className="comfy-input-capacity"><span>本次引用</span>{(['image', 'video', 'audio'] as const).map((kind) => {
               const group = selectedComfyUiConfig.template.media.find((item) => item.kind === kind);
-              const label = { image: '图片', video: '视频', audio: '音频' }[kind];
-              return <small className={referencedMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{label} {referencedMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
-            })}</div>{(!selectedComfyUiConfig.template.video?.duration || !selectedComfyUiConfig.template.video?.aspectRatio || !selectedComfyUiConfig.template.video?.resolution) && <div className="provider-note muted">当前工作流未完整识别时长、画幅或分辨率插槽；未识别的参数会沿用工作流 JSON 默认值。</div>}</>}
+              return <small className={referencedMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{mediaLabels[kind]} {referencedMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
+            })}</div>{comfyInputViolation && <div className="provider-note error" role="alert"><CircleAlert size={13} />无法运行：{comfyInputViolation}</div>}{(!selectedComfyUiConfig.template.video?.duration || !selectedComfyUiConfig.template.video?.aspectRatio || !selectedComfyUiConfig.template.video?.resolution) && <div className="provider-note muted">当前工作流未完整识别时长、画幅或分辨率插槽；未识别的参数会沿用工作流 JSON 默认值。</div>}</>}
             <div className="provider-note">系统以设置中的 JSON 为模板，运行时写入时长、画幅和分辨率，并按提示词引用与连线素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
           </> : <>
             <div className="field"><span>LibTV 模型</span><AppSelect ariaLabel="LibTV 模型" value={String(node.data.config.libtvModel ?? 'seedance-2.5')} onValueChange={(value) => updateConfig({ libtvModel: value })} options={[{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]} /></div>

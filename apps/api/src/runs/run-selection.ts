@@ -45,3 +45,33 @@ export function selectNodeIds(graph: CanvasGraph, mode: 'NODE' | 'THROUGH' | 'AL
   visit(targetNodeId);
   return validation.order.filter((id) => ancestors.has(id));
 }
+
+export function selectVideoInputNodeIds(
+  graph: CanvasGraph,
+  targetNodeId: string,
+  renderedPrompt: string,
+  hasMediaOutput: (nodeId: string) => boolean,
+): string[] {
+  const ancestorIds = new Set<string>();
+  const visit = (targetId: string) => {
+    for (const edge of graph.edges.filter((candidate) => candidate.target === targetId)) {
+      if (ancestorIds.has(edge.source)) continue;
+      ancestorIds.add(edge.source);
+      visit(edge.source);
+    }
+  };
+  visit(targetNodeId);
+  const directNodeIds = graph.edges.filter((edge) => edge.target === targetNodeId).map((edge) => edge.source);
+  const selectedNodeIds = new Set([
+    ...[...renderedPrompt.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!),
+    ...directNodeIds,
+  ]);
+  const hasCompiledPromptInput = directNodeIds.some((sourceId) => {
+    const source = graph.nodes.find((node) => node.id === sourceId);
+    return source && ['optimize.prompt', 'generate.text', 'skill.prompt'].includes(source.type);
+  });
+  return graph.nodes.filter((source) => ancestorIds.has(source.id) && (
+    selectedNodeIds.has(source.id)
+    || (hasCompiledPromptInput && (source.type === 'asset.reference' || hasMediaOutput(source.id)))
+  )).map((source) => source.id);
+}

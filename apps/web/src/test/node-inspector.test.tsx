@@ -178,6 +178,54 @@ describe('NodeInspector', () => {
     expect(screen.getByText('5 秒')).toBeInTheDocument();
   });
 
+  it('explains MiniMax H3 reference overflow before the user can run the node', () => {
+    const assetIds = Array.from({ length: 10 }, (_, index) => `image-${index + 1}`);
+    const workflow = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'template.png' } },
+      '2': { class_type: 'MiniMaxH3ReferenceToVideo', inputs: { 'ref_images.ref_image_0': ['1', 0] } },
+    };
+    const referenceNode = {
+      ...node,
+      id: 'references',
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '参考图组', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference',
+        config: { assetIds }, output: { port: 'output', kind: 'image', file: '参考图组' },
+      },
+    } as unknown as WorkflowNode;
+    const videoNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+        config: { prompt: '{{node:references}}', provider: 'comfyui', comfyUiConfigId: 'cfg-1', durationSeconds: 5, aspectRatio: '16:9', resolution: '480p' },
+        output: { port: 'output', kind: 'video', file: '视频生成.mp4' },
+      },
+    } as unknown as WorkflowNode;
+
+    render(<NodeInspector
+      node={videoNode}
+      upstream={[referenceNode]}
+      directUpstream={[referenceNode]}
+      assets={assetIds.map((id, index) => ({ id, kind: 'image' as const, name: `参考图${index + 1}.png`, folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42' }))}
+      comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z' }]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByText('图片 10 / 9')).toHaveClass('over-limit');
+    expect(screen.getByRole('alert')).toHaveTextContent('无法运行：图片引用 10 个，当前工作流最多支持 9 个');
+    expect(screen.getByRole('button', { name: '运行此节点：图片引用 10 个，当前工作流最多支持 9 个' })).toBeDisabled();
+  });
+
   it('turns the active draw candidate into a single 1080p seed replay', () => {
     const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } } };
     const videoNode = {

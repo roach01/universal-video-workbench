@@ -206,6 +206,38 @@ describe('RunsService detail', () => {
     }) }));
   });
 
+  it('rejects MiniMax H3 reference overflow before creating a run', async () => {
+    const assetIds = Array.from({ length: 10 }, (_, index) => `image-${index + 1}`);
+    const workflow = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'template.png' } },
+      '2': { class_type: 'MiniMaxH3ReferenceToVideo', inputs: { 'ref_images.ref_image_0': ['1', 0] } },
+    };
+    const graph = {
+      nodes: [
+        { id: 'references', type: 'asset.reference', name: '参考图组', position: { x: 0, y: 0 }, config: { assetIds } },
+        { id: 'video-1', type: 'generate.video', name: '视频生成', position: { x: 240, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:references}}' } },
+      ],
+      edges: [{ id: 'references-video', source: 'references', target: 'video-1' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
+      asset: { findMany: vi.fn().mockResolvedValue(assetIds.map((id) => ({ id, kind: 'IMAGE' }))) },
+      $transaction: vi.fn(),
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).create('user-1', {
+      projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1',
+    })).rejects.toMatchObject({
+      code: 'COMFYUI_INPUT_LIMIT_EXCEEDED',
+      status: 422,
+      message: '节点“视频生成”图片引用 10 个，当前工作流最多支持 9 个',
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('validates the selected draw asset and freezes its seed map for replay', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const workflow = { '129': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } } };

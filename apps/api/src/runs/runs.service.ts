@@ -1,15 +1,16 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
-import { canvasGraphSchema, comfyUiVideoAssetMetadataSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type CanvasGraph, type CanvasNode, type ComfyUiSeedValue, type CreateRunInput } from '@uvb/contracts';
+import { canvasGraphSchema, comfyUiVideoAssetMetadataSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type AssetKind, type CanvasGraph, type CanvasNode, type ComfyUiSeedValue, type ComfyUiWorkflowTemplate, type CreateRunInput } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { selectNodeIds } from './run-selection.js';
+import { selectNodeIds, selectVideoInputNodeIds } from './run-selection.js';
 
-function outputAssetIds(output: Prisma.JsonValue | null): string[] {
-  if (!output || typeof output !== 'object' || Array.isArray(output) || !Array.isArray(output.assetIds)) return [];
-  return output.assetIds.filter((assetId): assetId is string => typeof assetId === 'string');
+function outputAssetIds(output: unknown): string[] {
+  if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
+  const assetIds = (output as { assetIds?: unknown }).assetIds;
+  return Array.isArray(assetIds) ? assetIds.filter((assetId): assetId is string => typeof assetId === 'string') : [];
 }
 
 interface ReusableNodeResult {
@@ -27,6 +28,8 @@ interface ReusableNodeResult {
     jsonContent: Prisma.JsonValue | null;
   }>;
 }
+
+const prismaAssetKinds: Partial<Record<string, AssetKind>> = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' };
 
 @Injectable()
 export class RunsService {
@@ -144,10 +147,15 @@ export class RunsService {
     const selectedOrDependency = new Set([...selectedIds, ...reusableIds]);
     const references = this.assetReferences(parsed.data).filter((reference) => selectedOrDependency.has(reference.nodeId));
     const assetIds = uniq(references.map((reference) => reference.assetId));
-    if (assetIds.length) {
-      const assets = await this.prisma.asset.findMany({ where: { id: { in: assetIds }, userId, status: 'READY', deletedAt: null }, select: { id: true, kind: true } });
-      if (assets.length !== assetIds.length) throw new DomainError('INVALID_ASSET_REFERENCE', '运行引用了不存在或未就绪的素材');
-    }
+    const readyAssets = assetIds.length
+      ? await this.prisma.asset.findMany({ where: { id: { in: assetIds }, userId, status: 'READY', deletedAt: null }, select: { id: true, kind: true } })
+      : [];
+    if (readyAssets.length !== assetIds.length) throw new DomainError('INVALID_ASSET_REFERENCE', '运行引用了不存在或未就绪的素材');
+    const readyAssetKinds = new Map(readyAssets.flatMap((asset) => {
+      const kind = prismaAssetKinds[asset.kind];
+      return kind ? [[asset.id, kind] as const] : [];
+    }));
+    this.assertComfyUiInputLimits(parsed.data, selectedVideoNodes, comfyUiConfigSnapshots, readyAssetKinds, undefined, new Set(reusableIds));
 
     const run = await this.prisma.$transaction(async (transaction) => {
       const version = await transaction.canvasVersion.upsert({
@@ -205,7 +213,7 @@ export class RunsService {
       if (reusedAssetIds.length) {
         const reusableAssets = await transaction.asset.findMany({
           where: { id: { in: reusedAssetIds }, userId, status: 'READY', deletedAt: null },
-          select: { id: true },
+          select: { id: true, kind: true },
         });
         if (reusableAssets.length !== reusedAssetIds.length) {
           const available = new Set(reusableAssets.map((asset) => asset.id));
@@ -213,6 +221,12 @@ export class RunsService {
             assetIds: reusedAssetIds.filter((assetId) => !available.has(assetId)),
           });
         }
+        const reusableAssetKinds = new Map(readyAssetKinds);
+        for (const asset of reusableAssets) {
+          const kind = prismaAssetKinds[asset.kind];
+          if (kind) reusableAssetKinds.set(asset.id, kind);
+        }
+        this.assertComfyUiInputLimits(parsed.data, selectedVideoNodes, comfyUiConfigSnapshots, reusableAssetKinds, cachedByNode);
       }
       const executionIds = new Set([...selectedIds, ...cachedByNode.keys()]);
       const reusedCount = cachedByNode.size;
@@ -450,6 +464,87 @@ export class RunsService {
     const batch = await this.prisma.batch.findFirst({ where: { id: batchId, userId } });
     if (!batch) throw new DomainError('BATCH_NOT_FOUND', '批次不存在', HttpStatus.NOT_FOUND);
     return batch;
+  }
+
+  private assertComfyUiInputLimits(
+    graph: CanvasGraph,
+    videoNodes: Array<Extract<CanvasNode, { type: 'generate.video' }>>,
+    configs: Record<string, { template: ComfyUiWorkflowTemplate }>,
+    assetKinds: Map<string, AssetKind>,
+    cachedByNode?: Map<string, ReusableNodeResult>,
+    reusableNodeIds?: Set<string>,
+  ): void {
+    const labels: Record<AssetKind, string> = { image: '图片', video: '视频', audio: '音频' };
+    for (const videoNode of videoNodes.filter((node) => node.config.provider === 'comfyui')) {
+      const config = videoNode.config.comfyUiConfigId ? configs[videoNode.config.comfyUiConfigId] : undefined;
+      if (!config) continue;
+      const referenced = {
+        image: new Set<string>(),
+        video: new Set<string>(),
+        audio: new Set<string>(),
+      } satisfies Record<AssetKind, Set<string>>;
+      const sourceIds = selectVideoInputNodeIds(
+        graph,
+        videoNode.id,
+        videoNode.config.content?.template ?? videoNode.config.prompt,
+        (sourceId) => {
+          const cached = cachedByNode?.get(sourceId);
+          if (cached) return outputAssetIds(cached.output).length > 0;
+          const source = graph.nodes.find((node) => node.id === sourceId);
+          return source?.type === 'asset.reference' || source?.type === 'generate.image' || source?.type === 'generate.video';
+        },
+      );
+      for (const sourceId of sourceIds) {
+        const source = graph.nodes.find((node) => node.id === sourceId);
+        if (!source) continue;
+        const cached = cachedByNode?.get(sourceId);
+        if (cached) {
+          for (const assetId of outputAssetIds(cached.output)) {
+            const kind = assetKinds.get(assetId);
+            if (kind) referenced[kind].add(`asset:${assetId}`);
+          }
+          if (source.type !== 'asset.reference') continue;
+        }
+        if (source.type === 'asset.reference') {
+          for (const assetId of source.config.assetIds) {
+            const kind = assetKinds.get(assetId);
+            if (kind) referenced[kind].add(`asset:${assetId}`);
+          }
+          continue;
+        }
+        if (source.type !== 'generate.image' && source.type !== 'generate.video') continue;
+        const kind: AssetKind = source.type === 'generate.image' ? 'image' : 'video';
+        if (reusableNodeIds?.has(source.id)) {
+          for (const assetId of outputAssetIds(source.resultSnapshot?.output)) referenced[kind].add(`asset:${assetId}`);
+          continue;
+        }
+        const count = source.type === 'generate.video' && source.config.comfyUiMode === 'replay'
+          ? 1
+          : source.config.generationCount ?? 1;
+        for (let index = 0; index < count; index += 1) referenced[kind].add(`node:${source.id}:${index}`);
+      }
+      for (const kind of ['image', 'video', 'audio'] as const) {
+        const count = referenced[kind].size;
+        if (!count) continue;
+        const group = config.template.media.find((candidate) => candidate.kind === kind);
+        if (!group) {
+          throw new DomainError(
+            'COMFYUI_INPUT_TYPE_UNSUPPORTED',
+            `节点“${videoNode.name}”当前工作流不支持${labels[kind]}引用（本次 ${count} 个）`,
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            { nodeId: videoNode.id, kind, count },
+          );
+        }
+        if (count > group.capacity) {
+          throw new DomainError(
+            'COMFYUI_INPUT_LIMIT_EXCEEDED',
+            `节点“${videoNode.name}”${labels[kind]}引用 ${count} 个，当前工作流最多支持 ${group.capacity} 个`,
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            { nodeId: videoNode.id, kind, count, capacity: group.capacity },
+          );
+        }
+      }
+    }
   }
 
   private assetReferences(graph: CanvasGraph): Array<{ assetId: string; nodeId: string }> {
