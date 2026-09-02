@@ -45,7 +45,7 @@ describe('NodeInspector', () => {
       node={referenceNode}
       upstream={[]}
       assets={[{
-        id: 'asset-output', kind: 'image', name: '白白.png', folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42',
+        id: 'asset-output', kind: 'image', name: '白白.png', sourceType: 'UPLOAD', folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42',
         imageAnalysis: { text: '黑发年轻男性，红色短袖。', updatedAt: '2026-08-31T00:00:00.000Z' },
       }]}
       onChange={vi.fn()}
@@ -209,7 +209,7 @@ describe('NodeInspector', () => {
       node={videoNode}
       upstream={[referenceNode]}
       directUpstream={[referenceNode]}
-      assets={assetIds.map((id, index) => ({ id, kind: 'image' as const, name: `参考图${index + 1}.png`, folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42' }))}
+      assets={assetIds.map((id, index) => ({ id, kind: 'image' as const, name: `参考图${index + 1}.png`, sourceType: 'UPLOAD' as const, folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42' }))}
       comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z' }]}
       onChange={vi.fn()}
       onRun={vi.fn()}

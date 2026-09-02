@@ -20,7 +20,7 @@ describe('WorkflowCanvas node reference context', () => {
     const onGraphChange = vi.fn();
     const pasted = new File(['image-bytes'], 'clipboard.png', { type: 'image/png' });
     const onUpload = vi.fn(async () => [{
-      id: 'asset-pasted', kind: 'image' as const, name: 'clipboard.png', folderId: null,
+      id: 'asset-pasted', kind: 'image' as const, name: 'clipboard.png', sourceType: 'UPLOAD' as const, folderId: null,
       meta: 'image/png / 11 B', mimeType: 'image/png', size: '11', url: 'blob:pasted',
     }]);
     render(

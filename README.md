@@ -156,7 +156,7 @@ Prisma 在构建阶段分别生成 SQLite、MySQL 和 PostgreSQL 客户端；运
 ## 素材存储
 
 - 本地模式保存到 `data/assets`，访问 URL 使用带有效期的 HMAC Token；
-- R2 模式使用 AWS S3 SDK 与预签名 URL；
+- R2 模式使用 AWS S3 SDK 与预签名 URL；生成图片和视频会先从 Provider 下载并立即上传 R2，不保存或展示 Provider 临时地址；
 - 参考图发送给外部生图服务时，本地素材转为短期请求中的 Base64 Data URL，R2 素材使用短期预签名 URL；
 - 默认限制为图片 25 MiB、音频 200 MiB、视频 2 GiB。
 

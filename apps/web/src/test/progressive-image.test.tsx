@@ -1,8 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import ProgressiveImage from '../components/ProgressiveImage';
 
-afterEach(cleanup);
+const assetUrlMocks = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock('../lib/asset-url', () => ({ refreshAssetAccessUrl: assetUrlMocks.refresh }));
+
+afterEach(() => { cleanup(); assetUrlMocks.refresh.mockReset(); });
 
 describe('ProgressiveImage', () => {
   it('moves from a visible loading state to a decoded image', () => {
@@ -66,6 +69,16 @@ describe('ProgressiveImage', () => {
 
     expect(image).toHaveAttribute('src', secondUrl);
     expect(image.parentElement).toHaveAttribute('data-state', 'loading');
+  });
+
+  it('requests a fresh persistent asset URL when the current URL fails', async () => {
+    assetUrlMocks.refresh.mockResolvedValueOnce('/api/v1/storage/local/new-token');
+    render(<ProgressiveImage src="/api/v1/storage/local/expired-token" resourceKey="asset-person" alt="人物素材" showStatus />);
+
+    fireEvent.error(screen.getByRole('img', { name: '人物素材' }));
+
+    await waitFor(() => expect(screen.getByRole('img', { name: '人物素材' })).toHaveAttribute('src', '/api/v1/storage/local/new-token'));
+    expect(assetUrlMocks.refresh).toHaveBeenCalledWith('asset-person');
   });
 
   it('loads again when the underlying resource changes', () => {

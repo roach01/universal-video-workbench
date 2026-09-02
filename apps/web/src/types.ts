@@ -7,6 +7,7 @@ export interface MediaAsset {
   id: string;
   kind: AssetKind;
   name: string;
+  sourceType: 'UPLOAD' | 'GENERATED';
   folderId: string | null;
   meta: string;
   mimeType: string;

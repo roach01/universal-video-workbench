@@ -878,7 +878,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
 
   return (
     <div className={`workflow-layout ${readOnly ? 'agent-locked' : ''}`}>
-      <div className="palette-slot"><NodePalette readOnly={readOnly} onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} /></div>
+      <div className="palette-slot"><NodePalette readOnly={readOnly} onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} folders={assetFolders ?? []} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} /></div>
       <div
         className={`flow-stage ${canvasDropActive ? 'drop-active' : ''}`}
         ref={wrapperRef}

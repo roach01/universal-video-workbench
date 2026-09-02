@@ -63,6 +63,7 @@ export async function toMediaAsset(asset: AssetDto): Promise<MediaAsset> {
     id: asset.id,
     kind: asset.kind,
     name: asset.originalName,
+    sourceType: asset.sourceType,
     folderId: asset.folderId,
     mimeType: asset.mimeType,
     size: asset.size,

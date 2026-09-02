@@ -2,6 +2,7 @@ import { MediaPlayer, MediaProvider, type VideoMimeType } from '@vidstack/react'
 import { DefaultVideoLayout, defaultLayoutIcons } from '@vidstack/react/player/layouts/default';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { refreshAssetAccessUrl } from '../lib/asset-url';
 
 interface VideoPlayerProps {
   src: string;
@@ -45,12 +46,14 @@ export default function VideoPlayer({ src, title, compact = false, hoverPreview 
   const activeResourceKey = useRef(resourceKey);
   const latestSource = useRef(src);
   const readySource = useRef<string | null>(null);
+  const automaticRefreshAttempted = useRef(false);
   useEffect(() => {
     latestSource.current = src;
     const resourceChanged = resourceKey === undefined ? src !== displaySource : resourceKey !== activeResourceKey.current;
     if (!resourceChanged && !shouldAdoptRefreshedSource(displaySource, src)) return;
     activeResourceKey.current = resourceKey;
     readySource.current = null;
+    automaticRefreshAttempted.current = false;
     setLoadState('loading');
     setDisplaySource(src);
   }, [displaySource, resourceKey, src]);
@@ -64,16 +67,25 @@ export default function VideoPlayer({ src, title, compact = false, hoverPreview 
         setDisplaySource(latestSource.current);
         return;
       }
-      setLoadState('stalled');
+      recoverPersistentSource('stalled');
     }, VIDEO_LOAD_TIMEOUT_MS);
     return () => window.clearTimeout(timeout);
   }, [displaySource, reloadVersion]);
 
-  const recover = (fallbackState: Extract<VideoLoadState, 'stalled' | 'error'>) => {
+  const recoverPersistentSource = (fallbackState: Extract<VideoLoadState, 'stalled' | 'error'>) => {
     readySource.current = null;
     if (latestSource.current !== displaySource) {
       setLoadState('loading');
       setDisplaySource(latestSource.current);
+      return;
+    }
+    if (resourceKey && !automaticRefreshAttempted.current) {
+      automaticRefreshAttempted.current = true;
+      void refreshAssetAccessUrl(resourceKey).then((url) => {
+        latestSource.current = url;
+        setLoadState('loading');
+        setDisplaySource(url);
+      }).catch(() => setLoadState(fallbackState));
       return;
     }
     setLoadState(fallbackState);
@@ -102,8 +114,8 @@ export default function VideoPlayer({ src, title, compact = false, hoverPreview 
         disablePictureInPicture
         disableRemotePlayback
         onCanPlay={() => { readySource.current = displaySource; setLoadState('ready'); }}
-        onStalled={() => recover('stalled')}
-        onError={() => recover('error')}
+        onStalled={() => recoverPersistentSource('stalled')}
+        onError={() => recoverPersistentSource('error')}
       /> : <MediaPlayer
         key={`${displaySource}:${reloadVersion}`}
         className="video-player"
@@ -114,13 +126,13 @@ export default function VideoPlayer({ src, title, compact = false, hoverPreview 
         playsInline
         preload="auto"
         onCanPlay={() => { readySource.current = displaySource; setLoadState('ready'); }}
-        onStalled={() => recover('stalled')}
-        onError={() => recover('error')}
+        onStalled={() => recoverPersistentSource('stalled')}
+        onError={() => recoverPersistentSource('error')}
       >
         <MediaProvider />
         <DefaultVideoLayout icons={defaultLayoutIcons} />
       </MediaPlayer>}
-      {!hoverPreview && (loadState === 'stalled' || loadState === 'error') && <div className="video-player-recovery" role="alert"><strong>{loadState === 'error' ? '视频加载失败' : '视频加载超时'}</strong><button type="button" onClick={() => { setLoadState('loading'); setReloadVersion((value) => value + 1); }}><RefreshCw size={13} />重新加载</button></div>}
+      {!hoverPreview && (loadState === 'stalled' || loadState === 'error') && <div className="video-player-recovery" role="alert"><strong>{loadState === 'error' ? '视频加载失败' : '视频加载超时'}</strong><button type="button" onClick={() => { automaticRefreshAttempted.current = false; setLoadState('loading'); setReloadVersion((value) => value + 1); }}><RefreshCw size={13} />重新加载</button></div>}
     </div>
   );
 }

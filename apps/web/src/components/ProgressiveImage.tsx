@@ -1,5 +1,6 @@
 import { Image, ImageOff } from 'lucide-react';
 import { useEffect, useRef, useState, type ImgHTMLAttributes } from 'react';
+import { refreshAssetAccessUrl } from '../lib/asset-url';
 
 type ImageState = 'loading' | 'loaded' | 'error';
 
@@ -27,11 +28,13 @@ export default function ProgressiveImage({
   const [displaySource, setDisplaySource] = useState(src);
   const activeResourceKey = useRef(resourceKey);
   const latestSource = useRef(src);
+  const automaticRefreshAttempted = useRef(false);
 
   useEffect(() => {
     latestSource.current = src;
     if (resourceKey !== undefined && resourceKey === activeResourceKey.current) return;
     activeResourceKey.current = resourceKey;
+    automaticRefreshAttempted.current = false;
     setDisplaySource(src);
     setState('loading');
     setAspectRatio('4 / 3');
@@ -52,7 +55,7 @@ export default function ProgressiveImage({
         alt={alt}
         loading={loading}
         decoding="async"
-        style={{ ...style, maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', ...style }}
         onLoad={(event) => {
           const { naturalHeight, naturalWidth } = event.currentTarget;
           if (preserveAspectRatio && naturalHeight > 0 && naturalWidth > 0) setAspectRatio(`${naturalWidth} / ${naturalHeight}`);
@@ -63,6 +66,18 @@ export default function ProgressiveImage({
           if (latestSource.current && latestSource.current !== displaySource) {
             setDisplaySource(latestSource.current);
             setState('loading');
+            return;
+          }
+          if (resourceKey && !automaticRefreshAttempted.current) {
+            automaticRefreshAttempted.current = true;
+            void refreshAssetAccessUrl(resourceKey).then((url) => {
+              latestSource.current = url;
+              setDisplaySource(url);
+              setState('loading');
+            }).catch(() => {
+              setState('error');
+              onError?.(event);
+            });
             return;
           }
           setState('error');

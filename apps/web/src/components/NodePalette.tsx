@@ -1,7 +1,8 @@
-import { Box, ChevronRight, Film, Folder, GripVertical, Image as ImageIcon, ListTree, Music2, Search, Shapes, Sparkles, Type, Workflow } from 'lucide-react';
+import type { AssetFolderDto } from '@uvb/contracts';
+import { Box, ChevronRight, Film, Folder, FolderOpen, GripVertical, Image as ImageIcon, Inbox, ListTree, Music2, Search, Shapes, Sparkles, Type, Workflow } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { paletteItems } from '../data';
-import type { MediaAsset, PaletteItem, WorkflowGroupNode, WorkflowNode } from '../types';
+import type { AssetKind, MediaAsset, PaletteItem, WorkflowGroupNode, WorkflowNode } from '../types';
 import ProgressiveImage from './ProgressiveImage';
 
 export const NODE_DRAG_TYPE = 'application/x-uvb-node';
@@ -12,16 +13,21 @@ interface NodePaletteProps {
   onAdd: (item: PaletteItem) => void;
   onAddAsset: (asset: MediaAsset) => void;
   assets: MediaAsset[];
+  folders?: AssetFolderDto[];
   outlineNodes: WorkflowNode[];
   outlineGroups: WorkflowGroupNode[];
   selectedId: string | null;
   onSelectOutline: (id: string) => void;
 }
 
-function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
+const assetKindFolders: Array<[AssetKind, string]> = [['image', '图片'], ['audio', '声音'], ['video', '视频']];
+
+function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, folders = [], outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'nodes' | 'assets' | 'outline'>('nodes');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [expandedAssetKinds, setExpandedAssetKinds] = useState<Set<AssetKind>>(new Set(['image', 'audio', 'video']));
+  const [expandedAssetFolders, setExpandedAssetFolders] = useState<Set<string>>(new Set());
   const groups = useMemo(() => {
     const result: Record<string, PaletteItem[]> = {};
     paletteItems
@@ -29,7 +35,8 @@ function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, outlineNodes
       .forEach((item) => (result[item.group ?? '其他'] ||= []).push(item));
     return result;
   }, [query]);
-  const filteredAssets = useMemo(() => assets.filter((asset) => asset.name.toLowerCase().includes(query.toLowerCase())), [assets, query]);
+  const assetQuery = query.trim().toLowerCase();
+  const matchingAssets = useMemo(() => assets.filter((asset) => !assetQuery || asset.name.toLowerCase().includes(assetQuery)), [assetQuery, assets]);
   const outlineQuery = query.trim().toLowerCase();
   const rootOutlineNodes = outlineNodes.filter((node) => !node.parentId && node.data.name.toLowerCase().includes(outlineQuery));
   const visibleOutlineGroups = outlineGroups.filter((group) => group.data.name.toLowerCase().includes(outlineQuery)
@@ -46,6 +53,35 @@ function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, outlineNodes
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+  const toggleAssetKind = (kind: AssetKind) => setExpandedAssetKinds((current) => {
+    const next = new Set(current);
+    if (next.has(kind)) next.delete(kind); else next.add(kind);
+    return next;
+  });
+  const toggleAssetFolder = (id: string) => setExpandedAssetFolders((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const assetLeaf = (asset: MediaAsset) => (
+    <button
+      key={asset.id}
+      className="palette-tree-asset"
+      role="treeitem"
+      disabled={readOnly}
+      draggable={!readOnly}
+      onDragStart={(event) => { event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(asset)); event.dataTransfer.effectAllowed = 'copy'; }}
+      onClick={() => onAddAsset(asset)}
+    >
+      <span className="palette-tree-asset-icon">
+        {asset.kind === 'image' && asset.url
+          ? <ProgressiveImage className="palette-tree-asset-preview" src={asset.url} resourceKey={asset.id} alt={`${asset.name} 缩略图`} style={{ objectFit: 'cover' }} />
+          : assetIcon(asset)}
+      </span>
+      <span><strong>{asset.name}</strong><small>{asset.sourceType === 'UPLOAD' ? '用户上传' : '生成产物'}</small></span>
+      <GripVertical size={13} />
+    </button>
+  );
 
   return (
     <aside className="node-palette" data-od-id="node-library">
@@ -55,7 +91,7 @@ function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, outlineNodes
       </div>
       <div className="palette-tabs three">
         <button className={tab === 'nodes' ? 'active' : ''} onClick={() => switchTab('nodes')}><Shapes size={15} />节点</button>
-        <button className={tab === 'assets' ? 'active' : ''} onClick={() => switchTab('assets')}><Box size={15} />素材<span>{assets.length}</span></button>
+        <button className={tab === 'assets' ? 'active' : ''} aria-label="素材" onClick={() => switchTab('assets')}><Box size={15} />素材<span>{assets.length}</span></button>
         <button className={tab === 'outline' ? 'active' : ''} onClick={() => switchTab('outline')}><ListTree size={15} />大纲<span>{outlineNodes.length}</span></button>
       </div>
       <label className="search-field"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'nodes' ? '搜索节点或 Skill' : tab === 'assets' ? '搜索账户素材' : '搜索画布节点'} /></label>
@@ -79,20 +115,50 @@ function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, outlineNodes
             ))}
           </section>
         ))}
-        {tab === 'assets' && <section className="palette-group asset-palette-group"><h3>账户素材</h3>{filteredAssets.map((asset) => (
-          <button
-            key={asset.id}
-            className="palette-asset"
-            disabled={readOnly}
-            draggable={!readOnly}
-            onDragStart={(event) => { event.dataTransfer.setData(ASSET_DRAG_TYPE, JSON.stringify(asset)); event.dataTransfer.effectAllowed = 'copy'; }}
-            onClick={() => onAddAsset(asset)}
-          >
-            <span className="palette-asset-thumb">{asset.kind === 'image' && asset.url ? <ProgressiveImage src={asset.url} resourceKey={asset.id} alt="" /> : assetIcon(asset)}</span>
-            <span><strong>{asset.name}</strong><small>{asset.meta}</small></span>
-            <GripVertical size={14} />
-          </button>
-        ))}{!filteredAssets.length && <div className="palette-empty"><Box size={20} /><span>暂无匹配素材</span><small>可直接把本地媒体文件拖进画布</small></div>}</section>}
+        {tab === 'assets' && <section className="palette-group palette-asset-directory">
+            <h3>素材目录</h3>
+            <div className="asset-folder-tree" role="tree" aria-label="画布素材文件夹">
+              <div className="palette-asset-tree-root" role="treeitem"><FolderOpen size={15} /><span>素材库</span><small>{assets.length}</small></div>
+              {assetKindFolders.map(([id, label]) => {
+                const expanded = assetQuery ? true : expandedAssetKinds.has(id);
+                const allKindAssets = assets.filter((asset) => asset.kind === id);
+                const kindAssets = matchingAssets.filter((asset) => asset.kind === id);
+                const kindFolders = folders.filter((folder) => folder.kind === id);
+                const knownFolderIds = new Set(kindFolders.map((folder) => folder.id));
+                if (assetQuery && !kindAssets.length) return null;
+                return <div className="asset-tree-branch" role="treeitem" aria-label={`${label}目录`} aria-expanded={expanded} key={id}>
+                  <div className="asset-tree-branch-row">
+                    <button className="asset-tree-toggle" aria-label={`${expanded ? '收起' : '展开'}${label}文件夹`} onClick={() => toggleAssetKind(id)}><ChevronRight size={14} /></button>
+                    <button className="asset-tree-kind" aria-label={label} onClick={() => toggleAssetKind(id)}>{expanded ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{label}</span><small>{allKindAssets.length}</small></button>
+                  </div>
+                  {expanded && <div className="asset-tree-group" role="group">
+                    {kindFolders.map((folder) => {
+                      const folderAssets = kindAssets.filter((asset) => asset.folderId === folder.id);
+                      const allFolderAssets = allKindAssets.filter((asset) => asset.folderId === folder.id);
+                      const folderExpanded = assetQuery ? true : expandedAssetFolders.has(folder.id);
+                      if (assetQuery && !folderAssets.length) return null;
+                      return <div className="palette-tree-folder-branch" key={folder.id}>
+                        <button className="palette-tree-folder" role="treeitem" aria-expanded={folderExpanded} aria-label={`文件夹 ${folder.name}`} onClick={() => toggleAssetFolder(folder.id)}><ChevronRight size={13} /><Folder size={14} /><span>{folder.name}</span><small>{allFolderAssets.length}</small></button>
+                        {folderExpanded && <div className="palette-tree-files" role="group">{folderAssets.map(assetLeaf)}</div>}
+                      </div>;
+                    })}
+                    {(() => {
+                      const unfiledKey = `unfiled:${id}`;
+                      const unfiledAssets = kindAssets.filter((asset) => asset.folderId === null || !knownFolderIds.has(asset.folderId));
+                      const allUnfiledAssets = allKindAssets.filter((asset) => asset.folderId === null || !knownFolderIds.has(asset.folderId));
+                      const folderExpanded = assetQuery ? true : expandedAssetFolders.has(unfiledKey);
+                      if (assetQuery && !unfiledAssets.length) return null;
+                      return <div className="palette-tree-folder-branch" key={unfiledKey}>
+                        <button className="palette-tree-folder" role="treeitem" aria-expanded={folderExpanded} aria-label={`未归档${label}`} onClick={() => toggleAssetFolder(unfiledKey)}><ChevronRight size={13} /><Inbox size={14} /><span>未归档</span><small>{allUnfiledAssets.length}</small></button>
+                        {folderExpanded && <div className="palette-tree-files" role="group">{unfiledAssets.map(assetLeaf)}</div>}
+                      </div>;
+                    })()}
+                  </div>}
+                </div>;
+              })}
+            </div>
+            {!matchingAssets.length && <div className="palette-empty"><Box size={20} /><span>暂无匹配素材</span><small>可尝试其他关键词或直接拖入本地文件</small></div>}
+          </section>}
         {tab === 'outline' && (
           <section className="canvas-outline" aria-label="画布节点大纲">
             {visibleOutlineGroups.map((group) => {

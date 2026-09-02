@@ -5,11 +5,11 @@ import AssetPicker from '../components/AssetPicker';
 import type { MediaAsset } from '../types';
 
 const assets: MediaAsset[] = [
-  { id: 'image-1', kind: 'image', name: '主视觉.png', folderId: 'characters', meta: 'image/png / 1 MiB', mimeType: 'image/png', size: '1048576' },
-  { id: 'image-2', kind: 'image', name: '替换图.png', folderId: 'characters', meta: 'image/png / 2 MiB', mimeType: 'image/png', size: '2097152' },
-  { id: 'image-3', kind: 'image', name: '天台场景.png', folderId: 'scenes', meta: 'image/png / 4 MiB', mimeType: 'image/png', size: '4194304' },
-  { id: 'image-4', kind: 'image', name: '未归档参考.png', folderId: null, meta: 'image/png / 1 MiB', mimeType: 'image/png', size: '1048576' },
-  { id: 'audio-1', kind: 'audio', name: '旁白.mp3', folderId: 'audio', meta: 'audio/mpeg / 3 MiB', mimeType: 'audio/mpeg', size: '3145728' },
+  { id: 'image-1', kind: 'image', name: '主视觉.png', sourceType: 'UPLOAD', folderId: 'characters', meta: 'image/png / 1 MiB', mimeType: 'image/png', size: '1048576' },
+  { id: 'image-2', kind: 'image', name: '替换图.png', sourceType: 'UPLOAD', folderId: 'characters', meta: 'image/png / 2 MiB', mimeType: 'image/png', size: '2097152' },
+  { id: 'image-3', kind: 'image', name: '天台场景.png', sourceType: 'UPLOAD', folderId: 'scenes', meta: 'image/png / 4 MiB', mimeType: 'image/png', size: '4194304' },
+  { id: 'image-4', kind: 'image', name: '未归档参考.png', sourceType: 'UPLOAD', folderId: null, meta: 'image/png / 1 MiB', mimeType: 'image/png', size: '1048576' },
+  { id: 'audio-1', kind: 'audio', name: '旁白.mp3', sourceType: 'UPLOAD', folderId: 'audio', meta: 'audio/mpeg / 3 MiB', mimeType: 'audio/mpeg', size: '3145728' },
 ];
 const now = '2026-08-31T00:00:00.000Z';
 const folders: AssetFolderDto[] = [

@@ -21,6 +21,7 @@ import type { MediaAsset } from '../types';
 type PortalView = 'projects' | 'assets' | 'skills' | 'settings';
 type ConfirmAction = { title: string; message: string; confirmLabel: string; run: () => Promise<void> } | null;
 type UploadTaskPhase = 'queued' | MediaUploadPhase | 'error';
+type AssetSourceFilter = 'all' | MediaAsset['sourceType'];
 
 interface AssetUploadTask {
   id: string;
@@ -53,6 +54,12 @@ const uploadPhaseLabels: Record<UploadTaskPhase, string> = {
   complete: '已完成',
   error: '上传失败',
 };
+
+const assetSources: Array<{ id: AssetSourceFilter; label: string }> = [
+  { id: 'all', label: '全部来源' },
+  { id: 'UPLOAD', label: '用户上传' },
+  { id: 'GENERATED', label: '生成产物' },
+];
 
 function PortalNav({ view, user, onLogout }: { view: PortalView; user?: CurrentUser; onLogout: () => void }) {
   return (
@@ -180,7 +187,7 @@ function ProjectView({ projects, onRefresh, notify }: { projects: ProjectDto[]; 
   );
 }
 
-function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolders, notify }: {
+export function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolders, notify }: {
   assets: MediaAsset[];
   folders: AssetFolderDto[];
   projects: ProjectDto[];
@@ -190,6 +197,7 @@ function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolder
 }) {
   const [kind, setKind] = useState<AssetKind>('image');
   const [folderId, setFolderId] = useState<string>('all');
+  const [source, setSource] = useState<AssetSourceFilter>('all');
   const [query, setQuery] = useState('');
   const [newFolder, setNewFolder] = useState('');
   const [addingFolder, setAddingFolder] = useState(false);
@@ -206,10 +214,19 @@ function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolder
   const currentFolders = folders.filter((folder) => folder.kind === kind);
   const filteredAssets = useMemo(() => assets.filter((asset) => {
     if (asset.kind !== kind || !asset.name.toLowerCase().includes(query.trim().toLowerCase())) return false;
+    if (source !== 'all' && asset.sourceType !== source) return false;
     if (folderId === 'all') return true;
     if (folderId === 'unfiled') return asset.folderId === null;
     return asset.folderId === folderId;
-  }), [assets, folderId, kind, query]);
+  }), [assets, folderId, kind, query, source]);
+  const sourceCounts = useMemo(() => {
+    const visibleKind = assets.filter((asset) => asset.kind === kind);
+    return {
+      all: visibleKind.length,
+      UPLOAD: visibleKind.filter((asset) => asset.sourceType === 'UPLOAD').length,
+      GENERATED: visibleKind.filter((asset) => asset.sourceType === 'GENERATED').length,
+    };
+  }, [assets, kind]);
   const currentKind = assetKinds.find((item) => item.id === kind)!;
   const uploadFolderId = !['all', 'unfiled'].includes(folderId) ? folderId : currentFolders[0]?.id;
   const uploading = uploadQueue.some((task) => !['complete', 'error'].includes(task.phase));
@@ -364,6 +381,9 @@ function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolder
         </aside>
         <div className="asset-main">
           <div className="asset-list-toolbar">
+            <div className="asset-source-filters" role="group" aria-label="素材来源">
+              {assetSources.map((item) => <button type="button" className={source === item.id ? 'active' : ''} aria-pressed={source === item.id} key={item.id} onClick={() => setSource(item.id)}>{item.label}<span>{sourceCounts[item.id]}</span></button>)}
+            </div>
             <label className="search-field"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`搜索${currentKind.label}素材`} /></label>
             <span>{filteredAssets.length} 个结果</span>
           </div>
@@ -378,7 +398,11 @@ function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolder
             <div className="asset-grid">
               {filteredAssets.map((asset) => (
                 <article className="asset-card" key={asset.id} draggable onDragStart={(event) => { event.dataTransfer.setData('application/x-uvb-asset', JSON.stringify(asset)); event.dataTransfer.effectAllowed = 'copy'; }}>
-                  <div className="asset-card-preview"><MediaPreview asset={asset} compact /><span className="drag-badge">拖到画布</span></div>
+                  <div className="asset-card-preview">
+                    <MediaPreview asset={asset} compact />
+                    <span className={`asset-source-badge ${asset.sourceType.toLowerCase()}`}>{asset.sourceType === 'UPLOAD' ? <Upload size={11} /> : <Sparkles size={11} />}{asset.sourceType === 'UPLOAD' ? '用户上传' : '生成产物'}</span>
+                    <span className="drag-badge">拖到画布</span>
+                  </div>
                   <div className="asset-card-body">
                     {editingAssetId === asset.id ? (
                       <form className="asset-rename" onSubmit={(event) => { event.preventDefault(); void renameAsset(asset); }} onKeyDown={(event) => { if (event.key === 'Escape') setEditingAssetId(null); }}>
@@ -417,7 +441,7 @@ function AssetView({ assets, folders, projects, onRefreshAssets, onRefreshFolder
                 </article>
               ))}
             </div>
-            {!filteredAssets.length && !dragging && <div className="portal-empty asset-empty"><currentKind.icon size={30} /><strong>这里还没有{currentKind.label}</strong><p>把文件拖到这里，或点击右上角导入。</p></div>}
+            {!filteredAssets.length && !dragging && <div className="portal-empty asset-empty"><currentKind.icon size={30} /><strong>{source === 'UPLOAD' ? `没有用户上传的${currentKind.label}` : source === 'GENERATED' ? `还没有生成的${currentKind.label}` : `这里还没有${currentKind.label}`}</strong><p>{source === 'GENERATED' ? '在画布运行生成节点后，产物会自动收录到这里。' : '把文件拖到这里，或点击右上角导入。'}</p></div>}
           </div>
         </div>
       </div>

@@ -1,11 +1,14 @@
 import { ReactFlowProvider } from '@xyflow/react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkbenchNode from '../components/WorkbenchNode';
 import VideoPlayer from '../components/VideoPlayer';
 
-afterEach(cleanup);
+const assetUrlMocks = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock('../lib/asset-url', () => ({ refreshAssetAccessUrl: assetUrlMocks.refresh }));
+
+afterEach(() => { cleanup(); assetUrlMocks.refresh.mockReset(); });
 
 const baseProps = {
   id: 'image-node',
@@ -44,6 +47,16 @@ describe('WorkbenchNode runtime result', () => {
     rerender(<VideoPlayer src={renewed} resourceKey="asset-1" title="成片" />);
 
     expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', renewed);
+  });
+
+  it('requests a fresh persistent asset URL when video loading fails', async () => {
+    assetUrlMocks.refresh.mockResolvedValueOnce('/api/v1/storage/local/new-token');
+    const { container } = render(<VideoPlayer src="/api/v1/storage/local/expired-token" resourceKey="asset-1" title="成片" hoverPreview />);
+
+    fireEvent.error(container.querySelector('video.video-player')!);
+
+    await waitFor(() => expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-source', '/api/v1/storage/local/new-token'));
+    expect(assetUrlMocks.refresh).toHaveBeenCalledWith('asset-1');
   });
 
   it('plays a bare video preview on hover and pauses and resets it on leave', () => {
