@@ -10,6 +10,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     ingestAssignmentOutput: vi.fn().mockResolvedValue({ artifacts: [{ id: 'artifact-1' }], reviews: [] }),
     completeAssignment: vi.fn().mockResolvedValue({ id: 'assignment-1', status: 'FAILED' }),
     createAssignment: vi.fn(),
+    listAssignments: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
   const serverConfig = { getFeatureFlags: () => ({ agentProductionPlanV1: 'on', agentProductionMediaQc: false }) };
@@ -93,6 +94,52 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       },
     )).rejects.toMatchObject({ code: 'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED' });
     expect(plans.createAssignment).not.toHaveBeenCalled();
+  });
+
+  it('includes the exact prior output error in the one permitted retry prompt', async () => {
+    const priorError = 'Expected comma after property value at position 426';
+    const createAssignment = vi.fn().mockImplementation(async (_userId, _sessionId, _planId, input) => ({
+      assignment: { id: input.id, role: input.role, attempt: 2 },
+      taskPrompt: input.taskPrompt,
+    }));
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1', revision: 1, planHash: 'a'.repeat(64),
+        request: {
+          originalPrompt: '制作一个雨夜短片', targetDurationMs: 8_000,
+          aspectRatio: '16:9', requestedProvider: null,
+        },
+        routing: {
+          profile: 'MULTI_SHOT',
+          assignments: [{
+            role: 'STORY_EDITOR', required: true, outputKind: 'STORY',
+            profileVersion: 'story-editor.v1', reasonCodes: ['STORY_REQUIRED'],
+          }],
+        },
+      }),
+      getAcceptedArtifacts: vi.fn().mockResolvedValue([]),
+      listAssignments: vi.fn().mockResolvedValue([{
+        planId: 'plan-1', role: 'STORY_EDITOR', status: 'FAILED',
+        inputArtifactIds: [], errorMessage: priorError,
+      }]),
+      createAssignment,
+    });
+
+    const result = await service.prepareAssignment(
+      'user-1',
+      'session-1',
+      'plan-1',
+      { role: 'STORY_EDITOR', inputArtifactIds: [] },
+      {
+        focusedNodeIds: [],
+        availableAssetFacts: [],
+        generationDefaults: { text: null, image: null, video: null },
+      },
+    );
+
+    expect(result.attempt).toBe(2);
+    expect(result.taskPrompt).toContain(priorError);
+    expect(result.taskPrompt).toContain('本次必须针对该精确错误重新输出完整 JSON');
   });
 
   it('binds the exact server-issued prompt to one application worker thread', async () => {

@@ -222,6 +222,12 @@ export class ProductionOrchestrationService {
         );
       }
     }
+    const priorAssignments = await this.plans.listAssignments(userId, sessionId);
+    const previousFailure = [...priorAssignments].reverse().find((assignment) => assignment.planId === planId
+      && assignment.role === input.role
+      && assignment.status === 'FAILED'
+      && JSON.stringify(assignment.inputArtifactIds) === JSON.stringify(input.inputArtifactIds)
+      && assignment.errorMessage);
     const assignmentId = nanoid(24);
     const generationTargets = this.generationTargets(contextSummary.generationDefaults, plan.request.aspectRatio);
     const taskPrompt = this.roles.buildPrompt({
@@ -231,6 +237,7 @@ export class ProductionOrchestrationService {
       inputArtifacts,
       contextSummary,
       generationTargets,
+      ...(previousFailure?.errorMessage ? { retryFeedback: previousFailure.errorMessage } : {}),
     });
     const created = await this.plans.createAssignment(userId, sessionId, planId, {
       id: assignmentId,

@@ -161,6 +161,7 @@ export interface RolePromptContext {
     availableAssetFacts: Array<{ id: string; name: string; kind: string; imageAnalysis?: string }>;
   };
   generationTargets: ProductionGenerationTargets;
+  retryFeedback?: string;
 }
 
 export interface ProductionRoleProfile {
@@ -313,6 +314,9 @@ export class ProductionRoleProfileRegistry {
         : []),
       ...(context.role === 'CRITIC'
         ? ['把 SCOPED_CONTEXT.generationTargets 视为当前 Provider 事实；发现 PromptPackage 与非空目标不一致时，必须给出 CHANGES_REQUIRED。']
+        : []),
+      ...(context.retryFeedback
+        ? [`上一次对相同输入的输出被服务端拒绝：${context.retryFeedback.slice(0, 2_000)}。本次必须针对该精确错误重新输出完整 JSON，不得省略字段或重复同一格式错误。`]
         : []),
       '只返回一个 JSON 对象。不要 Markdown 代码块，不要解释、前言、结尾或隐藏思维过程。字段必须严格匹配下面的 JSON Schema，未知字段会被拒绝。',
       `OUTPUT_JSON_SCHEMA=${JSON.stringify(outputSchema)}`,
