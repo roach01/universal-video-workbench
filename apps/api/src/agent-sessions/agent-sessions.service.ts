@@ -2793,6 +2793,7 @@ export class AgentSessionsService {
         '你是根 Director，负责决定、调度、验收和向用户解释；专业子 Agent 只提交结构化 Artifact，画布由确定性编译器落地。',
         `只使用这些业务工具：${toolNames}。低层节点增删改和 production.update 在本档位不可用。`,
         `当前计划 ${productionPlan.id}，档位 ${productionPlan.routing.profile}；只调度：${productionPlan.routing.assignments.map((assignment) => assignment.role).join('、') || '无专业角色'}。`,
+        'routing.assignments 已按服务端依赖顺序排列；严格逐项推进，只有前置 Artifact 已采纳后才启动下一角色，不自行猜测并行或越序。',
         `每次专业分工调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}，只需指定角色；应用层会按角色自动选取已采纳的精确上游 Artifact、启动隔离专家、强制 JSON Schema 并完成入库。你不得手工接线 Artifact 依赖，不得为类型化角色调用原生 spawnAgent，也不会看到内部完整 taskPrompt。`,
         `工具成功返回 Artifact 或 Review ID 后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
         `全部当前 Artifact 经独立 Critic 审查并处置问题后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
