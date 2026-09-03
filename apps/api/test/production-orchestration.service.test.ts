@@ -1,0 +1,88 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ProductionOrchestrationService } from '../src/agent-production/production-orchestration.service.js';
+import { ProductionRoleProfileRegistry } from '../src/agent-production/roles/role-profile.registry.js';
+
+function serviceWith(overrides: Record<string, unknown> = {}) {
+  const plans = {
+    bindAssignmentThread: vi.fn().mockResolvedValue({ id: 'assignment-1', role: 'STORY_EDITOR', status: 'RUNNING', childThreadId: 'child-1' }),
+    findAssignmentByChildThread: vi.fn().mockResolvedValue({ id: 'assignment-1', role: 'STORY_EDITOR', status: 'RUNNING', childThreadId: 'child-1' }),
+    ingestAssignmentOutput: vi.fn().mockResolvedValue({ artifacts: [{ id: 'artifact-1' }], reviews: [] }),
+    completeAssignment: vi.fn().mockResolvedValue({ id: 'assignment-1', status: 'FAILED' }),
+    ...overrides,
+  };
+  const serverConfig = { getFeatureFlags: () => ({ agentProductionPlanV1: 'on', agentProductionMediaQc: false }) };
+  const service = new ProductionOrchestrationService(
+    serverConfig as never,
+    plans as never,
+    {} as never,
+    new ProductionRoleProfileRegistry(),
+    {} as never,
+  );
+  return { service, plans };
+}
+
+const story = {
+  schemaVersion: 'story-plan.v1', title: '夜班车', logline: '司机遇到来自未来的乘客。', durationMs: 30_000, aspectRatio: '9:16',
+  characters: [{ id: 'driver', name: '林', role: '司机', goal: '收车', obstacle: '预言', stakes: '事故' }],
+  conflict: '是否改道', stakes: '生命危险', reversal: '乘客是未来的自己',
+  beats: [
+    { id: 'b1', range: { startMs: 0, endMs: 10_000 }, action: '上车', purpose: '建立', emotionalChange: '警惕' },
+    { id: 'b2', range: { startMs: 10_000, endMs: 20_000 }, action: '预警', purpose: '冲突', emotionalChange: '恐惧' },
+    { id: 'b3', range: { startMs: 20_000, endMs: 30_000 }, action: '改道', purpose: '反转', emotionalChange: '释然' },
+  ],
+  ending: '留下工牌', dialogueNotes: '', visualStyleBaseline: '写实夜景', cameraLanguageBaseline: '稳定推进',
+  audioBaseline: '雨声', productionNotes: [], assumptions: [],
+};
+const prompt = '[UVB_ASSIGNMENT:assignment-1]\n只输出 JSON';
+
+describe('ProductionOrchestrationService collaboration reconciliation', () => {
+  it('binds the exact server-issued prompt to one native child thread', async () => {
+    const { service, plans } = serviceWith();
+    const result = await service.handleCollaborationEvent('user-1', 'session-1', {
+      type: 'tool.completed',
+      payload: { name: 'agent.spawn', input: { taskPrompt: prompt }, receiverAgentIds: ['child-1'] },
+    });
+    expect(result).toEqual({ handled: true, assignmentId: 'assignment-1', status: 'RUNNING' });
+    expect(plans.bindAssignmentThread).toHaveBeenCalledWith('user-1', 'session-1', 'assignment-1', 'child-1', prompt);
+  });
+
+  it('validates and ingests a completed specialist artifact', async () => {
+    const { service, plans } = serviceWith();
+    const result = await service.handleCollaborationEvent('user-1', 'session-1', {
+      type: 'agent.completed',
+      payload: {
+        threadId: 'child-1', task: prompt,
+        output: JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] }),
+      },
+    });
+    expect(result).toMatchObject({ handled: true, assignmentId: 'assignment-1', status: 'SUCCEEDED', artifactIds: ['artifact-1'] });
+    expect(plans.ingestAssignmentOutput).toHaveBeenCalledWith('user-1', 'session-1', 'assignment-1', 'child-1', expect.objectContaining({ artifacts: expect.any(Array) }));
+  });
+
+  it('turns invalid free text into a stable failed assignment', async () => {
+    const { service, plans } = serviceWith();
+    const result = await service.handleCollaborationEvent('user-1', 'session-1', {
+      type: 'agent.completed', payload: { threadId: 'child-1', task: prompt, output: '剧本看起来不错。' },
+    });
+    expect(result).toMatchObject({ handled: true, status: 'FAILED', errorCode: 'PRODUCTION_ROLE_OUTPUT_NOT_JSON' });
+    expect(plans.completeAssignment).toHaveBeenCalledWith('user-1', 'session-1', 'assignment-1', expect.objectContaining({
+      status: 'FAILED', errorCode: 'PRODUCTION_ROLE_OUTPUT_NOT_JSON',
+    }));
+  });
+
+  it('redacts role prompt and output from public session events', () => {
+    const { service } = serviceWith();
+    expect(service.publicEventPayload({
+      type: 'agent.completed', payload: { threadId: 'child-1', task: prompt, input: { taskPrompt: prompt }, output: '{"secret":"artifact"}' },
+    })).toEqual({
+      threadId: 'child-1', assignmentId: 'assignment-1', task: '[UVB_ASSIGNMENT:assignment-1]',
+      input: { assignmentId: 'assignment-1' }, outputCaptured: true,
+    });
+    expect(service.publicEventPayload({
+      type: 'agent.text.delta', payload: { threadId: 'child-1', task: prompt, delta: '{"artifact":"partial"}' },
+    })).toEqual({
+      threadId: 'child-1', assignmentId: 'assignment-1', task: '[UVB_ASSIGNMENT:assignment-1]',
+      input: { assignmentId: 'assignment-1' }, deltaCaptured: 22,
+    });
+  });
+});

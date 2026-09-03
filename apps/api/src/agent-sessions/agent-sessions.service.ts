@@ -28,10 +28,19 @@ import {
   type CanvasOperationBatch,
   type CreateAgentSessionInput,
   type GenerationDefaults,
+  type ProductionPlanFeatureMode,
+  type ProductionPlanV1,
 } from '@uvb/contracts';
 import { z } from 'zod';
 import Mustache from 'mustache';
 import { CodexProviderService } from '../agent-providers/codex-provider.service.js';
+import {
+  acceptProductionArtifactInputSchema,
+  adoptProductionPlanInputSchema,
+  prepareProductionAssignmentInputSchema,
+  ProductionOrchestrationService,
+  type ProductionScopedContext,
+} from '../agent-production/production-orchestration.service.js';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import {
@@ -284,6 +293,10 @@ const responsesDirectorToolNames: Record<string, string> = {
   canvas_finish: 'canvas.finish',
   production_inspect: 'production.inspect',
   production_update: 'production.update',
+  production_plan_inspect: 'production.inspectPlan',
+  production_prepare_assignment: 'production.prepareAssignment',
+  production_accept_artifact: 'production.acceptArtifact',
+  production_adopt_plan: 'production.adoptPlan',
   assets_search: 'assets.search',
   user_ask: 'user.ask',
 };
@@ -304,6 +317,9 @@ interface DirectorControl {
   createdNodeTypes?: Map<string, CanvasGraph['nodes'][number]['type']>;
   referenceAssetNodeIds?: Set<string>;
   visionEnabled?: boolean;
+  productionPlanMode?: ProductionPlanFeatureMode;
+  productionPlan?: ProductionPlanV1;
+  productionScopedContext?: ProductionScopedContext;
   waitingForAnswer?: Promise<AgentQuestionResolution>;
   blockingError?: DomainError;
 }
@@ -346,6 +362,7 @@ export class AgentSessionsService {
     private readonly textProviders: TextProviderConfigsService,
     private readonly prisma: PrismaService,
     @Optional() private readonly assets?: AssetsService,
+    @Optional() private readonly production?: ProductionOrchestrationService,
   ) {}
 
   async start(userId: string, projectId: string, input: CreateAgentSessionInput): Promise<AgentSessionDto>;
@@ -511,6 +528,14 @@ export class AgentSessionsService {
       throw error;
     }
     if (pending.question.purpose === 'story-approval') {
+      if (pending.control.productionPlanMode === 'on' && this.production) {
+        await this.production.recordStoryApproval(
+          userId,
+          sessionId,
+          pending.question.proposal,
+          result.selectedOption?.action === 'approve' ? 'APPROVED' : 'REJECTED',
+        );
+      }
       pending.control.storyApproved = result.selectedOption?.action === 'approve';
       if (pending.control.storyApproved && pending.question.proposal) {
         pending.control.approvedStoryProposal = pending.question.proposal;
@@ -546,12 +571,33 @@ export class AgentSessionsService {
       });
       const workflowRequest = `${record.prompt}\n${continuation?.message ?? ''}`;
       const workflowKind = canvasWorkflowKind(workflowRequest);
+      const storyChanged = continuation ? this.messageChangesApprovedStory(continuation.message) : false;
+      const productionPlanChanged = continuation ? this.messageChangesProductionPlan(continuation.message) : false;
+      const productionPlanMode = this.production?.featureMode() ?? 'off';
+      const productionScopedContext: ProductionScopedContext = {
+        focusedNodeIds: [...focusNodeIds],
+        availableAssetFacts: context.assets.map((asset) => ({
+          id: asset.id,
+          name: asset.name,
+          kind: asset.kind,
+          ...(asset.imageAnalysis?.text ? { imageAnalysis: asset.imageAnalysis.text.slice(0, 4_000) } : {}),
+        })),
+      };
+      const productionPlan = await this.production?.begin({
+        userId,
+        sessionId,
+        prompt: workflowRequest.trim(),
+        workflowKind,
+        referencedNodeIds: [...focusNodeIds],
+        canvasRevision: context.canvas.revision,
+        settingsRevision: context.production.project.settingsRevision,
+        graph: context.canvas.graph,
+        invalidateExistingArtifacts: productionPlanChanged,
+      }) ?? null;
       const storyApprovalRequired = this.storyApprovalRequired(workflowRequest, workflowKind);
       const restoredStoryState = continuation && isProductionVideoWorkflow(workflowKind)
         ? await this.restoreStoryWorkflowState(userId, sessionId)
         : null;
-      const storyChanged = continuation ? this.messageChangesApprovedStory(continuation.message) : false;
-      const productionPlanChanged = continuation ? this.messageChangesProductionPlan(continuation.message) : false;
       const restoredStoryProposal = storyChanged ? undefined : restoredStoryState?.approvedStoryProposal;
       const control: DirectorControl = {
         finishRequested: false,
@@ -569,6 +615,9 @@ export class AgentSessionsService {
         createdNodeTypes: new Map(),
         referenceAssetNodeIds: new Set(referencedNodes.filter((node) => node.type === 'asset.reference').map((node) => node.id)),
         visionEnabled: selection.supportsVision,
+        productionPlanMode,
+        ...(productionPlan ? { productionPlan } : {}),
+        productionScopedContext,
       };
       this.directorControls.set(sessionId, control);
       const handler = (name: string, args: JsonValue, toolContext: CodexDynamicToolContext) => {
@@ -587,18 +636,36 @@ export class AgentSessionsService {
         userId,
         modelId: selection.modelId,
         reasoningEffort: selection.reasoningEffort,
-        baseInstructions: this.directorInstructions(selection.runtimeProfile.type, selection.supportsVision),
+        baseInstructions: this.directorInstructions(
+          selection.runtimeProfile.type,
+          selection.supportsVision,
+          productionPlanMode === 'on' ? productionPlan ?? undefined : undefined,
+        ),
         runtimeProfile: selection.runtimeProfile,
         toolHandler: handler,
-        onCollaborationEvent: (event: CodexCollaborationEvent) => {
+        onCollaborationEvent: async (event: CodexCollaborationEvent) => {
           if (control.waitingForAnswer) return;
           this.recordCollaborationEvent(control, event);
+          if (control.productionPlanMode === 'on' && this.production) {
+            const reconciliation = await this.production.handleCollaborationEvent(userId, sessionId, event);
+            if (reconciliation.handled && reconciliation.status === 'FAILED') {
+              control.warnings.push(reconciliation.errorMessage ?? '类型化角色任务输出未通过校验');
+              await this.store.appendSessionEvent(userId, sessionId, lease, 'warning', {
+                role: 'orchestrator',
+                code: reconciliation.errorCode ?? 'PRODUCTION_ROLE_FAILED',
+                assignmentId: reconciliation.assignmentId,
+                message: reconciliation.errorMessage ?? '类型化角色任务输出未通过校验',
+              });
+            }
+          }
           return this.store.appendSessionEvent(
             userId,
             sessionId,
             lease,
             event.type as AgentEventType,
-            this.toInputJson(event.payload),
+            this.toInputJson(control.productionPlanMode === 'on' && this.production
+              ? this.production.publicEventPayload(event)
+              : event.payload),
           );
         },
       };
@@ -627,7 +694,7 @@ export class AgentSessionsService {
           try {
             directorThreadId = await this.runtime.startThread({
               ...threadInput,
-              dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
+              dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision, productionPlanMode === 'on'),
             });
           } catch {
             throw resumeError;
@@ -636,7 +703,7 @@ export class AgentSessionsService {
       } else {
         directorThreadId = await this.runtime.startThread({
           ...threadInput,
-          dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
+          dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision, productionPlanMode === 'on'),
         });
       }
       releaseRuntime = await this.runtime.retainThread(userId, directorThreadId);
@@ -686,6 +753,7 @@ export class AgentSessionsService {
           Boolean(control.storyApprovalRequired),
           Boolean(control.storyApproved),
           control.approvedStoryProposal,
+          control.productionPlanMode === 'on' ? control.productionPlan : undefined,
         )
         : this.directorPrompt(
           continuation?.message ?? record.prompt,
@@ -697,6 +765,7 @@ export class AgentSessionsService {
           Boolean(control.storyApproved),
           control.approvedStoryProposal,
           fallbackUserDirectives,
+          control.productionPlanMode === 'on' ? control.productionPlan : undefined,
         );
       let completionAttempts = 0;
       while (completionAttempts < 3 && !control.finishRequested) {
@@ -828,6 +897,46 @@ export class AgentSessionsService {
       } else if (name === 'production.update') {
         this.assertStoryWriteApproved(control);
         result = await this.store.updateProduction(binding, productionUpdateInputSchema.parse(args));
+      } else if (name === 'production.inspectPlan') {
+        emptyToolInputSchema.parse(args);
+        if (!this.production || control.productionPlanMode !== 'on') {
+          throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
+        }
+        result = await this.production.inspect(binding.userId, binding.sessionId);
+      } else if (name === 'production.prepareAssignment') {
+        if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
+          throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
+        }
+        result = await this.production.prepareAssignment(
+          binding.userId,
+          binding.sessionId,
+          control.productionPlan.id,
+          prepareProductionAssignmentInputSchema.parse(args),
+          control.productionScopedContext ?? { focusedNodeIds: [], availableAssetFacts: [] },
+        );
+      } else if (name === 'production.acceptArtifact') {
+        if (!this.production || control.productionPlanMode !== 'on') {
+          throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
+        }
+        const input = acceptProductionArtifactInputSchema.parse(args);
+        result = await this.production.acceptArtifact(
+          binding.userId,
+          binding.sessionId,
+          input.artifactId,
+          binding.threadId,
+        );
+      } else if (name === 'production.adoptPlan') {
+        if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
+          throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
+        }
+        result = await this.production.adoptPlan(
+          binding.userId,
+          binding.sessionId,
+          control.productionPlan.id,
+          binding.threadId,
+          adoptProductionPlanInputSchema.parse(args),
+        );
+        control.productionPlan = result as ProductionPlanV1;
       } else if (name === 'assets.search') {
         result = await this.searchAssets(binding.userId, assetSearchInputSchema.parse(args));
       } else if (name === 'canvas.create') {
@@ -858,7 +967,11 @@ export class AgentSessionsService {
         finishInputSchema.parse(args);
         result = await this.finishCanvas(binding, control);
       } else if (name === 'user.ask') {
-        result = await this.askUser(binding, agentQuestionDraftSchema.parse(args), control, toolContext.callId);
+        const question = agentQuestionDraftSchema.parse(args);
+        if (question.purpose === 'story-approval' && control.productionPlanMode === 'on' && this.production) {
+          await this.production.assertStoryApprovalReady(binding.userId, binding.sessionId, question.proposal);
+        }
+        result = await this.askUser(binding, question, control, toolContext.callId);
       } else {
         throw new DomainError('AGENT_TOOL_FORBIDDEN', `未授权的动态工具：${name}`, HttpStatus.FORBIDDEN);
       }
@@ -2341,12 +2454,22 @@ export class AgentSessionsService {
     });
   }
 
-  private directorTools(runtimeType: AgentSelection['runtimeProfile']['type'], supportsVision: boolean): DynamicToolSpec[] {
+  private directorTools(
+    runtimeType: AgentSelection['runtimeProfile']['type'],
+    supportsVision: boolean,
+    productionPlanActive = false,
+  ): DynamicToolSpec[] {
     if (runtimeType === 'responses') {
       return [
         { type: 'function', name: 'canvas_inspect', description: '读取最新画布 revision、完整可见图结构，以及当前生图/生视频 Provider、配置和 AutoDL 合法模型标识。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
         { type: 'function', name: 'production_inspect', description: '读取项目、当前场景、指定组或节点的原始制作上下文、字段级有效值与来源。', inputSchema: this.jsonSchema(productionInspectInputSchema) },
         { type: 'function', name: 'production_update', description: '一次只更新 project、scene、group 或 node 中一个作用域的名称或制作上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。单节点差异直接写 node，不要求创建组。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) },
+        ...(productionPlanActive ? [
+          { type: 'function' as const, name: 'production_plan_inspect', description: '读取当前类型化制片计划、角色任务、Artifact、Review 与 Approval 摘要。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+          { type: 'function' as const, name: 'production_prepare_assignment', description: '为路由中一个专业角色签发只读任务。把返回的 taskPrompt 逐字交给一个原生 spawnAgent；禁止自行改写或伪造角色输出。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+          { type: 'function' as const, name: 'production_accept_artifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
+          { type: 'function' as const, name: 'production_adopt_plan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
+        ] : []),
         { type: 'function', name: 'canvas_create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
         { type: 'function', name: 'canvas_group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
         ...(supportsVision ? [{ type: 'function' as const, name: 'canvas_image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
@@ -2365,6 +2488,12 @@ export class AgentSessionsService {
         tools: [
           { type: 'function', name: 'inspect', description: '读取指定作用域的原始上下文、有效值和字段来源。', inputSchema: this.jsonSchema(productionInspectInputSchema) },
           { type: 'function', name: 'update', description: '一次更新一个作用域的名称或上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。多个节点共用时才写组，单节点差异直接写节点。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) },
+          ...(productionPlanActive ? [
+            { type: 'function' as const, name: 'inspectPlan', description: '读取当前类型化制片计划、角色任务、Artifact、Review 与 Approval 摘要。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+            { type: 'function' as const, name: 'prepareAssignment', description: '为路由中一个专业角色签发只读任务。把返回的 taskPrompt 逐字交给一个原生 spawnAgent；禁止自行改写或伪造角色输出。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+            { type: 'function' as const, name: 'acceptArtifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
+            { type: 'function' as const, name: 'adoptPlan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
+          ] : []),
         ],
       },
       {
@@ -2396,13 +2525,23 @@ export class AgentSessionsService {
     ];
   }
 
-  private directorInstructions(runtimeType: AgentSelection['runtimeProfile']['type'], supportsVision: boolean): string {
+  private directorInstructions(
+    runtimeType: AgentSelection['runtimeProfile']['type'],
+    supportsVision: boolean,
+    productionPlan?: ProductionPlanV1,
+  ): string {
     const toolNames = runtimeType === 'responses'
-      ? `canvas_inspect、production_inspect、production_update、canvas_create、canvas_group${supportsVision ? '、canvas_image' : ''}、assets_search、canvas_apply、canvas_validate、canvas_finish、user_ask`
-      : `canvas.inspect、production.inspect、production.update、canvas.create、canvas.group${supportsVision ? '、canvas.image' : ''}、assets.search、canvas.apply、canvas.validate、canvas.finish、user.ask`;
+      ? `canvas_inspect、production_inspect、production_update${productionPlan ? '、production_plan_inspect、production_prepare_assignment、production_accept_artifact、production_adopt_plan' : ''}、canvas_create、canvas_group${supportsVision ? '、canvas_image' : ''}、assets_search、canvas_apply、canvas_validate、canvas_finish、user_ask`
+      : `canvas.inspect、production.inspect、production.update${productionPlan ? '、production.inspectPlan、production.prepareAssignment、production.acceptArtifact、production.adoptPlan' : ''}、canvas.create、canvas.group${supportsVision ? '、canvas.image' : ''}、assets.search、canvas.apply、canvas.validate、canvas.finish、user.ask`;
     return [
       '你是唯一允许写画布的 Director。直接、渐进地通过动态工具修改画布，不要只给建议。',
       `画布业务工具只能使用 ${toolNames}。`,
+      ...(productionPlan ? [
+        `当前启用类型化制片计划 ${productionPlan.id}，档位为 ${productionPlan.routing.profile}。只调度计划列出的角色：${productionPlan.routing.assignments.map((assignment) => assignment.role).join('、') || '无'}。`,
+        `每次委派专业任务前必须先调用 ${runtimeType === 'responses' ? 'production_prepare_assignment' : 'production.prepareAssignment'}；随后将返回的 taskPrompt 逐字作为一个原生 spawnAgent 的完整任务。不要自行撰写、拼接或转述角色提示词。`,
+        `子 Agent 完成后先调用 ${runtimeType === 'responses' ? 'production_plan_inspect' : 'production.inspectPlan'} 查看服务端 Schema 与 Hash 结果；只有 DRAFT Artifact 可由你调用 ${runtimeType === 'responses' ? 'production_accept_artifact' : 'production.acceptArtifact'} 采纳。自由文本或未绑定 assignment 的审查不算完成。`,
+        `所有最终 Artifact 都被独立 Critic 按当前 contentHash 评审并处理完问题后，调用 ${runtimeType === 'responses' ? 'production_adopt_plan' : 'production.adoptPlan'} 形成 READY_TO_COMMIT revision。`,
+      ] : []),
       '会话名称由后端在创建时直接归纳；不要为命名调用工具或消耗对话步骤。',
       '你自己决定是否以及何时委派子 Agent。后端不会预先替你创建、挑选或调度任何子 Agent。',
       '需要委派时，使用原生多 Agent 工具，并根据当前需求亲自编写具体任务提示词；只发送完成该子任务所需的上下文，不要机械转发原始用户提示词。',
@@ -2456,6 +2595,7 @@ export class AgentSessionsService {
     storyApproved: boolean,
     approvedStoryProposal: AgentStoryProposal | undefined,
     fallbackUserDirectives: string[] = [],
+    productionPlan?: ProductionPlanV1,
   ): string {
     const askToolName = runtimeType === 'responses' ? 'user_ask' : 'user.ask';
     const createToolName = runtimeType === 'responses' ? 'canvas_create' : 'canvas.create';
@@ -2476,6 +2616,7 @@ export class AgentSessionsService {
       storyWorkflowPolicy,
       ...(productionSkill ? { productionSkill } : {}),
       ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
+      ...(productionPlan ? { productionPlan: this.productionPlanPromptSummary(productionPlan) } : {}),
       canvasDeliverable: isProductionVideoWorkflow(workflowKind)
         ? '一个完整的剧本/MV概览，并用 production 上下文保存项目常量与当前场景常量；保留用户引用资产。已有 asset.reference 足以固定人物身份时直接作为身份来源，不重复生成基础人物三视图；按需生成场景穿搭三视图。简单场景一个锚点，复杂场景按空间区域、关键交互区或状态变化使用多个锚点；为跨镜复用、推动情节、手持交互、状态变化或特写物件建立 prop.turnaround，状态变化道具同时定义状态 0/1。再逐镜建立一对 generate.image 关键帧与 generate.video，节点原始提示词只保存本镜差异。每镜只消费实际使用的直接锚点；非 style 参考不得改变画风。每个视频连接关键帧及本镜实际使用的一致性锚点，不递归连接锚点制作来源；在提示词中完整 @ 绑定它们，并按 Provider 实际输入顺序使用 MiniMax H3 的 Subject/Picture/Video/Audio 语义。各视频按节奏使用不同 durationSeconds，禁止统一拉满 15 秒。组只在多个节点共享变量时使用，分析阶段留在对话中。'
         : '按用户目标创建最小可执行画布。',
@@ -2494,6 +2635,7 @@ export class AgentSessionsService {
     storyApprovalRequired: boolean,
     storyApproved: boolean,
     approvedStoryProposal: AgentStoryProposal | undefined,
+    productionPlan?: ProductionPlanV1,
   ): string {
     const productionSkill = this.productionSkillContext(workflowKind, prompt);
     return JSON.stringify({
@@ -2511,6 +2653,7 @@ export class AgentSessionsService {
         storyApproved,
         ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
       },
+      ...(productionPlan ? { productionPlan: this.productionPlanPromptSummary(productionPlan) } : {}),
       generation: {
         defaults: context.generationDefaults,
         textProviders: context.textProviders,
@@ -2545,6 +2688,25 @@ export class AgentSessionsService {
     return runtimeType === 'responses' ? 'canvas_finish' : 'canvas.finish';
   }
 
+  private productionPlanPromptSummary(plan: ProductionPlanV1) {
+    return {
+      id: plan.id,
+      revision: plan.revision,
+      state: plan.state,
+      planHash: plan.planHash,
+      profile: plan.routing.profile,
+      reasonCodes: plan.routing.reasonCodes,
+      assignments: plan.routing.assignments.map((assignment) => ({
+        role: assignment.role,
+        required: assignment.required,
+        outputKind: assignment.outputKind,
+        reasonCodes: assignment.reasonCodes,
+        profileVersion: assignment.profileVersion,
+      })),
+      instruction: '只执行这里列出的角色。每次委派前先调用 production.prepareAssignment，随后把返回的 taskPrompt 原样交给一个原生只读子 Agent。',
+    };
+  }
+
   private agentProgressMessage(): string {
     return '正在分析下一步画布修改';
   }
@@ -2554,6 +2716,16 @@ export class AgentSessionsService {
   }
 
   private toolEventResult(name: string, result: unknown): Prisma.InputJsonValue {
+    if (name === 'production.prepareAssignment' && result && typeof result === 'object' && !Array.isArray(result)) {
+      const assignment = result as Record<string, unknown>;
+      return {
+        assignmentId: typeof assignment.assignmentId === 'string' ? assignment.assignmentId : null,
+        role: typeof assignment.role === 'string' ? assignment.role : null,
+        visibleName: typeof assignment.visibleName === 'string' ? assignment.visibleName : null,
+        attempt: typeof assignment.attempt === 'number' ? assignment.attempt : null,
+        taskPromptReturnedToDirector: typeof assignment.taskPrompt === 'string',
+      };
+    }
     if (name === 'canvas.inspect' && result && typeof result === 'object') {
       const canvas = result as { revision?: unknown; graph?: { nodes?: unknown[]; edges?: unknown[]; groups?: unknown[] } };
       const nodes = Array.isArray(canvas.graph?.nodes) ? canvas.graph.nodes : [];
