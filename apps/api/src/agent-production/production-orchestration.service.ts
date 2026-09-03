@@ -336,17 +336,92 @@ export class ProductionOrchestrationService {
         authorRole: artifact.authorRole,
         authorThreadId: artifact.authorThreadId,
         basedOn: artifact.basedOn,
+        summary: this.artifactSummary(artifact),
       })),
       reviews,
       approvals,
     };
   }
 
-  acceptArtifact(userId: string, sessionId: string, artifactId: string, directorThreadId: string) {
+  async acceptArtifact(userId: string, sessionId: string, artifactId: string, directorThreadId: string) {
     if (this.featureMode() !== 'on') {
       throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
     }
-    return this.plans.acceptArtifact(userId, sessionId, artifactId, directorThreadId);
+    const artifact = await this.plans.acceptArtifact(userId, sessionId, artifactId, directorThreadId);
+    return {
+      id: artifact.id,
+      kind: artifact.kind,
+      status: artifact.status,
+      contentHash: artifact.contentHash,
+      summary: this.artifactSummary(artifact),
+    };
+  }
+
+  private artifactSummary(artifact: ProductionArtifactV1): Record<string, unknown> {
+    if (artifact.kind === 'STORY') {
+      return {
+        title: artifact.content.title,
+        logline: artifact.content.logline.slice(0, 500),
+        durationMs: artifact.content.durationMs,
+        aspectRatio: artifact.content.aspectRatio,
+        characterNames: artifact.content.characters.map((character) => character.name),
+        beats: artifact.content.beats.map((beat) => ({ id: beat.id, range: beat.range, purpose: beat.purpose })),
+      };
+    }
+    if (artifact.kind === 'ASSET_BIBLE') {
+      return {
+        characters: artifact.content.characters.map((character) => ({ id: character.id, name: character.name, continuityKey: character.continuityKey })),
+        costumes: artifact.content.costumes.map((costume) => ({ id: costume.id, continuityKey: costume.continuityKey })),
+        locations: artifact.content.locations.map((location) => ({ id: location.id, name: location.name, continuityKey: location.continuityKey })),
+        props: artifact.content.props.map((prop) => ({ id: prop.id, name: prop.name, continuityKey: prop.continuityKey })),
+        continuityShotIds: artifact.content.continuityGraph.map((entry) => entry.shotId),
+      };
+    }
+    if (artifact.kind === 'EDIT_PLAN') {
+      return {
+        totalDurationMs: artifact.content.totalDurationMs,
+        beats: artifact.content.beats.map((beat) => ({ id: beat.id, range: beat.range, purpose: beat.narrativePurpose })),
+        shots: artifact.content.shots.map((shot) => ({ shotId: shot.shotId, range: shot.range, durationReason: shot.durationReason })),
+        rhythmNotes: artifact.content.rhythmNotes.slice(0, 500),
+        masterMusicPolicy: artifact.content.masterMusicPolicy,
+      };
+    }
+    if (artifact.kind === 'SHOT_PLAN') {
+      return {
+        shotId: artifact.content.shotId,
+        order: artifact.content.order,
+        editRange: artifact.content.editRange,
+        editDurationMs: artifact.content.editDurationMs,
+        generationDurationMs: artifact.content.generationDurationMs,
+        sourceRange: artifact.content.sourceRange,
+        narrativePurpose: artifact.content.narrativePurpose.slice(0, 500),
+        camera: artifact.content.camera,
+        stableEndingMs: artifact.content.stableEndingMs,
+        referenceKeys: artifact.content.continuityKeys,
+      };
+    }
+    return artifact.content.mediaType === 'IMAGE'
+      ? {
+        mediaType: artifact.content.mediaType,
+        shotId: artifact.content.shotId,
+        nodeStableKey: artifact.content.nodeStableKey,
+        modelId: artifact.content.modelId,
+        size: artifact.content.size,
+        resolution: artifact.content.resolution,
+        referenceRoles: artifact.content.references.map((reference) => reference.role),
+      }
+      : {
+        mediaType: artifact.content.mediaType,
+        shotId: artifact.content.shotId,
+        nodeStableKey: artifact.content.nodeStableKey,
+        provider: artifact.content.provider,
+        modelId: artifact.content.modelId,
+        generationDurationMs: artifact.content.generationDurationMs,
+        aspectRatio: artifact.content.aspectRatio,
+        resolution: artifact.content.resolution,
+        referenceRoles: artifact.content.references.map((reference) => reference.role),
+        h3Sections: Object.keys(artifact.content.sections),
+      };
   }
 
   adoptPlan(userId: string, sessionId: string, planId: string, directorThreadId: string, rawInput: unknown) {

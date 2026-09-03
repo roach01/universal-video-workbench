@@ -37,6 +37,30 @@ const story = {
 const prompt = '[UVB_ASSIGNMENT:assignment-1]\n只输出 JSON';
 
 describe('ProductionOrchestrationService collaboration reconciliation', () => {
+  it('exposes bounded artifact summaries instead of full specialist payloads', async () => {
+    const artifact = {
+      id: 'story-1', planId: 'plan-1', sessionId: 'session-1', kind: 'STORY', schemaVersion: 'story-plan.v1',
+      artifactVersion: 1, status: 'DRAFT', authorRole: 'STORY_EDITOR', authorThreadId: 'worker-1', basedOn: [],
+      content: story, contentHash: 'a'.repeat(64), createdAt: '2026-09-04T00:00:00.000Z', acceptedAt: null,
+      invalidatedAt: null, invalidationReason: null,
+    };
+    const { service } = serviceWith({
+      getLatestPlan: vi.fn().mockResolvedValue(null),
+      listAssignments: vi.fn().mockResolvedValue([]),
+      listArtifacts: vi.fn().mockResolvedValue([artifact]),
+      listReviews: vi.fn().mockResolvedValue([]),
+      listApprovals: vi.fn().mockResolvedValue([]),
+    });
+
+    const result = await service.inspect('user-1', 'session-1');
+
+    expect(result.artifacts[0]).toMatchObject({
+      id: 'story-1',
+      summary: { title: '夜班车', durationMs: 30_000, characterNames: ['林'] },
+    });
+    expect(result.artifacts[0]).not.toHaveProperty('content');
+  });
+
   it('rejects a downstream specialist until every required input kind is accepted', async () => {
     const { service, plans } = serviceWith({
       getPlan: vi.fn().mockResolvedValue({
@@ -65,7 +89,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(plans.createAssignment).not.toHaveBeenCalled();
   });
 
-  it('binds the exact server-issued prompt to one native child thread', async () => {
+  it('binds the exact server-issued prompt to one application worker thread', async () => {
     const { service, plans } = serviceWith();
     const result = await service.handleCollaborationEvent('user-1', 'session-1', {
       type: 'tool.completed',

@@ -2996,7 +2996,7 @@ export class AgentSessionsService {
         reasonCodes: assignment.reasonCodes,
         profileVersion: assignment.profileVersion,
       })),
-      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → CONTINUITY_DESIGNER/EDITOR → CINEMATOGRAPHER → PROMPT_AUTHOR → CRITIC 的依赖顺序推进。每次调用 production.prepareAssignment 都会由应用层完成隔离专家运行和 Schema 校验；不得使用原生协作工具。',
+      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → CONTINUITY_DESIGNER/EDITOR → CINEMATOGRAPHER → PROMPT_AUTHOR → CRITIC 的依赖顺序推进。CONTINUITY_DESIGNER 与 EDITOR 逻辑上可并行，但 production.prepareAssignment 当前是同步调用，必须依次执行且不得向用户宣称正在并行。每次调用都会由应用层完成隔离专家运行和 Schema 校验；不得使用原生协作工具。',
     };
   }
 
