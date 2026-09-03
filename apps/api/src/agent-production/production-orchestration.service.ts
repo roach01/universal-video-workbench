@@ -91,6 +91,15 @@ export interface ProductionCollaborationResult {
   errorMessage?: string;
 }
 
+export interface PreparedProductionAssignment {
+  assignmentId: string;
+  role: Exclude<ProductionRole, 'DIRECTOR'>;
+  visibleName: string;
+  attempt: number;
+  taskPrompt: string;
+  instruction: string;
+}
+
 export interface PrepareCanvasMutationInput {
   userId: string;
   sessionId: string;
@@ -175,7 +184,7 @@ export class ProductionOrchestrationService {
     planId: string,
     rawInput: unknown,
     contextSummary: ProductionScopedContext,
-  ) {
+  ): Promise<PreparedProductionAssignment> {
     if (this.featureMode() !== 'on') {
       throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
     }
@@ -215,12 +224,71 @@ export class ProductionOrchestrationService {
     });
     return {
       assignmentId: created.assignment.id,
-      role: created.assignment.role,
+      role: specialistRoleSchema.parse(created.assignment.role),
       visibleName: profile.visibleName,
       attempt: created.assignment.attempt,
       taskPrompt: created.taskPrompt,
-      instruction: '使用原生 spawnAgent 创建一个只读子 Agent，并把 taskPrompt 逐字作为完整任务传入；不要添加、删除或改写任何字符。',
+      instruction: '该任务由应用层启动隔离的只读专家线程并强制校验 JSON Schema；Root Director 不得再调用原生 spawnAgent。',
     };
+  }
+
+  assignmentOutputSchema(role: Exclude<ProductionRole, 'DIRECTOR'>): Record<string, unknown> {
+    const converted = z.toJSONSchema(this.roles.get(role).outputSchema) as Record<string, unknown>;
+    if (converted.type !== 'object') {
+      throw new DomainError('PRODUCTION_ROLE_SCHEMA_INVALID', `${role} 输出 Schema 必须是根对象`, HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+    return converted;
+  }
+
+  async bindAssignmentWorker(
+    userId: string,
+    sessionId: string,
+    assignment: PreparedProductionAssignment,
+    workerThreadId: string,
+  ): Promise<void> {
+    await this.plans.bindAssignmentThread(
+      userId,
+      sessionId,
+      assignment.assignmentId,
+      workerThreadId,
+      assignment.taskPrompt,
+    );
+  }
+
+  completeAssignmentWorker(
+    userId: string,
+    sessionId: string,
+    assignment: PreparedProductionAssignment,
+    workerThreadId: string,
+    output: string,
+  ): Promise<ProductionCollaborationResult> {
+    return this.handleCollaborationEvent(userId, sessionId, {
+      type: 'agent.completed',
+      payload: {
+        threadId: workerThreadId,
+        task: assignment.taskPrompt,
+        input: { taskPrompt: assignment.taskPrompt },
+        output,
+      },
+    });
+  }
+
+  failAssignmentWorker(
+    userId: string,
+    sessionId: string,
+    assignment: PreparedProductionAssignment,
+    workerThreadId: string,
+    error: string,
+  ): Promise<ProductionCollaborationResult> {
+    return this.handleCollaborationEvent(userId, sessionId, {
+      type: 'agent.failed',
+      payload: {
+        threadId: workerThreadId,
+        task: assignment.taskPrompt,
+        input: { taskPrompt: assignment.taskPrompt },
+        error,
+      },
+    });
   }
 
   async inspect(userId: string, sessionId: string) {

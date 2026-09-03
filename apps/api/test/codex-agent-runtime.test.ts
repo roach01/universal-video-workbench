@@ -228,6 +228,7 @@ describe('CodexAgentRuntime', () => {
     expect(client.request).toHaveBeenNthCalledWith(1, 'thread/start', expect.objectContaining({
       approvalPolicy: 'never', sandbox: 'read-only', environments: [], runtimeWorkspaceRoots: [],
       ephemeral: false, historyMode: 'paginated',
+      developerInstructions: expect.stringContaining('first line starts with [UVB_ASSIGNMENT:'),
     }), 30_000);
     expect(client.request.mock.calls[0]?.[1]).not.toHaveProperty('dynamicTools');
     expect(result).toMatchObject({ turnId: 'turn-1', status: 'completed', text: 'done' });
@@ -402,6 +403,114 @@ describe('CodexAgentRuntime', () => {
     });
     expect(events[2]?.payload).toMatchObject({ agentId: 'child-1', delta: '素材足够。' });
     expect(events[4]?.payload).toMatchObject({ agentId: 'child-1', output: '素材足够。' });
+  });
+
+  it('interrupts a production leaf that tries to call a collaboration tool', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+
+    await runtime.startThread({
+      userId: 'user-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'high', baseInstructions: 'Director.',
+      onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+    client.emit('thread/started', {
+      thread: {
+        id: 'child-production-1', parentThreadId: 'thread-1',
+        preview: '[UVB_ASSIGNMENT:assignment-1]\n你是剧本编辑。',
+        agentNickname: '剧本编辑', agentRole: 'worker',
+      },
+    });
+    client.emit('turn/started', {
+      threadId: 'child-production-1', turn: { id: 'child-turn-1', status: 'inProgress' },
+    });
+    client.emit('item/started', {
+      threadId: 'child-production-1', turnId: 'child-turn-1',
+      item: {
+        type: 'collabAgentToolCall', id: 'leaf-wait-1', tool: 'wait', status: 'inProgress',
+        senderThreadId: 'child-production-1', receiverThreadIds: [], prompt: null,
+        model: null, reasoningEffort: null, agentsStates: {},
+      },
+    });
+    client.emit('item/completed', {
+      threadId: 'child-production-1', turnId: 'child-turn-1', completedAtMs: Date.now(),
+      item: {
+        type: 'collabAgentToolCall', id: 'leaf-wait-1', tool: 'wait', status: 'interrupted',
+        senderThreadId: 'child-production-1', receiverThreadIds: [], prompt: null,
+        model: null, reasoningEffort: null, agentsStates: {},
+      },
+    });
+    await runtime.flushCollaborationEvents('user-1', 'thread-1');
+
+    expect(client.request).toHaveBeenCalledWith('turn/interrupt', {
+      threadId: 'child-production-1', turnId: 'child-turn-1',
+    });
+    expect(events.map((event) => event.type)).toEqual([
+      'agent.started', 'agent.progress', 'tool.failed', 'agent.failed',
+    ]);
+    expect(events[2]?.payload).toMatchObject({
+      code: 'PRODUCTION_LEAF_COLLABORATION_FORBIDDEN', name: 'agent.wait', role: 'subagent',
+    });
+    expect(events[3]?.payload).toMatchObject({
+      agentId: 'child-production-1', error: expect.stringContaining('PRODUCTION_LEAF_COLLABORATION_FORBIDDEN'),
+    });
+  });
+
+  it('gives an app-owned production leaf no-tool instructions and blocks root-level collaboration', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'low', baseInstructions: 'Story worker.',
+      threadMode: 'production-leaf', onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+    client.emit('turn/started', { threadId, turn: { id: 'leaf-turn-1', status: 'inProgress' } });
+    client.emit('item/started', {
+      threadId, turnId: 'leaf-turn-1',
+      item: {
+        type: 'collabAgentToolCall', id: 'leaf-root-wait', tool: 'wait', status: 'inProgress',
+        senderThreadId: threadId, receiverThreadIds: [], prompt: null,
+        model: null, reasoningEffort: null, agentsStates: {},
+      },
+    });
+    await runtime.flushCollaborationEvents('user-1', threadId);
+
+    expect(client.request).toHaveBeenNthCalledWith(1, 'thread/start', expect.objectContaining({
+      developerInstructions: expect.stringContaining('Do not call any tool or collaboration action'),
+    }), 30_000);
+    expect(client.request).toHaveBeenCalledWith('turn/interrupt', { threadId, turnId: 'leaf-turn-1' });
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'tool.failed',
+      payload: expect.objectContaining({ code: 'PRODUCTION_LEAF_COLLABORATION_FORBIDDEN', name: 'agent.wait' }),
+    }));
+  });
+
+  it('blocks native collaboration from an application-orchestrated production Director', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'high', baseInstructions: 'Director.',
+      threadMode: 'production-director',
+    });
+    client.emit('turn/started', { threadId, turn: { id: 'director-turn-1', status: 'inProgress' } });
+    client.emit('item/started', {
+      threadId, turnId: 'director-turn-1',
+      item: {
+        type: 'collabAgentToolCall', id: 'director-spawn', tool: 'spawnAgent', status: 'inProgress',
+        senderThreadId: threadId, receiverThreadIds: [], prompt: 'Bypass app orchestration',
+        model: null, reasoningEffort: null, agentsStates: {},
+      },
+    });
+
+    expect(client.request).toHaveBeenNthCalledWith(1, 'thread/start', expect.objectContaining({
+      developerInstructions: expect.stringContaining('Do not call native collaboration tools'),
+    }), 30_000);
+    expect(client.request).toHaveBeenCalledWith('turn/interrupt', { threadId, turnId: 'director-turn-1' });
   });
 
   it('restores a completed native subagent from durable thread items before story approval', async () => {

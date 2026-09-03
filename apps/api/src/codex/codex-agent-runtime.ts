@@ -30,9 +30,24 @@ const CODEX_AGENT_DEVELOPER_INSTRUCTIONS = [
   'Do not use shell, files, network, providers, or node execution.',
   'Use only the supplied canvas dynamic tools and native collaboration tools.',
   'Subagents are advisory and read-only. Only the root Director may call canvas write tools.',
+  'A task whose first line starts with [UVB_ASSIGNMENT: is a production leaf assignment. For that task, do not call any tool or collaboration action, including spawn, send, follow up, interrupt, list, or wait. Complete the assigned work yourself and return exactly one raw JSON object matching the supplied schema, with no Markdown or prose.',
   'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
   '画布节点名称和用户可见的图片、视频提示词默认使用中文；只保留必要模型标签、固定协议句式和原语言对白。引用节点必须使用工具协议要求的规范 token，禁止直接展示裸节点 ID。',
 ].join(' ');
+const CODEX_PRODUCTION_LEAF_DEVELOPER_INSTRUCTIONS = [
+  'You are a production leaf specialist, not a Director or orchestrator.',
+  'Do not call any tool or collaboration action. Do not spawn, message, follow up, interrupt, list, or wait for another agent.',
+  'Do not use shell, files, network, providers, node execution, canvas tools, or database tools.',
+  'Complete only the supplied [UVB_ASSIGNMENT:...] task yourself.',
+  'Return exactly one raw JSON object matching the supplied JSON Schema. Do not return Markdown, prose, commentary, or code fences.',
+].join(' ');
+const CODEX_PRODUCTION_DIRECTOR_DEVELOPER_INSTRUCTIONS = [
+  CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
+  'This is an application-orchestrated Production Plan. Do not call native collaboration tools.',
+  'Run every typed specialist role only through the supplied production prepare-assignment dynamic tool; it returns schema-validated artifact or review identifiers.',
+].join(' ');
+
+export type CodexAgentThreadMode = 'director' | 'production-director' | 'production-leaf';
 
 export interface CodexDynamicToolContext {
   threadId: string;
@@ -68,6 +83,7 @@ export interface StartCodexAgentThread {
   dynamicTools?: DynamicToolSpec[];
   toolHandler?: CodexDynamicToolHandler;
   onCollaborationEvent?: CodexCollaborationEventHandler;
+  threadMode?: CodexAgentThreadMode;
 }
 
 export interface ResumeCodexAgentThread extends Omit<StartCodexAgentThread, 'dynamicTools'> {
@@ -158,6 +174,8 @@ interface ClientState {
   observers: Map<string, CodexCollaborationEventHandler>;
   eventQueues: Map<string, Promise<void>>;
   agents: Map<string, AgentTrace>;
+  threadModes: Map<string, CodexAgentThreadMode>;
+  collaborationViolations: Map<string, string>;
   processedCollaborationItems: Map<string, Set<string>>;
   collaborationReconciliations: Map<string, Promise<void>>;
   compactionWaiters: Map<string, CompactionWaiter>;
@@ -180,7 +198,11 @@ export class CodexAgentRuntime {
         approvalPolicy: 'never',
         sandbox: 'read-only',
         baseInstructions: input.baseInstructions,
-        developerInstructions: CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
+        developerInstructions: input.threadMode === 'production-leaf'
+          ? CODEX_PRODUCTION_LEAF_DEVELOPER_INSTRUCTIONS
+          : input.threadMode === 'production-director'
+            ? CODEX_PRODUCTION_DIRECTOR_DEVELOPER_INSTRUCTIONS
+            : CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
         ephemeral: false,
         historyMode: 'paginated',
         environments: [],
@@ -205,7 +227,11 @@ export class CodexAgentRuntime {
         approvalPolicy: 'never',
         sandbox: 'read-only',
         baseInstructions: input.baseInstructions,
-        developerInstructions: CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
+        developerInstructions: input.threadMode === 'production-leaf'
+          ? CODEX_PRODUCTION_LEAF_DEVELOPER_INSTRUCTIONS
+          : input.threadMode === 'production-director'
+            ? CODEX_PRODUCTION_DIRECTOR_DEVELOPER_INSTRUCTIONS
+            : CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
         runtimeWorkspaceRoots: [],
         excludeTurns: true,
       };
@@ -247,11 +273,13 @@ export class CodexAgentRuntime {
         const rootThreadId = state.threadRoots.get(input.threadId) ?? input.threadId;
         await state.eventQueues.get(rootThreadId);
         const text = state.deltas.get(key) ?? '';
+        const collaborationViolation = state.collaborationViolations.get(input.threadId) ?? null;
+        state.collaborationViolations.delete(input.threadId);
         return {
           turnId: completed.turn.id,
           status: completed.turn.status,
           text,
-          error: completed.turn.error ? JSON.stringify(completed.turn.error) : null,
+          error: collaborationViolation ?? (completed.turn.error ? JSON.stringify(completed.turn.error) : null),
         };
       } finally {
         state.activeTurns.delete(input.threadId);
@@ -371,6 +399,8 @@ export class CodexAgentRuntime {
         state.threadRoots.delete(candidate);
         state.threadChildren.delete(candidate);
         state.agents.delete(candidate);
+        state.threadModes.delete(candidate);
+        state.collaborationViolations.delete(candidate);
         if (candidate !== rootThreadId) this.threadProfiles.delete(this.threadKey(userId, candidate));
         const keyPrefix = `${candidate}:`;
         for (const [key, waiter] of state.waiters) {
@@ -422,6 +452,8 @@ export class CodexAgentRuntime {
         state.threadRoots.delete(candidate);
         state.threadChildren.delete(candidate);
         state.agents.delete(candidate);
+        state.threadModes.delete(candidate);
+        state.collaborationViolations.delete(candidate);
         this.threadProfiles.delete(this.threadKey(userId, candidate));
       }
       for (const [agentId, trace] of state.agents) {
@@ -446,6 +478,7 @@ export class CodexAgentRuntime {
   ): void {
     this.threadProfiles.set(this.threadKey(input.userId, threadId), profile);
     state.threadRoots.set(threadId, threadId);
+    state.threadModes.set(threadId, input.threadMode ?? 'director');
     state.efforts.set(threadId, input.reasoningEffort);
     state.models.set(threadId, input.modelId);
     if (input.toolHandler) state.toolHandlers.set(threadId, input.toolHandler);
@@ -479,17 +512,19 @@ export class CodexAgentRuntime {
       observers: new Map(),
       eventQueues: new Map(),
       agents: new Map(),
+      threadModes: new Map(),
+      collaborationViolations: new Map(),
       processedCollaborationItems: new Map(),
       collaborationReconciliations: new Map(),
       compactionWaiters: new Map(),
     };
     this.clients.set(client, state);
-    client.onNotification((method, params) => this.receiveNotification(state, method, params));
+    client.onNotification((method, params) => this.receiveNotification(state, client, method, params));
     client.setRequestHandler((method, params) => this.handleServerRequest(state, client, method, params));
     return state;
   }
 
-  private receiveNotification(state: ClientState, method: string, params: unknown): void {
+  private receiveNotification(state: ClientState, client: CodexAppServerClient, method: string, params: unknown): void {
     if (method === 'thread/compacted') {
       const notification = params as ContextCompactedNotification;
       const waiter = state.compactionWaiters.get(notification.threadId);
@@ -549,7 +584,7 @@ export class CodexAgentRuntime {
       if (this.isModelActivityItem(notification.item)) {
         this.markActivity(state, this.turnKey(notification.threadId, notification.turnId));
       }
-      this.receiveThreadItem(state, notification.item, 'started');
+      this.receiveThreadItem(state, client, notification.item, 'started');
       return;
     }
     if (method === 'item/completed') {
@@ -582,7 +617,7 @@ export class CodexAgentRuntime {
           }
         }
       }
-      this.receiveThreadItem(state, notification.item, 'completed');
+      this.receiveThreadItem(state, client, notification.item, 'completed');
       return;
     }
     if (method === 'thread/tokenUsage/updated') {
@@ -646,10 +681,55 @@ export class CodexAgentRuntime {
     });
   }
 
-  private receiveThreadItem(state: ClientState, item: ThreadItem, lifecycle: 'started' | 'completed'): void {
+  private receiveThreadItem(
+    state: ClientState,
+    client: CodexAppServerClient,
+    item: ThreadItem,
+    lifecycle: 'started' | 'completed',
+  ): void {
     if (item.type === 'collabAgentToolCall') {
       const rootThreadId = state.threadRoots.get(item.senderThreadId) ?? item.senderThreadId;
       const processedItems = state.processedCollaborationItems.get(rootThreadId) ?? new Set<string>();
+      const productionTrace = state.agents.get(item.senderThreadId);
+      const senderMode = state.threadModes.get(item.senderThreadId);
+      const isProductionLeaf = senderMode === 'production-leaf'
+        || productionTrace?.taskPrompt.startsWith('[UVB_ASSIGNMENT:') === true;
+      const isProductionDirector = senderMode === 'production-director';
+      const productionGuardKey = `production-collaboration:${item.id}`;
+      if (processedItems.has(productionGuardKey)) return;
+      if (isProductionLeaf || isProductionDirector) {
+        const toolName = this.collaborationToolName(item.tool);
+        const code = isProductionDirector
+          ? 'PRODUCTION_DIRECTOR_NATIVE_COLLABORATION_FORBIDDEN'
+          : 'PRODUCTION_LEAF_COLLABORATION_FORBIDDEN';
+        const error = isProductionDirector
+          ? `${code}: Production Plan 的 Root Director 必须通过 production.prepareAssignment 调度专家，不得调用 ${toolName}`
+          : `${code}: 制片专家不得调用 ${toolName}，必须直接返回签发 Schema 对应的单一 JSON 对象`;
+        state.collaborationViolations.set(item.senderThreadId, error);
+        this.emitCollaboration(state, rootThreadId, {
+          type: 'tool.failed',
+          payload: {
+            role: 'subagent',
+            agentId: item.senderThreadId,
+            agentName: productionTrace?.name ?? '制片专家',
+            callId: item.id,
+            name: toolName,
+            tool: toolName,
+            status: 'failed',
+            receiverAgentIds: item.receiverThreadIds,
+            input: {},
+            modelId: item.model,
+            reasoningEffort: item.reasoningEffort,
+            code,
+            message: error,
+          },
+        });
+        if (productionTrace) this.completeAgent(state, item.senderThreadId, productionTrace, 'failed', error);
+        this.interruptForbiddenProductionCollaboration(state, client, item);
+        processedItems.add(productionGuardKey);
+        state.processedCollaborationItems.set(rootThreadId, processedItems);
+        return;
+      }
       const processedKey = `${lifecycle}:${item.id}`;
       if (processedItems.has(processedKey)) return;
       const failedAgentIds: string[] = [];
@@ -912,7 +992,7 @@ export class CodexAgentRuntime {
         }, 10_000);
         for (const entry of page.data) {
           if (entry.item.type === 'collabAgentToolCall') {
-            this.receiveThreadItem(state, entry.item, entry.item.status === 'inProgress' ? 'started' : 'completed');
+            this.receiveThreadItem(state, client, entry.item, entry.item.status === 'inProgress' ? 'started' : 'completed');
           } else if (entry.item.type === 'subAgentActivity') {
             const childRootThreadId = state.threadRoots.get(entry.item.agentThreadId) ?? rootThreadId;
             state.threadRoots.set(entry.item.agentThreadId, childRootThreadId);
@@ -927,7 +1007,7 @@ export class CodexAgentRuntime {
             if (entry.item.kind === 'completed') {
               await this.restoreCompletedAgentResult(client, entry.item.agentThreadId, trace);
             }
-            this.receiveThreadItem(state, entry.item, 'completed');
+            this.receiveThreadItem(state, client, entry.item, 'completed');
           }
         }
         cursor = page.nextCursor;
@@ -961,6 +1041,19 @@ export class CodexAgentRuntime {
       if (typeof turn.durationMs === 'number') trace.durationMs = turn.durationMs;
     } catch {
       // Lifecycle recovery must remain available when an old child rollout cannot be read.
+    }
+  }
+
+  private interruptForbiddenProductionCollaboration(
+    state: ClientState,
+    client: CodexAppServerClient,
+    item: Extract<ThreadItem, { type: 'collabAgentToolCall' }>,
+  ): void {
+    const threadIds = new Set([item.senderThreadId, ...item.receiverThreadIds]);
+    for (const threadId of threadIds) {
+      const turnId = state.activeTurns.get(threadId);
+      if (!turnId) continue;
+      void client.request('turn/interrupt', { threadId, turnId }).catch(() => undefined);
     }
   }
 
