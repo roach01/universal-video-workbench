@@ -2790,7 +2790,7 @@ export class AgentSessionsService {
         '你是根 Director，负责决定、调度、验收和向用户解释；专业子 Agent 只提交结构化 Artifact，画布由确定性编译器落地。',
         `只使用这些业务工具：${toolNames}。低层节点增删改和 production.update 在本档位不可用。`,
         `当前计划 ${productionPlan.id}，档位 ${productionPlan.routing.profile}；只调度：${productionPlan.routing.assignments.map((assignment) => assignment.role).join('、') || '无专业角色'}。`,
-        `每次专业分工调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}；该调用由应用层直接启动隔离专家、强制 JSON Schema 并完成入库。你不得再为类型化角色调用原生 spawnAgent，也不会看到内部完整 taskPrompt。`,
+        `每次专业分工调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}，只需指定角色；应用层会按角色自动选取已采纳的精确上游 Artifact、启动隔离专家、强制 JSON Schema 并完成入库。你不得手工接线 Artifact 依赖，不得为类型化角色调用原生 spawnAgent，也不会看到内部完整 taskPrompt。`,
         `工具成功返回 Artifact 或 Review ID 后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
         `全部当前 Artifact 经独立 Critic 审查并处置问题后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
         `随后调用 ${tool('canvas_commit_production_plan', 'canvas.commitProductionPlan')} mode=preview。只依据返回的 GateIssue 修订；不要手工计算节点 ID、连线、mention、H3 媒体编号或拆批。`,
@@ -3008,7 +3008,7 @@ export class AgentSessionsService {
         reasonCodes: assignment.reasonCodes,
         profileVersion: assignment.profileVersion,
       })),
-      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → CONTINUITY_DESIGNER/EDITOR → CINEMATOGRAPHER → PROMPT_AUTHOR → CRITIC 的依赖顺序推进。CONTINUITY_DESIGNER 与 EDITOR 逻辑上可并行，但 production.prepareAssignment 当前是同步调用，必须依次执行且不得向用户宣称正在并行。每次调用都会由应用层完成隔离专家运行和 Schema 校验；不得使用原生协作工具。同一角色失败后最多用同一完整依赖集重试一次；禁止删减必需 Artifact、排列组合输入或用新 assignment 绕过重试上限，稳定运行时错误应停止并提出一个阻塞问题。',
+      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → CONTINUITY_DESIGNER/EDITOR → CINEMATOGRAPHER → PROMPT_AUTHOR → CRITIC 的依赖顺序推进。CONTINUITY_DESIGNER 与 EDITOR 逻辑上可并行，但 production.prepareAssignment 当前是同步调用，必须依次执行且不得向用户宣称正在并行。每次调用只指定角色；应用层自动选取该角色所需的已采纳 Artifact，并完成隔离专家运行与 Schema 校验。不得手工接线依赖或使用原生协作工具。同一角色失败后最多由同一服务端依赖集重试一次；不得用新 assignment 绕过重试上限，稳定运行时错误应停止并提出一个阻塞问题。',
     };
   }
 

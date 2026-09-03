@@ -90,7 +90,7 @@ function fixture() {
     content: {
       schemaVersion: 'prompt-package.video.v1', mediaType: 'VIDEO', shotId: 'shot-1', nodeStableKey: 'shot:shot-1:video', provider: 'autodl', modelId: 'minimax_h3_lightx2v_v5',
       aspectRatio: '16:9', resolution: '768p', generationDurationMs: 5_000, generationCount: 1,
-      references: [{ sourceKind: 'ARTIFACT', sourceId: 'prompt-image-1', role: 'keyframe', continuityKey: null, description: '本镜关键画面', targetToken: 'compiler-owned' }],
+      references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'shot:shot-1:keyframe', role: 'keyframe', continuityKey: null, description: '本镜关键画面', targetToken: 'compiler-owned' }],
       sections: {
         subject_definitions: 'The courier and partner keep stable identities.', summary: 'A courier hands over an envelope in the rain.',
         retention_analysis: 'Preserve identity and scene geometry.', detailed_description: 'At 0s the courier already holds the envelope. From 0-2s the hand rises; from 2-4.5s the partner takes it; from 4.5-5s hold the final state.',
@@ -166,7 +166,7 @@ describe('ProductionPlanCompiler', () => {
     const second = compiler.compile(input);
 
     expect(second).toEqual(first);
-    expect(first.mutation.compileHash).toBe('f91f721cf164fab24ddffc970212d9dc67cdc1fb1599b33325661e7d8408ff11');
+    expect(first.mutation.compileHash).toBe('8b7f99faff1a473b44892276b8f8f849131c614e7e51a46d9f09a8e4b783b50e');
     expect(first.mutation.summary).toMatchObject({ createNodes: 5, updateNodes: 0, deleteNodes: 0, shotCount: 1, totalDurationMs: 5_000, destructive: false });
     expect(first.mutation.summary.timeline).toEqual([{
       shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000,

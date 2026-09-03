@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ProductionPlanRepository } from '../src/agent-production/production-plan.repository.js';
+import {
+  canonicalSpecialistArtifactKey,
+  ProductionPlanRepository,
+} from '../src/agent-production/production-plan.repository.js';
 import { hashProductionValue } from '../src/agent-production/production-hash.js';
 
 const sha = (character: string) => character.repeat(64);
@@ -55,6 +58,14 @@ function transactionHarness(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ProductionPlanRepository', () => {
+  it('derives stable specialist artifact keys from semantic content instead of model output', () => {
+    expect(canonicalSpecialistArtifactKey('STORY', story)).toBe('story:main');
+    expect(canonicalSpecialistArtifactKey('SHOT_PLAN', { shotId: 'shot-1' })).toBe('shot:shot-1');
+    expect(canonicalSpecialistArtifactKey('PROMPT_PACKAGE', { nodeStableKey: 'shot:shot-1:keyframe' }))
+      .toBe('prompt:shot:shot-1:keyframe');
+    expect(canonicalSpecialistArtifactKey('PROMPT_PACKAGE', { nodeStableKey: 'x'.repeat(200) })).toHaveLength(112);
+  });
+
   it('creates an immutable first plan revision with a deterministic hash and routing event', async () => {
     const transaction = transactionHarness();
     const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };

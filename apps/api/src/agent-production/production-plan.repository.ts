@@ -44,6 +44,25 @@ const schemaVersions: Record<ProductionArtifactKind, string> = {
   PROMPT_PACKAGE: 'prompt-package.v1',
 };
 
+function boundedArtifactKey(prefix: string, semanticId: string): string {
+  const raw = `${prefix}:${semanticId}`;
+  if (raw.length <= 128) return raw;
+  return `${prefix}:${semanticId.slice(0, 88)}:${hashProductionValue(raw).slice(0, 16)}`;
+}
+
+export function canonicalSpecialistArtifactKey(kind: ProductionArtifactKind, content: unknown): string {
+  const record = content && typeof content === 'object' && !Array.isArray(content)
+    ? content as Record<string, unknown>
+    : {};
+  switch (kind) {
+    case 'STORY': return 'story:main';
+    case 'ASSET_BIBLE': return 'asset-bible:main';
+    case 'EDIT_PLAN': return 'edit-plan:main';
+    case 'SHOT_PLAN': return boundedArtifactKey('shot', String(record.shotId ?? 'unknown'));
+    case 'PROMPT_PACKAGE': return boundedArtifactKey('prompt', String(record.nodeStableKey ?? 'unknown'));
+  }
+}
+
 export interface CreateProductionPlanRevisionInput {
   state: ProductionPlanState;
   request: ProductionPlanV1['request'];
@@ -325,7 +344,7 @@ export class ProductionPlanRepository {
           const record = await this.createArtifactRecord(transaction, {
             sessionId,
             originPlanId: assignment.planId,
-            artifactKey: item.artifactKey,
+            artifactKey: canonicalSpecialistArtifactKey(assignment.outputKind as ProductionArtifactKind, content),
             kind: assignment.outputKind as ProductionArtifactKind,
             authorRole: assignment.role as ProductionRole,
             authorThreadId: childThreadId,

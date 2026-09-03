@@ -11,6 +11,8 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     completeAssignment: vi.fn().mockResolvedValue({ id: 'assignment-1', status: 'FAILED' }),
     createAssignment: vi.fn(),
     listAssignments: vi.fn().mockResolvedValue([]),
+    listArtifacts: vi.fn().mockResolvedValue([]),
+    listReviews: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
   const serverConfig = { getFeatureFlags: () => ({ agentProductionPlanV1: 'on', agentProductionMediaQc: false }) };
@@ -75,9 +77,9 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
           }],
         },
       }),
-      getAcceptedArtifacts: vi.fn().mockResolvedValue([
-        { id: 'story-1', kind: 'STORY' },
-        { id: 'bible-1', kind: 'ASSET_BIBLE' },
+      listArtifacts: vi.fn().mockResolvedValue([
+        { id: 'story-1', kind: 'STORY', status: 'ACCEPTED' },
+        { id: 'bible-1', kind: 'ASSET_BIBLE', status: 'ACCEPTED' },
       ]),
       createAssignment: vi.fn(),
     });
@@ -86,7 +88,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       'user-1',
       'session-1',
       'plan-1',
-      { role: 'CINEMATOGRAPHER', inputArtifactIds: ['story-1', 'bible-1'] },
+      { role: 'CINEMATOGRAPHER' },
       {
         focusedNodeIds: [],
         availableAssetFacts: [],
@@ -94,6 +96,52 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       },
     )).rejects.toMatchObject({ code: 'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED' });
     expect(plans.createAssignment).not.toHaveBeenCalled();
+  });
+
+  it('selects the exact accepted dependencies for a role instead of asking the Director to wire artifact ids', async () => {
+    const createAssignment = vi.fn().mockImplementation(async (_userId, _sessionId, _planId, input) => ({
+      assignment: { id: input.id, role: input.role, attempt: 1 },
+      taskPrompt: input.taskPrompt,
+    }));
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1', revision: 1, planHash: 'a'.repeat(64),
+        request: {
+          originalPrompt: '制作一个雨夜短片', targetDurationMs: 8_000,
+          aspectRatio: '16:9', requestedProvider: null,
+        },
+        routing: {
+          profile: 'MULTI_SHOT',
+          assignments: [{
+            role: 'EDITOR', required: true, outputKind: 'EDIT_PLAN',
+            profileVersion: 'editor-rhythm.v1', reasonCodes: ['GLOBAL_RHYTHM_REQUIRED'],
+          }],
+        },
+      }),
+      listArtifacts: vi.fn().mockResolvedValue([
+        { id: 'story-1', kind: 'STORY', status: 'ACCEPTED', content: story, contentHash: 'b'.repeat(64) },
+        { id: 'bible-1', kind: 'ASSET_BIBLE', status: 'ACCEPTED', content: {}, contentHash: 'c'.repeat(64) },
+        { id: 'old-story', kind: 'STORY', status: 'INVALIDATED', content: story, contentHash: 'd'.repeat(64) },
+      ]),
+      createAssignment,
+    });
+
+    await service.prepareAssignment(
+      'user-1',
+      'session-1',
+      'plan-1',
+      { role: 'EDITOR' },
+      {
+        focusedNodeIds: [],
+        availableAssetFacts: [],
+        generationDefaults: { text: null, image: null, video: null },
+      },
+    );
+
+    expect(createAssignment).toHaveBeenCalledWith('user-1', 'session-1', 'plan-1', expect.objectContaining({
+      role: 'EDITOR',
+      inputArtifactIds: ['story-1'],
+    }));
   });
 
   it('includes the exact prior output error in the one permitted retry prompt', async () => {
@@ -117,7 +165,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
           }],
         },
       }),
-      getAcceptedArtifacts: vi.fn().mockResolvedValue([]),
+      listArtifacts: vi.fn().mockResolvedValue([]),
       listAssignments: vi.fn().mockResolvedValue([{
         planId: 'plan-1', role: 'STORY_EDITOR', status: 'FAILED',
         inputArtifactIds: [], errorMessage: priorError,
@@ -129,7 +177,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       'user-1',
       'session-1',
       'plan-1',
-      { role: 'STORY_EDITOR', inputArtifactIds: [] },
+      { role: 'STORY_EDITOR' },
       {
         focusedNodeIds: [],
         availableAssetFacts: [],
@@ -140,6 +188,58 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(result.attempt).toBe(2);
     expect(result.taskPrompt).toContain(priorError);
     expect(result.taskPrompt).toContain('本次必须针对该精确错误重新输出完整 JSON');
+  });
+
+  it('feeds current independent review issues back to the role that authored the artifact', async () => {
+    const createAssignment = vi.fn().mockImplementation(async (_userId, _sessionId, _planId, input) => ({
+      assignment: { id: input.id, role: input.role, attempt: 2 },
+      taskPrompt: input.taskPrompt,
+    }));
+    const currentStory = {
+      id: 'story-1', kind: 'STORY', status: 'ACCEPTED', authorRole: 'STORY_EDITOR',
+      content: story, contentHash: 'b'.repeat(64), invalidationReason: null,
+    };
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1', revision: 1, planHash: 'a'.repeat(64),
+        request: {
+          originalPrompt: '制作一个雨夜短片', targetDurationMs: 8_000,
+          aspectRatio: '16:9', requestedProvider: null,
+        },
+        routing: {
+          profile: 'MULTI_SHOT',
+          assignments: [{
+            role: 'STORY_EDITOR', required: true, outputKind: 'STORY',
+            profileVersion: 'story-editor.v1', reasonCodes: ['STORY_REQUIRED'],
+          }],
+        },
+      }),
+      listArtifacts: vi.fn().mockResolvedValue([currentStory]),
+      listReviews: vi.fn().mockResolvedValue([{
+        targetArtifactId: 'story-1', targetContentHash: 'b'.repeat(64), verdict: 'CHANGES_REQUIRED',
+        issues: [{
+          severity: 'MAJOR', code: 'ENDING_UNCLEAR', targetPath: 'content.ending',
+          message: '结尾动作没有完成。', suggestedFix: '明确纸船被拾起。',
+        }],
+      }]),
+      createAssignment,
+    });
+
+    const result = await service.prepareAssignment(
+      'user-1',
+      'session-1',
+      'plan-1',
+      { role: 'STORY_EDITOR' },
+      {
+        focusedNodeIds: [],
+        availableAssetFacts: [],
+        generationDefaults: { text: null, image: null, video: null },
+      },
+    );
+
+    expect(result.taskPrompt).toContain('独立 Critic 对你当前已采纳版本的定向修订反馈');
+    expect(result.taskPrompt).toContain('ENDING_UNCLEAR');
+    expect(result.taskPrompt).toContain('明确纸船被拾起');
   });
 
   it('binds the exact server-issued prompt to one application worker thread', async () => {
@@ -158,7 +258,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       type: 'agent.completed',
       payload: {
         threadId: 'child-1', task: prompt,
-        output: JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] }),
+        output: JSON.stringify({ artifacts: [{ content: story }] }),
       },
     });
     expect(result).toMatchObject({ handled: true, assignmentId: 'assignment-1', status: 'SUCCEEDED', artifactIds: ['artifact-1'] });

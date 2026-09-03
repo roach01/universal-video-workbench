@@ -52,26 +52,26 @@ const imagePrompt = {
 
 describe('ProductionRoleProfileRegistry', () => {
   it('parses a strict specialist artifact batch', () => {
-    const output = registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] }));
-    expect(output).toMatchObject({ artifacts: [{ artifactKey: 'story:main', content: { title: '夜班车' } }] });
+    const output = registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: story }] }));
+    expect(output).toMatchObject({ artifacts: [{ content: { title: '夜班车' } }] });
   });
 
   it('accepts one enclosing json fence but rejects explanatory prose', () => {
-    expect(registry.parseOutput('STORY_EDITOR', `\`\`\`json\n${JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] })}\n\`\`\``))
+    expect(registry.parseOutput('STORY_EDITOR', `\`\`\`json\n${JSON.stringify({ artifacts: [{ content: story }] })}\n\`\`\``))
       .toHaveProperty('artifacts');
-    expect(() => registry.parseOutput('STORY_EDITOR', `这是结果：${JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] })}`))
+    expect(() => registry.parseOutput('STORY_EDITOR', `这是结果：${JSON.stringify({ artifacts: [{ content: story }] })}`))
       .toThrowError(expect.objectContaining({ code: 'PRODUCTION_ROLE_OUTPUT_NOT_JSON' }));
   });
 
   it('ignores provider trailer text after one complete root object without repairing malformed JSON', () => {
-    const valid = JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] });
+    const valid = JSON.stringify({ artifacts: [{ content: story }] });
     expect(registry.parseOutput('STORY_EDITOR', `${valid}<provider:end>`)).toHaveProperty('artifacts');
     expect(() => registry.parseOutput('STORY_EDITOR', `${valid.slice(0, -2)}<provider:end>`))
       .toThrowError(expect.objectContaining({ code: 'PRODUCTION_ROLE_OUTPUT_NOT_JSON' }));
   });
 
   it('returns precise schema paths for malformed output', () => {
-    expect(() => registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: { title: '缺字段' } }] })))
+    expect(() => registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: { title: '缺字段' } }] })))
       .toThrowError(expect.objectContaining({ code: 'PRODUCTION_ROLE_OUTPUT_INVALID', message: expect.stringContaining('artifacts.0.content') }));
   });
 
@@ -135,13 +135,12 @@ describe('ProductionRoleProfileRegistry', () => {
   it('rejects a schema-valid prompt package that changes the configured generation target', () => {
     expect(() => registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
       artifacts: [{
-        artifactKey: 'shot:shot-1:keyframe',
         content: { ...imagePrompt, providerConfigId: null, modelId: null },
       }],
     }), generationTargets)).toThrowError(expect.objectContaining({ code: 'PRODUCTION_GENERATION_TARGET_MISMATCH' }));
 
     expect(registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
-      artifacts: [{ artifactKey: 'shot:shot-1:keyframe', content: imagePrompt }],
+      artifacts: [{ content: imagePrompt }],
     }), generationTargets)).toHaveProperty('artifacts');
   });
 });
