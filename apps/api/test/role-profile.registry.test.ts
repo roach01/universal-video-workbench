@@ -29,6 +29,13 @@ describe('ProductionRoleProfileRegistry', () => {
       .toThrowError(expect.objectContaining({ code: 'PRODUCTION_ROLE_OUTPUT_NOT_JSON' }));
   });
 
+  it('ignores provider trailer text after one complete root object without repairing malformed JSON', () => {
+    const valid = JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: story }] });
+    expect(registry.parseOutput('STORY_EDITOR', `${valid}<provider:end>`)).toHaveProperty('artifacts');
+    expect(() => registry.parseOutput('STORY_EDITOR', `${valid.slice(0, -2)}<provider:end>`))
+      .toThrowError(expect.objectContaining({ code: 'PRODUCTION_ROLE_OUTPUT_NOT_JSON' }));
+  });
+
   it('returns precise schema paths for malformed output', () => {
     expect(() => registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ artifactKey: 'story:main', content: { title: '缺字段' } }] })))
       .toThrowError(expect.objectContaining({ code: 'PRODUCTION_ROLE_OUTPUT_INVALID', message: expect.stringContaining('artifacts.0.content') }));

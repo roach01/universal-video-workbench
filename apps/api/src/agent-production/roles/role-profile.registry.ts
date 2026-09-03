@@ -213,7 +213,31 @@ export class ProductionRoleProfileRegistry {
   private extractJson(rawOutput: string): string {
     const trimmed = rawOutput.trim();
     const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu);
-    return fenced?.[1]?.trim() ?? trimmed;
+    const candidate = fenced?.[1]?.trim() ?? trimmed;
+    if (!candidate.startsWith('{')) return candidate;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = 0; index < candidate.length; index += 1) {
+      const character = candidate[index]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === '\\') escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') {
+        inString = true;
+        continue;
+      }
+      if (character === '{') depth += 1;
+      else if (character === '}') {
+        depth -= 1;
+        if (depth === 0) return candidate.slice(0, index + 1);
+      }
+    }
+    return candidate;
   }
 
 }
