@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseSkillMarkdown, type ParsedSkill } from '../src/skills/skill-parser.js';
 import { SkillsService } from '../src/skills/skills.service.js';
-import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 
 describe('SkillsService resource snapshots', () => {
   it('backfills bundled resources into a legacy Skill version without changing its id', async () => {
@@ -45,7 +45,7 @@ describe('SkillsService resource snapshots', () => {
     const prisma = { skill: { findMany: vi.fn().mockResolvedValue([]) } };
     const service = new SkillsService(prisma as never, {} as never, {} as never);
 
-    await expect(service.list('user-1')).resolves.toEqual([
+    await expect(service.list('user-1')).resolves.toEqual(expect.arrayContaining([
       expect.objectContaining({
         id: MINIMAX_H3_SYSTEM_SKILL.id,
         name: 'h3-prompt-writing',
@@ -53,7 +53,14 @@ describe('SkillsService resource snapshots', () => {
         readOnly: true,
         versions: [expect.objectContaining({ id: MINIMAX_H3_SYSTEM_SKILL.version.id, sourceType: 'SYSTEM' })],
       }),
-    ]);
+      expect.objectContaining({
+        id: MV_PRODUCTION_SYSTEM_SKILL.id,
+        name: 'mv-production-directing',
+        enabled: true,
+        readOnly: true,
+        versions: [expect.objectContaining({ id: MV_PRODUCTION_SYSTEM_SKILL.version.id, sourceType: 'SYSTEM' })],
+      }),
+    ]));
   });
 
   it('rejects installing a user copy over a source-owned system Skill', async () => {

@@ -768,7 +768,7 @@ function compileMinimaxH3ProductionPrompt(
     populated(variables.dialogue) ? `Dialogue: ${variables.dialogue}` : '',
     'Start directly in the selected location and initial action state. Do not add an establishing prelude, travel shot, montage, cutaway, or transition from another location.',
     'Reference pictures are identity, scene, prop, or composition references only; they do not prescribe an opening action or a motion path.',
-    'Use one continuous shot and one primary camera move unless the authored shot explicitly requires a cut.',
+    'Follow the authored shot structure exactly. Keep one motivated primary camera move per shot; do not add unplanned cuts, and do not force a continuous take when authored time blocks specify motivated cuts.',
     'Complete only the authored action chain, then keep the final state stable for roughly the last 0.5 seconds.',
   ].filter(Boolean));
   const sound = productionConstraintBlock('Inherited sound constraints:', [

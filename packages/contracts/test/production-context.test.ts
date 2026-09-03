@@ -239,7 +239,8 @@ describe('production context compilation', () => {
       'Keep identity and vehicle geometry stable.',
       '',
       'detailed_description:',
-      'The driver opens the door and looks back.',
+      '[Shot 1] The driver opens the door and looks back.',
+      '[Shot 2] At 00:04.000, cut closer as the passenger reaches the car.',
       '',
       'overall_soundscape:',
       'Footsteps and two car-door sounds.',
@@ -276,6 +277,8 @@ describe('production context compilation', () => {
     expect(compiled.prompt.startsWith('subject_definitions:')).toBe(true);
     expect(compiled.prompt).toContain('Selected location: 地下车库 — 地下车库深处通道');
     expect(compiled.prompt).toContain('Start directly in the selected location and initial action state');
+    expect(compiled.prompt).toContain('[Shot 2] At 00:04.000');
+    expect(compiled.prompt).not.toContain('Use one continuous shot');
     expect(compiled.prompt).not.toContain('地点条目：雨夜高架');
     expect(compiled.prompt).not.toMatch(/^视觉风格：/);
   });

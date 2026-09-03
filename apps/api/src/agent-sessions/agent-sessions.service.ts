@@ -30,6 +30,7 @@ import {
   type GenerationDefaults,
 } from '@uvb/contracts';
 import { z } from 'zod';
+import Mustache from 'mustache';
 import { CodexProviderService } from '../agent-providers/codex-provider.service.js';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -44,7 +45,8 @@ import type { JsonValue } from '../codex/generated/serde_json/JsonValue.js';
 import type { DynamicToolSpec } from '../codex/generated/v2/DynamicToolSpec.js';
 import type { CodexRuntimeProfile } from '../codex/codex-runtime.manager.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { SYSTEM_SKILLS, systemSkillVersionById } from '../skills/system-skills.js';
+import { renderSkillResources } from '../skills/skill-resources.js';
+import { MV_PRODUCTION_SYSTEM_SKILL, SYSTEM_SKILLS, systemSkillVersionById } from '../skills/system-skills.js';
 import { TextProviderConfigsService } from '../text-provider-configs/text-provider-configs.service.js';
 import { AgentSessionStore, type AgentToolBinding } from './agent-session.store.js';
 
@@ -1685,6 +1687,19 @@ export class AgentSessionsService {
     if (rhythmVideos.length >= 3 && maxDurationVideos.length / rhythmVideos.length >= 0.8) {
       corrections.push(`AutoDL 视频时长需要按镜头节奏分配，不能统一拉满 15 秒；当前 ${maxDurationVideos.length}/${rhythmVideos.length} 个节点为 15 秒。短反应/插入镜头通常 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒。`);
     }
+    const musicVideoOverviewText = graph.nodes
+      .filter((node) => node.type === 'input.text')
+      .map((node) => `${node.name}\n${node.config.text}`)
+      .join('\n');
+    const explicitOneTake = /(?:主结构|结构|形式|类型|采用|选择|使用)\s*[:：]?\s*(?:一镜到底|one[-\s]?take|continuous[-\s]+long[-\s]+take)/i.test(musicVideoOverviewText)
+      && !/(?:不是|非|不要|禁止|拒绝)\s*(?:采用|使用)?\s*(?:一镜到底|one[-\s]?take)/i.test(musicVideoOverviewText);
+    const longDurationVideos = rhythmVideos.filter((node) => node.config.durationSeconds >= 11);
+    if (musicVideoWorkflow
+      && !explicitOneTake
+      && rhythmVideos.length >= 6
+      && longDurationVideos.length / rhythmVideos.length >= 0.7) {
+      corrections.push(`MV 生成片段与编辑镜头不能一比一铺满整首歌；当前 ${longDurationVideos.length}/${rhythmVideos.length} 个 AutoDL 节点为 11–15 秒长片段。除非概览明确选择一镜到底型，否则应从音乐切点和动作预算反推时长：5–6 秒用于反应/插入，6–8 秒用于单次互动，8–11 秒用于双节拍互动，12–15 秒只用于真实长动作链。`);
+    }
 
     const incoming = new Map<string, string[]>();
     for (const edge of graph.edges) incoming.set(edge.target, [...(incoming.get(edge.target) ?? []), edge.source]);
@@ -2412,13 +2427,13 @@ export class AgentSessionsService {
       '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',
       '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。当前 ComfyUI 不区分首帧和尾帧，人物、服装和物件用 subject，场景用 scene，关键画面与构图统一用 keyframe，动作视频用 motion，声音用 audio；严禁 first-frame 和 last-frame。',
       'MiniMax H3 视频工作流中的每个图片输入按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“<Subject N> is ... derived from <Picture N>”；两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
-      '多参考 H3 的节点局部提示词依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。六段字段名以及镜头、动作、物理反应使用清晰英文，对白保留原语言。detailed_description 必须先写 0 秒已经成立的地点、站位、朝向、手中物与动静状态，再用连续、不重叠的时间段覆盖 config.durationSeconds，最后约 0.5 秒保持稳定终态；默认一个连续镜头、一个主运镜和一条主动作链，不得补前史、建立镜头、蒙太奇或其他地点转场。视觉风格与镜头语言基线由编译器注入，不在节点原始提示词中重复；retention_analysis 说明非 style 参考不转移原图画风。全能参考的 <Picture N> 不绑定具体时间，静态图片不是动作或运镜参考，只有 <Video N> motion 引用才提供时间运动参考。',
+      '多参考 H3 的节点局部提示词依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。六段字段名以及镜头、动作、物理反应使用清晰英文，对白保留原语言。detailed_description 必须先写 0 秒已经成立的地点、站位、朝向、手中物与动静状态，再用连续、不重叠的时间段覆盖 config.durationSeconds，最后约 0.5 秒保持稳定终态；按已选 MV/短剧结构使用连续镜头或有动机的 multi-shot，每个内部镜头只设一个主运镜。5–8 秒单动作通常一镜，10 秒以上必须至少包含两个连续因果节拍或 2–3 个明确标时切镜；不得补前史、建立镜头、无动机蒙太奇或其他地点转场。视觉风格与镜头语言基线由编译器注入，不在节点原始提示词中重复；retention_analysis 说明非 style 参考不转移原图画风。全能参考的 <Picture N> 不绑定具体时间，静态图片不是动作或运镜参考，只有 <Video N> motion 引用才提供时间运动参考。',
       '静态关键帧只提供构图与视觉状态，不自动等于视频首帧。0 秒状态以节点 productionContext.firstFrameBlocking 为准：先写动作开始前或上一镜 END_STATE 已经成立的静止/承接状态，再发生本镜动作；只有明确承接上一镜惯性时才允许从运动中开始。',
       '每个新视频都显式填写 config.provider 及该 Provider 的模型/配置。用户明确指定 AutoDL 时，必须使用 provider=autodl 和 snapshot.autoDl.models 中的 autoDlModel，绝不能改用 ComfyUI、comfyUiConfigId 或 LibTV；AutoDL 未启用才向用户说明。用户明确指定其他 Provider 时同理，不得静默替换。',
       'AutoDL 模型没有 audio 输入或未实际连入 audio 引用时，不能要求模型继续、保留或同步指定原曲/音乐母版；non_diegetic_music 写 N/A，并注明母版音乐后期回铺，节点只生成必要的低电平叙事环境声。',
       `若一次创建超过 12 个原子操作，先用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'} 创建节点，再用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 和返回的真实 ID 补齐连线；只有共享变量确实需要组时才使用 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'}。临时 ID 绝不能跨工具调用复用。`,
       '组是共享变量的便利作用域，不是镜头、生成或校验前提。未分组的关键帧、视频与其他节点同样是有效生产拓扑。',
-      `生产视频必须一次只落一镜：每次 ${runtimeType === 'responses' ? 'canvas_create/canvas_group' : 'canvas.create/canvas.group'} 最多创建一个 shot.keyframe 和对应一个 shot.video/camera.preview。写完该镜的 locationId、characterIds、首帧调度、完整时间段、单一动作链、唯一主运镜和稳定终态，再检查引用与连线，之后才创建下一镜。人物、场景和道具基础锚点可以先批量创建。`,
+      `生产视频必须一次只落一个生成片段：每次 ${runtimeType === 'responses' ? 'canvas_create/canvas_group' : 'canvas.create/canvas.group'} 最多创建一个 shot.keyframe 和对应一个 shot.video/camera.preview。写完该片段的 locationId、characterIds、首帧调度、完整时间段、因果动作节拍和稳定终态；连续拍摄时设一个主运镜，multi-shot 时每个内部镜头各设一个主运镜。检查引用与连线后再创建下一段。人物、场景和道具基础锚点可以先批量创建。`,
       '图片节点局部提示词只定义画面是什么（角色、场景、本镜构图、光线）；视频节点局部提示词只定义画面怎么动（动作、本镜运镜、时序与连续性限制）。最终编译提示词会分别继承共享视觉规则与镜头语言，不要在原始提示词中复写，也不要让二者互相发明新画风或新机位。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个镜头只连接实际使用的人物穿搭、场景区域和剧情物件；视频连接关键帧和这些直接锚点，不要把锚点的原始制作素材再次扇入视频。',
       '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 provider、对应模型/配置、aspectRatio、resolution 与符合剪辑节奏的 durationSeconds。视频支持 5–15 秒：短反应/插入镜头通常 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，12–15 秒只给确实需要完整长动作链的镜头；禁止统一写成 15 秒。竖屏短剧通常选择 9:16，但以用户目标为准。',
       '绝不运行节点、调用生成 Provider、Shell、文件、数据库、网络或审批工具。',
@@ -2445,7 +2460,7 @@ export class AgentSessionsService {
     const askToolName = runtimeType === 'responses' ? 'user_ask' : 'user.ask';
     const createToolName = runtimeType === 'responses' ? 'canvas_create' : 'canvas.create';
     const storyWorkflowPolicy = workflowKind === 'music-video'
-      ? 'MV 生产模式：无需套用短剧故事确认，但第一镜前必须完成只读资产/道具审查；逐镜完成后必须由另一个只读子 Agent 做 H3 与连续性终审，画布始终只由 Director 写入。'
+      ? 'MV 生产模式：应用 productionSkill 选择结构并拆分编辑镜头与生成片段；无需套用短剧故事确认，但第一镜前必须完成只读资产/道具审查；逐镜完成后必须由另一个只读子 Agent 做 H3 与连续性终审，画布始终只由 Director 写入。'
       : workflowKind !== 'story-video'
         ? '非短剧/MV任务，按实际歧义决定是否提问或委派。'
         : storyApprovalRequired
@@ -2453,11 +2468,13 @@ export class AgentSessionsService {
           ? `协作确认模式：用户此前已确认下方 approvedStoryProposal。当前要求未改变故事结构时沿用它继续制作；若要改变剧本、人物目标、冲突、节拍或结局，必须重新完成只读子 Agent 审查并调用 ${askToolName} 让用户确认新版 proposal。`
           : `协作确认模式：逐轮对齐后，必须由你亲自编写提示词并完成只读子 Agent 剧本分析；再调用 ${askToolName} 的 purpose=story-approval 提交完整 proposal。用户确认前禁止任何生产画布写入。`
         : '用户已明确要求直接制作：可以跳过故事确认等待，但仍应自行判断是否委派只读子 Agent 做快速剧本审查，不得降低剧本和资产规划质量。';
+    const productionSkill = this.productionSkillContext(workflowKind, prompt);
     return JSON.stringify({
       request: prompt,
       ...(fallbackUserDirectives.length ? { recoveryContext: { priorUserDirectives: fallbackUserDirectives } } : {}),
       contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
       storyWorkflowPolicy,
+      ...(productionSkill ? { productionSkill } : {}),
       ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
       canvasDeliverable: isProductionVideoWorkflow(workflowKind)
         ? '一个完整的剧本/MV概览，并用 production 上下文保存项目常量与当前场景常量；保留用户引用资产。已有 asset.reference 足以固定人物身份时直接作为身份来源，不重复生成基础人物三视图；按需生成场景穿搭三视图。简单场景一个锚点，复杂场景按空间区域、关键交互区或状态变化使用多个锚点；为跨镜复用、推动情节、手持交互、状态变化或特写物件建立 prop.turnaround，状态变化道具同时定义状态 0/1。再逐镜建立一对 generate.image 关键帧与 generate.video，节点原始提示词只保存本镜差异。每镜只消费实际使用的直接锚点；非 style 参考不得改变画风。每个视频连接关键帧及本镜实际使用的一致性锚点，不递归连接锚点制作来源；在提示词中完整 @ 绑定它们，并按 Provider 实际输入顺序使用 MiniMax H3 的 Subject/Picture/Video/Audio 语义。各视频按节奏使用不同 durationSeconds，禁止统一拉满 15 秒。组只在多个节点共享变量时使用，分析阶段留在对话中。'
@@ -2465,7 +2482,7 @@ export class AgentSessionsService {
       referencedNodes,
       snapshot: context,
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
-      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一镜，每镜明确 locationId、实际 characterIds、初始调度、连续时间节拍、稳定终态与唯一主运镜或固定机位。让每个 shot.keyframe 通过 continuityKeys 和连线只消费本镜所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和本镜直接锚点，不递归连入锚点制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，并写出与 Provider 实际输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。使用 AutoDL 时只从 snapshot.autoDl.models 选择 id，合法标识已经提供，不向用户索取内部模型标识。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一个生成片段，每段明确 locationId、实际 characterIds、初始调度、连续时间节拍和稳定终态；连续片段只设一个主运镜，multi-shot 则为每个内部镜头分别设置一个主运镜。让每个 shot.keyframe 通过 continuityKeys 和连线只消费本段所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和本段直接锚点，不递归连入锚点制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，并写出与 Provider 实际输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。使用 AutoDL 时只从 snapshot.autoDl.models 选择 id，合法标识已经提供，不向用户索取内部模型标识。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
     });
   }
 
@@ -2478,9 +2495,11 @@ export class AgentSessionsService {
     storyApproved: boolean,
     approvedStoryProposal: AgentStoryProposal | undefined,
   ): string {
+    const productionSkill = this.productionSkillContext(workflowKind, prompt);
     return JSON.stringify({
       request: prompt,
       continuation: true,
+      ...(productionSkill ? { productionSkill } : {}),
       contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
       authoritativeState: {
         canvasRevision: context.canvas.revision,
@@ -2501,6 +2520,25 @@ export class AgentSessionsService {
       referencedNodes,
       instruction: '继续使用当前 Codex 持久线程中已经压缩和保留的任务上下文，不要重新执行已完成工作。数据库中的画布与制作设置是当前事实；写入前按需调用 canvas.inspect 或 production.inspect 核对最新状态。AutoDL 节点只能使用 generation.autoDl.models 中的 id；这些合法标识已经提供，不要再向用户索取内部模型标识。只处理本次新增请求，完成后调用 canvas.finish。',
     });
+  }
+
+  private productionSkillContext(workflowKind: CanvasWorkflowKind, input: string): {
+    name: string;
+    version: string;
+    instructions: string;
+  } | undefined {
+    if (workflowKind !== 'music-video') return undefined;
+    return {
+      name: MV_PRODUCTION_SYSTEM_SKILL.name,
+      version: MV_PRODUCTION_SYSTEM_SKILL.version.version,
+      instructions: [
+        Mustache.render(MV_PRODUCTION_SYSTEM_SKILL.version.promptTemplate, {
+          input,
+          upstream: '当前画布、制作上下文、资产和 Provider 能力以同一请求中的 snapshot 为准。',
+        }),
+        renderSkillResources(MV_PRODUCTION_SYSTEM_SKILL.version.resources),
+      ].filter(Boolean).join('\n\n'),
+    };
   }
 
   private finishToolName(runtimeType: AgentSelection['runtimeProfile']['type']): string {
