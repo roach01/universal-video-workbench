@@ -7,10 +7,12 @@ import { ServerConfigService } from '../src/server-config/server-config.service.
 const directories: string[] = [];
 
 function environment(dataDirectory: string) {
-  const values: Record<string, string> = {
+  const values: Record<string, string | boolean> = {
     SERVER_DATA_DIR: dataDirectory,
     SERVER_RUNTIME: 'local',
     TEXT_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+    AGENT_PRODUCTION_PLAN_V1: 'shadow',
+    AGENT_PRODUCTION_MEDIA_QC: false,
   };
   return { getOrThrow: (key: string) => values[key] } as never;
 }
@@ -53,7 +55,10 @@ describe('ServerConfigService', () => {
 
     const reloaded = new ServerConfigService(environment(directory));
     await reloaded.load();
-    expect(reloaded.getStatus()).toMatchObject({ state: 'READY', databaseKind: 'sqlite', storageKind: 'local' });
+    expect(reloaded.getStatus()).toMatchObject({
+      state: 'READY', databaseKind: 'sqlite', storageKind: 'local',
+      featureFlags: { agentProductionPlanV1: 'shadow', agentProductionMediaQc: false },
+    });
     expect(reloaded.decryptCredential(reloaded.requireConfig().imageProviders[0]!.credential!)).toBe('sk-image-provider-secret');
     await expect(reloaded.getNetworkPolicies()).resolves.toMatchObject({
       web: { corsOrigins: ['https://workbench.example.test'] },
