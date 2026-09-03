@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
 
 const sdk = vi.hoisted(() => ({
   baseUrls: [] as Array<string | undefined>,
@@ -253,7 +254,7 @@ describe('ComfyUiService', () => {
     await service.submit('http://127.0.0.1:8188', workflow, {
       prompt: '新的提示词',
       promptBinding,
-      assets: [{ binding: imageBinding, filePath: new URL(import.meta.url).pathname.slice(1) }],
+      assets: [{ binding: imageBinding, filePath: fileURLToPath(import.meta.url) }],
     });
 
     expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:8188/upload/image', expect.objectContaining({ method: 'POST', body: expect.any(FormData) }));

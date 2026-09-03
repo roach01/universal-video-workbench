@@ -75,12 +75,35 @@ describe('ProductionPlanRepository', () => {
   });
 
   it('creates a server-issued role assignment without persisting the raw task prompt', async () => {
-    const plan = { id: 'plan-1', sessionId: 'session-1', userId: 'user-1', state: 'ANALYZING', planHash: sha('c') };
-    const created = { id: 'assignment-1', planId: 'plan-1', status: 'PENDING' };
-    const prisma = {
-      agentProductionPlan: { findFirst: vi.fn().mockResolvedValue(plan) },
-      agentRoleAssignment: { create: vi.fn().mockResolvedValue(created) },
+    const assignmentRouting = {
+      profile: 'STORY_TO_PRODUCTION' as const,
+      reasonCodes: ['STORY_CREATION_REQUESTED'],
+      assignments: [{
+        id: 'route-story-editor', role: 'STORY_EDITOR' as const, required: true,
+        reasonCodes: ['STORY_REQUIRED'], inputArtifactIds: [], outputKind: 'STORY' as const, profileVersion: 'story.v1',
+      }],
     };
+    const plan = {
+      id: 'plan-1', sessionId: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1',
+      previousPlanId: null, schemaVersion: 'production-plan.v1', revision: 1, state: 'ANALYZING', request, baseline,
+      routing: assignmentRouting, artifactRefs: { storyId: null, assetBibleId: null, editPlanId: null, shotPlanIds: [], promptPackageIds: [] },
+      approvalIds: [], reviewIds: [], issueDispositions: [], planHash: '', createdAt: now, updatedAt: now,
+    };
+    const planWithHash = { ...plan, planHash: hashProductionValue({
+      schemaVersion: plan.schemaVersion, id: plan.id, revision: plan.revision, sessionId: plan.sessionId,
+      projectId: plan.projectId, canvasId: plan.canvasId, state: plan.state, request: plan.request,
+      baseline: plan.baseline, routing: plan.routing, artifacts: plan.artifactRefs,
+      approvalIds: plan.approvalIds, reviewIds: plan.reviewIds, issueDispositions: plan.issueDispositions,
+    }) };
+    const created = { id: 'assignment-1', planId: 'plan-1', status: 'PENDING' };
+    const transaction = transactionHarness({
+      agentProductionPlan: { findFirst: vi.fn().mockResolvedValue(planWithHash) },
+      agentRoleAssignment: {
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn().mockResolvedValue(created),
+      },
+    });
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
     const repository = new ProductionPlanRepository(prisma as never);
 
     const result = await repository.createAssignment('user-1', 'session-1', 'plan-1', {
@@ -89,10 +112,10 @@ describe('ProductionPlanRepository', () => {
     });
 
     expect(result).toEqual({ assignment: created, taskPrompt: '只输出 story-plan.v1 JSON' });
-    const data = prisma.agentRoleAssignment.create.mock.calls[0]?.[0].data;
+    const data = transaction.agentRoleAssignment.create.mock.calls[0]?.[0].data;
     expect(data).not.toHaveProperty('taskPrompt');
     expect(data.taskPromptHash).toMatch(/^[a-f0-9]{64}$/u);
-    expect(data.inputHash).toBe(hashProductionValue({ planHash: sha('c'), role: 'STORY_EDITOR', inputArtifactIds: [] }));
+    expect(data.inputHash).toBe(hashProductionValue({ planHash: planWithHash.planHash, role: 'STORY_EDITOR', inputArtifacts: [] }));
   });
 
   it('rejects specialist artifacts that are not bound to their completed child thread', async () => {
