@@ -13,6 +13,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     listAssignments: vi.fn().mockResolvedValue([]),
     listArtifacts: vi.fn().mockResolvedValue([]),
     listReviews: vi.fn().mockResolvedValue([]),
+    latestFailedGateIssues: vi.fn().mockResolvedValue([]),
     ...overrides,
   };
   const serverConfig = { getFeatureFlags: () => ({ agentProductionPlanV1: 'on', agentProductionMediaQc: false }) };
@@ -240,6 +241,65 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(result.taskPrompt).toContain('独立 Critic 对你当前已采纳版本的定向修订反馈');
     expect(result.taskPrompt).toContain('ENDING_UNCLEAR');
     expect(result.taskPrompt).toContain('明确纸船被拾起');
+  });
+
+  it('feeds the latest deterministic gate blockers back to the artifact author role', async () => {
+    const createAssignment = vi.fn().mockImplementation(async (_userId, _sessionId, _planId, input) => ({
+      assignment: { id: input.id, role: input.role, attempt: 3 },
+      taskPrompt: input.taskPrompt,
+    }));
+    const currentShot = {
+      id: 'shot-1', kind: 'SHOT_PLAN', status: 'ACCEPTED', authorRole: 'CINEMATOGRAPHER',
+      content: {}, contentHash: 'e'.repeat(64), invalidationReason: null,
+    };
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1', revision: 2, planHash: 'a'.repeat(64),
+        request: {
+          originalPrompt: '制作一个雨夜短片', targetDurationMs: 8_000,
+          aspectRatio: '16:9', requestedProvider: null,
+        },
+        routing: {
+          profile: 'MULTI_SHOT',
+          assignments: [{
+            role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN',
+            profileVersion: 'cinematographer.v2', reasonCodes: ['SHOT_DESIGN_REQUIRED'],
+          }],
+        },
+      }),
+      listArtifacts: vi.fn().mockResolvedValue([
+        { id: 'story-1', kind: 'STORY', status: 'ACCEPTED', content: story, contentHash: 'b'.repeat(64) },
+        { id: 'bible-1', kind: 'ASSET_BIBLE', status: 'ACCEPTED', content: {}, contentHash: 'c'.repeat(64) },
+        { id: 'edit-1', kind: 'EDIT_PLAN', status: 'ACCEPTED', content: {}, contentHash: 'd'.repeat(64) },
+        currentShot,
+      ]),
+      latestFailedGateIssues: vi.fn().mockResolvedValue([{
+        gate: 'CONTINUITY', severity: 'BLOCKER', code: 'PRODUCTION_LOCATION_MISSING',
+        message: '镜头地点不在 AssetBible', artifactId: 'shot-1', targetPath: 'content.locationId',
+        suggestedFix: '使用 AssetBible.locations[].sceneLocationId。',
+      }, {
+        gate: 'PROMPT', severity: 'BLOCKER', code: 'OTHER_ROLE_ISSUE',
+        message: '提示词问题', artifactId: 'prompt-1', targetPath: 'content.references', suggestedFix: null,
+      }]),
+      createAssignment,
+    });
+
+    const result = await service.prepareAssignment(
+      'user-1',
+      'session-1',
+      'plan-1',
+      { role: 'CINEMATOGRAPHER' },
+      {
+        focusedNodeIds: [],
+        availableAssetFacts: [],
+        generationDefaults: { text: null, image: null, video: null },
+      },
+    );
+
+    expect(result.taskPrompt).toContain('确定性编译门禁');
+    expect(result.taskPrompt).toContain('PRODUCTION_LOCATION_MISSING');
+    expect(result.taskPrompt).toContain('完全一致');
+    expect(result.taskPrompt).not.toContain('OTHER_ROLE_ISSUE');
   });
 
   it('binds the exact server-issued prompt to one application worker thread', async () => {

@@ -66,6 +66,40 @@ describe('ProductionPlanRepository', () => {
     expect(canonicalSpecialistArtifactKey('PROMPT_PACKAGE', { nodeStableKey: 'x'.repeat(200) })).toHaveLength(112);
   });
 
+  it('returns only the newest failed compile gate issues for the requested plan', async () => {
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentEvent: { findMany: vi.fn().mockResolvedValue([{
+        type: 'production.gate.failed',
+        payload: {
+          planId: 'plan-1',
+          issues: [{
+            gate: 'CONTINUITY', severity: 'BLOCKER', code: 'PRODUCTION_LOCATION_MISSING',
+            message: '地点不存在', artifactId: 'shot-1', targetPath: 'content.locationId', suggestedFix: null,
+          }],
+        },
+      }]) },
+    };
+    const repository = new ProductionPlanRepository(prisma as never);
+
+    await expect(repository.latestFailedGateIssues('user-1', 'session-1', 'plan-1'))
+      .resolves.toEqual([expect.objectContaining({ code: 'PRODUCTION_LOCATION_MISSING', artifactId: 'shot-1' })]);
+  });
+
+  it('clears stale failed gate feedback after a successful compile preview', async () => {
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentEvent: { findMany: vi.fn().mockResolvedValue([{
+        type: 'production.gate.passed', payload: { planId: 'plan-1', phase: 'COMPILE_PREVIEW' },
+      }, {
+        type: 'production.gate.failed', payload: { planId: 'plan-1', issues: [] },
+      }]) },
+    };
+    const repository = new ProductionPlanRepository(prisma as never);
+
+    await expect(repository.latestFailedGateIssues('user-1', 'session-1', 'plan-1')).resolves.toEqual([]);
+  });
+
   it('creates an immutable first plan revision with a deterministic hash and routing event', async () => {
     const transaction = transactionHarness();
     const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
