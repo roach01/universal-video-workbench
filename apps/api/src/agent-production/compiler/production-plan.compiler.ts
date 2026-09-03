@@ -30,7 +30,7 @@ import {
 } from '@uvb/contracts';
 import { hashProductionValue } from '../production-hash.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v1';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v2';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -249,7 +249,7 @@ function shotProductionContext(shot: ShotPlanV1) {
     characterIds: shot.characterIds,
     characterStates: [characterStates, propStates].filter(Boolean).join('；'),
     firstFrameBlocking: shot.firstFrameBlocking,
-    timing: shot.timing.map((entry) => `${entry.range.startMs}-${entry.range.endMs}ms: ${entry.action}`).join('\n'),
+    timing: shot.generationTiming.map((entry) => `${entry.range.startMs}-${entry.range.endMs}ms: ${entry.action}`).join('\n'),
     action: shot.action,
     camera: `${shot.camera.mode}: ${shot.camera.primaryMove}；${shot.camera.framing}；轴线=${shot.camera.axisRule}`,
     performance: shot.performance,
@@ -273,7 +273,7 @@ function videoNodeConfig(
     provider: content.provider,
     aspectRatio: content.aspectRatio,
     resolution: content.resolution,
-    durationSeconds: content.durationMs / 1_000,
+    durationSeconds: content.generationDurationMs / 1_000,
     generationCount: content.generationCount,
     productionRole: role,
     promptOptimization: { targetModel: 'minimax-h3' as const },
@@ -323,7 +323,7 @@ export class ProductionPlanCompiler {
     if (!shots.length || (!edit && plan.routing.profile !== 'SINGLE_SHOT')) {
       throw new ProductionCompileError('PRODUCTION_CORE_ARTIFACTS_REQUIRED', '多镜头编译需要 EditPlan；所有生产编译都至少需要一个 ShotPlan');
     }
-    const totalDurationMs = edit?.content.totalDurationMs ?? shots[0]!.content.durationMs;
+    const totalDurationMs = edit?.content.totalDurationMs ?? shots[0]!.content.editDurationMs;
 
     const usedIds = new Set([
       ...baseline.nodes.map((node) => node.id),
@@ -417,7 +417,7 @@ export class ProductionPlanCompiler {
       story ? `《${story.content.title}》\n${story.content.logline}` : `制片计划 ${plan.id}`,
       `总时长：${totalDurationMs}ms｜镜头数：${shots.length}`,
       `节奏：${edit?.content.rhythmNotes ?? '单镜头按 ShotPlan 精确执行'}`,
-      `镜头：\n${shots.map((shot) => `${String(shot.content.order).padStart(2, '0')}. ${shot.content.range.startMs}-${shot.content.range.endMs}ms ${shot.content.narrativePurpose}`).join('\n')}`,
+      `成片镜头 / 生成母片：\n${shots.map((shot) => `${String(shot.content.order).padStart(2, '0')}. 成片 ${shot.content.editRange.startMs}-${shot.content.editRange.endMs}ms；生成 ${shot.content.generationDurationMs}ms，取用 ${shot.content.sourceRange.startMs}-${shot.content.sourceRange.endMs}ms；${shot.content.narrativePurpose}`).join('\n')}`,
     ].join('\n\n');
     addNode(overviewStableKey, canvasNodeSchema.parse({
       id: overviewAllocated.id,
@@ -686,6 +686,12 @@ export class ProductionPlanCompiler {
         position: videoAllocated.existing?.position ?? { x: 1_360, y: 80 + shotIndex * 420 },
         config: {
           ...videoNodeConfig(videoPromptArtifact, videoPrompt, 'shot.video'),
+          editMapping: {
+            timelineStartMs: shot.editRange.startMs,
+            timelineEndMs: shot.editRange.endMs,
+            sourceStartMs: shot.sourceRange.startMs,
+            sourceEndMs: shot.sourceRange.endMs,
+          },
           content: { html: referenceTemplateHtml(videoPrompt), template: videoPrompt, mentions: videoReferences.map((reference) => reference.nodeId) },
         },
         productionContext: shotProductionContext(shot),
@@ -787,9 +793,12 @@ export class ProductionPlanCompiler {
       shotCount: shots.length,
       timeline: shots.map((shot) => ({
         shotId: shot.content.shotId,
-        startMs: shot.content.range.startMs,
-        endMs: shot.content.range.endMs,
-        durationMs: shot.content.durationMs,
+        editStartMs: shot.content.editRange.startMs,
+        editEndMs: shot.content.editRange.endMs,
+        editDurationMs: shot.content.editDurationMs,
+        generationDurationMs: shot.content.generationDurationMs,
+        sourceStartMs: shot.content.sourceRange.startMs,
+        sourceEndMs: shot.content.sourceRange.endMs,
       })),
       destructive: operations.some((operation) => operation.type === 'node.delete' || operation.type === 'group.remove'
         || (operation.type === 'node.update' && Boolean(baseline.nodes.find((node) => node.id === operation.node.id)?.resultSnapshot))),

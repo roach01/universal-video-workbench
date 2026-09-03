@@ -54,7 +54,7 @@ export default function ProductionPlanPanel({ state }: { state: ProductionPanelS
       {summary && <div className="agent-production-preview" aria-label="编译预览摘要">
         <div><span>确定性预览</span><code>{state.preview!.receipt.compileHash.slice(0, 10)}</code></div>
         {summary.timeline.length > 0 && <div className="agent-production-timeline" aria-label="镜头时长覆盖">
-          {summary.timeline.map((shot, index) => <span key={shot.shotId} style={{ flexGrow: shot.durationMs }} title={`${shot.shotId} · ${shot.durationMs / 1_000}s`}><b>{index + 1}</b><small>{Number((shot.durationMs / 1_000).toFixed(1))}s</small></span>)}
+          {summary.timeline.map((shot, index) => <span key={shot.shotId} style={{ flexGrow: shot.editDurationMs }} title={`${shot.shotId} · 成片 ${shot.editDurationMs / 1_000}s · 生成 ${shot.generationDurationMs / 1_000}s · 取用 ${shot.sourceStartMs / 1_000}-${shot.sourceEndMs / 1_000}s`}><b>{index + 1}</b><small>{Number((shot.editDurationMs / 1_000).toFixed(1))}s / 母片 {Number((shot.generationDurationMs / 1_000).toFixed(1))}s</small></span>)}
         </div>}
         <dl>
           <div><dt>镜头</dt><dd>{summary.shotCount}</dd></div>

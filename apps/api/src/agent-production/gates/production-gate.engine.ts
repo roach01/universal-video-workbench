@@ -178,15 +178,15 @@ export class ProductionGateEngine {
       for (const [index, slot] of edit.content.shots.entries()) {
         const shot = shotById.get(slot.shotId);
         if (!shot) add('TEMPORAL', 'PRODUCTION_SHOT_SLOT_MISSING', `EditPlan 的镜头 ${slot.shotId} 缺少 ShotPlan`, { artifactId: edit.id, targetPath: `content.shots[${index}]` });
-        else if (slot.range.startMs !== shot.content.range.startMs || slot.range.endMs !== shot.content.range.endMs) {
-          add('TEMPORAL', 'PRODUCTION_SHOT_RANGE_MISMATCH', `镜头 ${slot.shotId} 的时间范围与 EditPlan 不一致`, { artifactId: shot.id, targetPath: 'content.range' });
+        else if (slot.range.startMs !== shot.content.editRange.startMs || slot.range.endMs !== shot.content.editRange.endMs) {
+          add('TEMPORAL', 'PRODUCTION_SHOT_RANGE_MISMATCH', `镜头 ${slot.shotId} 的成片时间范围与 EditPlan 不一致`, { artifactId: shot.id, targetPath: 'content.editRange' });
         }
       }
     }
     for (const shot of shots) {
-      if (shot.content.durationMs % 1_000 !== 0) {
-        add('PROVIDER', 'PRODUCTION_DURATION_NOT_REPRESENTABLE', `镜头 ${shot.content.shotId} 的 ${shot.content.durationMs}ms 无法映射到当前整数秒视频节点`, {
-          artifactId: shot.id, targetPath: 'content.durationMs', suggestedFix: '将镜头时长调整为整秒，或先扩展视频节点的毫秒时长协议。',
+      if (shot.content.generationDurationMs % 1_000 !== 0) {
+        add('PROVIDER', 'PRODUCTION_DURATION_NOT_REPRESENTABLE', `镜头 ${shot.content.shotId} 的 ${shot.content.generationDurationMs}ms 生成母片时长无法映射到当前整数秒视频节点`, {
+          artifactId: shot.id, targetPath: 'content.generationDurationMs', suggestedFix: '将生成母片时长调整为整秒；成片剪辑时长可通过 sourceRange 保持毫秒精度。',
         });
       }
     }
@@ -212,7 +212,7 @@ export class ProductionGateEngine {
       for (let index = 1; index < shots.length; index += 1) {
         const previous = shots[index - 1]!;
         const current = shots[index]!;
-        if (previous.content.range.endMs !== current.content.range.startMs) continue;
+        if (previous.content.editRange.endMs !== current.content.editRange.startMs) continue;
         const previousState = stateMap(previous.content.endState);
         const currentState = stateMap(current.content.startState);
         for (const [key, value] of previousState) {
@@ -245,6 +245,12 @@ export class ProductionGateEngine {
         continue;
       }
       const videoPrompt = prompt.content;
+      const sourceShot = shots.find((shot) => shot.content.shotId === videoPrompt.shotId);
+      if (sourceShot && videoPrompt.generationDurationMs !== sourceShot.content.generationDurationMs) {
+        add('TEMPORAL', 'PRODUCTION_PROMPT_GENERATION_DURATION_MISMATCH', `镜头 ${videoPrompt.shotId} 的视频提示词生成时长与 ShotPlan 不一致`, {
+          artifactId: prompt.id, targetPath: 'content.generationDurationMs', suggestedFix: '使用 ShotPlan.generationDurationMs；成片取用范围由 ShotPlan.sourceRange 决定。',
+        });
+      }
       const authoredFields = [videoPrompt.authoredPrompt, ...Object.values(videoPrompt.sections)];
       if (authoredFields.some((value) => /\{\{node:|<(?:Subject|Picture|Video|Audio)\s+\d+>/iu.test(value))) {
         add('PROMPT', 'PRODUCTION_PROMPT_BINDING_PRECOMPILED', 'Prompt Author 只能提交 authored fields；节点 mention 和 Provider 编号由编译器生成', {
@@ -257,9 +263,9 @@ export class ProductionGateEngine {
         add('PROVIDER', 'PRODUCTION_PROVIDER_CAPABILITY_MISSING', `${videoPrompt.provider}/${videoPrompt.modelId} 没有已注册能力`, { artifactId: prompt.id, targetPath: 'content.modelId' });
         continue;
       }
-      if (videoPrompt.durationMs < capability.minDurationMs || videoPrompt.durationMs > capability.maxDurationMs
-        || (capability.supportedDurationMs && !capability.supportedDurationMs.includes(videoPrompt.durationMs))) {
-        add('PROVIDER', 'PRODUCTION_PROVIDER_DURATION_UNSUPPORTED', `Provider 不支持 ${videoPrompt.durationMs}ms`, { artifactId: prompt.id, targetPath: 'content.durationMs' });
+      if (videoPrompt.generationDurationMs < capability.minDurationMs || videoPrompt.generationDurationMs > capability.maxDurationMs
+        || (capability.supportedDurationMs && !capability.supportedDurationMs.includes(videoPrompt.generationDurationMs))) {
+        add('PROVIDER', 'PRODUCTION_PROVIDER_DURATION_UNSUPPORTED', `Provider 不支持 ${videoPrompt.generationDurationMs}ms`, { artifactId: prompt.id, targetPath: 'content.generationDurationMs' });
       }
       if (!capability.aspectRatios.includes(videoPrompt.aspectRatio)) add('PROVIDER', 'PRODUCTION_PROVIDER_ASPECT_RATIO_UNSUPPORTED', `Provider 不支持 ${videoPrompt.aspectRatio}`, { artifactId: prompt.id, targetPath: 'content.aspectRatio' });
       if (!capability.resolutions.includes(videoPrompt.resolution)) add('PROVIDER', 'PRODUCTION_PROVIDER_RESOLUTION_UNSUPPORTED', `Provider 不支持 ${videoPrompt.resolution}`, { artifactId: prompt.id, targetPath: 'content.resolution' });

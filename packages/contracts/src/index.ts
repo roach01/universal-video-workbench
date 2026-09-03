@@ -489,6 +489,12 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
       generationCount: mediaGenerationCountSchema.optional(),
+      editMapping: z.object({
+        timelineStartMs: z.number().int().nonnegative(),
+        timelineEndMs: z.number().int().positive(),
+        sourceStartMs: z.number().int().nonnegative(),
+        sourceEndMs: z.number().int().positive(),
+      }).strict().optional(),
       productionRole: canvasVideoProductionRoleSchema.optional(),
       promptOptimization: z.object({
         targetModel: promptOptimizerTargetSchema.default('minimax-h3'),
@@ -992,9 +998,12 @@ export const canvasMutationPlanV1Schema = z.object({
     shotCount: z.number().int().nonnegative(),
     timeline: z.array(z.object({
       shotId: idSchema,
-      startMs: z.number().int().nonnegative(),
-      endMs: z.number().int().positive(),
-      durationMs: z.number().int().positive(),
+      editStartMs: z.number().int().nonnegative(),
+      editEndMs: z.number().int().positive(),
+      editDurationMs: z.number().int().positive(),
+      generationDurationMs: z.number().int().positive(),
+      sourceStartMs: z.number().int().nonnegative(),
+      sourceEndMs: z.number().int().positive(),
     }).strict()).max(256).default([]),
     destructive: z.boolean(),
   }).strict(),

@@ -143,7 +143,7 @@ describe('AgentSessionsService', () => {
     );
 
     expect(runtime.startThread).toHaveBeenCalledWith(expect.objectContaining({
-      threadMode: 'production-leaf', modelId: 'deepseek-v4-flash', reasoningEffort: 'low',
+      threadMode: 'production-leaf', modelId: 'deepseek-v4-flash', reasoningEffort: 'high',
     }));
     expect(runtime.runTurn).toHaveBeenCalledWith(expect.objectContaining({
       threadId: 'worker-story-1', message: assignment.taskPrompt,

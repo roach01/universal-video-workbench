@@ -61,9 +61,11 @@ function fixture() {
   const shot = envelope<Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }>>({
     ...common, id: 'shot-artifact-1', kind: 'SHOT_PLAN', schemaVersion: 'shot-plan.v1', authorRole: 'CINEMATOGRAPHER', authorThreadId: 'shot-thread',
     content: {
-      schemaVersion: 'shot-plan.v1', shotId: 'shot-1', order: 1, range: { startMs: 0, endMs: 5_000 }, durationMs: 5_000,
+      schemaVersion: 'shot-plan.v1', shotId: 'shot-1', order: 1,
+      editRange: { startMs: 0, endMs: 5_000 }, editDurationMs: 5_000,
+      generationDurationMs: 5_000, sourceRange: { startMs: 0, endMs: 5_000 },
       narrativePurpose: '信使完成递交', locationId: 'loc-1', characterIds: ['char-1'], continuityKeys: ['char-key', 'loc-key'],
-      firstFrameBlocking: '信使站在画面左侧，信封已经握在右手', timing: [
+      firstFrameBlocking: '信使站在画面左侧，信封已经握在右手', generationTiming: [
         { range: { startMs: 0, endMs: 2_000 }, action: '信使抬手' },
         { range: { startMs: 2_000, endMs: 4_500 }, action: '同伴接过信封' },
         { range: { startMs: 4_500, endMs: 5_000 }, action: '保持交接终态' },
@@ -87,7 +89,7 @@ function fixture() {
     ...common, id: 'prompt-video-1', kind: 'PROMPT_PACKAGE', schemaVersion: 'prompt-package.v1', authorRole: 'PROMPT_AUTHOR', authorThreadId: 'prompt-thread',
     content: {
       schemaVersion: 'prompt-package.video.v1', mediaType: 'VIDEO', shotId: 'shot-1', nodeStableKey: 'shot:shot-1:video', provider: 'autodl', modelId: 'minimax_h3_lightx2v_v5',
-      aspectRatio: '16:9', resolution: '768p', durationMs: 5_000, generationCount: 1,
+      aspectRatio: '16:9', resolution: '768p', generationDurationMs: 5_000, generationCount: 1,
       references: [{ sourceKind: 'ARTIFACT', sourceId: 'prompt-image-1', role: 'keyframe', continuityKey: null, description: '本镜关键画面', targetToken: 'compiler-owned' }],
       sections: {
         subject_definitions: 'The courier and partner keep stable identities.', summary: 'A courier hands over an envelope in the rain.',
@@ -133,7 +135,7 @@ function gateFixture() {
   const routing = {
     profile: 'MULTI_SHOT' as const,
     assignments: [
-      { id: 'route-prompt', role: 'PROMPT_AUTHOR' as const, required: true, reasonCodes: ['GENERATION_REQUIRED'], inputArtifactIds: [], outputKind: 'PROMPT_PACKAGE' as const, profileVersion: 'prompt-author.v1' },
+      { id: 'route-prompt', role: 'PROMPT_AUTHOR' as const, required: true, reasonCodes: ['GENERATION_REQUIRED'], inputArtifactIds: [], outputKind: 'PROMPT_PACKAGE' as const, profileVersion: 'prompt-author.v2' },
       { id: 'route-critic', role: 'CRITIC' as const, required: true, reasonCodes: ['QUALITY_GATE'], inputArtifactIds: [], outputKind: null, profileVersion: 'independent-critic.v1' },
     ],
     reasonCodes: ['VIDEO_PRODUCTION'],
@@ -164,15 +166,19 @@ describe('ProductionPlanCompiler', () => {
     const second = compiler.compile(input);
 
     expect(second).toEqual(first);
-    expect(first.mutation.compileHash).toBe('426c31013394aa5e8c7f4facf03e3afa4a4e55aa1447100aa96cf4e2cc54b743');
+    expect(first.mutation.compileHash).toBe('f91f721cf164fab24ddffc970212d9dc67cdc1fb1599b33325661e7d8408ff11');
     expect(first.mutation.summary).toMatchObject({ createNodes: 5, updateNodes: 0, deleteNodes: 0, shotCount: 1, totalDurationMs: 5_000, destructive: false });
-    expect(first.mutation.summary.timeline).toEqual([{ shotId: 'shot-1', startMs: 0, endMs: 5_000, durationMs: 5_000 }]);
+    expect(first.mutation.summary.timeline).toEqual([{
+      shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000,
+      generationDurationMs: 5_000, sourceStartMs: 0, sourceEndMs: 5_000,
+    }]);
     expect(first.graph.nodes.filter((node) => node.type === 'input.text')).toHaveLength(1);
     expect(first.graph.nodes.filter((node) => node.type === 'generate.image').map((node) => node.config.productionRole).sort()).toEqual([
       'character.turnaround', 'scene.anchor', 'shot.keyframe',
     ]);
     const video = first.graph.nodes.find((node) => node.type === 'generate.video' && node.config.productionRole === 'shot.video');
     if (!video || video.type !== 'generate.video') throw new Error('missing compiled shot video');
+    expect(video.config.editMapping).toEqual({ timelineStartMs: 0, timelineEndMs: 5_000, sourceStartMs: 0, sourceEndMs: 5_000 });
     expect(video.config.prompt).toContain('subject_definitions:');
     expect(video.config.prompt).toContain('<Picture 3>');
     expect(video.config.prompt).not.toMatch(/first-frame timing guarantee|<Picture 3>.*0\.00/iu);
@@ -251,6 +257,26 @@ describe('ProductionGateEngine', () => {
 
     expect(result.issues).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: 'PRODUCTION_PROVIDER_IMAGE_LIMIT', gate: 'PROVIDER' }),
+    ]));
+  });
+
+  it('rejects a video prompt that uses the final edit length as the provider generation length', () => {
+    const source = gateFixture();
+    const artifacts = source.artifacts.map((artifact) => {
+      if (artifact.kind !== 'PROMPT_PACKAGE' || artifact.content.mediaType !== 'VIDEO') return artifact;
+      const content = { ...artifact.content, generationDurationMs: 6_000 };
+      return { ...artifact, content, contentHash: hashProductionValue(content) };
+    }) as ProductionArtifactV1[];
+    const result = new ProductionGateEngine().evaluate({
+      ...source,
+      artifacts,
+      canvasRevision: 0,
+      settingsRevision: 0,
+      capabilityRevision: new ProductionCapabilityRegistry().revision(),
+    });
+
+    expect(result.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'PRODUCTION_PROMPT_GENERATION_DURATION_MISMATCH', gate: 'TEMPORAL' }),
     ]));
   });
 
