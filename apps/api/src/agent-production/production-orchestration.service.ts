@@ -244,7 +244,7 @@ export class ProductionOrchestrationService {
   }
 
   assignmentOutputSchema(role: Exclude<ProductionRole, 'DIRECTOR'>): Record<string, unknown> {
-    const converted = z.toJSONSchema(this.roles.get(role).outputSchema) as Record<string, unknown>;
+    const converted = this.roles.outputJsonSchema(role);
     if (converted.type !== 'object') {
       throw new DomainError('PRODUCTION_ROLE_SCHEMA_INVALID', `${role} 输出 Schema 必须是根对象`, HttpStatus.INTERNAL_SERVER_ERROR);
     }

@@ -45,4 +45,11 @@ describe('ProductionRoleProfileRegistry', () => {
     expect(registry.get('EDITOR')).toMatchObject({ outputKind: 'EDIT_PLAN', version: 'editor-rhythm.v1', maxAttempts: 2 });
     expect(registry.get('CRITIC')).toMatchObject({ outputKind: null, version: 'independent-critic.v1' });
   });
+
+  it('normalizes nested discriminated unions to provider-compatible anyOf schemas', () => {
+    const schema = registry.outputJsonSchema('PROMPT_AUTHOR');
+    expect(schema).toMatchObject({ type: 'object' });
+    expect(JSON.stringify(schema)).not.toContain('"oneOf"');
+    expect(JSON.stringify(schema)).toContain('"anyOf"');
+  });
 });
