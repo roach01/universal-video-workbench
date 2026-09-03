@@ -990,6 +990,12 @@ export const canvasMutationPlanV1Schema = z.object({
     disconnectEdges: z.number().int().nonnegative(),
     totalDurationMs: z.number().int().nonnegative(),
     shotCount: z.number().int().nonnegative(),
+    timeline: z.array(z.object({
+      shotId: idSchema,
+      startMs: z.number().int().nonnegative(),
+      endMs: z.number().int().positive(),
+      durationMs: z.number().int().positive(),
+    }).strict()).max(256).default([]),
     destructive: z.boolean(),
   }).strict(),
 }).strict();

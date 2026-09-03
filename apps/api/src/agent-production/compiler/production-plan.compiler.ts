@@ -785,6 +785,12 @@ export class ProductionPlanCompiler {
       disconnectEdges: operations.filter((operation) => operation.type === 'edge.disconnect').length,
       totalDurationMs,
       shotCount: shots.length,
+      timeline: shots.map((shot) => ({
+        shotId: shot.content.shotId,
+        startMs: shot.content.range.startMs,
+        endMs: shot.content.range.endMs,
+        durationMs: shot.content.durationMs,
+      })),
       destructive: operations.some((operation) => operation.type === 'node.delete' || operation.type === 'group.remove'
         || (operation.type === 'node.update' && Boolean(baseline.nodes.find((node) => node.id === operation.node.id)?.resultSnapshot))),
     };

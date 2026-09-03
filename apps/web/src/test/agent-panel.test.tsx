@@ -665,4 +665,80 @@ describe('AgentPanel', () => {
     expect(proposal.closest('.agent-timeline-question')).toHaveTextContent('已确认');
     expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
   });
+
+  it('shows typed production roles, accepted artifacts, preview evidence, and the atomic commit revision', () => {
+    const now = new Date().toISOString();
+    const hash = 'a'.repeat(64);
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '多镜头制片', status: 'RUNNING', prompt: '制作一条短片', startRevision: 0, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'production.routing.completed', payload: { planId: 'plan-1', profile: 'MULTI_SHOT', assignments: [{ role: 'STORY_EDITOR', required: true }, { role: 'PROMPT_AUTHOR', required: true }, { role: 'CRITIC', required: true }] }, createdAt: now },
+        { seq: 2, type: 'production.role.started', payload: { role: 'STORY_EDITOR' }, createdAt: now },
+        { seq: 3, type: 'production.role.completed', payload: { role: 'STORY_EDITOR' }, createdAt: now },
+        { seq: 4, type: 'production.artifact.accepted', payload: { artifactId: 'story-1', kind: 'STORY', version: 1, contentHash: hash }, createdAt: now },
+        { seq: 5, type: 'production.role.completed', payload: { role: 'PROMPT_AUTHOR' }, createdAt: now },
+        { seq: 6, type: 'production.artifact.accepted', payload: { artifactId: 'prompt-1', kind: 'PROMPT_PACKAGE', version: 1, contentHash: hash }, createdAt: now },
+        { seq: 7, type: 'production.role.completed', payload: { role: 'CRITIC' }, createdAt: now },
+        { seq: 8, type: 'production.review.completed', payload: { reviewId: 'review-1', verdict: 'PASS', issueCount: 0 }, createdAt: now },
+        { seq: 9, type: 'production.gate.passed', payload: { phase: 'REVIEW_ADOPTION' }, createdAt: now },
+        { seq: 10, type: 'production.preview.ready', payload: {
+          receipt: { schemaVersion: 'production-preview-receipt.v1', requestId: 'request-1', sessionId: 'session-1', planId: 'plan-1', planHash: hash, compileHash: hash, baseRevision: 0, expiresAt: now },
+          gateResult: { valid: true, issues: [] },
+          summary: { createNodes: 5, updateNodes: 0, deleteNodes: 0, createGroups: 0, updateGroups: 0, deleteGroups: 0, connectEdges: 4, disconnectEdges: 0, totalDurationMs: 5_000, shotCount: 1, timeline: [{ shotId: 'shot-1', startMs: 0, endMs: 5_000, durationMs: 5_000 }], destructive: false },
+          stableKeyMap: { 'production:shot': 'node-1' }, warnings: [], requiresApproval: false,
+        }, createdAt: now },
+        { seq: 11, type: 'production.commit.completed', payload: { resultRevision: 1 }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const plan = screen.getByLabelText('制片计划进度');
+    expect(plan).toHaveTextContent('多镜头');
+    expect(plan).toHaveTextContent('已写入画布');
+    expect(plan).toHaveTextContent('剧本编辑必需完成');
+    expect(plan).toHaveTextContent('生成提示词必需完成');
+    expect(within(screen.getByLabelText('制片产物与评审')).getByText('剧本')).toBeInTheDocument();
+    expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('镜头1时长5s变更9风险纯新增');
+    expect(screen.getByLabelText('镜头时长覆盖')).toHaveTextContent('15s');
+    expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('已原子写入 revision 1');
+  });
+
+  it('surfaces gate fixes and makes destructive preview approval explicit', () => {
+    const now = new Date().toISOString();
+    const hash = 'b'.repeat(64);
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '风险预览', status: 'RUNNING', prompt: '重做现有短片', startRevision: 4, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'production.routing.completed', payload: { planId: 'plan-2', profile: 'MULTI_SHOT', assignments: [{ role: 'CINEMATOGRAPHER', required: true }] }, createdAt: now },
+        { seq: 2, type: 'production.gate.failed', payload: { issues: [{ gate: 'CONTINUITY', severity: 'BLOCKER', code: 'PRODUCTION_SHOT_STATE_DISCONTINUITY', message: '镜头状态不连续', artifactId: 'shot-2', targetPath: 'content.startState', suggestedFix: '让下一镜承接上一镜终态' }] }, createdAt: now },
+        { seq: 3, type: 'production.preview.ready', payload: {
+          receipt: { schemaVersion: 'production-preview-receipt.v1', requestId: 'request-2', sessionId: 'session-1', planId: 'plan-2', planHash: hash, compileHash: hash, baseRevision: 4, expiresAt: now },
+          gateResult: { valid: true, issues: [] },
+          summary: { createNodes: 1, updateNodes: 2, deleteNodes: 3, createGroups: 0, updateGroups: 0, deleteGroups: 0, connectEdges: 1, disconnectEdges: 2, totalDurationMs: 10_000, shotCount: 2, destructive: true },
+          stableKeyMap: {}, warnings: [], requiresApproval: true,
+        }, createdAt: now },
+        { seq: 4, type: 'agent.question', payload: {
+          id: 'destructive-question', purpose: 'destructive-approval', header: '确认覆盖现有结果', question: '预览会删除 3 个节点，是否继续？',
+          options: [{ id: 'approve', label: '继续提交', description: '按当前预览写入', action: 'approve' }, { id: 'revise', label: '返回修改', description: '保留现有内容', action: 'revise' }],
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.getByLabelText('制片计划进度')).toHaveTextContent('门禁阻塞');
+    expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('风险需确认');
+    expect(screen.getByText('PRODUCTION_SHOT_STATE_DISCONTINUITY')).toBeInTheDocument();
+    expect(screen.getByText('让下一镜承接上一镜终态')).toBeInTheDocument();
+    expect(screen.getByLabelText('Agent 对齐问题')).toHaveTextContent('确认前不会删除、覆盖或使现有结果失效');
+    fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));
+    expect(screen.getByLabelText('自己回答')).toHaveAttribute('placeholder', '说明哪些现有内容不能删除或覆盖…');
+  });
 });
