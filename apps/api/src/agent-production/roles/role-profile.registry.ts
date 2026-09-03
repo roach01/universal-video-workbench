@@ -228,7 +228,7 @@ const profiles: Record<Exclude<ProductionRole, 'DIRECTOR'>, ProductionRoleProfil
     role: 'PROMPT_AUTHOR', visibleName: '生成提示词设计师', version: 'prompt-author.v2', outputKind: 'PROMPT_PACKAGE', inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN'], maxAttempts: 2,
     outputSchema: promptPackageOutputSchema,
     goal: '把已批准制片事实转成结构化图片或视频 PromptPackage；只填写 authored 字段和引用职责，不手工决定最终媒体槽位。',
-    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频严格包含六段', '视频 generationDurationMs 与 ShotPlan 生成母片精确一致，并覆盖完整 generationTiming；retention_analysis 区分成片时间与 sourceRange 对应的母片时间，不得把取用偏移写反', 'references 只列真正会成为媒体输入的来源；逻辑连续性事实写入 authored 字段，不伪装成素材', '真实素材仅使用 sourceKind=ASSET 且 sourceId 必须来自 availableAssetFacts.id；计划内锚点/关键帧使用 sourceKind=CANVAS_NODE 与稳定键', '视频关键帧引用固定为 CANVAS_NODE + shot:<shotId>:keyframe；生成锚点仅在 AssetBible 要求建立时使用 asset:character|costume|location|prop:<continuityKey>', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、生成时长与数量明确'],
+    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频严格包含六段；VIDEO content.authoredPrompt 与 content.sections 是同级字段，authoredPrompt 绝不能放进 sections', '视频 generationDurationMs 与 ShotPlan 生成母片精确一致，并覆盖完整 generationTiming；retention_analysis 区分成片时间与 sourceRange 对应的母片时间，不得把取用偏移写反', 'references 只列真正会成为媒体输入的来源；逻辑连续性事实写入 authored 字段，不伪装成素材', '真实素材仅使用 sourceKind=ASSET 且 sourceId 必须来自 availableAssetFacts.id；计划内锚点/关键帧使用 sourceKind=CANVAS_NODE 与稳定键', '视频关键帧引用固定为 CANVAS_NODE + shot:<shotId>:keyframe；生成锚点仅在 AssetBible 要求建立时使用 asset:character|costume|location|prop:<continuityKey>', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、生成时长与数量明确'],
     forbidden: ['写画布或调用任何工具', '改变故事、资产或镜头事实', '填写 targetToken、{{node:...}} 或 <Subject/Picture/Video/Audio N>；这些绑定由编译器生成', '把静态图声明成模型保证的首帧或尾帧', '伪造 Provider 能力'],
   },
   CRITIC: {
@@ -271,7 +271,10 @@ export class ProductionRoleProfileRegistry {
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
-    const parsed = profile.outputSchema.safeParse(parsedJson);
+    const normalizedJson = role === 'PROMPT_AUTHOR'
+      ? this.normalizePromptAuthorShape(parsedJson)
+      : parsedJson;
+    const parsed = profile.outputSchema.safeParse(normalizedJson);
     if (!parsed.success) {
       const details = parsed.error.issues.slice(0, 12)
         .map((issue) => `${issue.path.join('.') || 'output'}: ${issue.message}`)
@@ -400,6 +403,38 @@ export class ProductionRoleProfileRegistry {
         );
       }
     }
+  }
+
+  private normalizePromptAuthorShape(value: unknown): unknown {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const root = value as Record<string, unknown>;
+    if (!Array.isArray(root.artifacts)) return value;
+    return {
+      ...root,
+      artifacts: root.artifacts.map((artifact) => {
+        if (!artifact || typeof artifact !== 'object' || Array.isArray(artifact)) return artifact;
+        const envelope = artifact as Record<string, unknown>;
+        const content = envelope.content;
+        if (!content || typeof content !== 'object' || Array.isArray(content)) return artifact;
+        const prompt = content as Record<string, unknown>;
+        if (prompt.mediaType !== 'VIDEO' || !prompt.sections || typeof prompt.sections !== 'object' || Array.isArray(prompt.sections)) {
+          return artifact;
+        }
+        const sections = prompt.sections as Record<string, unknown>;
+        if (!Object.hasOwn(sections, 'authoredPrompt')) return artifact;
+        const { authoredPrompt: nestedAuthoredPrompt, ...normalizedSections } = sections;
+        return {
+          ...envelope,
+          content: {
+            ...prompt,
+            ...(typeof prompt.authoredPrompt === 'string'
+              ? {}
+              : { authoredPrompt: nestedAuthoredPrompt }),
+            sections: normalizedSections,
+          },
+        };
+      }),
+    };
   }
 
   private extractJson(rawOutput: string): string {
