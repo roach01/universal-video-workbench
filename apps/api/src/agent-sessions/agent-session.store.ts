@@ -1,15 +1,22 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { Prisma, type AgentSession } from '@prisma/client';
+import { Prisma, type AgentProductionPlan, type AgentSession } from '@prisma/client';
 import {
   activeAgentSessionStatuses,
   applyCanvasOperationBatch,
+  applyNormalizedCanvasOperations,
+  canonicalJsonStringify,
   canvasGraphSchema,
+  canvasMutationPlanV1Schema,
   canvasNodeSchema,
   canvasOperationBatchSchema,
   canvasOperationSchema,
   compileCanvasProductionContext,
   normalizeSceneProductionContext,
   productionUpdateInputSchema,
+  productionGateResultSchema,
+  productionPlanV1Schema,
+  productionPreviewReceiptV1Schema,
+  productionPreviewResultSchema,
   productionVariablesSchema,
   projectProductionContextSchema,
   resolveNodeProductionContext,
@@ -19,11 +26,17 @@ import {
   type AgentSessionDto,
   type AgentSessionStatus,
   type CanvasGraph,
+  type CanvasMutationPlanV1,
   type CanvasOperation,
   type CanvasOperationBatch,
   type ProductionInspectInput,
+  type ProductionGateResult,
+  type ProductionPlanV1,
+  type ProductionPreviewReceiptV1,
   type ProductionUpdateInput,
 } from '@uvb/contracts';
+import { nanoid } from 'nanoid';
+import { hashProductionValue } from '../agent-production/production-hash.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -53,6 +66,33 @@ export interface UndoAgentSessionResult {
   session: AgentSessionDto;
   project: { settingsRevision: number; name: string; productionContext: ReturnType<typeof projectProductionContextSchema.parse> };
   canvas: { revision: number; name: string; productionContext: ReturnType<typeof sceneProductionContextSchema.parse>; graph: CanvasGraph };
+}
+
+export interface ProductionCompilationContext {
+  canvasRevision: number;
+  settingsRevision: number;
+  graph: CanvasGraph;
+  projectContext: ReturnType<typeof projectProductionContextSchema.parse>;
+  sceneContext: ReturnType<typeof sceneProductionContextSchema.parse>;
+}
+
+export interface ProductionPreviewResult {
+  receipt: ProductionPreviewReceiptV1;
+  gateResult: ProductionGateResult;
+  summary: CanvasMutationPlanV1['summary'];
+  stableKeyMap: CanvasMutationPlanV1['stableKeyMap'];
+  warnings: CanvasMutationPlanV1['warnings'];
+  requiresApproval: boolean;
+}
+
+export interface ProductionCommitResult {
+  applied: boolean;
+  commitId: string;
+  plan: ProductionPlanV1;
+  revision: number;
+  compileHash: string;
+  operations: CanvasOperation[];
+  idMap: Record<string, string>;
 }
 
 export type AgentThreadRole = 'director' | 'story' | 'architect' | 'reviewer';
@@ -271,6 +311,248 @@ export class AgentSessionStore {
     const canvas = await this.prisma.canvas.findUnique({ where: { id: session.canvasId }, select: { revision: true, graph: true } });
     if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
     return { revision: canvas.revision, graph: canvasGraphSchema.parse(canvas.graph) };
+  }
+
+  async inspectProductionCompilation(binding: AgentToolBinding): Promise<ProductionCompilationContext> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: binding.sessionId, userId: binding.userId } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    if (session.directorThreadId !== binding.threadId) {
+      throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有当前根 Director 可以预览或提交制片计划', HttpStatus.FORBIDDEN);
+    }
+    if (session.lease !== binding.lease || session.status !== 'RUNNING') {
+      throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 写入租约已失效', HttpStatus.CONFLICT);
+    }
+    const canvas = await this.prisma.canvas.findUnique({ where: { id: session.canvasId }, include: { project: true } });
+    if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
+    return {
+      canvasRevision: canvas.revision,
+      settingsRevision: canvas.project.settingsRevision,
+      graph: canvasGraphSchema.parse(canvas.graph),
+      projectContext: projectProductionContextSchema.parse(canvas.project.productionContext ?? {}),
+      sceneContext: normalizeSceneProductionContext(sceneProductionContextSchema.parse(canvas.productionContext ?? {})),
+    };
+  }
+
+  async saveProductionPreview(
+    binding: AgentToolBinding,
+    input: { requestId: string; planId: string; planHash: string; baseRevision: number; lease: number },
+    mutation: CanvasMutationPlanV1,
+    gateResult: ProductionGateResult,
+  ): Promise<ProductionPreviewResult> {
+    if (!gateResult.valid) throw new DomainError('PRODUCTION_GATE_FAILED', '制片门禁未通过，不能生成成功预览', HttpStatus.CONFLICT, gateResult);
+    return this.prisma.$transaction(async (transaction) => {
+      const { session, canvas, plan } = await this.requireProductionCommitSafety(transaction, binding, input);
+      if (mutation.planId !== plan.id || mutation.planHash !== plan.planHash || mutation.baseRevision !== canvas.revision) {
+        throw new DomainError('PRODUCTION_PREVIEW_INPUT_MISMATCH', '编译结果与当前计划或画布 revision 不一致', HttpStatus.CONFLICT);
+      }
+      const receipt = productionPreviewReceiptV1Schema.parse({
+        schemaVersion: 'production-preview-receipt.v1',
+        requestId: input.requestId,
+        sessionId: session.id,
+        planId: plan.id,
+        planHash: plan.planHash,
+        compileHash: mutation.compileHash,
+        baseRevision: canvas.revision,
+        expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+      const result: ProductionPreviewResult = {
+        receipt,
+        gateResult: productionGateResultSchema.parse(gateResult),
+        summary: mutation.summary,
+        stableKeyMap: mutation.stableKeyMap,
+        warnings: mutation.warnings,
+        requiresApproval: mutation.summary.destructive,
+      };
+      await this.appendEvent(transaction, session.id, 'production.gate.passed', {
+        phase: 'COMPILE_PREVIEW', planId: plan.id, planHash: plan.planHash, compileHash: mutation.compileHash,
+      });
+      await this.appendEvent(transaction, session.id, 'production.preview.ready', result as unknown as Prisma.InputJsonValue);
+      return result;
+    });
+  }
+
+  async latestProductionPreview(userId: string, sessionId: string): Promise<ProductionPreviewResult | null> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    const events = await this.prisma.agentEvent.findMany({
+      where: { sessionId, type: 'production.preview.ready' },
+      orderBy: { seq: 'desc' },
+      take: 20,
+      select: { payload: true },
+    });
+    for (const event of events) {
+      const parsed = this.productionPreviewResult(event.payload);
+      if (parsed) return parsed;
+    }
+    return null;
+  }
+
+  async commitProductionPlan(
+    binding: AgentToolBinding,
+    input: { requestId: string; planId: string; planHash: string; compileHash: string; baseRevision: number; lease: number },
+    mutation: CanvasMutationPlanV1,
+    compiledGraph: CanvasGraph,
+    gateResult: ProductionGateResult,
+  ): Promise<ProductionCommitResult> {
+    if (!gateResult.valid) throw new DomainError('PRODUCTION_GATE_FAILED', '制片门禁未通过，不能提交画布', HttpStatus.CONFLICT, gateResult);
+    return this.prisma.$transaction(async (transaction) => {
+      if (input.lease !== binding.lease) {
+        throw new DomainError('PRODUCTION_SESSION_LEASE_MISMATCH', '工具参数 lease 与当前 Director 绑定不一致', HttpStatus.CONFLICT);
+      }
+      const authorizedSession = await transaction.agentSession.findFirst({
+        where: { id: binding.sessionId, userId: binding.userId },
+        select: { directorThreadId: true },
+      });
+      if (!authorizedSession) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+      if (authorizedSession.directorThreadId !== binding.threadId) {
+        throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有当前根 Director 可以重试或提交制片计划', HttpStatus.FORBIDDEN);
+      }
+      const previousCommit = await transaction.agentPlanCommit.findUnique({
+        where: { sessionId_requestId: { sessionId: binding.sessionId, requestId: input.requestId } },
+      });
+      if (previousCommit) {
+        if (previousCommit.planHash !== input.planHash || previousCommit.compileHash !== input.compileHash
+          || previousCommit.baseRevision !== input.baseRevision || previousCommit.planId !== input.planId) {
+          throw new DomainError('PRODUCTION_IDEMPOTENCY_CONFLICT', 'requestId 已被另一份制片提交使用', HttpStatus.CONFLICT);
+        }
+        const committedRecord = await transaction.agentProductionPlan.findFirst({
+          where: { sessionId: binding.sessionId, state: 'COMMITTED' },
+          orderBy: { revision: 'desc' },
+        });
+        if (!committedRecord) throw new DomainError('PRODUCTION_COMMIT_RECORD_CORRUPT', '提交记录缺少 COMMITTED 计划 revision', HttpStatus.INTERNAL_SERVER_ERROR);
+        return {
+          applied: false,
+          commitId: previousCommit.id,
+          plan: this.productionPlanRecord(committedRecord),
+          revision: previousCommit.resultRevision,
+          compileHash: previousCommit.compileHash,
+          operations: canvasOperationSchema.array().parse(previousCommit.operations),
+          idMap: this.stringRecord(previousCommit.idMap),
+        };
+      }
+
+      const { session, canvas, plan } = await this.requireProductionCommitSafety(transaction, binding, input);
+      if (input.compileHash !== mutation.compileHash || mutation.planId !== plan.id || mutation.planHash !== plan.planHash
+        || mutation.baseRevision !== canvas.revision) {
+        throw new DomainError('PRODUCTION_COMPILE_HASH_MISMATCH', '提交参数与服务端重新编译结果不一致', HttpStatus.CONFLICT);
+      }
+      const previewEvents = await transaction.agentEvent.findMany({
+        where: { sessionId: session.id, type: 'production.preview.ready' },
+        orderBy: { seq: 'desc' }, take: 50, select: { payload: true },
+      });
+      const preview = previewEvents.map((event) => this.productionPreviewResult(event.payload)).find((candidate) => (
+        candidate?.receipt.requestId === input.requestId
+        && candidate.receipt.planId === input.planId
+        && candidate.receipt.planHash === input.planHash
+        && candidate.receipt.compileHash === input.compileHash
+        && candidate.receipt.baseRevision === input.baseRevision
+      ));
+      if (!preview) throw new DomainError('PRODUCTION_PREVIEW_REQUIRED', '提交前必须先生成匹配的成功预览', HttpStatus.CONFLICT);
+      if (Date.parse(preview.receipt.expiresAt) <= Date.now()) {
+        throw new DomainError('PRODUCTION_PREVIEW_EXPIRED', '制片预览已过期，请重新预览', HttpStatus.CONFLICT);
+      }
+      if (preview.requiresApproval) {
+        const approval = await transaction.agentPlanApproval.findFirst({
+          where: {
+            sessionId: session.id,
+            targetKind: 'DESTRUCTIVE_PREVIEW',
+            targetId: plan.id,
+            targetHash: mutation.compileHash,
+            decision: 'APPROVED',
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!approval) throw new DomainError('PRODUCTION_DESTRUCTIVE_APPROVAL_REQUIRED', '该预览会删除或覆盖已有结果，必须先获得用户确认', HttpStatus.CONFLICT);
+      }
+
+      const baseGraph = canvasGraphSchema.parse(canvas.graph);
+      const replayedGraph = applyNormalizedCanvasOperations(baseGraph, mutation.operations);
+      const parsedCompiledGraph = canvasGraphSchema.parse(compiledGraph);
+      if (canonicalJsonStringify(replayedGraph) !== canonicalJsonStringify(parsedCompiledGraph)) {
+        throw new DomainError('PRODUCTION_COMPILE_REPLAY_MISMATCH', '事务内重放结果与预览编译图不一致', HttpStatus.CONFLICT);
+      }
+      const references = this.assetReferences(parsedCompiledGraph);
+      const assetIds = [...new Set(references.map((reference) => reference.assetId))];
+      if (assetIds.length) {
+        const assets = await transaction.asset.findMany({
+          where: { id: { in: assetIds }, userId: binding.userId, status: 'READY', deletedAt: null },
+          select: { id: true, kind: true },
+        });
+        if (assets.length !== assetIds.length) throw new DomainError('INVALID_ASSET_REFERENCE', '编译画布引用了不存在或未就绪的素材');
+        const imageAssetIds = new Set(parsedCompiledGraph.nodes.filter((node) => node.type === 'generate.image').flatMap((node) => node.config.imageAssetIds));
+        if (assets.some((asset) => imageAssetIds.has(asset.id) && asset.kind !== 'IMAGE')) {
+          throw new DomainError('INVALID_IMAGE_REFERENCE', '生图节点只能引用图片素材');
+        }
+      }
+
+      await this.appendEvent(transaction, session.id, 'production.commit.started', {
+        requestId: input.requestId, planId: plan.id, planHash: plan.planHash, compileHash: mutation.compileHash,
+        baseRevision: canvas.revision,
+      });
+      const claimed = await transaction.canvas.updateMany({
+        where: { id: canvas.id, revision: canvas.revision },
+        data: { graph: parsedCompiledGraph as Prisma.InputJsonValue, revision: { increment: 1 } },
+      });
+      if (claimed.count !== 1) throw new DomainError('PRODUCTION_STALE_CANVAS_REVISION', '画布在预览后已变化，请重新预览', HttpStatus.CONFLICT);
+      const resultRevision = canvas.revision + 1;
+      await transaction.assetReference.deleteMany({ where: { canvasId: canvas.id } });
+      if (references.length) await transaction.assetReference.createMany({ data: references.map((reference) => ({ ...reference, canvasId: canvas.id })) });
+      await transaction.canvasVersion.create({
+        data: { canvasId: canvas.id, version: resultRevision, graph: parsedCompiledGraph as Prisma.InputJsonValue, productionContext: canvas.productionContext ?? Prisma.DbNull },
+      });
+      await transaction.agentOperation.create({
+        data: {
+          sessionId: session.id, userId: binding.userId, projectId: session.projectId, canvasId: session.canvasId,
+          requestId: input.requestId, lease: binding.lease, baseRevision: canvas.revision, resultRevision,
+          operations: mutation.operations as Prisma.InputJsonValue, idMap: mutation.stableKeyMap as Prisma.InputJsonValue,
+        },
+      });
+      const commit = await transaction.agentPlanCommit.create({
+        data: {
+          sessionId: session.id, planId: plan.id, userId: binding.userId, projectId: session.projectId, canvasId: session.canvasId,
+          requestId: input.requestId, lease: binding.lease, planHash: plan.planHash, compileHash: mutation.compileHash,
+          baseRevision: canvas.revision, resultRevision, operations: mutation.operations as Prisma.InputJsonValue,
+          idMap: mutation.stableKeyMap as Prisma.InputJsonValue, preview: preview as unknown as Prisma.InputJsonValue,
+        },
+      });
+      const committedCandidate = {
+        schemaVersion: 'production-plan.v1' as const,
+        id: nanoid(24), revision: plan.revision + 1, sessionId: plan.sessionId, projectId: plan.projectId, canvasId: plan.canvasId,
+        state: 'COMMITTED' as const, request: plan.request,
+        baseline: { ...plan.baseline, canvasRevision: resultRevision, graphHash: hashProductionValue(parsedCompiledGraph) },
+        routing: plan.routing, artifacts: plan.artifacts, approvalIds: plan.approvalIds,
+        reviewIds: plan.reviewIds, issueDispositions: plan.issueDispositions,
+      };
+      const committedPlan = productionPlanV1Schema.parse({ ...committedCandidate, planHash: hashProductionValue(committedCandidate) });
+      await transaction.agentProductionPlan.create({
+        data: {
+          id: committedPlan.id, sessionId: committedPlan.sessionId, userId: binding.userId,
+          projectId: committedPlan.projectId, canvasId: committedPlan.canvasId, previousPlanId: plan.id,
+          schemaVersion: committedPlan.schemaVersion, revision: committedPlan.revision, state: committedPlan.state,
+          request: committedPlan.request as Prisma.InputJsonValue, baseline: committedPlan.baseline as Prisma.InputJsonValue,
+          routing: committedPlan.routing as Prisma.InputJsonValue, artifactRefs: committedPlan.artifacts as Prisma.InputJsonValue,
+          approvalIds: committedPlan.approvalIds as Prisma.InputJsonValue, reviewIds: committedPlan.reviewIds as Prisma.InputJsonValue,
+          issueDispositions: committedPlan.issueDispositions as Prisma.InputJsonValue, planHash: committedPlan.planHash,
+        },
+      });
+      await this.appendEvent(transaction, session.id, 'canvas.operations', {
+        requestId: input.requestId, revision: resultRevision, operations: mutation.operations, idMap: mutation.stableKeyMap,
+      } as Prisma.InputJsonValue);
+      await this.appendEvent(transaction, session.id, 'production.commit.completed', {
+        commitId: commit.id, requestId: input.requestId, planId: plan.id, committedPlanId: committedPlan.id,
+        planHash: plan.planHash, compileHash: mutation.compileHash, resultRevision,
+      });
+      await transaction.auditLog.create({
+        data: {
+          userId: binding.userId, action: 'AGENT_PRODUCTION_PLAN_COMMITTED', entityType: 'AgentPlanCommit', entityId: commit.id,
+          data: { sessionId: session.id, projectId: session.projectId, canvasId: session.canvasId, planId: plan.id, planHash: plan.planHash, compileHash: mutation.compileHash, baseRevision: canvas.revision, resultRevision },
+        },
+      });
+      return {
+        applied: true, commitId: commit.id, plan: committedPlan, revision: resultRevision,
+        compileHash: mutation.compileHash, operations: mutation.operations, idMap: mutation.stableKeyMap,
+      };
+    });
   }
 
   async inspectProduction(binding: AgentToolBinding, input: ProductionInspectInput): Promise<Record<string, unknown>> {
@@ -792,6 +1074,10 @@ export class AgentSessionStore {
       if (references.length) {
         await transaction.assetReference.createMany({ data: references.map((reference) => ({ ...reference, canvasId: canvas.id })) });
       }
+      await transaction.agentPlanCommit?.updateMany({
+        where: { sessionId: session.id, resultRevision: session.finalRevision, undoneAt: null },
+        data: { undoneAt: new Date() },
+      });
       const updated = await transaction.agentSession.update({ where: { id: session.id }, data: { undoneAt: new Date() } });
       const revision = canvas.revision + 1;
       const settingsRevision = finalSettingsRevision + 1;
@@ -805,6 +1091,80 @@ export class AgentSessionStore {
         canvas: { revision, name: sceneName, productionContext: sceneContext, graph },
       };
     });
+  }
+
+  private async requireProductionCommitSafety(
+    transaction: Prisma.TransactionClient,
+    binding: AgentToolBinding,
+    input: { planId: string; planHash: string; baseRevision: number; lease: number },
+  ) {
+    if (input.lease !== binding.lease) {
+      throw new DomainError('PRODUCTION_SESSION_LEASE_MISMATCH', '工具参数 lease 与当前 Director 绑定不一致', HttpStatus.CONFLICT);
+    }
+    const session = await transaction.agentSession.findFirst({ where: { id: binding.sessionId, userId: binding.userId } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    if (session.directorThreadId !== binding.threadId) {
+      throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有当前根 Director 可以预览或提交制片计划', HttpStatus.FORBIDDEN);
+    }
+    if (session.status !== 'RUNNING' || session.lease !== binding.lease) {
+      throw new DomainError('PRODUCTION_SESSION_LEASE_EXPIRED', 'Agent Session 已停止或写入租约已失效', HttpStatus.CONFLICT);
+    }
+    const lock = await transaction.agentProjectLock.updateMany({
+      where: { projectId: session.projectId, sessionId: session.id, lease: binding.lease },
+      data: { updatedAt: new Date() },
+    });
+    if (lock.count !== 1) throw new DomainError('PRODUCTION_PROJECT_LOCK_LOST', '项目写入锁已经失效', HttpStatus.CONFLICT);
+    const latestRecord = await transaction.agentProductionPlan.findFirst({ where: { sessionId: session.id }, orderBy: { revision: 'desc' } });
+    if (!latestRecord || latestRecord.id !== input.planId) {
+      throw new DomainError('PRODUCTION_PLAN_STALE', '只能预览或提交当前最新计划 revision', HttpStatus.CONFLICT);
+    }
+    const plan = this.productionPlanRecord(latestRecord);
+    if (plan.planHash !== input.planHash) throw new DomainError('PRODUCTION_PLAN_HASH_MISMATCH', 'planHash 与数据库当前计划不一致', HttpStatus.CONFLICT);
+    if (plan.state !== 'READY_TO_COMMIT') throw new DomainError('PRODUCTION_PLAN_NOT_READY', '当前计划尚未达到 READY_TO_COMMIT', HttpStatus.CONFLICT);
+    if (plan.projectId !== session.projectId || plan.canvasId !== session.canvasId) {
+      throw new DomainError('PRODUCTION_PLAN_SCOPE_MISMATCH', '计划绑定的项目或画布与当前 Session 不一致', HttpStatus.FORBIDDEN);
+    }
+    const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId }, include: { project: true } });
+    if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
+    if (input.baseRevision !== plan.baseline.canvasRevision || canvas.revision !== input.baseRevision) {
+      throw new DomainError('PRODUCTION_STALE_CANVAS_REVISION', `计划/预览基于 revision ${input.baseRevision}，当前画布为 ${canvas.revision}`, HttpStatus.CONFLICT);
+    }
+    if (canvas.project.settingsRevision !== plan.baseline.settingsRevision) {
+      throw new DomainError('PRODUCTION_STALE_SETTINGS_REVISION', '项目制作设置在计划创建后已经变化', HttpStatus.CONFLICT);
+    }
+    if (hashProductionValue(canvasGraphSchema.parse(canvas.graph)) !== plan.baseline.graphHash) {
+      throw new DomainError('PRODUCTION_BASELINE_GRAPH_MISMATCH', '画布内容与计划冻结的 graphHash 不一致', HttpStatus.CONFLICT);
+    }
+    return { session, canvas, plan };
+  }
+
+  private productionPreviewResult(value: Prisma.JsonValue): ProductionPreviewResult | null {
+    const parsed = productionPreviewResultSchema.safeParse(value);
+    return parsed.success ? parsed.data : null;
+  }
+
+  private productionPlanRecord(record: AgentProductionPlan): ProductionPlanV1 {
+    const candidate = {
+      schemaVersion: 'production-plan.v1' as const,
+      id: record.id,
+      revision: record.revision,
+      sessionId: record.sessionId,
+      projectId: record.projectId,
+      canvasId: record.canvasId,
+      state: record.state as ProductionPlanV1['state'],
+      request: record.request as ProductionPlanV1['request'],
+      baseline: record.baseline as ProductionPlanV1['baseline'],
+      routing: record.routing as ProductionPlanV1['routing'],
+      artifacts: record.artifactRefs as ProductionPlanV1['artifacts'],
+      approvalIds: record.approvalIds as string[],
+      reviewIds: record.reviewIds as string[],
+      issueDispositions: record.issueDispositions as ProductionPlanV1['issueDispositions'],
+    };
+    const plan = productionPlanV1Schema.parse({ ...candidate, planHash: hashProductionValue(candidate) });
+    if (plan.planHash !== record.planHash) {
+      throw new DomainError('PRODUCTION_PLAN_HASH_MISMATCH', '数据库中的制片计划 Hash 校验失败', HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+    return plan;
   }
 
   toDto(session: Pick<AgentSession,

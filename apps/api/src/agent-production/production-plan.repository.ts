@@ -661,6 +661,7 @@ export class ProductionPlanRepository {
       id: record.id, planId: record.originPlanId, sessionId: record.sessionId,
       artifactVersion: record.artifactVersion, status: record.status,
       authorRole: record.authorRole, authorThreadId: record.authorThreadId,
+      assignmentId: record.assignmentId,
       basedOn: record.basedOn, contentHash: record.contentHash, createdAt: record.createdAt.toISOString(),
       acceptedAt: record.acceptedAt?.toISOString() ?? null, invalidatedAt: record.invalidatedAt?.toISOString() ?? null,
       invalidationReason: record.invalidationReason,

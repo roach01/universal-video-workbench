@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { productionGateIssueSchema, productionGateResultSchema, productionHashSchema } from './production-plan.js';
 
 export * from './canonical-json.js';
 export * from './production-plan.js';
@@ -393,6 +394,16 @@ export type ProductionContextSource = z.infer<typeof productionContextSourceSche
 
 const baseNode = {
   id: z.string().min(1).max(128),
+  stableKey: z.string().trim().min(1).max(128).optional(),
+  productionSource: z.object({
+    planId: idSchema,
+    planHash: productionHashSchema,
+    compilerVersion: z.string().trim().min(1).max(64),
+    artifactRefs: z.array(z.object({
+      artifactId: idSchema,
+      contentHash: productionHashSchema,
+    }).strict()).max(512),
+  }).strict().optional(),
   name: z.string().min(1).max(120),
   nameMode: canvasNodeNameModeSchema.optional(),
   resultSnapshot: canvasNodeResultSnapshotSchema.optional(),
@@ -498,6 +509,7 @@ export function resolveCanvasNodeNameMode(node: Pick<CanvasNode, 'type' | 'name'
 
 export const canvasEdgeSchema = z.object({
   id: z.string().min(1).max(128),
+  stableKey: z.string().trim().min(1).max(128).optional(),
   source: z.string().min(1).max(128),
   target: z.string().min(1).max(128),
   referenceRole: promptReferenceRoleSchema.optional(),
@@ -506,6 +518,7 @@ export type CanvasEdge = z.infer<typeof canvasEdgeSchema>;
 
 export const canvasGroupSchema = z.object({
   id: idSchema,
+  stableKey: z.string().trim().min(1).max(128).optional(),
   name: z.string().trim().min(1).max(120),
   position: positionSchema,
   width: z.number().min(240).max(8_000),
@@ -956,6 +969,53 @@ export const canvasMutationBatchSchema = z.object({
   requestId: idSchema,
   operations: z.array(canvasMutationOperationSchema).min(1).max(12),
 }).strict();
+
+export const canvasMutationPlanV1Schema = z.object({
+  schemaVersion: z.literal('canvas-mutation-plan.v1'),
+  planId: idSchema,
+  planHash: productionHashSchema,
+  compileHash: productionHashSchema,
+  baseRevision: z.number().int().nonnegative(),
+  operations: z.array(canvasOperationSchema).max(3_000),
+  stableKeyMap: z.record(z.string().trim().min(1).max(128), idSchema),
+  warnings: z.array(productionGateIssueSchema).max(1_000),
+  summary: z.object({
+    createNodes: z.number().int().nonnegative(),
+    updateNodes: z.number().int().nonnegative(),
+    deleteNodes: z.number().int().nonnegative(),
+    createGroups: z.number().int().nonnegative(),
+    updateGroups: z.number().int().nonnegative(),
+    deleteGroups: z.number().int().nonnegative(),
+    connectEdges: z.number().int().nonnegative(),
+    disconnectEdges: z.number().int().nonnegative(),
+    totalDurationMs: z.number().int().nonnegative(),
+    shotCount: z.number().int().nonnegative(),
+    destructive: z.boolean(),
+  }).strict(),
+}).strict();
+export type CanvasMutationPlanV1 = z.infer<typeof canvasMutationPlanV1Schema>;
+
+export const productionPreviewReceiptV1Schema = z.object({
+  schemaVersion: z.literal('production-preview-receipt.v1'),
+  requestId: idSchema,
+  sessionId: idSchema,
+  planId: idSchema,
+  planHash: productionHashSchema,
+  compileHash: productionHashSchema,
+  baseRevision: z.number().int().nonnegative(),
+  expiresAt: z.string().datetime(),
+}).strict();
+export type ProductionPreviewReceiptV1 = z.infer<typeof productionPreviewReceiptV1Schema>;
+
+export const productionPreviewResultSchema = z.object({
+  receipt: productionPreviewReceiptV1Schema,
+  gateResult: productionGateResultSchema,
+  summary: canvasMutationPlanV1Schema.shape.summary,
+  stableKeyMap: canvasMutationPlanV1Schema.shape.stableKeyMap,
+  warnings: canvasMutationPlanV1Schema.shape.warnings,
+  requiresApproval: z.boolean(),
+}).strict();
+export type ProductionPreviewResultDto = z.infer<typeof productionPreviewResultSchema>;
 
 export type CanvasOperationResult = {
   applied: boolean;
@@ -1564,7 +1624,7 @@ const agentQuestionOptionContentSchema = z.object({
   action: z.enum(['answer', 'approve', 'revise']).optional(),
 }).strict();
 
-export const agentQuestionPurposeSchema = z.enum(['clarification', 'story-approval']);
+export const agentQuestionPurposeSchema = z.enum(['clarification', 'story-approval', 'destructive-approval']);
 export type AgentQuestionPurpose = z.infer<typeof agentQuestionPurposeSchema>;
 
 export const agentStoryProposalSchema = z.object({
@@ -1598,6 +1658,15 @@ const validateStoryApprovalQuestion = (
   },
   context: z.RefinementCtx,
 ): void => {
+  if (value.purpose === 'destructive-approval') {
+    if (!value.options.some((option) => option.action === 'approve')) {
+      context.addIssue({ code: 'custom', path: ['options'], message: '破坏性预览确认必须提供继续提交选项' });
+    }
+    if (!value.options.some((option) => option.action === 'revise')) {
+      context.addIssue({ code: 'custom', path: ['options'], message: '破坏性预览确认必须提供返回修改选项' });
+    }
+    return;
+  }
   if (value.purpose !== 'story-approval') return;
   if (!value.proposal) {
     context.addIssue({ code: 'custom', path: ['proposal'], message: '故事确认问题必须包含完整故事方案' });

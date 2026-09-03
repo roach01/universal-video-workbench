@@ -122,8 +122,8 @@ const profiles: Record<Exclude<ProductionRole, 'DIRECTOR'>, ProductionRoleProfil
     role: 'PROMPT_AUTHOR', visibleName: '生成提示词设计师', version: 'prompt-author.v1', outputKind: 'PROMPT_PACKAGE', inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN'], maxAttempts: 2,
     outputSchema: promptPackageOutputSchema,
     goal: '把已批准制片事实转成结构化图片或视频 PromptPackage；只填写 authored 字段和引用职责，不手工决定最终媒体槽位。',
-    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频严格包含六段', '视频时序与 ShotPlan 精确一致', '每条参考有唯一职责和 continuityKey', 'Provider、模型、画幅、分辨率、时长与数量明确'],
-    forbidden: ['写画布或调用任何工具', '改变故事、资产或镜头事实', '把静态图声明成模型保证的首帧或尾帧', '伪造 Provider 能力'],
+    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频严格包含六段', '视频时序与 ShotPlan 精确一致', '每条参考只填写语义 sourceId、role、continuityKey 与 description', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、时长与数量明确'],
+    forbidden: ['写画布或调用任何工具', '改变故事、资产或镜头事实', '填写 targetToken、{{node:...}} 或 <Subject/Picture/Video/Audio N>；这些绑定由编译器生成', '把静态图声明成模型保证的首帧或尾帧', '伪造 Provider 能力'],
   },
   CRITIC: {
     role: 'CRITIC', visibleName: '独立制片质检', version: 'independent-critic.v1', outputKind: null, inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN', 'PROMPT_PACKAGE'], maxAttempts: 2,

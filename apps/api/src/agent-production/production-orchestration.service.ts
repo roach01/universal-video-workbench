@@ -1,12 +1,20 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
+  productionGateResultSchema,
+  productionHashSchema,
   productionRoleSchema,
   type AgentStoryProposal,
   type CanvasGraph,
+  type CanvasMutationPlanV1,
+  type PlanApproval,
   type ProductionArtifactV1,
+  type ProductionGateResult,
   type ProductionPlanFeatureMode,
   type ProductionPlanV1,
   type ProductionRole,
+  type ProjectProductionContext,
+  type ReviewReport,
+  type SceneProductionContext,
 } from '@uvb/contracts';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
@@ -14,6 +22,8 @@ import type { CodexCollaborationEvent } from '../codex/codex-agent-runtime.js';
 import { DomainError } from '../common/domain-error.js';
 import { ServerConfigService } from '../server-config/server-config.service.js';
 import { hashProductionValue } from './production-hash.js';
+import { ProductionCompileError, ProductionPlanCompiler } from './compiler/production-plan.compiler.js';
+import { ProductionGateEngine, type ProductionGateAssignment } from './gates/production-gate.engine.js';
 import { ProductionCapabilityRegistry } from './production-capability.registry.js';
 import { ProductionIntentClassifier } from './production-intent-classifier.js';
 import { ProductionPlanRepository } from './production-plan.repository.js';
@@ -39,6 +49,20 @@ export const adoptProductionPlanInputSchema = z.object({
     resolvedByArtifactId: z.string().trim().min(1).max(128).nullable().optional(),
   }).strict()).max(512).default([]),
 }).strict();
+
+const productionCommitToolBase = {
+  requestId: z.string().trim().min(1).max(128),
+  planId: z.string().trim().min(1).max(128),
+  planHash: productionHashSchema,
+  baseRevision: z.number().int().nonnegative(),
+  lease: z.number().int().positive(),
+} as const;
+
+export const productionCommitToolInputSchema = z.discriminatedUnion('mode', [
+  z.object({ ...productionCommitToolBase, mode: z.literal('preview') }).strict(),
+  z.object({ ...productionCommitToolBase, mode: z.literal('commit'), compileHash: productionHashSchema }).strict(),
+]);
+export type ProductionCommitToolInput = z.infer<typeof productionCommitToolInputSchema>;
 
 export interface BeginProductionPlanInput {
   userId: string;
@@ -67,6 +91,26 @@ export interface ProductionCollaborationResult {
   errorMessage?: string;
 }
 
+export interface PrepareCanvasMutationInput {
+  userId: string;
+  sessionId: string;
+  planId: string;
+  planHash: string;
+  graph: CanvasGraph;
+  canvasRevision: number;
+  settingsRevision: number;
+  projectContext: ProjectProductionContext;
+  sceneContext: SceneProductionContext;
+}
+
+export interface PreparedCanvasMutation {
+  mutation: CanvasMutationPlanV1 | null;
+  graph: CanvasGraph | null;
+  gateResult: ProductionGateResult;
+  approvals: PlanApproval[];
+  reviews: ReviewReport[];
+}
+
 @Injectable()
 export class ProductionOrchestrationService {
   constructor(
@@ -75,6 +119,8 @@ export class ProductionOrchestrationService {
     private readonly classifier: ProductionIntentClassifier,
     private readonly roles: ProductionRoleProfileRegistry,
     private readonly capabilities: ProductionCapabilityRegistry,
+    private readonly compiler: ProductionPlanCompiler = new ProductionPlanCompiler(),
+    private readonly gates: ProductionGateEngine = new ProductionGateEngine(),
   ) {}
 
   featureMode(): ProductionPlanFeatureMode {
@@ -237,6 +283,84 @@ export class ProductionOrchestrationService {
     );
   }
 
+  async prepareCanvasMutation(input: PrepareCanvasMutationInput): Promise<PreparedCanvasMutation> {
+    if (this.featureMode() !== 'on') {
+      throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
+    }
+    const [plan, artifacts, reviews, approvals, assignmentRecords] = await Promise.all([
+      this.plans.getPlan(input.userId, input.sessionId, input.planId),
+      this.plans.listArtifacts(input.userId, input.sessionId),
+      this.plans.listReviews(input.userId, input.sessionId),
+      this.plans.listApprovals(input.userId, input.sessionId),
+      this.plans.listAssignments(input.userId, input.sessionId),
+    ]);
+    if (plan.planHash !== input.planHash) {
+      throw new DomainError('PRODUCTION_PLAN_HASH_MISMATCH', '工具参数 planHash 与已保存计划不一致', HttpStatus.CONFLICT);
+    }
+    const assignments = assignmentRecords.map((assignment) => ({
+      id: assignment.id,
+      planId: assignment.planId,
+      role: productionRoleSchema.exclude(['DIRECTOR']).parse(assignment.role),
+      required: assignment.required,
+      status: assignment.status as ProductionGateAssignment['status'],
+      childThreadId: assignment.childThreadId,
+      outputKind: assignment.outputKind as ProductionGateAssignment['outputKind'],
+    }));
+    const gateInput = {
+      plan,
+      artifacts,
+      reviews,
+      approvals,
+      assignments,
+      graph: input.graph,
+      canvasRevision: input.canvasRevision,
+      settingsRevision: input.settingsRevision,
+      capabilityRevision: this.capabilities.revision(),
+      capabilities: this.capabilities.list(),
+    };
+    const preflight = this.gates.evaluate(gateInput);
+    if (!preflight.valid) return { mutation: null, graph: null, gateResult: preflight, approvals, reviews };
+    try {
+      const compiled = this.compiler.compile({
+        plan,
+        graph: input.graph,
+        artifacts,
+        capabilities: this.capabilities.list(),
+        projectContext: input.projectContext,
+        sceneContext: input.sceneContext,
+      });
+      const gateResult = this.gates.evaluate({ ...gateInput, compiled });
+      return { mutation: compiled.mutation, graph: compiled.graph, gateResult, approvals, reviews };
+    } catch (error) {
+      const issue = error instanceof ProductionCompileError
+        ? {
+          gate: 'COMPILE' as const,
+          severity: 'BLOCKER' as const,
+          code: error.code,
+          message: error.message,
+          artifactId: error.artifactId,
+          targetPath: error.targetPath,
+          suggestedFix: null,
+        }
+        : {
+          gate: 'COMPILE' as const,
+          severity: 'BLOCKER' as const,
+          code: 'PRODUCTION_COMPILE_FAILED',
+          message: error instanceof Error ? error.message : '制片计划编译失败',
+          artifactId: null,
+          targetPath: null,
+          suggestedFix: null,
+        };
+      return {
+        mutation: null,
+        graph: null,
+        gateResult: productionGateResultSchema.parse({ valid: false, issues: [...preflight.issues, issue] }),
+        approvals,
+        reviews,
+      };
+    }
+  }
+
   async assertStoryApprovalReady(
     userId: string,
     sessionId: string,
@@ -292,6 +416,28 @@ export class ProductionOrchestrationService {
       targetKind: 'STORY',
       targetId: story.id,
       targetHash: story.contentHash,
+      decision,
+    });
+  }
+
+  async recordDestructiveApproval(
+    userId: string,
+    sessionId: string,
+    input: { planId: string; planHash: string; compileHash: string },
+    decision: 'APPROVED' | 'REJECTED',
+  ) {
+    if (this.featureMode() !== 'on') {
+      throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
+    }
+    const plan = await this.plans.getPlan(userId, sessionId, input.planId);
+    if (plan.planHash !== input.planHash || plan.state !== 'READY_TO_COMMIT') {
+      throw new DomainError('PRODUCTION_PREVIEW_STALE', '破坏性预览对应的计划已变化', HttpStatus.CONFLICT);
+    }
+    return this.plans.createApproval(userId, sessionId, {
+      planId: plan.id,
+      targetKind: 'DESTRUCTIVE_PREVIEW',
+      targetId: plan.id,
+      targetHash: input.compileHash,
       decision,
     });
   }
