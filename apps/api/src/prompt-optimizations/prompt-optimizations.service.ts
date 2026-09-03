@@ -60,8 +60,13 @@ export class PromptOptimizationsService {
 
   async optimizeVideoPrompt(userId: string, input: OptimizeVideoPromptInput) {
     const canvas = await this.prisma.canvas.findFirst({
-      where: { projectId: input.projectId, project: { userId, deletedAt: null } },
-      select: { revision: true, graph: true },
+      where: {
+        ...(input.canvasId ? { id: input.canvasId } : {}),
+        projectId: input.projectId,
+        deletedAt: null,
+        project: { userId, deletedAt: null },
+      },
+      select: { id: true, revision: true, graph: true },
     });
     if (!canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
     if (canvas.revision !== input.canvasRevision) throw new DomainError('CANVAS_REVISION_CONFLICT', '画布仍在保存，请稍后重试优化', HttpStatus.CONFLICT);
@@ -82,7 +87,7 @@ export class PromptOptimizationsService {
     visit(target.id);
     const ancestors = graph.nodes.filter((node) => ancestorIds.has(node.id));
     const recentRuns = ancestorIds.size ? await this.prisma.nodeRun.findMany({
-      where: { nodeId: { in: [...ancestorIds] }, status: 'SUCCEEDED', run: { userId, projectId: input.projectId } },
+      where: { nodeId: { in: [...ancestorIds] }, status: 'SUCCEEDED', run: { userId, projectId: input.projectId, canvasId: canvas.id } },
       select: { nodeId: true, output: true },
       orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
       take: Math.max(50, ancestorIds.size * 10),

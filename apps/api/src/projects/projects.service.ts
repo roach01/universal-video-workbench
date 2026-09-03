@@ -1,9 +1,14 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import type { CreateProjectInput } from '@uvb/contracts';
+import { Prisma } from '@prisma/client';
+import {
+  projectProductionContextSchema,
+  type CreateProjectInput,
+  type UpdateProjectSettingsInput,
+} from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-const emptyGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+const emptyGraph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
 
 @Injectable()
 export class ProjectsService {
@@ -14,20 +19,49 @@ export class ProjectsService {
       where: { userId, ...(includeDeleted ? {} : { deletedAt: null }) },
       orderBy: { updatedAt: 'desc' },
     });
-    return projects.map(this.toDto);
+    return projects.map((project) => this.toDto(project));
   }
 
   async create(userId: string, input: CreateProjectInput) {
     const project = await this.prisma.project.create({
-      data: { userId, name: input.name, canvas: { create: { graph: emptyGraph } } },
+      data: {
+        userId,
+        name: input.name,
+        productionContext: projectProductionContextSchema.parse({}) as Prisma.InputJsonValue,
+        canvases: {
+          create: {
+            name: '默认场景',
+            sortOrder: 0,
+            graph: emptyGraph,
+            productionContext: {},
+          },
+        },
+      },
     });
     return this.toDto(project);
   }
 
-  async rename(userId: string, projectId: string, input: CreateProjectInput) {
-    await this.requireProject(userId, projectId, true);
-    const project = await this.prisma.project.update({ where: { id: projectId }, data: { name: input.name } });
-    return this.toDto(project);
+  async updateSettings(userId: string, projectId: string, input: UpdateProjectSettingsInput) {
+    await this.requireProject(userId, projectId, false);
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      const lock = await transaction.agentProjectLock.findUnique({ where: { projectId } });
+      if (lock) throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 正在修改该项目，请先停止 Agent', HttpStatus.CONFLICT);
+      const claimed = await transaction.project.updateMany({
+        where: { id: projectId, userId, deletedAt: null, settingsRevision: input.settingsRevision },
+        data: {
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.productionContext !== undefined ? { productionContext: input.productionContext as Prisma.InputJsonValue } : {}),
+          settingsRevision: { increment: 1 },
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new DomainError('PROJECT_SETTINGS_REVISION_CONFLICT', '项目设置已被其他修改更新，请刷新后重试', HttpStatus.CONFLICT, {
+          expectedRevision: input.settingsRevision,
+        });
+      }
+      return transaction.project.findUniqueOrThrow({ where: { id: projectId } });
+    });
+    return this.toDto(updated);
   }
 
   async softDelete(userId: string, projectId: string): Promise<void> {
@@ -47,10 +81,20 @@ export class ProjectsService {
     return project;
   }
 
-  private toDto(project: { id: string; name: string; deletedAt: Date | null; createdAt: Date; updatedAt: Date }) {
+  private toDto(project: {
+    id: string;
+    name: string;
+    settingsRevision: number;
+    productionContext: Prisma.JsonValue | null;
+    deletedAt: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+  }) {
     return {
       id: project.id,
       name: project.name,
+      settingsRevision: project.settingsRevision,
+      productionContext: projectProductionContextSchema.parse(project.productionContext ?? {}),
       deletedAt: project.deletedAt?.toISOString() ?? null,
       createdAt: project.createdAt.toISOString(),
       updatedAt: project.updatedAt.toISOString(),

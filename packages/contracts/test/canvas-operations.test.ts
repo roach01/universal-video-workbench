@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCanvasOperationBatch, applyNormalizedCanvasOperations, canvasMutationBatchSchema, type CanvasGraph } from '../src/index.js';
+import { applyCanvasOperationBatch, applyNormalizedCanvasOperations, canvasMutationBatchSchema, productionVariablesSchema, type CanvasGraph } from '../src/index.js';
 
 const emptyGraph: CanvasGraph = {
   nodes: [],
@@ -157,6 +157,32 @@ describe('canvas agent operations', () => {
     }).graph;
     expect(ungrouped.nodes[0]).toMatchObject({ position: { x: 340, y: 260 } });
     expect(ungrouped.nodes[0]).not.toHaveProperty('groupId');
+  });
+
+  it('patches one node or group production field without clearing sibling fields', () => {
+    const source: CanvasGraph = {
+      ...emptyGraph,
+      groups: [{
+        id: 'group-1', name: '共享镜头', position: { x: 0, y: 0 }, width: 640, height: 360,
+        productionContext: productionVariablesSchema.parse({ purpose: '建立危险感', camera: '固定机位' }),
+      }],
+      nodes: [{
+        id: 'node-1', type: 'generate.image', name: '关键帧', groupId: 'group-1', position: { x: 20, y: 20 },
+        productionContext: productionVariablesSchema.parse({ action: '沿车道奔跑', dialogue: '无对白' }),
+        config: { prompt: '人物奔跑', size: '1:1', resolution: '1k', imageAssetIds: [] },
+      }],
+    };
+
+    const result = applyCanvasOperationBatch(source, {
+      requestId: 'patch-production-context',
+      operations: [
+        { type: 'group.update', groupId: 'group-1', productionContext: { camera: '缓慢跟拍' } },
+        { type: 'node.context.update', nodeId: 'node-1', productionContext: { action: '突然停下' } },
+      ],
+    });
+
+    expect(result.graph.groups?.[0]?.productionContext).toMatchObject({ purpose: '建立危险感', camera: '缓慢跟拍' });
+    expect(result.graph.nodes[0]?.productionContext).toMatchObject({ action: '突然停下', dialogue: '无对白' });
   });
 
   it('rejects an operation batch that would introduce a cycle', () => {

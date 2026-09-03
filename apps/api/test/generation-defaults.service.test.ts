@@ -46,4 +46,16 @@ describe('GenerationDefaultsService', () => {
 
     await expect(service.get('user-1')).resolves.toEqual({ text: null, image: null, video: null });
   });
+
+  it('accepts an AutoDL default only while the user configuration is enabled', async () => {
+    const video = { provider: 'autodl' as const, autoDlModel: 'minimax_h3_lightx2v_v5_15s' as const };
+    const prisma = {
+      user: { update: vi.fn().mockResolvedValue({}) },
+      autoDlConfig: { findFirst: vi.fn().mockResolvedValue({ id: 'autodl-1' }) },
+    };
+    const service = new GenerationDefaultsService(prisma as never, { list: vi.fn() } as never);
+
+    await expect(service.update('user-1', { text: null, image: null, video })).resolves.toEqual({ text: null, image: null, video });
+    expect(prisma.autoDlConfig.findFirst).toHaveBeenCalledWith({ where: { userId: 'user-1', enabled: true }, select: { id: true } });
+  });
 });

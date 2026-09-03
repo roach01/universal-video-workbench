@@ -14,7 +14,13 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   let streamCount = 0;
   let canvasStreamed = false;
   let session: Record<string, unknown> | null = null;
-  const project = { id: 'project-1', name: 'Agent 项目', deletedAt: null, createdAt: now, updatedAt: now };
+  const projectContext = { visualStyle: '', cameraLanguage: '', audioBaseline: '', qualityRules: '', negativePrompt: '', characters: [] };
+  const sceneContext = { location: '', geo: '', lighting: '', axis: '', ambience: '', characterIds: [] };
+  const project = { id: 'project-1', name: 'Agent 项目', settingsRevision: 0, productionContext: projectContext, deletedAt: null, createdAt: now, updatedAt: now };
+  const canvasDto = () => ({
+    id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision,
+    productionContext: sceneContext, deletedAt: null, graph, updatedAt: now,
+  });
 
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -26,14 +32,25 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
     }
     if (path === 'auth/me') return route.fulfill({ json: { id: 'user-1', email: 'agent@example.com', displayName: 'Agent User', role: 'USER', createdAt: now } });
     if (path === 'projects' && request.method() === 'GET') return route.fulfill({ json: [project] });
+    if (path === 'projects/project-1/canvases' && request.method() === 'GET') {
+      const { graph: _graph, ...summary } = canvasDto();
+      return route.fulfill({ json: [summary] });
+    }
+    if (path === 'projects/project-1/canvases/canvas-1' && request.method() === 'GET') return route.fulfill({ json: canvasDto() });
+    if (path === 'projects/project-1/canvases/canvas-1' && request.method() === 'PUT') {
+      const body = request.postDataJSON();
+      graph = body.graph;
+      revision = body.revision + 1;
+      return route.fulfill({ json: canvasDto() });
+    }
     if (path === 'projects/project-1/canvas' && request.method() === 'GET') {
-      return route.fulfill({ json: { id: 'canvas-1', projectId: 'project-1', revision, graph, updatedAt: now } });
+      return route.fulfill({ json: canvasDto() });
     }
     if (path === 'projects/project-1/canvas' && request.method() === 'PUT') {
       const body = request.postDataJSON();
       graph = body.graph;
       revision = body.revision + 1;
-      return route.fulfill({ json: { id: 'canvas-1', projectId: 'project-1', revision, graph, updatedAt: now } });
+      return route.fulfill({ json: canvasDto() });
     }
     if (path === 'agent-providers/codex' && request.method() === 'GET') {
       return route.fulfill({ json: {
@@ -45,17 +62,17 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
         issue: null,
       } });
     }
-    if (path === 'projects/project-1/agent-sessions/active') {
+    if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active') {
       const active = session && ['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING', 'STOPPING'].includes(String(session.status));
       return route.fulfill({ json: active ? session : null });
     }
-    if (path === 'projects/project-1/agent-sessions' && request.method() === 'GET') {
+    if (path === 'projects/project-1/canvases/canvas-1/agent-sessions' && request.method() === 'GET') {
       return route.fulfill({ json: session ? [session] : [] });
     }
-    if (path === 'projects/project-1/agent-sessions' && request.method() === 'POST') {
+    if (path === 'projects/project-1/canvases/canvas-1/agent-sessions' && request.method() === 'POST') {
       session = {
-        id: 'session-1', projectId: 'project-1', title: '三幕城市故事编排', status: 'QUEUED', prompt: request.postDataJSON().prompt,
-        startRevision: 0, finalRevision: null, lease: 1, brainType: 'codex', textProviderConfigId: null,
+        id: 'session-1', projectId: 'project-1', canvasId: 'canvas-1', title: '三幕城市故事编排', status: 'QUEUED', prompt: request.postDataJSON().prompt,
+        startRevision: 0, startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 1, brainType: 'codex', textProviderConfigId: null,
         modelId: 'codex-model', reasoningEffort: 'medium',
         warnings: [], errorCode: null, errorMessage: null, startedAt: null, finishedAt: null, undoneAt: null,
         createdAt: now, updatedAt: now,
@@ -127,11 +144,11 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: events.map(eventFrame).join('') });
       }
       await new Promise((resolve) => setTimeout(resolve, 2_500));
-      Object.assign(session!, { status: 'SUCCEEDED', finalRevision: 1, finishedAt: now, updatedAt: now });
+      Object.assign(session!, { status: 'SUCCEEDED', finalRevision: 1, finalSettingsRevision: 0, finishedAt: now, updatedAt: now });
       const events = [
         { seq: 19, type: 'tool.completed', payload: { name: 'canvas.create', callId: 'create-1', revision: 1, operationCount: 1 } },
         { seq: 20, type: 'agent.completed', payload: { role: 'director', status: 'completed', output: '画布编排完成。' } },
-        { seq: 21, type: 'session.status', payload: { status: 'SUCCEEDED', finalRevision: 1, warnings: [] } },
+        { seq: 21, type: 'session.status', payload: { status: 'SUCCEEDED', finalRevision: 1, finalSettingsRevision: 0, warnings: [] } },
       ];
       const gap = 'event: gap\ndata: {"expected":1,"actual":19}\n\n';
       return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `${gap}${events.map(eventFrame).join('')}` });
@@ -149,7 +166,11 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
       revision = 2;
       graph = emptyGraph();
       Object.assign(session!, { undoneAt: now, updatedAt: now });
-      return route.fulfill({ json: { session, canvas: { revision, graph } } });
+      return route.fulfill({ json: {
+        session,
+        project: { settingsRevision: 1, name: project.name, productionContext: projectContext },
+        canvas: { revision, name: '默认场景', productionContext: sceneContext, graph },
+      } });
     }
     if (path === 'assets') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 100 } });
     if (['skills', 'comfyui-configs', 'text-provider-configs', 'image-provider-configs', 'runs'].includes(path)) return route.fulfill({ json: [] });
@@ -164,7 +185,7 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   await page.getByRole('button', { name: '创建账号' }).click();
   await page.goto('/projects/project-1/canvas');
 
-  await page.getByRole('button', { name: 'Agent' }).click();
+  await page.getByRole('button', { name: 'Agent', exact: true }).click();
   await expect(page.getByRole('list', { name: '会话名称列表' })).toBeVisible();
   await page.getByRole('button', { name: '新建 Agent 对话' }).click();
   await page.getByLabel('Agent 任务').fill('构建一个三幕城市故事画布');

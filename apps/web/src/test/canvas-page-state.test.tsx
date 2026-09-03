@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasGraph } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 
-const { apiJsonMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn() }));
+const { apiJsonMock, openAgentEventStreamMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn(), openAgentEventStreamMock: vi.fn() }));
 
 vi.mock('../lib/api', () => ({
   apiJson: apiJsonMock,
@@ -23,7 +23,7 @@ vi.mock('../store/session', () => ({
 }));
 
 vi.mock('../lib/agent-events', () => ({
-  openAgentEventStream: vi.fn().mockResolvedValue(undefined),
+  openAgentEventStream: openAgentEventStreamMock,
 }));
 
 vi.mock('../components/AgentPanel', () => ({
@@ -54,9 +54,15 @@ const graph = {
 describe('CanvasPage state continuity', () => {
   beforeEach(() => {
     apiJsonMock.mockReset();
+    openAgentEventStreamMock.mockReset();
+    openAgentEventStreamMock.mockImplementation((_sessionId: string, _after: number, signal: AbortSignal) => new Promise<void>((resolve) => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener('abort', () => resolve(), { once: true });
+    }));
     apiJsonMock.mockImplementation((path: string) => {
-      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: '2026-08-25T00:00:00.000Z', updatedAt: '2026-08-25T00:00:00.000Z' }]);
-      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: '2026-08-25T00:00:00.000Z' });
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: '2026-08-25T00:00:00.000Z', updatedAt: '2026-08-25T00:00:00.000Z' }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: '2026-08-25T00:00:00.000Z' }]);
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: '2026-08-25T00:00:00.000Z' });
       if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -66,8 +72,8 @@ describe('CanvasPage state continuity', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
-          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -76,8 +82,8 @@ describe('CanvasPage state continuity', () => {
     expect(screen.getByRole('button', { name: '测试节点已选中' })).toBeVisible();
 
     await act(async () => {
-      queryClient.setQueryData(['canvas', 'project-1'], {
-        id: 'canvas-1', projectId: 'project-1', revision: 2, graph, updatedAt: '2026-08-25T00:01:00.000Z',
+      queryClient.setQueryData(['canvas', 'project-1', 'canvas-1'], {
+        id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 2, productionContext: {}, deletedAt: null, graph, updatedAt: '2026-08-25T00:01:00.000Z',
       });
       await new Promise((resolve) => window.setTimeout(resolve, 20));
     });
@@ -88,14 +94,15 @@ describe('CanvasPage state continuity', () => {
   it('keeps concurrent node runs isolated when a newer run is created', async () => {
     const now = '2026-08-25T00:00:00.000Z';
     const summaries = [
-      { id: 'run-new', projectId: 'project-1', mode: 'NODE', targetNodeId: 'node-2', status: 'RUNNING', progress: 20, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
-      { id: 'run-old', projectId: 'project-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
+      { id: 'run-new', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-2', status: 'RUNNING', progress: 20, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
+      { id: 'run-old', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
     ];
     apiJsonMock.mockImplementation((path: string) => {
-      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
-      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
       if (path === 'skills' || path === 'asset-folders') return Promise.resolve([]);
-      if (path === 'runs?projectId=project-1') return Promise.resolve(summaries);
+      if (path === 'runs?projectId=project-1&canvasId=canvas-1') return Promise.resolve(summaries);
       if (path === 'runs/run-new') return Promise.resolve({ ...summaries[0], nodeRuns: [], artifacts: [] });
       if (path === 'runs/run-old') return Promise.resolve({ ...summaries[1], nodeRuns: [], artifacts: [] });
       throw new Error(`Unexpected request: ${path}`);
@@ -104,8 +111,8 @@ describe('CanvasPage state continuity', () => {
 
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
-          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -116,11 +123,12 @@ describe('CanvasPage state continuity', () => {
   it('saves the latest local graph immediately when requested', async () => {
     const now = '2026-08-25T00:00:00.000Z';
     apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph: CanvasGraph } }) => {
-      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
-      if (path === 'projects/project-1/canvas' && options?.method === 'put') {
-        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: options.json?.graph, updatedAt: now });
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases/canvas-1' && options?.method === 'put') {
+        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 2, productionContext: {}, deletedAt: null, graph: options.json?.graph, updatedAt: now });
       }
-      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
       if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -128,8 +136,8 @@ describe('CanvasPage state continuity', () => {
 
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
-          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -137,7 +145,7 @@ describe('CanvasPage state continuity', () => {
     fireEvent.click(await within(view.container).findByRole('button', { name: '修改测试画布' }));
     fireEvent.click(within(view.container).getByRole('button', { name: '立即保存' }));
 
-    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/canvas', expect.objectContaining({
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/canvases/canvas-1', expect.objectContaining({
       method: 'put',
       json: expect.objectContaining({ revision: 1, graph: expect.objectContaining({ nodes: [expect.objectContaining({ config: { text: 'changed' } })] }) }),
     })));
@@ -148,21 +156,22 @@ describe('CanvasPage state continuity', () => {
     const now = '2026-09-01T02:00:00.000Z';
     const order: string[] = [];
     const stopped = {
-      id: 'session-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
-      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 1, finalRevision: 2, lease: 2,
+      id: 'session-1', projectId: 'project-1', canvasId: 'canvas-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 1, startSettingsRevision: 0, finalRevision: 2, finalSettingsRevision: 0, lease: 2,
       modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
       startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
     };
     const resumed = { ...stopped, status: 'QUEUED', startRevision: 2, finalRevision: null, lease: 3, startedAt: null, finishedAt: null };
     apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph?: CanvasGraph } }) => {
-      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', deletedAt: null, createdAt: now, updatedAt: now }]);
-      if (path === 'projects/project-1/canvas' && options?.method === 'put') {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases/canvas-1' && options?.method === 'put') {
         order.push('save');
-        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 2, graph: options.json?.graph, updatedAt: now });
+        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 2, productionContext: {}, deletedAt: null, graph: options.json?.graph, updatedAt: now });
       }
-      if (path === 'projects/project-1/canvas') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', revision: 1, graph, updatedAt: now });
-      if (path === 'projects/project-1/agent-sessions/active') return Promise.resolve(null);
-      if (path === 'projects/project-1/agent-sessions') return Promise.resolve([stopped]);
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
+      if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active') return Promise.resolve(null);
+      if (path === 'projects/project-1/canvases/canvas-1/agent-sessions') return Promise.resolve([stopped]);
       if (path === 'agent-sessions/session-1/messages') { order.push('message'); return Promise.resolve(resumed); }
       if (path === 'agent-sessions/session-1') return Promise.resolve(stopped);
       if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?')) return Promise.resolve([]);
@@ -172,8 +181,8 @@ describe('CanvasPage state continuity', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/projects/project-1/canvas']}>
-          <Routes><Route path="/projects/:projectId/canvas" element={<CanvasPage />} /></Routes>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
         </MemoryRouter>
       </QueryClientProvider>,
     );
@@ -183,5 +192,39 @@ describe('CanvasPage state continuity', () => {
 
     await waitFor(() => expect(order).toHaveLength(2));
     expect(order).toEqual(['save', 'message']);
+  });
+
+  it('opens production settings in read-only mode while an Agent is active', async () => {
+    const now = '2026-09-02T08:00:00.000Z';
+    const activeSession = {
+      id: 'session-active', projectId: 'project-1', canvasId: 'canvas-1', title: '正在编排', status: 'RUNNING', prompt: '制作 MV',
+      brainType: 'codex', textProviderConfigId: null, startRevision: 1, startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 1,
+      modelId: 'gpt-5.6-sol', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
+      startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    apiJsonMock.mockImplementation((path: string) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
+      if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active') return Promise.resolve(activeSession);
+      if (path === 'projects/project-1/canvases/canvas-1/agent-sessions') return Promise.resolve([activeSession]);
+      if (path === 'agent-sessions/session-active') return Promise.resolve(activeSession);
+      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'generation-defaults' || path === 'agent-providers/codex') return Promise.resolve(null);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    const settingsButton = await within(view.container).findByRole('button', { name: '制作设置' });
+    expect(settingsButton).toBeEnabled();
+    fireEvent.click(settingsButton);
+    expect(await screen.findByText('Agent 正在修改制作设置，当前为只读模式。')).toBeVisible();
   });
 });

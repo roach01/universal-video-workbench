@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
-import { canvasGraphSchema, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, resolveCanvasNodeNameMode, type AssetFolderDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, compileCanvasProductionContext, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, projectProductionContextSchema, resolveCanvasNodeNameMode, sceneProductionContextSchema, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProductionVariables, type ProjectProductionContext, type PromptReferenceRole, type RunDetailDto, type SceneProductionContext, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
@@ -10,7 +10,7 @@ import { canvasNodeSize, generatedNodeSize, groupDimensions, layoutCanvasNodes }
 import { decorateCanvasNodes, runtimeByNodeFromRuns, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
 import { isWorkflowGroup, isWorkflowNode, type CanvasContextMenu, type CanvasFlowNode, type ContextAction, type MediaAsset, type NodeRuntime, type OutputKind, type PaletteItem, type ReferencePreview, type SkillOption, type WorkflowGroupNode, type WorkflowNode, type WorkflowNodeData } from '../types';
 import AssetPicker from './AssetPicker';
-import DetailDrawer from './DetailDrawer';
+import GroupInspector from './GroupInspector';
 import NodeInspector from './NodeInspector';
 import NodePalette, { ASSET_DRAG_TYPE, NODE_DRAG_TYPE } from './NodePalette';
 import WorkbenchNode from './WorkbenchNode';
@@ -24,6 +24,8 @@ const emptyComfyUiConfigs: ComfyUiConfigDto[] = [];
 const emptyTextProviderConfigs: TextProviderConfigDto[] = [];
 const emptyImageProviderConfigs: ImageProviderConfigDto[] = [];
 const emptyRuns: RunDetailDto[] = [];
+const emptyProjectProductionContext = projectProductionContextSchema.parse({});
+const emptySceneProductionContext = sceneProductionContextSchema.parse({});
 const CANVAS_MIN_ZOOM = 0.05;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const generatedNodeTitleFromArtifact = (name: string, multiple: boolean) => {
@@ -74,6 +76,7 @@ interface WorkflowCanvasProps {
   runs?: RunDetailDto[];
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
+  autoDlConfig?: AutoDlConfigDto | null;
   textProviderConfigs?: TextProviderConfigDto[];
   imageProviderConfigs?: ImageProviderConfigDto[];
   generationDefaults?: GenerationDefaults;
@@ -81,6 +84,9 @@ interface WorkflowCanvasProps {
   readOnly?: boolean;
   authoritativeGraphRevision?: number;
   agentPanel?: ReactNode;
+  paletteHeader?: ReactNode;
+  projectProductionContext?: ProjectProductionContext;
+  sceneProductionContext?: SceneProductionContext;
 }
 
 const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output: OutputKind }> = {
@@ -99,7 +105,9 @@ const defaultConfig = (type: CanvasNode['type'], generationDefaults?: Generation
   const imageDefaults = generationDefaults?.image ?? {};
   const videoDefaults = generationDefaults?.video?.provider === 'comfyui'
     ? { provider: 'comfyui', comfyUiConfigId: generationDefaults.video.comfyUiConfigId }
-    : generationDefaults?.video?.provider === 'libtv'
+    : generationDefaults?.video?.provider === 'autodl'
+      ? { provider: 'autodl', autoDlModel: generationDefaults.video.autoDlModel, resolution: '768p' }
+      : generationDefaults?.video?.provider === 'libtv'
       ? { provider: 'libtv', libtvModel: generationDefaults.video.libtvModel }
       : {};
   return ({
@@ -110,7 +118,7 @@ const defaultConfig = (type: CanvasNode['type'], generationDefaults?: Generation
   'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', generationCount: 1, imageAssetIds: [], ...imageDefaults },
   'skill.prompt': { skillVersionId: 'unconfigured', input: '', ...textDefaults },
   output: {},
-  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, generationCount: 1, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
+  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', autoDlModel: AUTO_DL_DEFAULT_MODEL, libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, generationCount: 1, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
   }[type]);
 };
 
@@ -183,6 +191,7 @@ const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode
       name: node.name,
       nameMode: resolveCanvasNodeNameMode(node),
       ...(node.resultSnapshot ? { resultSnapshot: node.resultSnapshot } : {}),
+      ...(node.productionContext ? { productionContext: node.productionContext } : {}),
       kind: visual.kind,
       glyph: visual.glyph,
       nodeType: node.type,
@@ -201,7 +210,7 @@ const toGroupNode = (group: CanvasGroup, childCount: number): WorkflowGroupNode 
   type: 'group',
   position: group.position,
   style: { width: group.width, height: group.height },
-  data: { name: group.name, childCount },
+  data: { name: group.name, childCount, ...(group.productionContext ? { productionContext: group.productionContext } : {}) },
 });
 
 export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: CanvasGraph['viewport']): CanvasGraph => {
@@ -216,6 +225,7 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
         name: node.data.name,
         ...(node.data.nameMode ? { nameMode: node.data.nameMode } : {}),
         ...(node.data.resultSnapshot ? { resultSnapshot: node.data.resultSnapshot } : {}),
+        ...(node.data.productionContext ? { productionContext: node.data.productionContext } : {}),
         type: node.data.nodeType,
         position: node.position,
         width: Math.max(size.width, 200),
@@ -232,13 +242,13 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
     }),
     groups: groups.map((group) => {
       const size = canvasNodeSize(group);
-      return { id: group.id, name: group.data.name, position: group.position, width: size.width, height: size.height };
+      return { id: group.id, name: group.data.name, position: group.position, width: size.width, height: size.height, ...(group.data.productionContext ? { productionContext: group.data.productionContext } : {}) };
     }),
     viewport,
   });
 };
 
-export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, skills, comfyUiConfigs, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, agentPanel }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, agentPanel, paletteHeader, projectProductionContext = emptyProjectProductionContext, sceneProductionContext = emptySceneProductionContext }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -392,6 +402,15 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   }, [activeNodeIds, agentChangedEdgeIds, edges]);
   const selectedNode = contentNodes.find((node) => node.id === selectedId) ?? null;
   const selectedGroup = groupNodes.find((node) => node.id === selectedId) ?? null;
+  const selectedNodeGroup = selectedNode?.parentId ? groupNodes.find((group) => group.id === selectedNode.parentId) : undefined;
+  const selectedCompiledProduction = useMemo(() => {
+    if (!selectedNode || (selectedNode.data.nodeType !== 'generate.image' && selectedNode.data.nodeType !== 'generate.video')) return undefined;
+    return compileCanvasProductionContext({
+      graph: toCanvasGraph(nodes, edges, canvasViewport),
+      project: projectProductionContext,
+      scene: sceneProductionContext,
+    }).nodes[selectedNode.id];
+  }, [canvasViewport, edges, nodes, projectProductionContext, sceneProductionContext, selectedNode]);
   const groupableSelected = contentNodes.filter((node) => selectedIds.includes(node.id) && !node.parentId);
   const contentNodesRef = useRef(contentNodes);
   const runtimeByNodeRef = useRef(runtimeByNode);
@@ -528,6 +547,11 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       const mediaSize = generatedNodeSize(data.nodeType, data.config);
       return { ...node, data, ...(mediaSize ? { width: mediaSize.width, height: mediaSize.height } : {}) };
     }));
+  }, [setNodes]);
+  const updateSelectedGroupContext = useCallback((productionContext: ProductionVariables) => {
+    const id = selectedIdRef.current;
+    if (!id) return;
+    setNodes((items) => items.map((node) => isWorkflowGroup(node) && node.id === id ? { ...node, data: { ...node.data, productionContext } } : node));
   }, [setNodes]);
   const updateSelectedReferenceRole = useCallback((sourceNodeId: string, role: PromptReferenceRole) => {
     const targetNodeId = selectedIdRef.current;
@@ -878,7 +902,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
 
   return (
     <div className={`workflow-layout ${readOnly ? 'agent-locked' : ''}`}>
-      <div className="palette-slot"><NodePalette readOnly={readOnly} onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} folders={assetFolders ?? []} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} /></div>
+      <div className="palette-slot"><NodePalette {...(paletteHeader ? { header: paletteHeader } : {})} readOnly={readOnly} onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} folders={assetFolders ?? []} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} /></div>
       <div
         className={`flow-stage ${canvasDropActive ? 'drop-active' : ''}`}
         ref={wrapperRef}
@@ -925,7 +949,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           defaultEdgeOptions={defaultEdgeOptions}
         >
           <Background gap={18} size={1} color="var(--border)" />
-          <MiniMap pannable zoomable nodeColor={(node) => node.type === 'group' ? 'rgba(72, 169, 131, .13)' : 'var(--surface)'} nodeStrokeColor="var(--muted)" maskColor="color-mix(in oklch, var(--bg) 68%, transparent)" />
+          <MiniMap nodeColor={(node) => node.type === 'group' ? 'rgba(72, 169, 131, .13)' : 'var(--surface)'} nodeStrokeColor="var(--muted)" maskColor="color-mix(in oklch, var(--bg) 68%, transparent)" />
         </ReactFlow>
         <div className="canvas-topbar">
           <div className="tool-group canvas-organize-tools">
@@ -938,12 +962,13 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           <div className="tool-group"><button aria-label="缩小画布" onClick={() => zoomTo(clamp(zoom - .1, CANVAS_MIN_ZOOM, 2))}><Minus size={14} /></button><span>{Math.round(zoom * 100)}%</span><button aria-label="放大画布" onClick={() => zoomTo(clamp(zoom + .1, CANVAS_MIN_ZOOM, 2))}><Plus size={14} /></button></div>
         </div>
         <div className="canvas-quick"><button className={!panMode ? 'active' : ''} onClick={() => setPanMode(false)} title="选择工具"><MousePointer2 size={15} /></button><button className={panMode ? 'active' : ''} onClick={() => setPanMode(true)} title="平移工具"><Hand size={15} /></button><button aria-label="放大画布" onClick={() => zoomTo(clamp(zoom + .1, CANVAS_MIN_ZOOM, 2))}><Plus size={15} /></button><button aria-label="缩小画布" onClick={() => zoomTo(clamp(zoom - .1, CANVAS_MIN_ZOOM, 2))}><Minus size={15} /></button><button onClick={() => zoomTo(1)}><RotateCcw size={15} /></button><button onClick={() => fitView({ padding: .18, maxZoom: 1.2, duration: 220 })}><Crosshair size={15} /></button></div>
-        <DetailDrawer node={selectedRuntimeNode} upstream={upstream} />
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
       <aside className="canvas-side-panel">
-        <nav className="canvas-side-tabs"><button className={rightTab === 'node' ? 'active' : ''} onClick={() => setRightTab('node')}>节点</button><button className={rightTab === 'agent' ? 'active' : ''} disabled={!agentPanel} onClick={() => setRightTab('agent')}>Agent</button></nav>
-        <div className="canvas-side-content" hidden={rightTab !== 'node'} inert={rightTab !== 'node'}><NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} /></div>
+        <nav className="canvas-side-tabs"><button className={rightTab === 'node' ? 'active' : ''} onClick={() => setRightTab('node')}>配置</button><button className={rightTab === 'agent' ? 'active' : ''} disabled={!agentPanel} onClick={() => setRightTab('agent')}>Agent</button></nav>
+        <div className="canvas-side-content" hidden={rightTab !== 'node'} inert={rightTab !== 'node'}>{selectedGroup
+          ? <GroupInspector group={selectedGroup} projectContext={projectProductionContext} sceneContext={sceneProductionContext} readOnly={readOnly} onChange={updateSelectedGroupContext} onUngroup={() => ungroup(selectedGroup.id)} />
+          : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} projectContext={projectProductionContext} sceneContext={sceneProductionContext} {...(selectedNodeGroup?.data.productionContext ? { groupContext: selectedNodeGroup.data.productionContext } : {})} {...(selectedCompiledProduction ? { compiledProduction: selectedCompiledProduction } : {})} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
         <div className="canvas-side-content" hidden={rightTab !== 'agent'}>{agentPanel}</div>
       </aside>
       {!readOnly && context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextEdge ? <><span>连线操作</span><button onClick={() => contextAction('delete-edge')}>删除连线 <kbd>Delete</kbd></button></> : contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button>{contextNode.parentId && <button onClick={() => contextAction('remove-from-group')}>移出分组</button>}<button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}

@@ -2,7 +2,13 @@ import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
-import { normalizeGeneratedAssetTitle, resolveVideoInputAssetIds, RunExecutorService } from '../src/worker/run-executor.service.js';
+import {
+  assertAutoDlInlineReferenceLimit,
+  AUTO_DL_INLINE_REFERENCE_MAX_BYTES,
+  normalizeGeneratedAssetTitle,
+  resolveVideoInputAssetIds,
+  RunExecutorService,
+} from '../src/worker/run-executor.service.js';
 
 const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
 const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
@@ -26,6 +32,17 @@ describe('RunExecutorService diagnostics', () => {
     ) as unknown as { nodeLimit: { concurrency: number } };
 
     expect(service.nodeLimit.concurrency).toBe(6);
+  });
+
+  it('limits only inline AutoDL references to 50 MB', () => {
+    expect(() => assertAutoDlInlineReferenceLimit([
+      { value: 'data:image/png;base64,AA==', sizeBytes: AUTO_DL_INLINE_REFERENCE_MAX_BYTES },
+      { value: 'https://bucket.example.com/large-reference.png', sizeBytes: AUTO_DL_INLINE_REFERENCE_MAX_BYTES + 1 },
+    ])).not.toThrow();
+
+    expect(() => assertAutoDlInlineReferenceLimit([
+      { value: 'data:image/png;base64,AA==', sizeBytes: AUTO_DL_INLINE_REFERENCE_MAX_BYTES + 1 },
+    ])).toThrow(expect.objectContaining({ code: 'AUTODL_INLINE_REFERENCE_TOO_LARGE' }));
   });
 
   it('starts independent nodes together and waits only for their dependencies', async () => {
@@ -645,6 +662,81 @@ describe('RunExecutorService diagnostics', () => {
     const output = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'video-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
     expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset-1', 'video-asset-2'] }));
     expect(output).not.toHaveProperty('generatedName');
+  });
+
+  it('runs an AutoDL H3 workflow with an inline local image reference and archives the result', async () => {
+    const graph = {
+      nodes: [
+        { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
+        {
+          id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
+          config: {
+            provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:reference}} 人物向镜头走来',
+            durationSeconds: 12, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
+          },
+        },
+      ],
+      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-autodl', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { graph }, canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'reference-run', nodeId: 'reference', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE', size: BigInt(11) }]),
+        findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-autodl', kind: 'VIDEO', originalName: 'AutoDL 成片.mp4', mimeType: 'video/mp4', metadata: { autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'autodl-task-1' } } }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const localImageReference = 'data:image/png;base64,bG9jYWwtaW1hZ2U=';
+    const assets = {
+      createAccessUrl: vi.fn().mockResolvedValue({ url: '/api/v1/storage/local/signed-token', expiresIn: 3600 }),
+      createProviderReference: vi.fn().mockResolvedValue(localImageReference),
+      storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
+    };
+    const autoDlConfig = { resolve: vi.fn().mockResolvedValue({ apiToken: 'token-1' }) };
+    const autoDl = {
+      submit: vi.fn().mockResolvedValue('autodl-task-1'),
+      waitForResult: vi.fn().mockResolvedValue('https://cdn.example.com/result.mp4'),
+      downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 42 }),
+    };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+      {} as never,
+      undefined,
+      autoDlConfig as never,
+      autoDl as never,
+    );
+
+    await service.execute('run-autodl', 'worker-1');
+
+    expect(autoDl.submit).toHaveBeenCalledWith('token-1', {
+      model: 'minimax_h3_lightx2v_v5_15s', prompt: '人物向镜头走来', durationSeconds: 12,
+      resolution: '768p横', imageUrls: [localImageReference], audioUrls: [],
+    });
+    expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', 'image-1');
+    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function));
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'AutoDL 成片.mp4',
+      metadata: expect.objectContaining({ autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'autodl-task-1' } }),
+    }));
+    const output = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'video-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
+    expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset'], resolution: '768p' }));
   });
 
   it('replays one selected draw at high resolution with its frozen seed map', async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { productionUpdateInputSchema } from '@uvb/contracts';
 import { AgentSessionStore } from '../src/agent-sessions/agent-session.store.js';
 
 describe('AgentSessionStore', () => {
@@ -24,12 +25,12 @@ describe('AgentSessionStore', () => {
     const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const now = new Date('2026-08-28T02:00:00.000Z');
     const transaction = {
-      project: { findFirst: vi.fn().mockResolvedValue({ id: 'project-1', canvas: { revision: 7, graph } }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', productionContext: {}, revision: 7, graph, project: { name: '项目', productionContext: {}, settingsRevision: 0 } }) },
       agentSession: {
         create: vi.fn().mockResolvedValue({
-          id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '白白1 制作30秒短剧', status: 'QUEUED', prompt: '@白白1.png 制作30s短剧',
+          id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', title: '白白1 制作30秒短剧', status: 'QUEUED', prompt: '@白白1.png 制作30s短剧',
           brainType: 'text', textProviderConfigId: 'provider-1',
-          startRevision: 7, finalRevision: null, lease: 1, modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
+          startRevision: 7, startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 1, modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
           warnings: null, errorCode: null, errorMessage: null, undoneAt: null, createdAt: now, updatedAt: now,
           startedAt: null, finishedAt: null,
         }),
@@ -40,7 +41,7 @@ describe('AgentSessionStore', () => {
     const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
     const store = new AgentSessionStore(prisma as never);
 
-    const result = await store.create('user-1', 'project-1', {
+    const result = await store.create('user-1', 'project-1', 'canvas-1', {
       prompt: '@白白1.png 制作30s短剧', brainType: 'text', textProviderConfigId: 'provider-1', modelId: 'gpt-5.6-codex', reasoningEffort: 'medium',
     });
 
@@ -90,8 +91,8 @@ describe('AgentSessionStore', () => {
     const now = new Date('2026-08-31T04:00:00.000Z');
     const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const stopped = {
-      id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
-      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, finalRevision: 9, lease: 4,
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, startSettingsRevision: 0, finalRevision: 9, finalSettingsRevision: 0, lease: 4,
       modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: ['旧提醒'], errorCode: null, errorMessage: null,
       directorThreadId: 'old-director', storyThreadId: null, architectThreadId: null, reviewerThreadId: null,
       startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
@@ -107,7 +108,7 @@ describe('AgentSessionStore', () => {
         findUniqueOrThrow: vi.fn().mockResolvedValue(resumed),
         update: vi.fn().mockResolvedValue({ nextEventSeq: 8 }),
       },
-      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9, graph }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', name: '默认场景', productionContext: {}, revision: 9, graph, project: { name: '项目', productionContext: {}, settingsRevision: 0 } }) },
       agentProjectLock: { create: vi.fn().mockResolvedValue({ projectId: 'project-1' }) },
       agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-8' }) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-resume' }) },
@@ -135,8 +136,8 @@ describe('AgentSessionStore', () => {
       edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const stopped = {
-      id: 'session-1', userId: 'user-1', projectId: 'project-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
-      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, finalRevision: 9, lease: 4,
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', title: '短剧编排', status: 'STOPPED', prompt: '制作短剧',
+      brainType: 'text', textProviderConfigId: 'provider-1', startRevision: 7, startSettingsRevision: 0, finalRevision: 9, finalSettingsRevision: 0, lease: 4,
       modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: null, errorCode: null, errorMessage: null,
       directorThreadId: null, storyThreadId: null, architectThreadId: null, reviewerThreadId: null,
       startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
@@ -152,7 +153,7 @@ describe('AgentSessionStore', () => {
         findUniqueOrThrow: vi.fn().mockResolvedValue(resumed),
         update: vi.fn().mockResolvedValue({ nextEventSeq: 8 }),
       },
-      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 12, graph: editedGraph }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', name: '默认场景', productionContext: {}, revision: 12, graph: editedGraph, project: { name: '项目', productionContext: {}, settingsRevision: 0 } }) },
       agentProjectLock: { create: vi.fn().mockResolvedValue({ projectId: 'project-1' }) },
       agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-8' }) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-resume' }) },
@@ -245,12 +246,166 @@ describe('AgentSessionStore', () => {
     }) });
   });
 
+  it('inspects a node with raw, effective and field-source production context', async () => {
+    const graph = {
+      groups: [{ id: 'group-1', name: '共享动作', position: { x: 0, y: 0 }, width: 640, height: 360, productionContext: { camera: '固定机位' } }],
+      nodes: [{
+        id: 'node-1', type: 'generate.image' as const, name: '关键帧', groupId: 'group-1', position: { x: 20, y: 20 },
+        productionContext: { action: '突然回头' }, config: { prompt: '人物站在车库', productionRole: 'shot.keyframe' as const },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        id: 'session-1', userId: 'user-1', canvasId: 'canvas-1', directorThreadId: 'director', lease: 2, status: 'RUNNING',
+      }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({
+        id: 'canvas-1', name: '默认场景', revision: 7, productionContext: { location: '地下车库', characterIds: ['bai'] }, graph,
+        project: {
+          id: 'project-1', name: '项目', settingsRevision: 3, productionContext: {
+            visualStyle: '写实', characters: [{ id: 'bai', name: '白一', visualDescription: '短发', behaviorProfile: '', voiceProfile: '' }],
+          },
+        },
+      }) },
+    };
+
+    const store = new AgentSessionStore(prisma as never);
+    const binding = {
+      userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 2,
+    };
+    const result = await store.inspectProduction(binding, { scope: 'node', targetId: 'node-1' });
+
+    expect(result).toMatchObject({
+      scope: 'node',
+      project: { id: 'project-1', settingsRevision: 3 },
+      scene: { id: 'canvas-1', revision: 7 },
+      target: {
+        id: 'node-1', groupId: 'group-1',
+        raw: { action: '突然回头' },
+        effective: { variables: { action: '突然回头', camera: '固定机位', characterIds: ['bai'] } },
+        sources: {
+          'project.visualStyle': 'project',
+          'scene.location': 'scene',
+          'variables.action': 'node',
+          'variables.camera': 'group',
+          'variables.characterIds': 'scene',
+          'characters.bai': 'project',
+        },
+      },
+    });
+    await expect(store.inspectProduction(binding, { scope: 'project' })).resolves.toMatchObject({
+      scope: 'project', raw: { visualStyle: '写实' }, effective: { visualStyle: '写实' }, sources: { 'project.visualStyle': 'project' },
+    });
+    await expect(store.inspectProduction(binding, { scope: 'scene' })).resolves.toMatchObject({
+      scope: 'scene', scene: { raw: { location: '地下车库' } },
+      effective: { project: { visualStyle: '写实' }, scene: { location: '地下车库' } },
+      sources: { 'project.visualStyle': 'project', 'scene.location': 'scene' },
+    });
+  });
+
+  it.each([
+    { scope: 'project' as const, input: { name: '跨场景项目', productionContext: { visualStyle: '写实胶片' } }, targetId: 'project-1' },
+    { scope: 'scene' as const, input: { name: '车库追逐', productionContext: {
+      locations: [{ id: 'roof', name: '雨夜天台', location: '写字楼天台', geo: '楼梯间在左后方' }],
+      defaultLocationId: 'roof',
+    } }, targetId: 'canvas-1' },
+    { scope: 'group' as const, input: { targetId: 'group-1', name: '共享奔跑', productionContext: { camera: '固定机位' } }, targetId: 'group-1' },
+    { scope: 'node' as const, input: { targetId: 'node-1', name: '回头关键帧', productionContext: { action: '突然回头' } }, targetId: 'node-1' },
+  ])('lets the registered Director update $scope production settings', async ({ scope, input, targetId }) => {
+    const graph = {
+      groups: [{ id: 'group-1', name: '组', position: { x: 0, y: 0 }, width: 640, height: 360 }],
+      nodes: [{ id: 'node-1', type: 'generate.image' as const, name: '关键帧', groupId: 'group-1', position: { x: 20, y: 20 }, config: { prompt: '人物站立' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', directorThreadId: 'director', lease: 2, status: 'RUNNING',
+        }),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 4 }),
+      },
+      agentProjectLock: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentOperation: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: 'operation-1' }) },
+      canvas: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'canvas-1', projectId: 'project-1', name: '默认场景', revision: 7, productionContext: {}, graph,
+          project: { id: 'project-1', name: '项目', settingsRevision: 3, productionContext: {} },
+        }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      project: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-4' }) },
+      auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-1' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const update = productionUpdateInputSchema.parse({ requestId: `update-${scope}`, scope, ...input });
+    const result = await new AgentSessionStore(prisma as never).updateProduction({
+      userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 2,
+    }, update);
+
+    expect(result).toMatchObject({ applied: true, scope, targetId, revision: 8 });
+    expect(transaction.agentOperation.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      canvasId: 'canvas-1', requestId: `update-${scope}`, baseRevision: 7, resultRevision: 8,
+    }) });
+    expect(transaction.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'AGENT_PRODUCTION_UPDATED', entityType: scope, entityId: targetId }) });
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'production.updated' }) });
+    if (scope === 'project') expect(transaction.project.updateMany).toHaveBeenCalledOnce();
+    else expect(transaction.project.updateMany).not.toHaveBeenCalled();
+    if (scope === 'scene') expect(result).toMatchObject({
+      scene: { productionContext: { location: '写字楼天台', geo: '楼梯间在左后方', defaultLocationId: 'roof' } },
+    });
+  });
+
+  it('replays a production request id once and rejects reuse by a canvas operation', async () => {
+    const storedResult = { applied: true, scope: 'scene', targetId: 'canvas-1', revision: 8, settingsRevision: 3 };
+    const transaction = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', directorThreadId: 'director', lease: 2, status: 'RUNNING',
+      }) },
+      agentProjectLock: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentOperation: { findUnique: vi.fn().mockResolvedValue({
+        operations: [{ requestId: 'same-request', scope: 'scene', name: '车库追逐' }],
+        idMap: storedResult,
+        resultRevision: 8,
+      }) },
+      canvas: { findUnique: vi.fn() },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const store = new AgentSessionStore(prisma as never);
+    const binding = { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 2 };
+
+    await expect(store.updateProduction(binding, { requestId: 'same-request', scope: 'scene', name: '车库追逐' })).resolves.toMatchObject({
+      applied: false, scope: 'scene', revision: 8,
+    });
+    await expect(store.applyOperations(binding, {
+      requestId: 'same-request', operations: [{ type: 'node.update', node: { id: 'node-1', type: 'output', name: '输出', position: { x: 0, y: 0 }, config: {} } }],
+    })).rejects.toMatchObject({ code: 'AGENT_REQUEST_ID_CONFLICT', status: 409 });
+    expect(transaction.canvas.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rejects production writes from an unregistered child Agent', async () => {
+    const transaction = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', directorThreadId: 'director', lease: 2, status: 'RUNNING',
+      }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    await expect(new AgentSessionStore(prisma as never).updateProduction({
+      userId: 'user-1', sessionId: 'session-1', threadId: 'story', lease: 2,
+    }, { requestId: 'forbidden-write', scope: 'node', targetId: 'node-1', productionContext: { action: '越权修改' } })).rejects.toMatchObject({
+      code: 'AGENT_TOOL_FORBIDDEN', status: 403,
+    });
+  });
+
   it.each(['STOPPED', 'FAILED'] as const)('restores the startup snapshot after a %s session when the final revision still matches', async (status) => {
     const snapshot = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const now = new Date('2026-08-28T02:00:00.000Z');
     const session = {
-      id: 'session-1', userId: 'user-1', projectId: 'project-1', status, prompt: '编排', snapshotGraph: snapshot,
-      startRevision: 7, finalRevision: 9, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null,
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', status, prompt: '编排', snapshotGraph: snapshot,
+      snapshotProjectContext: { name: '项目', productionContext: {} }, snapshotSceneContext: { name: '默认场景', productionContext: {} },
+      startRevision: 7, startSettingsRevision: 0, finalRevision: 9, finalSettingsRevision: 0, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null,
       errorCode: null, errorMessage: null, startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
     };
     const undone = { ...session, undoneAt: now };
@@ -262,9 +417,10 @@ describe('AgentSessionStore', () => {
           .mockResolvedValueOnce({ nextEventSeq: 5 }),
       },
       canvas: {
-        findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 9, graph: { ...snapshot, nodes: [{ id: 'changed' }] } }),
+        findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', productionContext: {}, revision: 9, graph: { ...snapshot, nodes: [{ id: 'changed' }] }, project: { name: '项目', productionContext: {}, settingsRevision: 0 } }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
+      project: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
       assetReference: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), createMany: vi.fn() },
       agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-5' }) },
@@ -276,7 +432,7 @@ describe('AgentSessionStore', () => {
 
     expect(transaction.canvas.updateMany).toHaveBeenCalledWith({
       where: { id: 'canvas-1', revision: 9 },
-      data: { graph: snapshot, revision: { increment: 1 } },
+      data: { graph: snapshot, name: '默认场景', productionContext: expect.any(Object), revision: { increment: 1 } },
     });
     expect(result).toMatchObject({ session: { id: 'session-1', undoneAt: now.toISOString() }, canvas: { revision: 10, graph: snapshot } });
   });
@@ -299,8 +455,8 @@ describe('AgentSessionStore', () => {
   it('finalizes stop with the last committed canvas revision and releases the project lock', async () => {
     const now = new Date('2026-08-28T02:00:00.000Z');
     const stopping = {
-      id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'STOPPING', prompt: '编排', startRevision: 7,
-      finalRevision: null, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', status: 'STOPPING', prompt: '编排', startRevision: 7,
+      startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
       errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
     };
     const stopped = { ...stopping, status: 'STOPPED', finalRevision: 9, finishedAt: now };
@@ -311,7 +467,7 @@ describe('AgentSessionStore', () => {
         findUniqueOrThrow: vi.fn().mockResolvedValue(stopped),
         update: vi.fn().mockResolvedValue({ nextEventSeq: 6 }),
       },
-      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9, project: { settingsRevision: 0 } }) },
       agentProjectLock: { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
       agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-6' }) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-stopped' }) },
@@ -322,7 +478,7 @@ describe('AgentSessionStore', () => {
 
     expect(transaction.agentSession.updateMany).toHaveBeenCalledWith({
       where: { id: 'session-1', userId: 'user-1', status: 'STOPPING', lease: 4 },
-      data: { status: 'STOPPED', finalRevision: 9, finishedAt: expect.any(Date) },
+      data: { status: 'STOPPED', finalRevision: 9, finalSettingsRevision: 0, finishedAt: expect.any(Date) },
     });
     expect(transaction.agentProjectLock.deleteMany).toHaveBeenCalledWith({ where: { sessionId: 'session-1', lease: 4 } });
     expect(result).toMatchObject({ status: 'STOPPED', finalRevision: 9 });
@@ -331,8 +487,8 @@ describe('AgentSessionStore', () => {
   it('returns the existing terminal state when another stop call finalized first', async () => {
     const now = new Date('2026-08-28T02:00:00.000Z');
     const stopping = {
-      id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'STOPPING', prompt: '编排', startRevision: 7,
-      finalRevision: null, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
+      id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', status: 'STOPPING', prompt: '编排', startRevision: 7,
+      startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 4, modelId: 'codex', reasoningEffort: 'medium', warnings: null, errorCode: null,
       errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
     };
     const stopped = { ...stopping, status: 'STOPPED', finalRevision: 9, finishedAt: now };
@@ -342,7 +498,7 @@ describe('AgentSessionStore', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 0 }),
         findUniqueOrThrow: vi.fn(),
       },
-      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9 }) },
+      canvas: { findUnique: vi.fn().mockResolvedValue({ revision: 9, project: { settingsRevision: 0 } }) },
       agentProjectLock: { deleteMany: vi.fn() },
       agentEvent: { create: vi.fn() },
       auditLog: { create: vi.fn() },

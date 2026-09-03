@@ -163,6 +163,7 @@ describe('WorkbenchNode runtime result', () => {
     fireEvent.click(screen.getByRole('button', { name: '运行到此节点' }));
 
     expect(onRun).toHaveBeenCalledWith('image-node');
+    expect(screen.getByRole('button', { name: /^图生图$/ })).toBeInTheDocument();
   });
 
   it('blocks an unconfigured text node without falling back to DeepSeek', () => {
@@ -208,7 +209,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
   });
 
-  it('shows only the generated image after an image node succeeds', () => {
+  it('shows the generated image with an editable title after an image node succeeds', () => {
     const { container } = renderNode({
           name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
           config: { prompt: '西装定妆照', size: '1:1', resolution: '1k', imageAssetIds: [] }, summary: 'generate.image',
@@ -226,7 +227,9 @@ describe('WorkbenchNode runtime result', () => {
 
     expect(screen.getByRole('img', { name: '定妆图.png' })).toHaveStyle({ objectFit: 'contain', maxWidth: '100%', maxHeight: '100%' });
     expect(container.querySelector('.flow-card')).toHaveClass('media-only-result');
-    expect(container.querySelector('.flow-node-title')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-title')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '图生图' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '修改节点名称' })).toBeInTheDocument();
     expect(container.querySelector('.flow-node-prompt')).not.toBeInTheDocument();
     expect(container.querySelector('.flow-node-image-result footer')).not.toBeInTheDocument();
     expect(screen.queryByText('完成')).not.toBeInTheDocument();
@@ -309,7 +312,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('button', { name: '查看大图：定妆图.png' })).toBeInTheDocument();
   });
 
-  it('shows only a bare hover preview after a video node succeeds', () => {
+  it('keeps an editable title over the bare hover preview after a video node succeeds', () => {
     const { container } = renderNode({
       name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
       config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1' }, summary: 'generate.video',
@@ -327,10 +330,11 @@ describe('WorkbenchNode runtime result', () => {
     expect(container.querySelector('video.video-player')).toBeInTheDocument();
     expect(container.querySelector('.vds-controls')).not.toBeInTheDocument();
     expect(container.querySelector('.flow-card')).toHaveClass('media-only-result');
-    expect(container.querySelector('.flow-node-title')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-title')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '视频生成' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '修改节点名称' })).toBeInTheDocument();
     expect(container.querySelector('.flow-node-prompt')).not.toBeInTheDocument();
     expect(container.querySelector('.flow-node-video-result footer')).not.toBeInTheDocument();
-    expect(screen.queryByText('视频生成')).not.toBeInTheDocument();
     expect(screen.queryByText('镜头缓慢推进')).not.toBeInTheDocument();
     expect(screen.queryByText('镜头.mp4')).not.toBeInTheDocument();
   });

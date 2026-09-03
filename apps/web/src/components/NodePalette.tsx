@@ -1,6 +1,6 @@
 import type { AssetFolderDto } from '@uvb/contracts';
 import { Box, ChevronRight, Film, Folder, FolderOpen, GripVertical, Image as ImageIcon, Inbox, ListTree, Music2, Search, Shapes, Sparkles, Type, Workflow } from 'lucide-react';
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { paletteItems } from '../data';
 import type { AssetKind, MediaAsset, PaletteItem, WorkflowGroupNode, WorkflowNode } from '../types';
 import ProgressiveImage from './ProgressiveImage';
@@ -9,6 +9,7 @@ export const NODE_DRAG_TYPE = 'application/x-uvb-node';
 export const ASSET_DRAG_TYPE = 'application/x-uvb-asset';
 
 interface NodePaletteProps {
+  header?: ReactNode;
   readOnly?: boolean;
   onAdd: (item: PaletteItem) => void;
   onAddAsset: (asset: MediaAsset) => void;
@@ -22,7 +23,7 @@ interface NodePaletteProps {
 
 const assetKindFolders: Array<[AssetKind, string]> = [['image', '图片'], ['audio', '声音'], ['video', '视频']];
 
-function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, folders = [], outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
+function NodePalette({ header, readOnly = false, onAdd, onAddAsset, assets, folders = [], outlineNodes, outlineGroups, selectedId, onSelectOutline }: NodePaletteProps) {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'nodes' | 'assets' | 'outline'>('nodes');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
@@ -85,10 +86,10 @@ function NodePalette({ readOnly = false, onAdd, onAddAsset, assets, folders = []
 
   return (
     <aside className="node-palette" data-od-id="node-library">
-      <div className="panel-title">
+      {header ?? <div className="panel-title">
         <div><span className="eyebrow">{tab === 'outline' ? 'OUTLINE' : 'LIBRARY'}</span><strong>{tab === 'outline' ? '画布结构' : '添加到画布'}</strong></div>
         {tab !== 'outline' && <span className="drag-label"><GripVertical size={13} />{readOnly ? '查看模式' : '拖放'}</span>}
-      </div>
+      </div>}
       <div className="palette-tabs three">
         <button className={tab === 'nodes' ? 'active' : ''} onClick={() => switchTab('nodes')}><Shapes size={15} />节点</button>
         <button className={tab === 'assets' ? 'active' : ''} aria-label="素材" onClick={() => switchTab('assets')}><Box size={15} />素材<span>{assets.length}</span></button>

@@ -1,5 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AUTO_DL_DEFAULT_MODEL,
+  AUTO_DL_MODEL_CAPABILITIES,
+  autoDlConfigSchema,
   generationDefaultsSchema,
   updateGenerationDefaultsInputSchema,
   type ComfyUiConfigDto,
@@ -42,6 +45,7 @@ function selectionsFrom(defaults: GenerationDefaults): DefaultSelections {
     videoProvider: defaults.video?.provider ?? none,
     videoTargetId: defaults.video?.provider === 'comfyui'
       ? defaults.video.comfyUiConfigId
+      : defaults.video?.provider === 'autodl' ? defaults.video.autoDlModel
       : defaults.video?.provider === 'libtv' ? defaults.video.libtvModel : none,
   };
 }
@@ -56,6 +60,8 @@ function inputFrom(selections: DefaultSelections): GenerationDefaults {
       : null,
     video: selections.videoProvider === 'comfyui' && selections.videoTargetId !== none
       ? { provider: 'comfyui', comfyUiConfigId: selections.videoTargetId }
+      : selections.videoProvider === 'autodl' && selections.videoTargetId !== none
+        ? { provider: 'autodl', autoDlModel: selections.videoTargetId }
       : selections.videoProvider === 'libtv' && selections.videoTargetId !== none
         ? { provider: 'libtv', libtvModel: selections.videoTargetId }
         : null,
@@ -68,6 +74,11 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
   const textProviders = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs') });
   const imageProviders = useQuery({ queryKey: ['image-provider-configs'], queryFn: () => apiJson<ImageProviderConfigDto[]>('image-provider-configs') });
   const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs') });
+  const autoDlConfig = useQuery({ queryKey: ['autodl-config'], queryFn: async () => {
+    const value = await apiJson<unknown>('autodl-config');
+    const parsed = autoDlConfigSchema.nullable().safeParse(value);
+    return parsed.success ? parsed.data : null;
+  } });
   const [selections, setSelections] = useState<DefaultSelections>(emptySelections);
   const savedDefaults = generationDefaultsSchema.safeParse(defaults.data);
   const saved = savedDefaults.success ? savedDefaults.data : emptyDefaults;
@@ -126,15 +137,17 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
         <span className="generation-default-icon"><Video size={18} /></span>
         <div className="generation-default-copy"><strong>生视频</strong><small>默认 Provider 与工作流 / 模型</small></div>
         <div className="generation-default-fields">
-          <AppSelect ariaLabel="默认视频 Provider" value={selections.videoProvider} onValueChange={(value) => setSelections((current) => ({ ...current, videoProvider: value, videoTargetId: value === 'comfyui' ? videoConfigs[0]?.id ?? none : value === 'libtv' ? 'seedance-2.5' : none }))} options={[{ value: none, label: '不设默认 Provider' }, { value: 'comfyui', label: 'ComfyUI', disabled: !videoConfigs.length }, { value: 'libtv', label: 'LibTV', description: '暂不可运行', disabled: true }]} />
+          <AppSelect ariaLabel="默认视频 Provider" value={selections.videoProvider} onValueChange={(value) => setSelections((current) => ({ ...current, videoProvider: value, videoTargetId: value === 'comfyui' ? videoConfigs[0]?.id ?? none : value === 'autodl' ? AUTO_DL_DEFAULT_MODEL : value === 'libtv' ? 'seedance-2.5' : none }))} options={[{ value: none, label: '不设默认 Provider' }, { value: 'comfyui', label: 'ComfyUI', disabled: !videoConfigs.length }, { value: 'autodl', label: 'AutoDL', disabled: !autoDlConfig.data?.enabled, ...(!autoDlConfig.data?.enabled ? { description: '请先配置并启用 Token' } : {}) }, { value: 'libtv', label: 'LibTV', description: '暂不可运行', disabled: true }]} />
           <AppSelect ariaLabel={selections.videoProvider === 'comfyui' ? '默认 ComfyUI 配置' : '默认视频模型'} value={selections.videoTargetId} disabled={selections.videoProvider === none} onValueChange={(value) => setSelections((current) => ({ ...current, videoTargetId: value }))} options={selections.videoProvider === 'comfyui'
             ? [{ value: none, label: '请选择工作流' }, ...videoConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]
+            : selections.videoProvider === 'autodl'
+              ? Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `最长 ${capability.maxDurationSeconds} 秒` }))
             : selections.videoProvider === 'libtv'
               ? [{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]
               : [{ value: none, label: '请先选择 Provider' }]} />
         </div>
       </div>
     </div>
-    {(defaults.error || textProviders.error || imageProviders.error || comfyUiConfigs.error || save.error) && <div className="form-error"><CircleAlert size={14} />{(defaults.error || textProviders.error || imageProviders.error || comfyUiConfigs.error || save.error)?.message}</div>}
+    {(defaults.error || textProviders.error || imageProviders.error || comfyUiConfigs.error || autoDlConfig.error || save.error) && <div className="form-error"><CircleAlert size={14} />{(defaults.error || textProviders.error || imageProviders.error || comfyUiConfigs.error || autoDlConfig.error || save.error)?.message}</div>}
   </section>;
 }

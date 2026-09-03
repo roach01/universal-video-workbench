@@ -7,7 +7,7 @@ export function selectNodeIds(graph: CanvasGraph, mode: 'NODE' | 'THROUGH' | 'AL
   const enabled = new Set(graph.nodes.filter((node) => !node.disabled).map((node) => node.id));
   if (mode === 'ALL' || mode === 'BATCH') {
     const blocked = new Set(graph.nodes.flatMap((node) => node.type === 'generate.video'
-      && (node.config.provider === 'libtv' || !node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured') ? [node.id] : []));
+      && (node.config.provider === 'libtv' || (node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'))) ? [node.id] : []));
     const pending = [...blocked];
     while (pending.length) {
       const source = pending.shift()!;

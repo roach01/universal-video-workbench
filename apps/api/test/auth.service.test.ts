@@ -30,7 +30,22 @@ describe('AuthService', () => {
     expect(createUser).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         role: 'ADMIN',
-        projects: { create: { name: '默认项目', canvas: { create: { graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } } } } },
+        projects: {
+          create: {
+            name: '默认项目',
+            productionContext: {
+              visualStyle: '', cameraLanguage: '', audioBaseline: '', qualityRules: '', negativePrompt: '', characters: [],
+            },
+            canvases: {
+              create: {
+                name: '默认场景',
+                sortOrder: 0,
+                graph: { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } },
+                productionContext: { location: '', geo: '', lighting: '', axis: '', ambience: '', characterIds: [], locations: [], defaultLocationId: null },
+              },
+            },
+          },
+        },
         assetFolders: { create: [
           { kind: 'IMAGE', name: '图片' },
           { kind: 'AUDIO', name: '音频' },

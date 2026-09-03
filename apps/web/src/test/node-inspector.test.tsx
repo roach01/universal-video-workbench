@@ -29,6 +29,38 @@ const textProviderConfig = {
 afterEach(cleanup);
 
 describe('NodeInspector', () => {
+  it('keeps a keyboard-scrollable body and groups large settings into collapsible sections', () => {
+    render(<NodeInspector
+      node={node}
+      upstream={[]}
+      assets={[]}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    const scrollRegion = screen.getByRole('region', { name: '节点设置滚动区' });
+    expect(scrollRegion).toHaveAttribute('tabindex', '0');
+    expect(scrollRegion.querySelector(':scope > fieldset.inspector-fields')).toBeInTheDocument();
+
+    const baseSection = screen.getByText('基础配置').closest('details');
+    const productionSection = screen.getByText('制作变量').closest('details');
+    const previewSection = screen.getByText('编译预览').closest('details');
+    const runtimeSection = screen.getByText('运行与产物').closest('details');
+    expect(baseSection).toHaveAttribute('open');
+    expect(productionSection).toHaveAttribute('open');
+    expect(previewSection).not.toHaveAttribute('open');
+    expect(runtimeSection).not.toHaveAttribute('open');
+
+    fireEvent.click(screen.getByText('制作变量').closest('summary')!);
+    expect(productionSection).not.toHaveAttribute('open');
+  });
+
   it('reads recognition from the selected library asset and clears the asset-level result', async () => {
     const referenceNode = {
       ...node,
@@ -101,7 +133,7 @@ describe('NodeInspector', () => {
     });
   });
 
-  it('edits the selected node name from the inspector and can remove a grouped node', () => {
+  it('keeps renaming on the canvas title and can remove a grouped node', () => {
     const onChange = vi.fn();
     const onRemoveFromGroup = vi.fn();
     render(<NodeInspector
@@ -118,10 +150,7 @@ describe('NodeInspector', () => {
       onRenameAsset={vi.fn(async () => undefined)}
     />);
 
-    const nameInput = screen.getByLabelText('节点名称');
-    fireEvent.change(nameInput, { target: { value: '新名称' } });
-    fireEvent.blur(nameInput);
-    expect(onChange).toHaveBeenCalledWith({ name: '新名称' });
+    expect(screen.queryByLabelText('节点名称')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '移出分组' }));
     expect(onRemoveFromGroup).toHaveBeenCalledOnce();
@@ -176,6 +205,59 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: '视频生成数量' })).toHaveTextContent('单张 / 单条');
     expect(screen.getByRole('slider', { name: '视频时长' })).toHaveValue('5');
     expect(screen.getByText('5 秒')).toBeInTheDocument();
+  });
+
+  it('configures an AutoDL node with only the three supported H3 workflows', () => {
+    const referenceNode = {
+      ...node,
+      id: 'reference',
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: '人物参考', kind: 'MEDIA', glyph: 'REF', nodeType: 'asset.reference',
+        config: { assetIds: ['image-1'] }, output: { port: 'output', kind: 'image', file: '人物参考.png' },
+      },
+    } as unknown as WorkflowNode;
+    const videoNode = {
+      ...node,
+      parentId: undefined,
+      data: {
+        ...node.data,
+        name: 'AutoDL 视频', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+        config: {
+          prompt: '{{node:reference}} 人物转身', provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s',
+          durationSeconds: 15, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
+        },
+        output: { port: 'output', kind: 'video', file: 'AutoDL 视频.mp4' },
+      },
+    } as unknown as WorkflowNode;
+
+    render(<NodeInspector
+      node={videoNode}
+      upstream={[referenceNode]}
+      directUpstream={[referenceNode]}
+      assets={[{ id: 'image-1', kind: 'image', name: '人物.png', sourceType: 'UPLOAD', folderId: null, meta: 'image/png', mimeType: 'image/png', size: '42' }]}
+      autoDlConfig={{
+        id: 'autodl-1', apiTokenHint: '••••1234', enabled: true,
+        models: ['minimax_h3_image_audio_to_video_v2_15s', 'minimax_h3_lightx2v_v5_15s', 'minimax_h3_lightx2v_v5'],
+        createdAt: '2026-09-02T00:00:00.000Z', updatedAt: '2026-09-02T00:00:00.000Z',
+      }}
+      onChange={vi.fn()}
+      onRun={vi.fn()}
+      onDuplicate={vi.fn()}
+      onRemoveFromGroup={vi.fn()}
+      onDelete={vi.fn()}
+      onChooseAssets={vi.fn()}
+      onHighlight={vi.fn()}
+      onRenameAsset={vi.fn(async () => undefined)}
+    />);
+
+    expect(screen.getByRole('combobox', { name: '视频 Provider' })).toHaveTextContent('AutoDL');
+    expect(screen.getByRole('combobox', { name: 'AutoDL 模型' })).toHaveTextContent('H3 多图生视频 15 秒');
+    expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('1344 × 768');
+    expect(screen.getByText('图片 1 / 9')).toBeInTheDocument();
+    expect(screen.getByText('音频 0 / 0')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();
   });
 
   it('explains MiniMax H3 reference overflow before the user can run the node', () => {

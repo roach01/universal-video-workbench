@@ -20,6 +20,7 @@ const makeNode = (id: string, x: number): WorkflowNode => ({
 const makeRun = (id: string, nodeId: string, status: RunDetailDto['nodeRuns'][number]['status'], createdAt: string): RunDetailDto => ({
   id,
   projectId: 'project-1',
+  canvasId: 'canvas-1',
   mode: 'NODE',
   targetNodeId: nodeId,
   status: status === 'RUNNING' ? 'RUNNING' : 'SUCCEEDED',

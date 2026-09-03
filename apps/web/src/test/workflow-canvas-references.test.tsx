@@ -111,7 +111,7 @@ describe('WorkflowCanvas node reference context', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     });
     const run = runDetailSchema.parse({
-      id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'text-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
+      id: 'run-1', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'text-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
       errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-26T00:00:00Z', updatedAt: '2026-08-26T00:00:01Z',
       nodeRuns: [{
         id: 'node-run-1', nodeId: 'text-node', nodeType: 'generate.text', status: 'SUCCEEDED', attempt: 1, provider: 'deepseek',
@@ -163,7 +163,7 @@ describe('WorkflowCanvas node reference context', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     });
     const run = runDetailSchema.parse({
-      id: 'run-image', projectId: 'project-1', mode: 'NODE', targetNodeId: 'image-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
+      id: 'run-image', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'image-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
       errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-27T01:00:00Z', updatedAt: '2026-08-27T01:00:01Z',
       nodeRuns: [{
         id: 'image-run', nodeId: 'image-node', nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart',
@@ -217,7 +217,7 @@ describe('WorkflowCanvas node reference context', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     });
     const run = runDetailSchema.parse({
-      id: 'run-video', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
+      id: 'run-video', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'video-node', status: 'SUCCEEDED', progress: 100, attempt: 1,
       errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-27T02:00:00Z', updatedAt: '2026-08-27T02:00:01Z',
       nodeRuns: [{
         id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', status: 'SUCCEEDED', attempt: 1, provider: 'comfyui',
@@ -333,13 +333,13 @@ describe('WorkflowCanvas node reference context', () => {
     expect(view.getByTitle('自动整理节点')).toBeDisabled();
     expect(container.querySelector('.palette-slot')).not.toHaveAttribute('inert');
     const sideTabs = within(container.querySelector('.canvas-side-tabs')!);
-    expect(sideTabs.getByRole('button', { name: '节点' })).toBeEnabled();
+    expect(sideTabs.getByRole('button', { name: '配置' })).toBeEnabled();
     expect([...container.querySelectorAll<HTMLButtonElement>('.palette-item')].every((button) => button.disabled)).toBe(true);
-    fireEvent.click(sideTabs.getByRole('button', { name: '节点' }));
+    fireEvent.click(sideTabs.getByRole('button', { name: '配置' }));
     expect(container.querySelector('.canvas-side-content:not([hidden])')).not.toHaveAttribute('inert');
     fireEvent.click(container.querySelector('.react-flow__node')!);
-    await waitFor(() => expect(container.querySelector('.inspector-scroll')).toBeDisabled());
-    expect(sideTabs.getByRole('button', { name: '节点' })).toHaveClass('active');
+    await waitFor(() => expect(container.querySelector('.inspector-scroll > .inspector-fields')).toBeDisabled());
+    expect(sideTabs.getByRole('button', { name: '配置' })).toHaveClass('active');
     const inspectorRunButton = view.getByRole('button', { name: '运行此节点' });
     expect(inspectorRunButton).toBeEnabled();
     fireEvent.click(inspectorRunButton);
@@ -387,7 +387,7 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     fireEvent.click(container.querySelector('.react-flow__node')!);
-    fireEvent.click(within(container.querySelector('.canvas-side-tabs')!).getByRole('button', { name: '节点' }));
+    fireEvent.click(within(container.querySelector('.canvas-side-tabs')!).getByRole('button', { name: '配置' }));
     fireEvent.click(await within(container).findByRole('button', { name: '运行此节点' }));
     expect(await within(container).findByRole('dialog', { name: '重新运行“分镜图”？' })).toBeVisible();
 

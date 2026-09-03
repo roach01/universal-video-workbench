@@ -1,6 +1,24 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
-import { canvasGraphSchema, comfyUiVideoAssetMetadataSchema, compileComfyUiWorkflowTemplate, resolveRunDiagnostic, validateRunnableGraph, type AssetKind, type CanvasGraph, type CanvasNode, type ComfyUiSeedValue, type ComfyUiWorkflowTemplate, type CreateRunInput } from '@uvb/contracts';
+import {
+  AUTO_DL_MODEL_CAPABILITIES,
+  AUTO_DL_DEFAULT_MODEL,
+  canvasGraphSchema,
+  comfyUiVideoAssetMetadataSchema,
+  compileCanvasProductionContext,
+  compileComfyUiWorkflowTemplate,
+  normalizeSceneProductionContext,
+  projectProductionContextSchema,
+  resolveRunDiagnostic,
+  sceneProductionContextSchema,
+  validateRunnableGraph,
+  type AssetKind,
+  type CanvasGraph,
+  type CanvasNode,
+  type ComfyUiSeedValue,
+  type ComfyUiWorkflowTemplate,
+  type CreateRunInput,
+} from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -45,14 +63,23 @@ export class RunsService {
       throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
     }
     const canvas = await this.prisma.canvas.findFirst({
-      where: { projectId: input.projectId, project: { userId, deletedAt: null } },
+      where: {
+        projectId: input.projectId,
+        deletedAt: null,
+        ...(input.canvasId ? { id: input.canvasId } : {}),
+        project: { userId, deletedAt: null },
+      },
       include: { project: true },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
     });
     if (!canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
     const parsed = canvasGraphSchema.safeParse(canvas.graph);
     if (!parsed.success) throw new DomainError('INVALID_CANVAS', '画布数据不合法', HttpStatus.UNPROCESSABLE_ENTITY, parsed.error.flatten());
     const validation = validateRunnableGraph(parsed.data);
     if (!validation.valid) throw new DomainError('CANVAS_NOT_RUNNABLE', '画布当前无法运行', HttpStatus.UNPROCESSABLE_ENTITY, { errors: validation.errors });
+    const projectContext = projectProductionContextSchema.parse(canvas.project.productionContext ?? {});
+    const sceneContext = normalizeSceneProductionContext(sceneProductionContextSchema.parse(canvas.productionContext ?? {}));
+    const compiled = compileCanvasProductionContext({ graph: parsed.data, project: projectContext, scene: sceneContext });
 
     let selectedIds: string[];
     try {
@@ -65,8 +92,59 @@ export class RunsService {
       throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
+    const reusableIds = input.mode === 'ALL'
+      ? selectedIds
+      : input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
+        ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
+        : [];
+    const latestCandidates = reusableIds.length ? await this.prisma.nodeRun.findMany({
+      where: {
+        nodeId: { in: reusableIds },
+        run: { userId, projectId: input.projectId, canvasId: canvas.id },
+      },
+      include: { artifacts: true },
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+      distinct: ['nodeId'],
+    }) : [];
+    const latestCandidateIds = new Set<string>();
+    const cachedByNode = new Map<string, ReusableNodeResult>();
+    for (const candidate of latestCandidates) {
+      if (latestCandidateIds.has(candidate.nodeId)) continue;
+      latestCandidateIds.add(candidate.nodeId);
+      if (candidate.status !== 'SUCCEEDED' || candidate.output === null) continue;
+      cachedByNode.set(candidate.nodeId, {
+        nodeId: candidate.nodeId,
+        input: candidate.input,
+        output: candidate.output,
+        startedAt: candidate.startedAt,
+        finishedAt: candidate.finishedAt,
+        artifacts: candidate.artifacts,
+      });
+    }
+    for (const nodeId of reusableIds) {
+      if (latestCandidateIds.has(nodeId)) continue;
+      const snapshot = parsed.data.nodes.find((node) => node.id === nodeId)?.resultSnapshot;
+      if (!snapshot) continue;
+      const capturedAt = new Date(snapshot.capturedAt);
+      cachedByNode.set(nodeId, {
+        nodeId,
+        input: null,
+        output: snapshot.output as Prisma.JsonValue,
+        startedAt: Number.isNaN(capturedAt.valueOf()) ? null : capturedAt,
+        finishedAt: Number.isNaN(capturedAt.valueOf()) ? null : capturedAt,
+        artifacts: snapshot.artifacts.map((artifact) => ({
+          assetId: artifact.assetId,
+          kind: artifact.kind,
+          name: artifact.name,
+          mimeType: artifact.mimeType,
+          textContent: artifact.textContent,
+          jsonContent: artifact.jsonContent as Prisma.JsonValue | null,
+        })),
+      });
+    }
+    const scheduledIds = new Set(selectedIds.filter((nodeId) => !cachedByNode.has(nodeId)));
     type TextCanvasNode = Extract<CanvasNode, { type: 'generate.text' | 'optimize.prompt' | 'skill.prompt' }>;
-    const selectedTextNodes = parsed.data.nodes.filter((node): node is TextCanvasNode => selectedIds.includes(node.id)
+    const selectedTextNodes = parsed.data.nodes.filter((node): node is TextCanvasNode => scheduledIds.has(node.id)
       && !node.disabled
       && (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt'));
     const unconfiguredTextNode = selectedTextNodes.find((node) => !node.config.textProviderConfigId || !(node.config.textModelId ?? node.config.model));
@@ -95,7 +173,7 @@ export class RunsService {
       kind: config.kind,
       baseUrl: config.baseUrl,
     }]));
-    const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => selectedIds.includes(node.id) && node.type === 'generate.video');
+    const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => scheduledIds.has(node.id) && node.type === 'generate.video');
     const unconfiguredComfyNode = selectedVideoNodes.find((node) => node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'));
     if (unconfiguredComfyNode) {
       throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', `节点“${unconfiguredComfyNode.name}”尚未选择 ComfyUI 配置`, HttpStatus.UNPROCESSABLE_ENTITY);
@@ -103,6 +181,29 @@ export class RunsService {
     const disabledLibTvNode = selectedVideoNodes.find((node) => node.config.provider === 'libtv');
     if (disabledLibTvNode) {
       throw new DomainError('LIBTV_PROVIDER_DISABLED', `节点“${disabledLibTvNode.name}”已配置 LibTV，但 LibTV 暂未开放运行`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const autoDlNodes = selectedVideoNodes.filter((node) => node.config.provider === 'autodl');
+    const autoDlConfig = autoDlNodes.length ? await this.prisma.autoDlConfig.findUnique({
+      where: { userId }, select: { id: true, enabled: true, apiTokenHint: true },
+    }) : null;
+    if (autoDlNodes.length && (!autoDlConfig || !autoDlConfig.enabled)) {
+      throw new DomainError('AUTODL_NOT_CONFIGURED', autoDlConfig ? 'AutoDL 已停用，请先在系统设置中启用' : '尚未配置 AutoDL Token', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    for (const autoDlNode of autoDlNodes) {
+      const capability = AUTO_DL_MODEL_CAPABILITIES[autoDlNode.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL];
+      if (!capability.resolutions.includes(autoDlNode.config.resolution as '480p' | '768p' | '1080p')) {
+        throw new DomainError('AUTODL_RESOLUTION_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型不支持 ${autoDlNode.config.resolution}`, HttpStatus.UNPROCESSABLE_ENTITY);
+      }
+      if (!capability.aspectRatios.includes(autoDlNode.config.aspectRatio as '16:9' | '9:16' | '1:1')) {
+        throw new DomainError('AUTODL_ASPECT_RATIO_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型不支持 ${autoDlNode.config.aspectRatio} 画幅`, HttpStatus.UNPROCESSABLE_ENTITY);
+      }
+      if (autoDlNode.config.durationSeconds > capability.maxDurationSeconds) {
+        throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型最长支持 ${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
+      }
+      const compiledNode = compiled.graph.nodes.find((node) => node.id === autoDlNode.id);
+      if (compiledNode?.type !== 'generate.video' || !compiledNode.config.prompt.trim()) {
+        throw new DomainError('AUTODL_PROMPT_REQUIRED', `节点“${autoDlNode.name}”必须填写视频提示词`, HttpStatus.UNPROCESSABLE_ENTITY);
+      }
     }
     const comfyConfigIds = uniq(selectedVideoNodes
       .filter((node) => node.config.provider === 'comfyui')
@@ -141,9 +242,6 @@ export class RunsService {
       }
       comfyUiReplaySeeds[asset.id] = parsedMetadata.data.comfyUiGeneration.seeds;
     }
-    const reusableIds = input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
-      ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
-      : [];
     const selectedOrDependency = new Set([...selectedIds, ...reusableIds]);
     const references = this.assetReferences(parsed.data).filter((reference) => selectedOrDependency.has(reference.nodeId));
     const assetIds = uniq(references.map((reference) => reference.assetId));
@@ -161,51 +259,13 @@ export class RunsService {
       const version = await transaction.canvasVersion.upsert({
         where: { canvasId_version: { canvasId: canvas.id, version: canvas.revision } },
         update: {},
-        create: { canvasId: canvas.id, version: canvas.revision, graph: parsed.data as Prisma.InputJsonValue },
-      });
-      const cachedCandidates = reusableIds.length ? await transaction.nodeRun.findMany({
-        where: {
-          nodeId: { in: reusableIds },
-          status: 'SUCCEEDED',
-          run: { userId, projectId: input.projectId },
+        create: {
+          canvasId: canvas.id,
+          version: canvas.revision,
+          graph: parsed.data as Prisma.InputJsonValue,
+          productionContext: sceneContext as Prisma.InputJsonValue,
         },
-        include: { artifacts: true },
-        orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }],
-        distinct: ['nodeId'],
-      }) : [];
-      const cachedByNode = new Map<string, ReusableNodeResult>();
-      for (const candidate of cachedCandidates) {
-        if (candidate.output === null || cachedByNode.has(candidate.nodeId)) continue;
-        cachedByNode.set(candidate.nodeId, {
-          nodeId: candidate.nodeId,
-          input: candidate.input,
-          output: candidate.output,
-          startedAt: candidate.startedAt,
-          finishedAt: candidate.finishedAt,
-          artifacts: candidate.artifacts,
-        });
-      }
-      for (const nodeId of reusableIds) {
-        if (cachedByNode.has(nodeId)) continue;
-        const snapshot = parsed.data.nodes.find((node) => node.id === nodeId)?.resultSnapshot;
-        if (!snapshot) continue;
-        const capturedAt = new Date(snapshot.capturedAt);
-        cachedByNode.set(nodeId, {
-          nodeId,
-          input: null,
-          output: snapshot.output as Prisma.JsonValue,
-          startedAt: Number.isNaN(capturedAt.valueOf()) ? null : capturedAt,
-          finishedAt: Number.isNaN(capturedAt.valueOf()) ? null : capturedAt,
-          artifacts: snapshot.artifacts.map((artifact) => ({
-            assetId: artifact.assetId,
-            kind: artifact.kind,
-            name: artifact.name,
-            mimeType: artifact.mimeType,
-            textContent: artifact.textContent,
-            jsonContent: artifact.jsonContent as Prisma.JsonValue | null,
-          })),
-        });
-      }
+      });
       const reusedAssetIds = uniq([...cachedByNode.values()].flatMap((cached) => [
         ...outputAssetIds(cached.output),
         ...cached.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []),
@@ -234,13 +294,29 @@ export class RunsService {
         data: {
           userId,
           projectId: input.projectId,
+          canvasId: canvas.id,
           canvasVersionId: version.id,
           batchId: batchId ?? null,
           mode: input.mode,
           targetNodeId: input.targetNodeId ?? null,
           progress: Math.round(reusedCount / executionIds.size * 100),
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
-          inputSnapshot: { graph: parsed.data, variables: input.variables ?? {}, comfyUiConfigs: comfyUiConfigSnapshots, comfyUiReplaySeeds, textProviderConfigs: textProviderConfigSnapshots } as Prisma.InputJsonValue,
+          inputSnapshot: {
+            graph: compiled.graph,
+            rawGraph: parsed.data,
+            production: {
+              project: projectContext,
+              scene: sceneContext,
+              nodes: compiled.nodes,
+              projectSettingsRevision: canvas.project.settingsRevision,
+              canvasRevision: canvas.revision,
+            },
+            variables: input.variables ?? {},
+            comfyUiConfigs: comfyUiConfigSnapshots,
+            comfyUiReplaySeeds,
+            ...(autoDlConfig ? { autoDlConfig: { id: autoDlConfig.id, apiTokenHint: autoDlConfig.apiTokenHint } } : {}),
+            textProviderConfigs: textProviderConfigSnapshots,
+          } as unknown as Prisma.InputJsonValue,
           nodeRuns: {
             create: parsed.data.nodes.filter((node) => executionIds.has(node.id)).map((node) => {
               const cached = cachedByNode.get(node.id);
@@ -292,15 +368,21 @@ export class RunsService {
     return this.toDto(run);
   }
 
-  async createBatch(userId: string, input: { projectId: string; variables: Array<Record<string, unknown>> }) {
+  async createBatch(userId: string, input: { projectId: string; canvasId?: string | undefined; variables: Array<Record<string, unknown>> }) {
     if (!input.variables.length || input.variables.length > 100) throw new DomainError('INVALID_BATCH_SIZE', '批量运行数量应为 1 到 100');
+    const canvas = await this.prisma.canvas.findFirst({
+      where: { projectId: input.projectId, deletedAt: null, ...(input.canvasId ? { id: input.canvasId } : {}), project: { userId, deletedAt: null } },
+      orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true },
+    });
+    if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '场景不存在', HttpStatus.NOT_FOUND);
     const batch = await this.prisma.batch.create({
-      data: { userId, projectId: input.projectId, variables: input.variables as Prisma.InputJsonValue },
+      data: { userId, projectId: input.projectId, canvasId: canvas.id, variables: input.variables as Prisma.InputJsonValue },
     });
     try {
       const runs = [];
       for (const variables of input.variables) {
-        runs.push(await this.create(userId, { projectId: input.projectId, mode: 'BATCH', variables }, batch.id));
+        runs.push(await this.create(userId, { projectId: input.projectId, canvasId: canvas.id, mode: 'BATCH', variables }, batch.id));
       }
       return { id: batch.id, status: batch.status, runs };
     } catch (error) {
@@ -309,18 +391,18 @@ export class RunsService {
     }
   }
 
-  async list(userId: string, projectId?: string) {
+  async list(userId: string, projectId?: string, canvasId?: string) {
     const runs = await this.prisma.run.findMany({
-      where: { userId, ...(projectId ? { projectId } : {}) },
+      where: { userId, ...(projectId ? { projectId } : {}), ...(canvasId ? { canvasId } : {}) },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
     return runs.map((run) => this.toDto(run));
   }
 
-  async listBatches(userId: string, projectId?: string) {
+  async listBatches(userId: string, projectId?: string, canvasId?: string) {
     return this.prisma.batch.findMany({
-      where: { userId, ...(projectId ? { projectId } : {}) },
+      where: { userId, ...(projectId ? { projectId } : {}), ...(canvasId ? { canvasId } : {}) },
       include: { _count: { select: { runs: true } } },
       orderBy: { createdAt: 'desc' },
       take: 100,
@@ -558,10 +640,11 @@ export class RunsService {
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
 
-  private toDto(run: Pick<Run, 'id' | 'projectId' | 'mode' | 'targetNodeId' | 'status' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
+  private toDto(run: Pick<Run, 'id' | 'projectId' | 'canvasId' | 'mode' | 'targetNodeId' | 'status' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
     return {
       id: run.id,
       projectId: run.projectId,
+      canvasId: run.canvasId,
       mode: run.mode,
       targetNodeId: run.targetNodeId,
       status: run.status,

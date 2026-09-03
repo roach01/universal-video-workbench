@@ -30,9 +30,9 @@ integration('MySQL registration integration', () => {
     const result = await service.register({ email: `integration-${marker}@example.test`, displayName: marker, password: 'integration-password' });
     createdUserId = result.user.id;
 
-    const user = await prisma.user.findUnique({ where: { id: createdUserId }, include: { projects: { include: { canvas: true } }, assetFolders: true } });
+    const user = await prisma.user.findUnique({ where: { id: createdUserId }, include: { projects: { include: { canvases: true } }, assetFolders: true } });
     expect(user?.projects).toHaveLength(1);
-    expect(user?.projects[0]?.canvas).toMatchObject({ revision: 0 });
+    expect(user?.projects[0]?.canvases[0]).toMatchObject({ revision: 0, name: '默认场景' });
     expect(user?.assetFolders.map((folder) => folder.name).sort()).toEqual(['图片', '视频', '音频']);
 
     const comfyUi = new ComfyUiConfigsService(prisma, { getOrThrow: () => ['127.0.0.1'] } as never);

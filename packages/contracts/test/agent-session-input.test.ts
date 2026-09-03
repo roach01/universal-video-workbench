@@ -112,8 +112,8 @@ describe('Agent session inputs', () => {
   it('carries an AI-authored conversation title and its live rename event', () => {
     const now = '2026-08-28T00:00:00.000Z';
     expect(agentSessionSchema.parse({
-      id: 'session-1', projectId: 'project-1', title: '三幕预告片编排', status: 'RUNNING', prompt: '做一条三幕预告片',
-      startRevision: 1, finalRevision: null, lease: 1, brainType: 'text', textProviderConfigId: 'provider-1',
+      id: 'session-1', projectId: 'project-1', canvasId: 'canvas-1', title: '三幕预告片编排', status: 'RUNNING', prompt: '做一条三幕预告片',
+      startRevision: 1, startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 1, brainType: 'text', textProviderConfigId: 'provider-1',
       modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
       startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
     })).toMatchObject({ title: '三幕预告片编排' });

@@ -6,8 +6,8 @@ describe('formatAgentSseEvent', () => {
     const sessions = { list: vi.fn().mockResolvedValue([{ id: 'session-1', title: '三幕预告片' }]) };
     const controller = new AgentSessionsController(sessions as never);
 
-    await expect(controller.list({ id: 'user-1' } as never, 'project-1')).resolves.toEqual([{ id: 'session-1', title: '三幕预告片' }]);
-    expect(sessions.list).toHaveBeenCalledWith('user-1', 'project-1');
+    await expect(controller.listForCanvas({ id: 'user-1' } as never, 'project-1', 'canvas-1')).resolves.toEqual([{ id: 'session-1', title: '三幕预告片' }]);
+    expect(sessions.list).toHaveBeenCalledWith('user-1', 'project-1', 'canvas-1');
   });
 
   it('includes sequence, event type, and the complete event payload for fetch streaming', () => {

@@ -514,14 +514,14 @@ describe('AgentSessionsService', () => {
       availableModels: ['deepseek-v4-pro'], supportsVision: true,
     }) };
     const prisma = {
-      project: { findFirst: vi.fn().mockResolvedValue({ canvas: { graph } }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ graph }) },
       agentProviderSetting: { findUnique: vi.fn().mockResolvedValue({ proxyUrl: null }) },
     };
     const service = new AgentSessionsService(store as never, {} as never, {} as never, textProviders as never, prisma as never);
     const execute = vi.fn().mockResolvedValue(undefined);
     Reflect.set(service, 'execute', execute);
 
-    await service.start('user-1', 'project-1', {
+    await service.start('user-1', 'project-1', 'canvas-1', {
       prompt: '@白白1.png 为男主，@姚昊2.png 为反派，制作古装武侠短剧',
       brain: { type: 'text', textProviderConfigId: 'provider-1', modelId: 'deepseek-v4-pro', reasoningEffort: 'high' },
       referencedNodeIds: [],
@@ -664,6 +664,7 @@ describe('AgentSessionsService', () => {
       appendSessionEvent: vi.fn().mockResolvedValue(undefined),
     };
     const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '默认场景', revision: 9, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
       asset: { findMany: vi.fn().mockResolvedValue([
         { id: 'asset-focus', originalName: '白白.png', kind: 'IMAGE', mimeType: 'image/png' },
         { id: 'asset-other', originalName: '旧分镜.png', kind: 'IMAGE', mimeType: 'image/png' },
@@ -726,6 +727,50 @@ describe('AgentSessionsService', () => {
     expect(store.applyOperations).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'session-1' }),
       expect.objectContaining({ operations: [expect.objectContaining({ type: 'node.update' })] }),
+    );
+  });
+
+  it.each([
+    ['flat source and target', { source: 'source-node', target: 'target-node', referenceRole: 'subject' }],
+    ['edge without id', { edge: { source: 'source-node', target: 'target-node', referenceRole: 'subject' } }],
+    ['flat sourceNodeId and targetNodeId', { sourceNodeId: 'source-node', sourceHandle: 'output', targetNodeId: 'target-node', targetHandle: 'input', referenceRole: 'subject' }],
+    ['flat fromNodeId and toNodeId', { fromNodeId: 'source-node', toNodeId: 'target-node', referenceRole: 'subject' }],
+    ['connection object', { connection: { source: 'source-node', target: 'target-node', referenceRole: 'subject' } }],
+    ['edge sourceNodeId and targetNodeId', { edge: { sourceNodeId: 'source-node', targetNodeId: 'target-node', referenceRole: 'subject' } }],
+  ])('normalizes the observed %s edge.connect shape before applying it', async (_label, edgeInput) => {
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      applyOperations: vi.fn().mockResolvedValue({ applied: true, revision: 2, operations: [], idMap: {} }),
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    await invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.apply',
+      {
+        requestId: `connect-${_label.replaceAll(' ', '-')}`,
+        operations: [{ type: 'edge.connect', ...edgeInput }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: `apply-${_label}` },
+      { finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set<string>() },
+    );
+
+    expect(store.applyOperations).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      expect.objectContaining({
+        operations: [{
+          type: 'edge.connect',
+          edge: {
+            id: expect.any(String),
+            source: 'source-node',
+            target: 'target-node',
+            referenceRole: 'subject',
+          },
+        }],
+      }),
     );
   });
 
@@ -1245,7 +1290,7 @@ describe('AgentSessionsService', () => {
     expect(store.applyOperations).not.toHaveBeenCalled();
   });
 
-  it('requires one shared visual style and camera language across the short-drama graph', () => {
+  it('requires shot-local blocking and camera variables without duplicating inherited baselines', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const workflowCorrections = (service as unknown as {
       workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
@@ -1275,10 +1320,10 @@ describe('AgentSessionsService', () => {
       referenceAssetNodeIds: new Set<string>(),
     });
 
-    expect(corrections.join('\n')).toContain('视觉风格基线');
-    expect(corrections.join('\n')).toContain('镜头语言基线');
-    expect(corrections.join('\n')).toContain('本镜构图');
-    expect(corrections.join('\n')).toContain('本镜运镜');
+    expect(corrections.join('\n')).not.toContain('视觉风格基线');
+    expect(corrections.join('\n')).not.toContain('镜头语言基线');
+    expect(corrections.join('\n')).toContain('首帧调度');
+    expect(corrections.join('\n')).toContain('机位');
   });
 
   it('rejects frame-bound roles on ComfyUI omni-reference videos', () => {
@@ -1360,7 +1405,7 @@ describe('AgentSessionsService', () => {
     expect(control.finishRequested).toBe(false);
   });
 
-  it('refuses to finish a short-drama graph that skips reusable consistency anchors and groups', async () => {
+  it('refuses missing consistency anchors but does not require groups', async () => {
     const graph: CanvasGraph = {
       nodes: [
         { id: 'reference', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 240 }, config: { assetIds: ['asset-1'] } },
@@ -1408,7 +1453,7 @@ describe('AgentSessionsService', () => {
     expect(result.approved).toBe(false);
     expect(result.corrections.join('\n')).toContain('人物三视图');
     expect(result.corrections.join('\n')).toContain('场景锚点');
-    expect(result.corrections.join('\n')).toContain('分组');
+    expect(result.corrections.join('\n')).not.toContain('必须分组');
     expect(control.finishRequested).toBe(false);
   });
 
@@ -1731,6 +1776,7 @@ describe('AgentSessionsService', () => {
       }]),
     };
     const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '默认场景', revision: 1, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
       agentProviderSetting: {
         findUnique: vi.fn().mockResolvedValue({ modelId: 'gpt-5.6-sol', reasoningEffort: 'high', proxyUrl: null }),
         upsert: vi.fn(),
@@ -1743,7 +1789,7 @@ describe('AgentSessionsService', () => {
     };
     const service = new AgentSessionsService(store as never, runtime as never, providers as never, {} as never, prisma as never);
 
-    await service.start('user-1', 'project-1', { prompt: queued.prompt, brain: { type: 'codex' }, referencedNodeIds: [] });
+    await service.start('user-1', 'project-1', 'canvas-1', { prompt: queued.prompt, brain: { type: 'codex' }, referencedNodeIds: [] });
     await settled;
 
     expect(runtime.runTurn).toHaveBeenCalledOnce();
@@ -1840,6 +1886,7 @@ describe('AgentSessionsService', () => {
       }]),
     };
     const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '默认场景', revision, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
       agentProviderSetting: {
         findUnique: vi.fn().mockResolvedValue({ proxyUrl: 'http://127.0.0.1:7890' }),
         upsert: vi.fn(),
@@ -1859,7 +1906,7 @@ describe('AgentSessionsService', () => {
     };
 
     const service = new AgentSessionsService(store as never, runtime as never, providers as never, textProviders as never, prisma as never);
-    const session = await service.start('user-1', 'project-1', {
+    const session = await service.start('user-1', 'project-1', 'canvas-1', {
       prompt: queued.prompt,
       brain: { type: 'text', textProviderConfigId: 'provider-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'high' },
       referencedNodeIds: [],
@@ -1872,7 +1919,7 @@ describe('AgentSessionsService', () => {
     expect(currentGraph.nodes).toHaveLength(1);
     expect(currentGraph.nodes[0]?.id).toBe('node-1');
     expect(providers.getStatus).not.toHaveBeenCalled();
-    expect(store.create).toHaveBeenCalledWith('user-1', 'project-1', expect.objectContaining({
+    expect(store.create).toHaveBeenCalledWith('user-1', 'project-1', 'canvas-1', expect.objectContaining({
       brainType: 'text', textProviderConfigId: 'provider-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'high',
     }));
 
@@ -1893,11 +1940,12 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).toContain('continuityKeys');
     expect(director.input.baseInstructions).toContain('group.create');
     expect(director.input.baseInstructions).toContain('具体 size 与 resolution');
-    expect(director.input.baseInstructions).toContain('图片提示词只定义画面是什么');
+    expect(director.input.baseInstructions).toContain('图片节点局部提示词只定义画面是什么');
+    expect(director.input.baseInstructions).toContain('最终编译提示词会分别继承共享视觉规则与镜头语言');
     expect(director.input.baseInstructions).toContain('GPT Image 2');
     expect(director.input.baseInstructions).toContain('场景与背景 → 主体 → 关键细节 → 构图与镜头 → 光线与色彩 → 约束');
     expect(director.input.baseInstructions).toContain('generate.image 严禁使用 MiniMax H3');
-    expect(director.input.baseInstructions).toContain('视频提示词只定义画面怎么动');
+    expect(director.input.baseInstructions).toContain('视频节点局部提示词只定义画面怎么动');
     expect(director.input.baseInstructions).toContain('视觉风格基线');
     expect(director.input.baseInstructions).toContain('只有 referenceRole=style 的输入可以定义画风');
     expect(director.input.baseInstructions).toContain('每镜只有一个主运镜或明确固定机位');
@@ -1909,6 +1957,8 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).not.toContain('shot.video 只由对应关键帧连入');
     expect(director.input.dynamicTools?.map((tool) => `${tool.type}:${tool.name}`)).toEqual([
       'function:canvas_inspect',
+      'function:production_inspect',
+      'function:production_update',
       'function:canvas_create',
       'function:canvas_group',
       'function:canvas_apply',
@@ -1921,8 +1971,8 @@ describe('AgentSessionsService', () => {
     expect(canvasGroupTool?.description).toContain('config.content.template');
     expect(canvasGroupTool?.description).toContain('{{node:tmp-keyframe}}');
     expect(canvasGroupTool?.description).toContain('referenceRole');
-    expect(canvasGroupTool?.description).toContain('本镜构图');
-    expect(canvasGroupTool?.description).toContain('本镜运镜');
+    expect(canvasGroupTool?.description).toContain('组只保存真实共享变量');
+    expect(canvasGroupTool?.description).toContain('节点只保存本节点构图、动作、机位');
     expect(store.registerThread).toHaveBeenCalledWith(
       'user-1', 'session-1', 1, 'director', 'director-thread', expect.any(Object),
     );

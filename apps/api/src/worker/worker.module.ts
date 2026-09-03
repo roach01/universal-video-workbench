@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AssetsModule } from '../assets/assets.module.js';
+import { AutoDlConfigModule } from '../autodl-config/autodl-config.module.js';
 import { parseEnvironment, rootEnvPath } from '../config/environment.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { PromptOptimizationsModule } from '../prompt-optimizations/prompt-optimizations.module.js';
@@ -17,6 +18,7 @@ import { ServerConfigModule } from '../server-config/server-config.module.js';
     ScheduleModule.forRoot(),
     PrismaModule,
     AssetsModule,
+    AutoDlConfigModule,
     PromptOptimizationsModule,
     ProvidersModule,
   ],

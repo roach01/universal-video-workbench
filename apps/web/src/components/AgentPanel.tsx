@@ -23,9 +23,11 @@ import type { WorkflowNode } from '../types';
 import RichTextEditor from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
 
+type AgentPanelSession = Omit<AgentSessionDto, 'canvasId' | 'startSettingsRevision' | 'finalSettingsRevision'> & Partial<Pick<AgentSessionDto, 'canvasId' | 'startSettingsRevision' | 'finalSettingsRevision'>>;
+
 interface AgentPanelProps {
-  session: AgentSessionDto | null;
-  sessions?: AgentSessionDto[];
+  session: AgentPanelSession | null;
+  sessions?: AgentPanelSession[];
   events: AgentEventDto[];
   streamState?: AgentEventStreamState;
   busy?: 'start' | 'stop' | 'message' | 'answer' | 'undo' | null;
@@ -645,7 +647,7 @@ export default function AgentPanel({
   const canContinue = Boolean(session && !session.undoneAt && ['STOPPED', 'SUCCEEDED', 'FAILED'].includes(session.status));
   const openingSession = openingSessionId ? conversationSessions.find((item) => item.id === openingSessionId) : null;
   const detailTitle = openingSession?.title ?? session?.title ?? '新建会话';
-  const openConversation = (item: AgentSessionDto) => {
+  const openConversation = (item: AgentPanelSession) => {
     setSelectedAgentId(null);
     followStreamRef.current = true;
     setConversationView('detail');

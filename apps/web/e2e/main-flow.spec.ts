@@ -1,12 +1,37 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
 
-const flowNodeId = (card: Locator) => card.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " react-flow__node ")][1]').getAttribute('data-id');
+const flowNode = (card: Locator) => card.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " react-flow__node ")][1]');
+const flowNodeId = (card: Locator) => flowNode(card).getAttribute('data-id');
+const flowHandle = (card: Locator, type: 'source' | 'target') => flowNode(card).locator(`.react-flow__handle.${type}`);
+const connectFlowNodes = async (page: Page, sourceCard: Locator, targetCard: Locator) => {
+  const sourceHandle = flowHandle(sourceCard, 'source');
+  const targetHandle = flowHandle(targetCard, 'target');
+  const isTopHitTarget = (handle: Locator) => handle.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === element;
+  });
+  await expect.poll(async () => [await isTopHitTarget(sourceHandle), await isTopHitTarget(targetHandle)]).toEqual([true, true]);
+  const source = await sourceHandle.boundingBox();
+  const target = await targetHandle.boundingBox();
+  if (!source || !target) throw new Error('连接手柄不可见');
+  const sourcePoint = { x: source.x + source.width / 2, y: source.y + source.height / 2 };
+  const targetPoint = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
+  await page.mouse.move(sourcePoint.x, sourcePoint.y);
+  await page.mouse.down();
+  await page.mouse.move(sourcePoint.x + 24, sourcePoint.y, { steps: 4 });
+  await page.mouse.move(targetPoint.x - 24, targetPoint.y, { steps: 12 });
+  await page.mouse.move(targetPoint.x, targetPoint.y, { steps: 4 });
+  await page.mouse.up();
+};
 
 test('registers, uses history routes, organizes assets and drags nodes and files onto a project canvas', async ({ page, context }) => {
   test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1600, height: 1000 });
   const now = new Date().toISOString();
-  const projects = [{ id: 'project-1', name: '默认项目', deletedAt: null, createdAt: now, updatedAt: now }];
+  const emptyProjectContext = { visualStyle: '', cameraLanguage: '', audioBaseline: '', qualityRules: '', negativePrompt: '', characters: [] };
+  const emptySceneContext = { location: '', geo: '', lighting: '', axis: '', ambience: '', characterIds: [] };
+  const projects = [{ id: 'project-1', name: '默认项目', settingsRevision: 0, productionContext: emptyProjectContext, deletedAt: null, createdAt: now, updatedAt: now }];
   const folders = [
     { id: 'folder-image', kind: 'image', name: '图片', createdAt: now, updatedAt: now },
     { id: 'folder-audio', kind: 'audio', name: '音频', createdAt: now, updatedAt: now },
@@ -28,7 +53,22 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const pendingAssets = new Map<string, Record<string, unknown>>();
   const runs: Array<Record<string, unknown>> = [];
   const runDetails = new Map<string, Record<string, unknown>>();
-  const canvases = new Map<string, { revision: number; graph: Record<string, unknown> }>();
+  const canvases = new Map<string, {
+    id: string; projectId: string; name: string; sortOrder: number; revision: number;
+    productionContext: typeof emptySceneContext; deletedAt: null; graph: Record<string, unknown>; updatedAt: string;
+  }>();
+  const ensureCanvas = (projectId: string) => {
+    const current = canvases.get(projectId);
+    if (current) return current;
+    const created = {
+      id: `canvas-${projectId}`, projectId, name: '默认场景', sortOrder: 0, revision: 0,
+      productionContext: emptySceneContext, deletedAt: null,
+      graph: { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } }, updatedAt: now,
+    };
+    canvases.set(projectId, created);
+    return created;
+  };
+  ensureCanvas('project-1');
   let assetSequence = 0;
   let refreshSessionAvailable = false;
   let refreshCalls = 0;
@@ -54,21 +94,36 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     if (path === 'projects' && request.method() === 'GET') return route.fulfill({ json: projects });
     if (path === 'projects' && request.method() === 'POST') {
       const body = request.postDataJSON();
-      const project = { id: `project-${projects.length + 1}`, name: body.name, deletedAt: null, createdAt: now, updatedAt: now };
+      const project = { id: `project-${projects.length + 1}`, name: body.name, settingsRevision: 0, productionContext: emptyProjectContext, deletedAt: null, createdAt: now, updatedAt: now };
       projects.push(project);
+      ensureCanvas(project.id);
       return route.fulfill({ json: project });
+    }
+    if (/^projects\/[^/]+\/canvases$/.test(path) && request.method() === 'GET') {
+      const projectId = path.split('/')[1]!;
+      const { graph: _graph, ...summary } = ensureCanvas(projectId);
+      return route.fulfill({ json: [summary] });
+    }
+    const canvasMatch = path.match(/^projects\/([^/]+)\/canvases\/([^/]+)$/);
+    if (canvasMatch && request.method() === 'GET') return route.fulfill({ json: ensureCanvas(canvasMatch[1]!) });
+    if (canvasMatch && request.method() === 'PUT') {
+      const current = ensureCanvas(canvasMatch[1]!);
+      const body = request.postDataJSON();
+      const saved = { ...current, revision: body.revision + 1, graph: body.graph, updatedAt: now };
+      canvases.set(canvasMatch[1]!, saved);
+      return route.fulfill({ json: saved });
     }
     if (/^projects\/[^/]+\/canvas$/.test(path) && request.method() === 'GET') {
       const projectId = path.split('/')[1]!;
-      const saved = canvases.get(projectId) ?? { revision: 0, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
-      return route.fulfill({ json: { id: `canvas-${projectId}`, projectId, revision: saved.revision, graph: saved.graph, updatedAt: now } });
+      return route.fulfill({ json: ensureCanvas(projectId) });
     }
     if (/^projects\/[^/]+\/canvas$/.test(path) && request.method() === 'PUT') {
       const projectId = path.split('/')[1]!;
+      const current = ensureCanvas(projectId);
       const body = request.postDataJSON();
-      const saved = { revision: body.revision + 1, graph: body.graph };
+      const saved = { ...current, revision: body.revision + 1, graph: body.graph, updatedAt: now };
       canvases.set(projectId, saved);
-      return route.fulfill({ json: { id: `canvas-${projectId}`, projectId, ...saved, updatedAt: now } });
+      return route.fulfill({ json: saved });
     }
     if (path === 'asset-folders' && request.method() === 'GET') return route.fulfill({ json: folders });
     if (path === 'assets' && request.method() === 'GET') return route.fulfill({ json: { items: assets, total: assets.length, page: 1, pageSize: 100 } });
@@ -111,7 +166,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     }
     if (path === 'runs' && request.method() === 'POST') {
       const body = request.postDataJSON();
-      const run = { id: `run-${runs.length + 1}`, projectId: body.projectId, mode: body.mode, targetNodeId: body.targetNodeId ?? null, status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now };
+      const run = { id: `run-${runs.length + 1}`, projectId: body.projectId, canvasId: body.canvasId, mode: body.mode, targetNodeId: body.targetNodeId ?? null, status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now };
       runs.unshift(run);
       const graph = canvases.get(body.projectId)?.graph as { nodes?: Array<{ id: string; type: string }> } | undefined;
       const selectedNodes = body.mode === 'ALL' ? graph?.nodes ?? [] : (graph?.nodes ?? []).filter((node) => node.id === body.targetNodeId);
@@ -172,9 +227,10 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole('heading', { name: '系统设置' })).toBeVisible();
   await page.getByRole('button', { name: '新增 ComfyUI' }).click();
-  await page.getByLabel('名称').fill('4090 工作站');
-  await page.getByLabel('服务器地址').fill('http://127.0.0.1:8189');
   await page.getByLabel('Workflow JSON').fill('{"1":{"class_type":"SaveVideo","inputs":{}}}');
+  await page.getByLabel('服务器地址').fill('http://127.0.0.1:8189');
+  await page.getByLabel('名称').fill('4090 工作站');
+  await expect(page.getByLabel('名称')).toHaveValue('4090 工作站');
   await page.getByRole('button', { name: '保存配置' }).click();
   await expect(page.locator('.comfy-config-card').filter({ hasText: '4090 工作站' })).toBeVisible();
   await page.getByRole('link', { name: '项目' }).click();
@@ -182,7 +238,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.getByRole('button', { name: '新建项目' }).click();
   await page.getByPlaceholder('例如：秋季品牌短片').fill('第二项目');
   await page.getByRole('button', { name: '创建并进入' }).click();
-  await expect(page).toHaveURL(/\/projects\/project-2\/canvas$/);
+  await expect(page).toHaveURL(/\/projects\/project-2\/canvases\/canvas-project-2$/);
   await expect(page.getByText('第二项目', { exact: true })).toBeVisible();
 
   await page.getByRole('link', { name: '返回项目列表' }).click();
@@ -220,7 +276,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.getByRole('link', { name: '项目' }).click();
   const defaultProject = page.locator('.project-row').filter({ hasText: '默认项目' });
   await defaultProject.getByRole('button', { name: '进入画布' }).click();
-  await expect(page).toHaveURL(/\/projects\/project-1\/canvas$/);
+  await expect(page).toHaveURL(/\/projects\/project-1\/canvases\/canvas-project-1$/);
 
   const canvas = page.locator('.react-flow__pane');
   const flowStage = page.locator('.flow-stage');
@@ -237,7 +293,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(textCard).toBeVisible();
   await expect(textCard).toHaveClass(/node-input-text/);
   await expect(textCard.getByText('文本源', { exact: true })).toBeVisible();
-  await expect(textCard.locator('.react-flow__handle.target')).toBeVisible();
+  await expect(flowHandle(textCard, 'target')).toBeVisible();
   const textFlowNodeId = await flowNodeId(textCard);
   expect(textFlowNodeId).toBeTruthy();
   const stableTextCard = page.locator(`.react-flow__node[data-id="${textFlowNodeId}"] .flow-card`);
@@ -270,7 +326,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const generateTextCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '文字生成', exact: true }) });
   const generateTextFlowNodeId = await flowNodeId(generateTextCard);
   expect(generateTextFlowNodeId).toBeTruthy();
-  await textCard.locator('.react-flow__handle.source').dragTo(generateTextCard.locator('.react-flow__handle.target'));
+  await connectFlowNodes(page, textCard, generateTextCard);
   await generateTextCard.click();
   const editor = page.getByRole('complementary').getByLabel('节点内容');
   await editor.click();
@@ -321,10 +377,15 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   }).toEqual(['skill-version-1']);
 
   const imageNode = page.locator('.palette-item').filter({ hasText: '图生图' });
-  await imageNode.dragTo(canvas, { targetPosition: { x: 450, y: 310 } });
-  const imageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图', exact: true }) });
-  const imageFlowNodeId = await flowNodeId(imageCard);
-  expect(imageFlowNodeId).toBeTruthy();
+  await imageNode.dragTo(canvas, { targetPosition: { x: 600, y: 400 } });
+  let imageFlowNodeId = '';
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; type: string }> } | undefined;
+    imageFlowNodeId = graph?.nodes?.find((node) => node.type === 'generate.image')?.id ?? '';
+    return imageFlowNodeId;
+  }).not.toBe('');
+  const imageCard = page.locator(`.react-flow__node[data-id="${imageFlowNodeId}"] .flow-card`);
+  await expect(imageCard).toBeVisible();
   await imageCard.click();
   await expect(imageCard).toHaveClass(/selected/);
   const backgroundPage = await context.newPage();
@@ -335,15 +396,21 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard).toHaveClass(/selected/);
 
   await page.locator('.node-palette').getByRole('button', { name: /素材/ }).first().click();
-  const reusableAsset = page.locator('.palette-asset').filter({ hasText: 'reference.png' });
-  await reusableAsset.dragTo(canvas, { targetPosition: { x: 170, y: 310 } });
+  await page.getByPlaceholder('搜索账户素材').fill('reference.png');
+  const reusableAsset = page.locator('.palette-tree-asset').filter({ hasText: 'reference.png' });
+  await expect(reusableAsset).toBeVisible();
+  await reusableAsset.dragTo(canvas, { targetPosition: { x: 300, y: 550 } });
   const referenceCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: 'reference.png', exact: true }) });
   await expect(referenceCard).toBeVisible();
   await expect(referenceCard.locator('.progressive-image')).not.toHaveAttribute('data-layout', 'intrinsic');
   await expect(referenceCard.getByRole('img', { name: 'reference.png' })).toHaveCSS('object-fit', 'contain');
   const referenceFlowNodeId = await flowNodeId(referenceCard);
   expect(referenceFlowNodeId).toBeTruthy();
-  await referenceCard.locator('.react-flow__handle.source').dragTo(textCard.locator('.react-flow__handle.target'));
+  await connectFlowNodes(page, referenceCard, textCard);
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { edges?: Array<{ source: string; target: string }> } | undefined;
+    return graph?.edges?.some((edge) => edge.source === referenceFlowNodeId && edge.target === textFlowNodeId) ?? false;
+  }).toBe(true);
   await textCard.click();
   const referenceTextEditor = page.locator('.node-inspector .rich-editor-content');
   await referenceTextEditor.click();
@@ -360,15 +427,30 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return { fontSize: style.fontSize, lineHeight: style.lineHeight };
   });
   expect(textCardStyle).toEqual(textEditorStyle);
-  await generateTextCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
-  await referenceCard.locator('.react-flow__handle.source').dragTo(imageCard.locator('.react-flow__handle.target'));
+  await page.getByRole('button', { name: '自动整理', exact: true }).click();
+  await expect(page.getByText('已自动整理画布', { exact: true })).toBeVisible();
+  await page.waitForTimeout(350);
+  await connectFlowNodes(page, generateTextCard, imageCard);
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { edges?: Array<{ source: string; target: string }> } | undefined;
+    return graph?.edges?.some((edge) => edge.source === generateTextFlowNodeId && edge.target === imageFlowNodeId) ?? false;
+  }).toBe(true);
+  await connectFlowNodes(page, referenceCard, imageCard);
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { edges?: Array<{ source: string; target: string }> } | undefined;
+    return graph?.edges?.some((edge) => edge.source === referenceFlowNodeId && edge.target === imageFlowNodeId) ?? false;
+  }).toBe(true);
   await imageCard.click();
   await page.keyboard.press('Control+c');
   await page.keyboard.press('Control+v');
-  const duplicateImageCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '图生图 副本', exact: true }) });
+  let duplicateImageNodeId = '';
+  await expect.poll(() => {
+    const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; type: string }> } | undefined;
+    duplicateImageNodeId = graph?.nodes?.find((node) => node.type === 'generate.image' && node.id !== imageFlowNodeId)?.id ?? '';
+    return duplicateImageNodeId;
+  }).not.toBe('');
+  const duplicateImageCard = page.locator(`.react-flow__node[data-id="${duplicateImageNodeId}"] .flow-card`);
   await expect(duplicateImageCard).toBeVisible();
-  const duplicateImageNodeId = await flowNodeId(duplicateImageCard);
-  expect(duplicateImageNodeId).toBeTruthy();
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as {
       edges?: Array<{ source: string; target: string }>;
@@ -381,7 +463,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await imageCard.click({ position: { x: 8, y: 8 } });
   await expect(imageCard).toHaveClass(/selected/);
   const imageNodeShell = imageCard.locator('xpath=..');
-  await expect(imageNodeShell.locator('.flow-node-resize-handle')).toHaveCount(4);
+  await expect(imageNodeShell.locator('.flow-node-resize-handle')).toHaveCount(0);
   await expect(imageNodeShell.locator('.flow-node-resize-handle.line')).toHaveCount(0);
   const inspector = page.locator('.node-inspector');
   const inspectorActions = inspector.locator('.inspector-actions');
@@ -393,7 +475,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return Math.abs(inspectorBox.y + inspectorBox.height - actionsBox.y - actionsBox.height);
   }).toBeLessThanOrEqual(1);
   await expect(inspector.getByText('启用节点', { exact: true })).toHaveCount(0);
-  await expect(inspector.getByLabel('节点名称')).toHaveValue('图生图');
+  await expect(imageCard.getByRole('button', { name: '图生图', exact: true })).toBeVisible();
 
   await page.locator('.node-palette').getByRole('button', { name: /节点/ }).first().click();
   const videoNode = page.locator('.palette-item').filter({ hasText: '视频生成' });
@@ -410,7 +492,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await inspector.getByRole('combobox', { name: '视频画幅' }).click();
   await page.getByRole('option', { name: /9:16 竖屏/ }).click();
   await expect(inspector.getByRole('combobox', { name: '视频分辨率' })).toContainText('480 × 864');
-  await expect(videoCard).toContainText('480 × 864 / 15s');
+  await expect(videoCard).toContainText('480 × 864 · 15s');
   await expect(inspector.getByRole('button', { name: '运行此节点：请选择 ComfyUI 配置' })).toBeDisabled();
   await inspector.getByRole('combobox', { name: 'ComfyUI 配置' }).click();
   await page.getByRole('option', { name: /4090 工作站/ }).click();
@@ -424,7 +506,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(inspector.getByRole('button', { name: '展开优化设置' })).toBeVisible();
   await expect(inspector.getByText('MiniMax H3 · DeepSeek / deepseek-v4-flash')).toBeVisible();
   await expect(inspector.getByRole('button', { name: '优化提示词' })).toBeEnabled();
-  await referenceCard.locator('.react-flow__handle.source').dragTo(videoCard.locator('.react-flow__handle.target'));
+  await connectFlowNodes(page, referenceCard, videoCard);
   await videoCard.click();
   const videoReferenceRow = inspector.locator('.video-optimizer-reference-roles .optimizer-reference-role').first();
   await expect(videoReferenceRow.getByRole('button', { name: '@reference.png' })).toBeVisible();
@@ -470,7 +552,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
   await page.getByRole('option', { name: 'ComfyUI' }).click();
   await imageCard.dispatchEvent('click');
-  await expect(inspector.getByLabel('节点名称')).toHaveValue('图生图');
+  await expect(imageCard.getByRole('button', { name: '图生图', exact: true })).toBeVisible();
 
   await inspector.getByRole('button', { name: '运行此节点' }).click();
   await expect.poll(() => ({ mode: runs[0]?.mode, targetNodeId: runs[0]?.targetNodeId })).toEqual({ mode: 'NODE', targetNodeId: imageFlowNodeId });
@@ -481,11 +563,10 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.keyboard.press('Control+A');
   await page.keyboard.type('根据 @');
   await page.locator('.mention-suggestions button').filter({ hasText: 'reference.png' }).click();
-  await expect(imageCard).toContainText('@reference.png');
-  await expect(imageCard).not.toContainText('{{node:');
+  await expect(imageEditor.locator('.rich-mention')).toHaveText('@reference.png');
+  await expect(imageEditor).not.toContainText('{{node:');
   await expect(page.locator('.node-inspector')).not.toContainText(/n-\d+/);
-  await expect(page.locator('.detail-drawer')).toContainText('reference.png');
-  await expect(page.locator('.detail-drawer')).not.toContainText(/n-\d+/);
+  await expect(inspector).toContainText('reference.png');
   await page.locator('.upstream-image-source .mention').click();
   await expect(page.getByText('已高亮来源节点，当前选择保持不变')).toHaveCount(0);
 
@@ -503,7 +584,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(assetPicker.locator('.selection-summary')).toContainText('replacement.png');
   await assetPicker.getByRole('button', { name: '使用该素材' }).click();
   await expect(page.locator('.flow-card').filter({ has: page.getByRole('button', { name: 'replacement.png', exact: true }) })).toBeVisible();
-  await expect(imageCard).toContainText('@replacement.png');
+  await imageCard.dispatchEvent('click');
+  await expect(inspector.locator('.rich-mention')).toHaveText('@replacement.png');
 
   const dataTransfer = await page.evaluateHandle(() => {
     const transfer = new DataTransfer();
@@ -536,7 +618,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   expect(cardAfterEdit?.height).toBeCloseTo(cardBeforeEdit!.height, 2);
   await expect(generateTextCard).toContainText('@镜头描述');
   await expect(generateTextCard).not.toContainText('{{node:');
-  await generateTextCard.click();
+  await generateTextCard.dispatchEvent('click');
   await expect(inspector.locator('.rich-mention')).toHaveText('@镜头描述');
 
   const renamedTextNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '镜头描述', exact: true }) });
@@ -548,6 +630,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await groupButton.click();
   const group = page.locator('.flow-group');
   await expect(group).toBeVisible();
+  await page.getByRole('button', { name: '适应画布', exact: true }).click();
+  await page.waitForTimeout(300);
   const groupBeforeEdit = await group.boundingBox();
   await group.hover();
   await group.getByRole('button', { name: '修改分组名称' }).click();
@@ -669,7 +753,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const completedImageCard = page.locator(`.react-flow__node[data-id="${imageFlowNodeId}"]`).locator('.flow-card');
   await expect(completedImageCard).toHaveClass(/media-only-result/);
   await page.getByLabel('画布节点大纲').getByRole('button', { name: '定妆图', exact: true }).click();
-  await expect(completedImageCard.locator('.flow-node-title')).toHaveCount(0);
+  await expect(completedImageCard.locator('.flow-node-title')).toHaveCount(1);
+  await expect(completedImageCard.getByRole('button', { name: '定妆图', exact: true })).toBeVisible();
   await expect(completedImageCard.locator('.flow-node-prompt')).toHaveCount(0);
   await expect(completedImageCard.locator('footer')).toHaveCount(0);
   await expect(completedImageCard).not.toContainText('完成');
@@ -704,18 +789,15 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(completedImageCard.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
 
   await page.getByLabel('画布节点大纲').getByRole('button', { name: '定妆图-签名已刷新', exact: true }).click();
-  await page.locator('.detail-drawer').getByRole('button', { name: '折叠详情' }).click();
   await completedImageCard.getByRole('button', { name: '查看大图：定妆图-签名已刷新.png' }).click();
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toHaveCount(0);
-  await page.locator('.detail-drawer').getByRole('button', { name: '展开详情' }).click();
   const downloadRequest = page.waitForRequest((request) => request.url().includes('/api/v1/assets/generated-1/download-url'));
   await inspector.getByRole('button', { name: '下载' }).click();
   await downloadRequest;
   const inspectorMention = page.locator('.node-inspector .rich-mention').first();
   await expect(inspectorMention).toHaveCSS('white-space', 'nowrap');
-  await expect(page.locator('.detail-cell span').first()).toHaveCSS('font-size', '13px');
   await inspectorMention.hover();
   const referenceTooltip = page.locator('.reference-tooltip');
   await expect(referenceTooltip).toBeVisible();

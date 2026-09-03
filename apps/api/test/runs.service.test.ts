@@ -96,6 +96,7 @@ describe('RunsService detail', () => {
     };
     const transaction = {
       canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
       run: { create: vi.fn().mockResolvedValue({
         id: 'run-1', projectId: 'project-1', mode: 'ALL', targetNodeId: null, status: 'QUEUED', progress: 0, attempt: 1,
         errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'text-run', nodeId: 'text-1' }],
@@ -104,6 +105,7 @@ describe('RunsService detail', () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
@@ -224,6 +226,7 @@ describe('RunsService detail', () => {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
       asset: { findMany: vi.fn().mockResolvedValue(assetIds.map((id) => ({ id, kind: 'IMAGE' }))) },
       $transaction: vi.fn(),
     };
@@ -272,6 +275,59 @@ describe('RunsService detail', () => {
     }) }));
   });
 
+  it('keeps successful outputs and only schedules unfinished or failed nodes when running the whole canvas', async () => {
+    const now = new Date('2026-09-02T10:00:00.000Z');
+    const graph = {
+      nodes: [
+        { id: 'image-success', type: 'generate.image', name: '已有成图', position: { x: 0, y: 0 }, config: { prompt: '已有画面', size: '16:9', resolution: '1k', imageAssetIds: [] } },
+        { id: 'image-failed', type: 'generate.image', name: '失败成图', position: { x: 240, y: 0 }, config: { prompt: '重试画面', size: '16:9', resolution: '1k', imageAssetIds: [] } },
+      ],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([
+        {
+          id: 'previous-success', nodeId: 'image-success', status: 'SUCCEEDED', input: { prompt: '已有画面' },
+          output: { kind: 'assets', assetIds: ['asset-success'] }, startedAt: now, finishedAt: now,
+          artifacts: [{ id: 'artifact-success', assetId: 'asset-success', kind: 'IMAGE', name: '已有成图.png', mimeType: 'image/png', textContent: null, jsonContent: null }],
+        },
+        {
+          id: 'previous-failure', nodeId: 'image-failed', status: 'FAILED', input: { prompt: '重试画面' },
+          output: null, startedAt: now, finishedAt: now, artifacts: [],
+        },
+        {
+          id: 'older-success', nodeId: 'image-failed', status: 'SUCCEEDED', input: { prompt: '旧画面' },
+          output: { kind: 'assets', assetIds: ['asset-older'] }, startedAt: now, finishedAt: now,
+          artifacts: [{ id: 'artifact-older', assetId: 'asset-older', kind: 'IMAGE', name: '旧成图.png', mimeType: 'image/png', textContent: null, jsonContent: null }],
+        },
+      ]) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-success', kind: 'IMAGE' }]) },
+      run: { create: vi.fn().mockResolvedValue({
+        id: 'run-incremental', projectId: 'project-1', canvasId: 'canvas-1', mode: 'ALL', targetNodeId: null,
+        status: 'QUEUED', progress: 50, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now,
+        nodeRuns: [{ id: 'cached-success', nodeId: 'image-success' }, { id: 'retry-failure', nodeId: 'image-failed' }],
+      }) },
+      artifact: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      assetReference: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 3, graph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await new RunsService(prisma as never, {} as never).create('user-1', { projectId: 'project-1', canvasId: 'canvas-1', mode: 'ALL' });
+
+    expect(transaction.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
+      expect.objectContaining({ nodeId: 'image-success', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-success'] } }),
+      { nodeId: 'image-failed', nodeType: 'generate.image' },
+    ]);
+    expect(transaction.run.create.mock.calls[0]![0].data.progress).toBe(50);
+    expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ nodeRunId: 'cached-success', assetId: 'asset-success' })] });
+  });
+
   it('reuses successful ancestors from the same frozen canvas version and reruns the target', async () => {
     const now = new Date('2026-08-26T01:00:00.000Z');
     const graph = {
@@ -307,6 +363,7 @@ describe('RunsService detail', () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
@@ -384,6 +441,7 @@ describe('RunsService detail', () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 8, graph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([textProviderConfig]) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow: { '1': { class_type: 'SaveVideo', inputs: {} } } }]) },
       asset: { findMany: vi.fn().mockResolvedValue([]) },
@@ -416,9 +474,9 @@ describe('RunsService detail', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const candidates = [
-      { id: 'old-text', nodeId: 'text-node', input: null, output: { kind: 'text', text: '电影感球场' }, startedAt: now, finishedAt: now, artifacts: [{ assetId: null, kind: 'TEXT', name: '提示词.txt', mimeType: 'text/plain', textContent: '电影感球场', jsonContent: null }] },
-      { id: 'old-image', nodeId: 'image-node', input: null, output: { kind: 'assets', assetIds: ['asset-image'] }, startedAt: now, finishedAt: now, artifacts: [{ assetId: 'asset-image', kind: 'IMAGE', name: '篮球画面.png', mimeType: 'image/png', textContent: null, jsonContent: null }] },
-      { id: 'old-video', nodeId: 'video-node', input: null, output: { kind: 'assets', assetIds: ['asset-video'], durationSeconds: 15 }, startedAt: now, finishedAt: now, artifacts: [{ assetId: 'asset-video', kind: 'VIDEO', name: '篮球成片.mp4', mimeType: 'video/mp4', textContent: null, jsonContent: null }] },
+      { id: 'old-text', nodeId: 'text-node', status: 'SUCCEEDED', input: null, output: { kind: 'text', text: '电影感球场' }, startedAt: now, finishedAt: now, artifacts: [{ assetId: null, kind: 'TEXT', name: '提示词.txt', mimeType: 'text/plain', textContent: '电影感球场', jsonContent: null }] },
+      { id: 'old-image', nodeId: 'image-node', status: 'SUCCEEDED', input: null, output: { kind: 'assets', assetIds: ['asset-image'] }, startedAt: now, finishedAt: now, artifacts: [{ assetId: 'asset-image', kind: 'IMAGE', name: '篮球画面.png', mimeType: 'image/png', textContent: null, jsonContent: null }] },
+      { id: 'old-video', nodeId: 'video-node', status: 'SUCCEEDED', input: null, output: { kind: 'assets', assetIds: ['asset-video'], durationSeconds: 15 }, startedAt: now, finishedAt: now, artifacts: [{ assetId: 'asset-video', kind: 'VIDEO', name: '篮球成片.mp4', mimeType: 'video/mp4', textContent: null, jsonContent: null }] },
     ];
     const transaction = {
       canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-new' }) },
@@ -435,6 +493,7 @@ describe('RunsService detail', () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 9, graph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
 
@@ -468,6 +527,7 @@ describe('RunsService detail', () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
 
@@ -491,6 +551,7 @@ describe('RunsService detail', () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
+      nodeRun: transaction.nodeRun,
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };
 

@@ -107,7 +107,9 @@ function ProjectView({ projects, onRefresh, notify }: { projects: ProjectDto[]; 
   const renameProject = async (projectId: string) => {
     const name = editingName.trim();
     if (!name) return;
-    await apiJson<ProjectDto>(`projects/${projectId}`, { method: 'patch', json: { name } });
+    const project = projects.find((item) => item.id === projectId);
+    if (!project) return;
+    await apiJson<ProjectDto>(`projects/${projectId}`, { method: 'patch', json: { settingsRevision: project.settingsRevision, name } });
     await onRefresh();
     setEditingId(null);
     notify('项目名称已更新');
