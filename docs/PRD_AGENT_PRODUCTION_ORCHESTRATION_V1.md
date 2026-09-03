@@ -1,8 +1,8 @@
 # Agent 制片编排架构 PRD
 
-> 版本：v1.0
+> 版本：v1.2
 >
-> 状态：方案已验证，待实施
+> 状态：核心链路与真实 Provider 链路已验证，发布前加固中
 >
 > 日期：2026-09-04
 >
@@ -24,7 +24,7 @@
 
 ## 2. 背景与问题
 
-当前实现已经具备可中断会话、唯一 Director 写权限、原生子 Agent、故事确认、画布 revision/lease、生产上下文继承、MiniMax H3 编译与引用绑定等关键能力，但职责仍过度集中：
+当前实现已经具备可中断会话、唯一 Director 写权限、应用托管的隔离专家线程、故事确认、画布 revision/lease、生产上下文继承、MiniMax H3 编译与引用绑定等关键能力，但职责仍需继续收敛：
 
 1. `agent-sessions.service.ts` 同时承载会话调度、长提示词、故事与制作门禁、子 Agent 事件判断、工具处理、画布写入、提示词校验和完成判断，模块边界过重。
 2. Director 同时记住剧本、人物资产、场景、道具、逐镜调度、时长、H3 语法、Provider 规则、节点 ID、边和工具限制，注意力容易被低层协议消耗。
@@ -130,7 +130,7 @@ flowchart TD
 | 层 | 负责 | 不负责 |
 | --- | --- | --- |
 | Director | 用户意图、澄清、调度、方案取舍、确认、采纳、最终汇报 | 手工拼节点 ID、H3 编号、分批连边、执行 Provider |
-| 专业子 Agent | 领域内分析并提交指定类型 Artifact | 写画布、绕过用户确认、决定其他领域事实 |
+| 专业子 Agent | 在应用托管的无动态工具隔离线程中分析，并提交指定类型 Artifact | 写画布、绕过用户确认、决定其他领域事实 |
 | Role Router | 判断任务类型、复杂度、必需角色和失效范围 | 创作故事或镜头内容 |
 | Quality Gate | 可计算的结构、覆盖、引用、审查和权限检查 | 替代艺术判断 |
 | Plan Compiler | Artifact 到画布节点、组、上下文和边的确定性转换 | 改写已确认的创意意图 |
@@ -167,7 +167,7 @@ flowchart TD
 2. **确定上下文范围**：有 `@` 节点引用时进入聚焦模式，仅暴露被引用节点、本轮节点和直接素材；否则使用完整当前画布。
 3. **意图与复杂度分类**：输出 `RoleAssignmentPlan`，包括档位、必需角色、原因码和可跳过角色。
 4. **必要澄清**：只有会改变叙事方向、节点拓扑、画幅、总时长、视觉风格、镜头语言或 Provider 的歧义才询问用户；一次一个问题。
-5. **专业产出**：各角色只获得其需要的上下文和上游 Artifact，产出严格 JSON，由服务端 Schema 校验、规范化和哈希后保存。
+5. **专业产出**：后端为每个角色启动应用托管的隔离 worker thread；角色只获得必要上下文和上游 Artifact，且没有动态画布工具。严格 JSON 由服务端 Schema 校验、规范化和哈希后保存。
 6. **故事确认**：若本轮创建或实质改写故事，提交 `StoryPlan` 的可读摘要和 Hash；用户批准记录绑定该 Hash。后续故事变化会自动使批准失效。
 7. **Director 采纳**：Director 合并没有冲突的 Artifact；有冲突时选择一个方案或向用户提问，形成新 `ProductionPlan` revision。
 8. **独立质检**：Critic 针对明确 Artifact Hash 评审，返回分级问题；Director 必须逐条处理并生成 adoption 记录。
@@ -279,18 +279,19 @@ type ProductionPlanV1 = {
 
 ### 10.6 `ShotPlan`
 
-每个镜头必须包含：
+每个镜头同时描述“成片剪辑段”和“Provider 生成母片”，必须包含：
 
-- `shotId`、顺序、地点 ID、开始/结束时间、精确时长、叙事目的；
+- `shotId`、顺序、地点 ID、`editRange`、`editDurationMs`、叙事目的；
+- `generationDurationMs` 与 `sourceRange`；`sourceRange` 位于生成母片内，长度必须等于 `editDurationMs`；
 - 实际出场人物及其状态、服装、道具和 continuityKeys；
 - 0 秒已成立的 blocking、朝向、手中物、动静状态；
-- 连续、不重叠的镜内时间段与动作预算；
+- 覆盖完整生成母片、连续且不重叠的 `generationTiming` 与动作预算；
 - 单一主动作链、唯一主运镜或固定机位、表演和对白；
 - 上一镜 END_STATE、当前 START_STATE、当前 END_STATE；
 - 声音事件与最后约 0.5 秒稳定终态；
 - 是否需要 `camera.preview` 及原因。
 
-默认视频镜头使用当前支持的 5–15 秒区间：短反应/插入镜头 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，12–15 秒只用于确有必要的完整长动作。Provider 能力表有不同限制时以能力表为准。
+成片镜头可以短于 Provider 最小时长，当前合同支持 0.4–15 秒；生成母片使用 Provider 能力表允许的离散时长，当前默认 5–15 秒。系统通过 `sourceRange` 从母片中选择成片所需区间，禁止为了满足 Provider 最小时长而机械拉长最终剪辑。短反应/插入镜头通常使用 5–6 秒母片，普通单动作 6–8 秒，双节拍互动 8–11 秒，12–15 秒只用于确有必要的完整长动作。
 
 ### 10.7 `PromptPackage`
 
@@ -314,7 +315,7 @@ MiniMax H3 视频包必须按顺序具备六段：
 5. `overall_soundscape`
 6. `non_diegetic_music`
 
-此外必须绑定精确总时长、地点/GEO/灯光/轴线、0 秒首帧调度、连续时间段、动作预算、主运镜、表演/对白、声音、稳定终态和输入媒体编号。H3 结构和镜头动作使用清晰英文，对白保留原语言。
+此外必须绑定精确的 `generationDurationMs`、地点/GEO/灯光/轴线、0 秒首帧调度、覆盖完整母片的连续时间段、动作预算、主运镜、表演/对白、声音、稳定终态和输入媒体编号。`editRange` 与 `sourceRange` 作为确定性剪辑映射保存到生成节点配置，不混写成 Provider 时长。H3 结构和镜头动作使用清晰英文，对白保留原语言。
 
 ### 10.8 `ReviewReport`
 
@@ -424,11 +425,11 @@ DRAFT
 Root Director 使用一组小而明确的制片工具：
 
 - `production.inspectPlan`：读取路由、Artifact 摘要、Review 和 Gate 状态；
-- `production.prepareAssignment`：为指定角色返回服务端生成的 assignmentId、受限上下文和严格输出要求，Director 再用现有原生协作能力启动该子 Agent；
+- `production.prepareAssignment`：为指定角色签发 assignmentId，并由后端启动应用托管的隔离 worker thread；该线程只有受限上下文、固定 Role Profile、服务端输出 Schema，且不暴露动态工具；
 - `production.adoptPlan`：引用已验证 Artifact 与 IssueDisposition，创建新的 ProductionPlan revision；
 - `canvas.commitProductionPlan`：预览或提交已通过门禁的计划。
 
-角色任务中的 assignmentId 由服务端签发并写入 `AgentRoleAssignment`。完成事件必须来自与该 assignment 绑定的真实子线程，否则其输出不能成为 Artifact。
+角色任务中的 assignmentId 由服务端签发并写入 `AgentRoleAssignment`。完成事件必须来自与该 assignment 绑定的真实应用 worker thread，否则其输出不能成为 Artifact。Director 与专家都不能通过模型输出伪造 authorThreadId。
 
 唯一能写生产画布的高层工具是：
 
@@ -571,7 +572,7 @@ Canonical MySQL schema 是来源，生成 SQLite/PostgreSQL schema；三套 migr
 - 动态写工具处理时继续验证 `toolContext.threadId === directorThreadId`。
 - 所有 Artifact、Review、Approval 和 Commit 按 userId/projectId/sessionId 绑定，禁止跨租户引用。
 - 子 Agent 只收到必要摘要，素材凭据、Provider 密钥和无关节点不进入上下文。
-- Stop 先切换状态并递增 lease，再取消问题并 interrupt 整棵线程树；任何迟到 Artifact 或 Commit 都因 lease 失效被拒绝。
+- Stop 先切换状态并递增 lease，再取消问题并停止或脱离该会话的应用 worker threads；任何迟到 Artifact 或 Commit 都因 lease 失效被拒绝。
 - Undo 恢复到本次 Commit 的 startRevision，并标记 commit undone；Artifact 历史保留供审计，不能作为下一次提交的新鲜结果。
 - 续聊建立新 plan revision；如果用户手工改画布，必须重新读取当前 graph 并执行 stale/rebase 检查。
 
@@ -579,7 +580,7 @@ Canonical MySQL schema 是来源，生成 SQLite/PostgreSQL schema；三套 migr
 
 | 场景 | 处理 |
 | --- | --- |
-| 子 Agent 输出非 JSON/Schema 错误 | 带精确错误自动重试 1 次；仍失败则角色失败并返回 Director |
+| 子 Agent 输出非 JSON/Schema 错误 | 仅剥离完整根 JSON 对象之外的 Provider 尾随标记；内部 JSON 或 Schema 错误带精确路径重试 1 次，仍失败则角色失败并返回 Director |
 | 子 Agent 超时或中断 | 保留已接受 Artifact；未完成角色可重试或由用户停止 |
 | 两个角色事实冲突 | 不自动拼接；Director 选择或询问用户，并记录 decision reason |
 | 故事批准后用户改结局 | 旧批准和全部下游失效，重新评审与确认 |
@@ -651,16 +652,34 @@ Canonical MySQL schema 是来源，生成 SQLite/PostgreSQL schema；三套 migr
 
 ## 23. 已完成的可行性验证
 
-2026-09-04 已对当前仓库与 Docker 环境完成以下验证：
+2026-09-04 已在当前分支和本地 Docker 环境完成两层真实验证。API、Web、Worker 与 MySQL 容器均运行且健康；本次 API 的 `/setup/status` 明确报告 `databaseKind=sqlite`，因此下述 Agent/Provider 结果属于 Docker + SQLite 运行时验证，不宣称已经在 MySQL 运行时复现。
 
-- API 与 MySQL 健康，Web 与 Worker 正常运行；
-- 合同层相关测试 29/29，通过；
-- Docker 内 Agent runtime/session 相关测试 84/84，通过；
-- 合计 113 个相关测试通过；
-- 临时 Spike 将一个 30 秒短剧的 StoryProposal、AssetBible、EditPlan、2 × 15 秒 ShotPlan、图片/视频 PromptPackage 和 Review 编译成现有画布协议：6 个操作，低于现有单批 12 条上限；镜头覆盖 30/30 秒且无空档；H3 六段、精确时长、首帧调度、稳定终态和关键帧语义均通过；
-- Spike 结论为 `FEASIBLE_WITH_ADAPTER`，临时文件已移除，仓库保持干净。
+### 23.1 真实 Agent Brain 全流程
 
-尚未完成真实模型与生成 Provider 的端到端验证，因为当时没有配置可用 Agent brain，且没有执行任何付费生成。该缺口必须在灰度发布前补齐，因此本方案是“工程可行且合同层已验证”，不是“真实产物质量已经完美”。
+- 使用 DeepSeek `deepseek-v4-flash`，从空画布完成一个 8 秒、16:9、两镜头、无对白短片；依次运行 Story Editor、Editor、Continuity Designer、Cinematographer、Prompt Author、Critic。
+- Editor 首次因多余字段未通过严格 Schema，Continuity Designer 首次因 JSON 解析失败；两者都收到精确错误并在同一依赖集上重试一次成功。其余角色首次成功。
+- 产出 1 个 Story、1 个 EditPlan、1 个 AssetBible、2 个 ShotPlan、4 个 PromptPackage；Critic 对 9 个目标给出 9 个 `PASS`，无未处置问题。
+- 两个成片镜头各 4000ms；两个 Provider 母片各 6000ms。镜头二通过 `sourceRange=800–4800ms` 映射到成片 `editRange=4000–8000ms`，跨镜纸船状态、屏幕方向和地点 ID 逐字闭合。
+- 图片包绑定已配置 `gpt-image-2`；视频包绑定 AutoDL `minimax_h3_lightx2v_v5_15s`。每个视频包均有 H3 六段、6000ms、16:9、768p 和 `CANVAS_NODE` keyframe 引用，不把 continuityKey 伪装为真实素材 ID，也不伪造严格首帧/尾帧能力。
+- 第一次预览使用旧 planHash 被服务端拒绝；Director 重新读取计划后，确定性预览通过。最终一次原子提交生成 7 个节点、10 条带 `scene / subject / keyframe` 语义的边，画布校验无警告。
+- 另一条长会话已实测触发 Director 上下文压缩：下一轮输入从约 147.8k 降至约 11.7k token，证明主导演不会无限携带全部历史；这只证明上下文治理有效，不代表模型调用本身更快。
+
+### 23.2 真实图片与视频 Provider
+
+- 经用户明确授权，从“镜头 02 · 视频”执行到依赖根：2 张锚点图、1 张镜头关键帧和 1 条视频，共 4 个素材。
+- 首次生图结果被 SSRF 允许列表正确拦截，因为历史设置缺少 APIMart 已知返回主机 `getapib.org`；只加入该精确主机后重试成功，没有放开通配符或关闭安全检查。
+- 关键帧人工检查通过：16:9 雨夜霓虹水洼、白色纸船、女孩手部入画与近景俯角符合 ShotPlan；道具结构、光色与场景锚点一致。
+- AutoDL H3 收到 3 张有序图片输入：场景 `scene`、纸船 `subject`、镜头图 `keyframe`；Provider prompt 含 6 个规定段名、`<Picture 1..3>` 和 `<Subject 1..2>`，未静默改 Provider 或模型。
+- 运行总耗时约 7 分 33 秒，其中视频阶段约 5 分 24 秒。视频产物为 H.264 + AAC、1344 × 768、24fps；抽查 0、0.8、2、4、4.8、6 秒画面，动作连续完成“靠近—触水—托起—稳定端详”，未见明显纸船形变、跳切或闪烁。
+- Provider 元数据记录 6 秒，实际文件经 ffprobe 为 6.583 秒；本例取用区间仍完全位于有效范围内，但也证明 P1 Media QC 必须读取真实媒体元数据，不能只信请求参数。
+
+### 23.3 自动化与构建
+
+- Contracts：81 通过；API：379 通过、1 跳过；Web：152 通过；合计 612 通过、1 跳过。
+- Playwright：3/3 通过，覆盖主画布交互、四层制作上下文/撤销和受限 Agent 编排；完整 ProductionPlan 与 DIRECT_EDIT 浏览器路径仍属于发布前 AP-412。测试期间 Vite 输出一次非阻断 `ResizeObserver` 通知，没有造成页面错误或断言失败。
+- `pnpm typecheck` 与 `pnpm build` 通过。Web 构建仅保留既有的大 chunk 警告。
+
+结论是 `FEASIBLE`：职责拆分、受限专家、结构化 Artifact、审查、门禁、确定性编译和真实生成链已经闭环。它仍不能称为“完美”：单样本视觉通过不等于统计稳定，真实时长存在 Provider 漂移，自动 Media QC、30 秒以上规模案例、Shadow 指标和完整 Stop/Undo/stale 浏览器自动化仍是发布前工作。
 
 ## 24. 发布门槛
 
@@ -679,5 +698,15 @@ Canonical MySQL schema 是来源，生成 SQLite/PostgreSQL schema；三套 migr
 - **要不要专人专事？** 要，采用条件式专家，而不是每个请求固定启动全员。
 - **主导演负责什么？** 负责用户、意图、冲突取舍、确认、采纳和汇报，不负责机械画布协议。
 - **画布要不要专门角色？** 要专门组件，但应是无创造性的确定性编译器，不是另一个自由行动的智能体。
-- **当前提示词是否完美？** 基线强，关键要素基本齐全；在全局节奏、能力矩阵、评审采纳和真实产物 QC 完成之前，不能称为完美。
-- **参考帧设计是否合理？** 作为身份/场景/道具/构图参考是合理的；除非 Provider 明确支持，否则不能宣称严格首帧/尾帧。
+- **当前提示词是否完美？** 结构层已经完整覆盖全局节奏、能力矩阵、评审采纳、图片画面字段、H3 六段、真实引用与两层时间，并有一组真实产物通过；仍不能称为完美，因为模型输出有随机性、Provider 实际时长会漂移，自动真实产物 QC 尚未完成。
+- **参考帧设计是否合理？** 合理。场景锚点、主体/道具锚点和逐镜关键帧分别以 `scene / subject / keyframe` 进入 Provider，真实样本已生成成功；当前 AutoDL 多参考模式把 keyframe 当构图参考，除非能力表明确支持，否则不宣称严格首帧/尾帧。
+
+## 26. 用户使用方式
+
+1. 管理员先在“系统设置”配置默认生文、生图、生视频服务，并维护精确的模型服务允许主机；普通项目不需要重复填写密钥。
+2. 创建项目和画布；跨镜复用的人物、地点、声音或视觉常量优先写入“制作设置”。
+3. 在 Agent 面板直接描述成片目标。建议明确总时长、画幅、平台、故事、禁用项、已有参考素材和是否允许直接编排；修改已有内容时使用 `@` 引用目标节点。
+4. Director 自动判断 `DIRECT_EDIT / SINGLE_SHOT / MULTI_SHOT / STORY_TO_PRODUCTION`，只启动必要角色。用户不需要逐个点名专家，也不需要手写 H3 六段、媒体编号或节点连线。
+5. 需要故事确认时先确认 Story Hash；不需要确认或用户已明确授权时，系统完成审查、预览和原子提交。Agent 面板展示角色状态、Artifact、Review、Gate、镜头时长和提交摘要。
+6. 提交只生成可检查的画布，不自动花费生成额度。先用“运行到此节点”验证一条关键镜头链，满意后再“运行画布”；失败节点保留明确错误，可修正设置后局部重试。
+7. 续改时描述创意变化即可；“重试/重新运行但不要改计划”只重跑操作，不应使已确认 Artifact 失效。涉及故事、时长、画幅、Provider 或参考素材的实质变化会生成新计划 revision 并只重做受影响下游。
