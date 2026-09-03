@@ -205,9 +205,10 @@ export class ProductionOrchestrationService {
     if (route.profileVersion !== profile.version || route.outputKind !== profile.outputKind) {
       throw new DomainError('PRODUCTION_ROLE_PROFILE_STALE', '计划中的角色配置与当前注册表版本不一致', HttpStatus.CONFLICT);
     }
-    const [allArtifacts, reviews] = await Promise.all([
+    const [allArtifacts, reviews, failedGateIssues] = await Promise.all([
       this.plans.listArtifacts(userId, sessionId),
       this.plans.listReviews(userId, sessionId),
+      this.plans.latestFailedGateIssues(userId, sessionId, planId),
     ]);
     const inputArtifacts = allArtifacts
       .filter((artifact) => artifact.status === 'ACCEPTED' && profile.inputKinds.includes(artifact.kind));
@@ -253,6 +254,10 @@ export class ProductionOrchestrationService {
         })),
       }];
     });
+    const artifactById = new Map(allArtifacts.map((artifact) => [artifact.id, artifact]));
+    const gateFeedback = failedGateIssues.filter((issue) => (
+      issue.artifactId && artifactById.get(issue.artifactId)?.authorRole === input.role
+    ));
     const assignmentId = nanoid(24);
     const generationTargets = this.generationTargets(contextSummary.generationDefaults, plan.request.aspectRatio);
     const taskPrompt = this.roles.buildPrompt({
@@ -264,6 +269,7 @@ export class ProductionOrchestrationService {
       generationTargets,
       ...(previousFailure?.errorMessage ? { retryFeedback: previousFailure.errorMessage } : {}),
       ...(revisionFeedback.length ? { revisionFeedback } : {}),
+      ...(gateFeedback.length ? { gateFeedback } : {}),
     });
     const created = await this.plans.createAssignment(userId, sessionId, planId, {
       id: assignmentId,

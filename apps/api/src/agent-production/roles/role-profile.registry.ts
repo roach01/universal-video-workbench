@@ -171,6 +171,15 @@ export interface RolePromptContext {
       suggestedFix: string | null;
     }>;
   }>;
+  gateFeedback?: Array<{
+    gate: string;
+    severity: string;
+    code: string;
+    message: string;
+    artifactId: string | null;
+    targetPath: string | null;
+    suggestedFix: string | null;
+  }>;
 }
 
 export interface ProductionRoleProfile {
@@ -329,6 +338,9 @@ export class ProductionRoleProfileRegistry {
         : []),
       ...(context.revisionFeedback?.length
         ? [`以下是独立 Critic 对你当前已采纳版本的定向修订反馈。必须逐条修复后输出完整替代版本，不得只解释或复述；没有把握时以 suggestedFix 和 targetPath 为准：${JSON.stringify(context.revisionFeedback).slice(0, 8_000)}`]
+        : []),
+      ...(context.gateFeedback?.length
+        ? [`以下是确定性编译门禁对你当前已采纳版本的阻塞反馈。它是服务端事实，优先级高于自然语言推断；必须逐条修复后输出完整替代版本，不得只解释或复述。跨镜连续状态必须让后一镜 START_STATE 中对应 state 字符串与前一镜 END_STATE 完全一致：${JSON.stringify(context.gateFeedback).slice(0, 8_000)}`]
         : []),
       '只返回一个 JSON 对象。不要 Markdown 代码块，不要解释、前言、结尾或隐藏思维过程。字段必须严格匹配下面的 JSON Schema，未知字段会被拒绝。',
       `OUTPUT_JSON_SCHEMA=${JSON.stringify(outputSchema)}`,

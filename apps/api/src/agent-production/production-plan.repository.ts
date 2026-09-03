@@ -6,6 +6,7 @@ import {
   imagePromptPackageV1Schema,
   issueDispositionSchema,
   promptPackageV1Schema,
+  productionGateIssueSchema,
   reviewReportSchema,
   roleAssignmentSchema,
   roleAssignmentPlanSchema,
@@ -16,6 +17,7 @@ import {
   type PlanApproval,
   type ProductionArtifactKind,
   type ProductionArtifactV1,
+  type ProductionGateIssue,
   type ProductionPlanState,
   type ProductionPlanV1,
   type ProductionRole,
@@ -508,6 +510,26 @@ export class ProductionPlanRepository {
     await this.requireSession(userId, sessionId);
     const reviews = await this.prisma.agentArtifactReview.findMany({ where: { sessionId }, orderBy: { createdAt: 'asc' } });
     return reviews.map((review) => this.toReview(review));
+  }
+
+  async latestFailedGateIssues(userId: string, sessionId: string, planId: string): Promise<ProductionGateIssue[]> {
+    await this.requireSession(userId, sessionId);
+    const events = await this.prisma.agentEvent.findMany({
+      where: { sessionId, type: { in: ['production.gate.failed', 'production.gate.passed'] } },
+      orderBy: { seq: 'desc' },
+      take: 50,
+      select: { type: true, payload: true },
+    });
+    for (const event of events) {
+      if (!event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) continue;
+      const payload = event.payload as Record<string, unknown>;
+      if (payload.planId !== planId) continue;
+      if (event.type === 'production.gate.passed' && payload.phase === 'COMPILE_PREVIEW') return [];
+      if (event.type !== 'production.gate.failed' || !Array.isArray(payload.issues)) continue;
+      const parsed = productionGateIssueSchema.array().safeParse(payload.issues);
+      return parsed.success ? parsed.data : [];
+    }
+    return [];
   }
 
   async createApproval(userId: string, sessionId: string, input: CreateApprovalInput): Promise<PlanApproval> {
