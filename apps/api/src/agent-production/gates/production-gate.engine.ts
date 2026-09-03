@@ -1,0 +1,351 @@
+import { Injectable } from '@nestjs/common';
+import {
+  applyNormalizedCanvasOperations,
+  canonicalJsonStringify,
+  canvasGraphSchema,
+  canvasMutationPlanV1Schema,
+  productionArtifactV1Schema,
+  productionGateResultSchema,
+  productionPlanV1Schema,
+  productionProviderCapabilitySchema,
+  reviewReportSchema,
+  type CanvasGraph,
+  type CanvasMutationPlanV1,
+  type IssueDisposition,
+  type PlanApproval,
+  type ProductionArtifactV1,
+  type ProductionGateIssue,
+  type ProductionGateResult,
+  type ProductionPlanV1,
+  type ProductionProviderCapability,
+  type ProductionRole,
+  type ReviewReport,
+} from '@uvb/contracts';
+import { hashProductionValue } from '../production-hash.js';
+
+export interface ProductionGateAssignment {
+  id: string;
+  planId: string;
+  role: Exclude<ProductionRole, 'DIRECTOR'>;
+  required: boolean;
+  status: 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'INTERRUPTED';
+  childThreadId: string | null;
+  outputKind: ProductionArtifactV1['kind'] | null;
+}
+
+export interface ProductionGateInput {
+  plan: ProductionPlanV1;
+  artifacts: ProductionArtifactV1[];
+  reviews: ReviewReport[];
+  approvals: PlanApproval[];
+  assignments: ProductionGateAssignment[];
+  graph: CanvasGraph;
+  canvasRevision: number;
+  settingsRevision: number;
+  capabilityRevision: string;
+  capabilities: ProductionProviderCapability[];
+  compiled?: { mutation: CanvasMutationPlanV1; graph: CanvasGraph };
+  requireDestructiveApproval?: boolean;
+}
+
+function storyApprovalRequired(plan: ProductionPlanV1): boolean {
+  return plan.routing.profile === 'STORY_TO_PRODUCTION'
+    && !/(?:无需|不需要|不用)(?:再)?确认|(?:直接|立即)(?:制作|生成|执行|落画布)/iu.test(plan.request.originalPrompt);
+}
+
+function selectedArtifactIds(plan: ProductionPlanV1): string[] {
+  return [
+    plan.artifacts.storyId,
+    plan.artifacts.assetBibleId,
+    plan.artifacts.editPlanId,
+    ...plan.artifacts.shotPlanIds,
+    ...plan.artifacts.promptPackageIds,
+  ].filter((id): id is string => Boolean(id));
+}
+
+function stateMap<T extends { characterStates: Array<{ characterId: string; state: string }>; propStates: Array<{ continuityKey: string; state: string }> }>(state: T) {
+  return new Map([
+    ...state.characterStates.map((entry) => [`character:${entry.characterId}`, entry.state] as const),
+    ...state.propStates.map((entry) => [`prop:${entry.continuityKey}`, entry.state] as const),
+  ]);
+}
+
+@Injectable()
+export class ProductionGateEngine {
+  evaluate(input: ProductionGateInput): ProductionGateResult {
+    const issues: ProductionGateIssue[] = [];
+    const add = (
+      gate: ProductionGateIssue['gate'],
+      code: string,
+      message: string,
+      options: Partial<Pick<ProductionGateIssue, 'severity' | 'artifactId' | 'targetPath' | 'suggestedFix'>> = {},
+    ) => issues.push({
+      gate,
+      severity: options.severity ?? 'BLOCKER',
+      code,
+      message,
+      artifactId: options.artifactId ?? null,
+      targetPath: options.targetPath ?? null,
+      suggestedFix: options.suggestedFix ?? null,
+    });
+
+    const parsedPlan = productionPlanV1Schema.safeParse(input.plan);
+    if (!parsedPlan.success) add('SCHEMA', 'PRODUCTION_PLAN_SCHEMA_INVALID', parsedPlan.error.issues[0]?.message ?? 'ProductionPlan Schema 不合法');
+    const parsedArtifacts = productionArtifactV1Schema.array().safeParse(input.artifacts);
+    if (!parsedArtifacts.success) add('SCHEMA', 'PRODUCTION_ARTIFACT_SCHEMA_INVALID', parsedArtifacts.error.issues[0]?.message ?? 'Artifact Schema 不合法');
+    const parsedReviews = reviewReportSchema.array().safeParse(input.reviews);
+    if (!parsedReviews.success) add('SCHEMA', 'PRODUCTION_REVIEW_SCHEMA_INVALID', parsedReviews.error.issues[0]?.message ?? 'Review Schema 不合法');
+    const parsedCapabilities = productionProviderCapabilitySchema.array().safeParse(input.capabilities);
+    if (!parsedCapabilities.success) add('SCHEMA', 'PRODUCTION_CAPABILITY_SCHEMA_INVALID', parsedCapabilities.error.issues[0]?.message ?? 'Provider 能力 Schema 不合法');
+    if (!parsedPlan.success || !parsedArtifacts.success || !parsedReviews.success || !parsedCapabilities.success) {
+      return productionGateResultSchema.parse({ valid: false, issues });
+    }
+
+    const plan = parsedPlan.data;
+    const artifacts = parsedArtifacts.data;
+    const reviews = parsedReviews.data;
+    const capabilities = parsedCapabilities.data;
+    const artifactById = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
+    const selectedIds = selectedArtifactIds(plan);
+    if (new Set(selectedIds).size !== selectedIds.length) add('SCHEMA', 'PRODUCTION_ARTIFACT_REFERENCE_DUPLICATE', '计划不能重复引用同一个 Artifact');
+    for (const artifactId of selectedIds) {
+      const artifact = artifactById.get(artifactId);
+      if (!artifact) add('SCHEMA', 'PRODUCTION_ARTIFACT_MISSING', `计划引用的 Artifact ${artifactId} 不存在`, { artifactId });
+      else if (artifact.status !== 'ACCEPTED' || artifact.invalidatedAt) {
+        add('SCHEMA', 'PRODUCTION_ARTIFACT_NOT_CURRENT', `Artifact ${artifactId} 未采纳或已经失效`, { artifactId });
+      }
+    }
+    if (plan.state !== 'READY_TO_COMMIT') {
+      add('ROLE_COMPLETION', 'PRODUCTION_PLAN_NOT_READY', '只有 READY_TO_COMMIT 的计划可以预览或提交', { suggestedFix: '先完成角色输出、评审和 production.adoptPlan。' });
+    }
+
+    const selected = selectedIds.flatMap((id) => artifactById.get(id) ?? []);
+    const story = selected.find((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'STORY' }> => artifact.kind === 'STORY');
+    const bible = selected.find((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'ASSET_BIBLE' }> => artifact.kind === 'ASSET_BIBLE');
+    const edit = selected.find((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'EDIT_PLAN' }> => artifact.kind === 'EDIT_PLAN');
+    const shots = selected
+      .filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => artifact.kind === 'SHOT_PLAN')
+      .sort((left, right) => left.content.order - right.content.order || left.id.localeCompare(right.id));
+    const prompts = selected.filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'PROMPT_PACKAGE' }> => artifact.kind === 'PROMPT_PACKAGE');
+
+    if (storyApprovalRequired(plan)) {
+      if (!story) add('APPROVAL', 'PRODUCTION_STORY_REQUIRED', '故事制片档位缺少 Story Artifact');
+      else if (!input.approvals.some((approval) => approval.targetKind === 'STORY'
+        && approval.targetId === story.id && approval.targetHash === story.contentHash && approval.decision === 'APPROVED')) {
+        add('APPROVAL', 'PRODUCTION_STORY_APPROVAL_REQUIRED', '当前 Story contentHash 尚未获得用户批准', { artifactId: story.id });
+      }
+    }
+    if (input.compiled?.mutation.summary.destructive && input.requireDestructiveApproval) {
+      const mutation = input.compiled.mutation;
+      if (!input.approvals.some((approval) => approval.targetKind === 'DESTRUCTIVE_PREVIEW'
+        && approval.targetId === mutation.planId && approval.targetHash === mutation.compileHash && approval.decision === 'APPROVED')) {
+        add('APPROVAL', 'PRODUCTION_DESTRUCTIVE_APPROVAL_REQUIRED', '预览包含删除节点或覆盖已有生成结果，必须先获得绑定 compileHash 的用户批准');
+      }
+    }
+
+    for (const route of plan.routing.assignments.filter((assignment) => assignment.required)) {
+      const completed = route.outputKind
+        ? selected.some((artifact) => artifact.kind === route.outputKind
+          && Boolean(artifact.assignmentId)
+          && input.assignments.some((assignment) => assignment.id === artifact.assignmentId
+            && assignment.planId === artifact.planId
+            && assignment.role === route.role
+            && assignment.status === 'SUCCEEDED'
+            && assignment.childThreadId === artifact.authorThreadId))
+        : reviews.some((review) => plan.reviewIds.includes(review.id)
+          && input.assignments.some((assignment) => assignment.planId === review.planId
+            && assignment.role === route.role
+            && assignment.status === 'SUCCEEDED'
+            && assignment.childThreadId === review.reviewerThreadId));
+      if (!completed) add('ROLE_COMPLETION', 'PRODUCTION_REQUIRED_ROLE_INCOMPLETE', `必需角色 ${route.role} 没有真实成功 assignment`);
+      if (route.outputKind && !selected.some((artifact) => artifact.kind === route.outputKind)) {
+        add('ROLE_COMPLETION', 'PRODUCTION_REQUIRED_ARTIFACT_MISSING', `必需角色 ${route.role} 缺少 ${route.outputKind} 输出`);
+      }
+    }
+
+    if (!edit && plan.routing.profile !== 'SINGLE_SHOT') add('TEMPORAL', 'PRODUCTION_EDIT_PLAN_REQUIRED', '多镜头制片缺少 EditPlan');
+    if (!shots.length) add('TEMPORAL', 'PRODUCTION_SHOT_PLAN_REQUIRED', '至少需要一个 ShotPlan');
+    if (plan.routing.profile === 'SINGLE_SHOT' && shots.length !== 1) add('TEMPORAL', 'PRODUCTION_SINGLE_SHOT_CARDINALITY', 'SINGLE_SHOT 档位必须且只能选择一个 ShotPlan');
+    if (edit) {
+      if (story && story.content.durationMs !== edit.content.totalDurationMs) {
+        add('TEMPORAL', 'PRODUCTION_STORY_EDIT_DURATION_MISMATCH', 'Story 与 EditPlan 总时长不一致', { artifactId: edit.id, targetPath: 'content.totalDurationMs' });
+      }
+      if (plan.request.targetDurationMs && plan.request.targetDurationMs !== edit.content.totalDurationMs) {
+        add('TEMPORAL', 'PRODUCTION_REQUEST_DURATION_MISMATCH', 'EditPlan 总时长与用户请求不一致', { artifactId: edit.id, targetPath: 'content.totalDurationMs' });
+      }
+      const shotById = new Map(shots.map((shot) => [shot.content.shotId, shot]));
+      if (edit.content.shots.length !== shots.length) add('TEMPORAL', 'PRODUCTION_SHOT_COUNT_MISMATCH', 'EditPlan 镜头槽位与 ShotPlan 数量不一致', { artifactId: edit.id });
+      for (const [index, slot] of edit.content.shots.entries()) {
+        const shot = shotById.get(slot.shotId);
+        if (!shot) add('TEMPORAL', 'PRODUCTION_SHOT_SLOT_MISSING', `EditPlan 的镜头 ${slot.shotId} 缺少 ShotPlan`, { artifactId: edit.id, targetPath: `content.shots[${index}]` });
+        else if (slot.range.startMs !== shot.content.range.startMs || slot.range.endMs !== shot.content.range.endMs) {
+          add('TEMPORAL', 'PRODUCTION_SHOT_RANGE_MISMATCH', `镜头 ${slot.shotId} 的时间范围与 EditPlan 不一致`, { artifactId: shot.id, targetPath: 'content.range' });
+        }
+      }
+    }
+    for (const shot of shots) {
+      if (shot.content.durationMs % 1_000 !== 0) {
+        add('PROVIDER', 'PRODUCTION_DURATION_NOT_REPRESENTABLE', `镜头 ${shot.content.shotId} 的 ${shot.content.durationMs}ms 无法映射到当前整数秒视频节点`, {
+          artifactId: shot.id, targetPath: 'content.durationMs', suggestedFix: '将镜头时长调整为整秒，或先扩展视频节点的毫秒时长协议。',
+        });
+      }
+    }
+
+    if (bible) {
+      const keys = new Set([
+        ...bible.content.characters.map((entry) => entry.continuityKey),
+        ...bible.content.costumes.map((entry) => entry.continuityKey),
+        ...bible.content.locations.map((entry) => entry.continuityKey),
+        ...bible.content.props.map((entry) => entry.continuityKey),
+      ]);
+      const locationIds = new Set(bible.content.locations.map((entry) => entry.sceneLocationId));
+      const characterIds = new Set(bible.content.characters.map((entry) => entry.id));
+      for (const shot of shots) {
+        for (const key of shot.content.continuityKeys) {
+          if (!keys.has(key)) add('CONTINUITY', 'PRODUCTION_CONTINUITY_KEY_MISSING', `镜头 ${shot.content.shotId} 引用了不存在的 continuityKey ${key}`, { artifactId: shot.id, targetPath: 'content.continuityKeys' });
+        }
+        if (!locationIds.has(shot.content.locationId)) add('CONTINUITY', 'PRODUCTION_LOCATION_MISSING', `镜头 ${shot.content.shotId} 的地点不在 AssetBible`, { artifactId: shot.id, targetPath: 'content.locationId' });
+        for (const characterId of shot.content.characterIds) {
+          if (!characterIds.has(characterId)) add('CONTINUITY', 'PRODUCTION_CHARACTER_MISSING', `镜头 ${shot.content.shotId} 的人物 ${characterId} 不在 AssetBible`, { artifactId: shot.id, targetPath: 'content.characterIds' });
+        }
+      }
+      for (let index = 1; index < shots.length; index += 1) {
+        const previous = shots[index - 1]!;
+        const current = shots[index]!;
+        if (previous.content.range.endMs !== current.content.range.startMs) continue;
+        const previousState = stateMap(previous.content.endState);
+        const currentState = stateMap(current.content.startState);
+        for (const [key, value] of previousState) {
+          if (currentState.has(key) && currentState.get(key) !== value) {
+            add('CONTINUITY', 'PRODUCTION_SHOT_STATE_DISCONTINUITY', `${previous.content.shotId} → ${current.content.shotId} 的 ${key} 状态不连续`, {
+              artifactId: current.id, targetPath: 'content.startState', suggestedFix: '修正前镜 END_STATE 或本镜 START_STATE，或在 EditPlan 中明确可见转场。',
+            });
+          }
+        }
+      }
+    }
+
+    const videoPromptsByShot = new Map<string, typeof prompts>();
+    const imagePromptsByShot = new Map<string, typeof prompts>();
+    for (const prompt of prompts) {
+      if (prompt.content.mediaType === 'VIDEO') videoPromptsByShot.set(prompt.content.shotId, [...(videoPromptsByShot.get(prompt.content.shotId) ?? []), prompt]);
+      else if (prompt.content.shotId) imagePromptsByShot.set(prompt.content.shotId, [...(imagePromptsByShot.get(prompt.content.shotId) ?? []), prompt]);
+    }
+    for (const shot of shots) {
+      const videoPrompts = videoPromptsByShot.get(shot.content.shotId) ?? [];
+      const imagePrompts = imagePromptsByShot.get(shot.content.shotId) ?? [];
+      if (videoPrompts.length !== 1) add('PROMPT', 'PRODUCTION_VIDEO_PROMPT_CARDINALITY', `镜头 ${shot.content.shotId} 必须且只能有一个 VIDEO PromptPackage`, { artifactId: shot.id });
+      if (!imagePrompts.length) add('PROMPT', 'PRODUCTION_KEYFRAME_PROMPT_REQUIRED', `镜头 ${shot.content.shotId} 缺少 IMAGE PromptPackage`, { artifactId: shot.id });
+    }
+    for (const prompt of prompts) {
+      if (prompt.content.mediaType === 'IMAGE') {
+        if (H3_TAG_OR_SECTION.test(prompt.content.authoredPrompt)) {
+          add('PROMPT', 'PRODUCTION_IMAGE_PROMPT_CONTAINS_VIDEO_SYNTAX', '图片 PromptPackage 不能包含 H3 标签或六段字段', { artifactId: prompt.id, targetPath: 'content.authoredPrompt' });
+        }
+        continue;
+      }
+      const videoPrompt = prompt.content;
+      const authoredFields = [videoPrompt.authoredPrompt, ...Object.values(videoPrompt.sections)];
+      if (authoredFields.some((value) => /\{\{node:|<(?:Subject|Picture|Video|Audio)\s+\d+>/iu.test(value))) {
+        add('PROMPT', 'PRODUCTION_PROMPT_BINDING_PRECOMPILED', 'Prompt Author 只能提交 authored fields；节点 mention 和 Provider 编号由编译器生成', {
+          artifactId: prompt.id, targetPath: 'content.sections', suggestedFix: '移除 {{node:...}} 与 Subject/Picture/Video/Audio 编号后重新提交。',
+        });
+      }
+      const capability = capabilities.find((candidate) => candidate.provider === videoPrompt.provider
+        && (candidate.modelId === videoPrompt.modelId || candidate.modelId === 'configured-workflow'));
+      if (!capability) {
+        add('PROVIDER', 'PRODUCTION_PROVIDER_CAPABILITY_MISSING', `${videoPrompt.provider}/${videoPrompt.modelId} 没有已注册能力`, { artifactId: prompt.id, targetPath: 'content.modelId' });
+        continue;
+      }
+      if (videoPrompt.durationMs < capability.minDurationMs || videoPrompt.durationMs > capability.maxDurationMs
+        || (capability.supportedDurationMs && !capability.supportedDurationMs.includes(videoPrompt.durationMs))) {
+        add('PROVIDER', 'PRODUCTION_PROVIDER_DURATION_UNSUPPORTED', `Provider 不支持 ${videoPrompt.durationMs}ms`, { artifactId: prompt.id, targetPath: 'content.durationMs' });
+      }
+      if (!capability.aspectRatios.includes(videoPrompt.aspectRatio)) add('PROVIDER', 'PRODUCTION_PROVIDER_ASPECT_RATIO_UNSUPPORTED', `Provider 不支持 ${videoPrompt.aspectRatio}`, { artifactId: prompt.id, targetPath: 'content.aspectRatio' });
+      if (!capability.resolutions.includes(videoPrompt.resolution)) add('PROVIDER', 'PRODUCTION_PROVIDER_RESOLUTION_UNSUPPORTED', `Provider 不支持 ${videoPrompt.resolution}`, { artifactId: prompt.id, targetPath: 'content.resolution' });
+      const compiledVideoNode = input.compiled?.graph.nodes.find((node) => node.type === 'generate.video'
+        && node.productionSource?.artifactRefs.some((reference) => reference.artifactId === prompt.id));
+      const compiledEdges = compiledVideoNode
+        ? input.compiled!.graph.edges.filter((edge) => edge.target === compiledVideoNode.id)
+        : null;
+      const imageCount = compiledEdges
+        ? new Set(compiledEdges.filter((edge) => ['style', 'subject', 'scene', 'keyframe'].includes(edge.referenceRole ?? '')).map((edge) => edge.source)).size
+        : videoPrompt.references.filter((reference) => !['motion', 'audio'].includes(reference.role)).length;
+      const videoCount = compiledEdges
+        ? new Set(compiledEdges.filter((edge) => edge.referenceRole === 'motion').map((edge) => edge.source)).size
+        : videoPrompt.references.filter((reference) => reference.role === 'motion').length;
+      const audioCount = compiledEdges
+        ? new Set(compiledEdges.filter((edge) => edge.referenceRole === 'audio').map((edge) => edge.source)).size
+        : videoPrompt.references.filter((reference) => reference.role === 'audio').length;
+      if (imageCount > capability.maxImages) add('PROVIDER', 'PRODUCTION_PROVIDER_IMAGE_LIMIT', `Provider 最多接收 ${capability.maxImages} 张图片，编译后需要 ${imageCount} 张`, { artifactId: prompt.id, targetPath: 'content.references' });
+      if (videoCount > capability.maxVideos) add('PROVIDER', 'PRODUCTION_PROVIDER_VIDEO_LIMIT', `Provider 最多接收 ${capability.maxVideos} 段视频，当前需要 ${videoCount} 段`, { artifactId: prompt.id, targetPath: 'content.references' });
+      if (audioCount > capability.maxAudio) add('PROVIDER', 'PRODUCTION_PROVIDER_AUDIO_LIMIT', `Provider 最多接收 ${capability.maxAudio} 段音频，当前需要 ${audioCount} 段`, { artifactId: prompt.id, targetPath: 'content.references' });
+      if (capability.imageRequired && imageCount === 0) add('PROVIDER', 'PRODUCTION_PROVIDER_IMAGE_REQUIRED', '当前 Provider 至少需要一张图片输入', { artifactId: prompt.id });
+      for (const reference of videoPrompt.references) {
+        if (!capability.referenceRoles.includes(reference.role)) add('PROVIDER', 'PRODUCTION_PROVIDER_REFERENCE_ROLE_UNSUPPORTED', `Provider 不支持 ${reference.role} 引用`, { artifactId: prompt.id, targetPath: 'content.references' });
+        if ((reference.role === 'motion' && !capability.motionReference) || (reference.role === 'audio' && !capability.maxAudio)) {
+          add('PROVIDER', 'PRODUCTION_PROVIDER_REFERENCE_UNSUPPORTED', `Provider 不支持 ${reference.role} 输入`, { artifactId: prompt.id, targetPath: 'content.references' });
+        }
+      }
+      if (plan.request.requestedProvider && videoPrompt.provider !== plan.request.requestedProvider) {
+        add('PROVIDER', 'PRODUCTION_REQUESTED_PROVIDER_MISMATCH', `用户指定 ${plan.request.requestedProvider}，但 PromptPackage 使用 ${videoPrompt.provider}`, { artifactId: prompt.id, targetPath: 'content.provider' });
+      }
+    }
+
+    for (const artifact of selected) {
+      const currentReviews = reviews.filter((review) => review.targetArtifactId === artifact.id
+        && review.targetContentHash === artifact.contentHash && plan.reviewIds.includes(review.id));
+      if (!currentReviews.length) add('REVIEW', 'PRODUCTION_FRESH_REVIEW_REQUIRED', `Artifact ${artifact.id} 缺少当前 Hash 的采纳 Review`, { artifactId: artifact.id });
+      for (const review of currentReviews) {
+        if (review.reviewerThreadId === artifact.authorThreadId) add('REVIEW', 'PRODUCTION_REVIEWER_NOT_INDEPENDENT', 'Reviewer 不能评审自己创建的 Artifact', { artifactId: artifact.id });
+        if (review.verdict === 'CHANGES_REQUIRED' || review.issues.some((issue) => issue.severity === 'BLOCKER' || issue.severity === 'MAJOR')) {
+          add('REVIEW', 'PRODUCTION_REVIEW_BLOCKING', `Artifact ${artifact.id} 仍有阻塞评审`, { artifactId: artifact.id });
+        }
+        for (const issue of review.issues) {
+          const disposition = plan.issueDispositions.find((candidate) => candidate.reviewId === review.id && candidate.issueId === issue.id);
+          this.validateDisposition(disposition, issue.severity, artifactById, add, artifact.id);
+        }
+      }
+    }
+
+    if (plan.baseline.canvasRevision !== input.canvasRevision) add('COMMIT_SAFETY', 'PRODUCTION_STALE_CANVAS_REVISION', `计划基于 revision ${plan.baseline.canvasRevision}，当前为 ${input.canvasRevision}`);
+    if (plan.baseline.settingsRevision !== input.settingsRevision) add('COMMIT_SAFETY', 'PRODUCTION_STALE_SETTINGS_REVISION', `计划基于 settings revision ${plan.baseline.settingsRevision}，当前为 ${input.settingsRevision}`);
+    if (plan.baseline.graphHash !== hashProductionValue(input.graph)) add('COMMIT_SAFETY', 'PRODUCTION_BASELINE_GRAPH_MISMATCH', '当前画布 graphHash 与计划基线不一致');
+    if (plan.baseline.capabilityRevision !== input.capabilityRevision) add('PROVIDER', 'PRODUCTION_CAPABILITY_REVISION_STALE', 'Provider 能力表已变化，必须重新规划或重新采纳');
+
+    if (input.compiled) {
+      const parsedMutation = canvasMutationPlanV1Schema.safeParse(input.compiled.mutation);
+      const parsedGraph = canvasGraphSchema.safeParse(input.compiled.graph);
+      if (!parsedMutation.success || !parsedGraph.success) add('COMPILE', 'PRODUCTION_COMPILE_SCHEMA_INVALID', '编译结果不符合 CanvasMutationPlan/CanvasGraph Schema');
+      else {
+        try {
+          const replayed = applyNormalizedCanvasOperations(input.graph, parsedMutation.data.operations);
+          if (canonicalJsonStringify(replayed) !== canonicalJsonStringify(parsedGraph.data)) add('COMPILE', 'PRODUCTION_COMPILE_REPLAY_MISMATCH', '编译操作重放结果与目标图不一致');
+        } catch (error) {
+          add('COMPILE', 'PRODUCTION_COMPILE_GRAPH_INVALID', error instanceof Error ? error.message : '编译图不合法');
+        }
+      }
+    }
+    return productionGateResultSchema.parse({ valid: !issues.some((issue) => issue.severity === 'BLOCKER'), issues });
+  }
+
+  private validateDisposition(
+    disposition: IssueDisposition | undefined,
+    severity: 'BLOCKER' | 'MAJOR' | 'MINOR',
+    artifacts: Map<string, ProductionArtifactV1>,
+    add: (gate: ProductionGateIssue['gate'], code: string, message: string, options?: Partial<Pick<ProductionGateIssue, 'severity' | 'artifactId' | 'targetPath' | 'suggestedFix'>>) => number,
+    artifactId: string,
+  ): void {
+    if (!disposition) {
+      add('REVIEW', 'PRODUCTION_ISSUE_DISPOSITION_REQUIRED', '每个当前 Review Issue 都必须有处置', { artifactId });
+      return;
+    }
+    if (severity !== 'MINOR' && disposition.decision !== 'RESOLVED') add('REVIEW', 'PRODUCTION_BLOCKING_ISSUE_NOT_RESOLVED', 'Blocker/Major 问题只能通过新 Artifact 解决', { artifactId });
+    if (disposition.decision === 'RESOLVED') {
+      const resolved = disposition.resolvedByArtifactId ? artifacts.get(disposition.resolvedByArtifactId) : undefined;
+      if (!resolved || resolved.contentHash !== disposition.resolvedByContentHash) add('REVIEW', 'PRODUCTION_ISSUE_RESOLUTION_STALE', '问题处置引用的新 Artifact/Hash 无效', { artifactId });
+    }
+  }
+}
+
+const H3_TAG_OR_SECTION = /<(?:Subject|Picture|Video|Audio)\s+\d+>|(?:^|\n)\s*(?:subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)\s*:/iu;

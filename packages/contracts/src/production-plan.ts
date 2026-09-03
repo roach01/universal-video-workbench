@@ -354,7 +354,8 @@ export const shotPlanV1Schema = z.object({
 export type ShotPlanV1 = z.infer<typeof shotPlanV1Schema>;
 
 const promptReferenceSchema = productionReferenceAssignmentSchema.extend({
-  targetToken: z.string().trim().min(1).max(120),
+  /** @deprecated Compiler-owned in v1. Accepted only for backwards-compatible artifact parsing. */
+  targetToken: z.string().trim().min(1).max(120).optional(),
 }).strict();
 
 export const imagePromptPackageV1Schema = z.object({
@@ -419,6 +420,7 @@ const artifactEnvelopeBase = {
   status: productionArtifactStatusSchema,
   authorRole: productionRoleSchema,
   authorThreadId: productionIdSchema,
+  assignmentId: productionIdSchema.nullable().optional(),
   basedOn: z.array(z.object({ artifactId: productionIdSchema, contentHash: productionHashSchema }).strict()).max(256),
   contentHash: productionHashSchema,
   createdAt: z.string().datetime(),

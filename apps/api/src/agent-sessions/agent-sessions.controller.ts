@@ -68,6 +68,11 @@ export class AgentSessionsController {
     return this.sessions.get(user.id, sessionId);
   }
 
+  @Get('agent-sessions/:sessionId/commit-preview')
+  commitPreview(@CurrentUser() user: AuthenticatedUser, @Param('sessionId') sessionId: string) {
+    return this.sessions.latestProductionPreview(user.id, sessionId);
+  }
+
   @Get('agent-sessions/:sessionId/events')
   async events(
     @CurrentUser() user: AuthenticatedUser,
