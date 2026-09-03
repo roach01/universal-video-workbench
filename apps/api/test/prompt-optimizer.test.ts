@@ -27,6 +27,8 @@ describe('MiniMax H3 prompt optimizer', () => {
     expect(systemPrompt).toContain('不得把它写成首帧');
     expect(systemPrompt).toContain('按 Ref2VA 编写');
     expect(systemPrompt).toContain('{{node:image-1}}');
+    expect(systemPrompt).toContain('多节拍互动可用 2–3 个明确标时');
+    expect(systemPrompt).not.toContain('默认一个连续不切镜');
   });
 
   it('numbers provider media by workflow input order while defining reusable subjects from pictures', () => {

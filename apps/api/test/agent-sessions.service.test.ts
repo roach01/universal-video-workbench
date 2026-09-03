@@ -34,6 +34,30 @@ describe('AgentSessionsService', () => {
     expect(canvasWorkflowKind('把图片放大一点')).toBe('general');
   });
 
+  it('injects the built-in MV production Skill only for music-video workflows', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const directorPrompt = (service as unknown as {
+      directorPrompt: (...args: unknown[]) => string;
+    }).directorPrompt.bind(service);
+    const context = {
+      canvas: { revision: 1, graph: { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } } },
+      production: {
+        project: { id: 'project-1', name: 'MV', settingsRevision: 0, context: {} },
+        scene: { id: 'scene-1', name: '默认场景', revision: 1, context: {} },
+      },
+      assets: [], skills: [], generationDefaults: { text: null, image: null, video: null },
+      textProviders: [], comfyUiConfigs: [], autoDl: { enabled: true, models: [] },
+    };
+
+    const mv = JSON.parse(directorPrompt('制作一支剧情与演唱交错的 MV', context, [], 'codex', 'music-video', false, true, undefined));
+    const general = JSON.parse(directorPrompt('整理画布', context, [], 'codex', 'general', false, true, undefined));
+
+    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '1.0.0' });
+    expect(mv.productionSkill.instructions).toContain('编辑镜头');
+    expect(mv.productionSkill.instructions).toContain('剧情 × 表演穿插型');
+    expect(general.productionSkill).toBeUndefined();
+  });
+
   it('keeps MV review evidence for continuation-only messages and clears it for plan changes', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const messageChangesProductionPlan = (service as unknown as {
@@ -1772,6 +1796,51 @@ describe('AgentSessionsService', () => {
 
     expect(corrections.join('\n')).toContain('不能统一拉满 15 秒');
     expect(corrections.join('\n')).toContain('5–6 秒');
+  });
+
+  it('rejects a non-one-take MV made almost entirely from 11–15 second generation clips', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const durations = [11, 12, 13, 14, 11, 12];
+    const videos: CanvasGraph['nodes'] = durations.map((durationSeconds, index) => ({
+      id: `video-${index + 1}`,
+      type: 'generate.video' as const,
+      name: `镜头${index + 1}视频`,
+      position: { x: index * 300, y: 200 },
+      productionContext: {
+        purpose: '推进剧情。', locationId: 'loc-1', characterIds: [], characterStates: '',
+        firstFrameBlocking: '人物已经站定。',
+        timing: `0.0–${durationSeconds - 0.5} 秒完成一个动作；${durationSeconds - 0.5}–${durationSeconds}.0 秒保持。`,
+        action: '人物做一个克制动作。', camera: '固定机位。', performance: '', dialogue: '', audio: '',
+      },
+      config: {
+        prompt: 'subject_definitions:\n\nsummary:\nOne shot.\n\nretention_analysis:\nKeep identity.\n\ndetailed_description:\nOne continuous shot.\n\noverall_soundscape:\nRoom tone.\n\nnon_diegetic_music:\nN/A.',
+        provider: 'autodl' as const, autoDlModel: 'minimax_h3_lightx2v_v5_15s' as const,
+        libtvModel: 'seedance-2.5' as const, aspectRatio: '16:9' as const, resolution: '768p' as const,
+        durationSeconds, productionRole: 'shot.video' as const,
+      },
+    }));
+    const overview: CanvasGraph['nodes'][number] = {
+      id: 'overview', type: 'input.text', name: 'MV 概览', position: { x: 0, y: 0 },
+      config: { text: '剧情与人物表演交错的 MV，按整首歌连续铺满视频节点。' },
+    };
+
+    const corrections = workflowCorrections({
+      nodes: [overview, ...videos], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+    }, {
+      workflowKind: 'music-video',
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      createdNodeIds: new Set(['overview', ...videos.map((node) => node.id)]),
+      referenceAssetNodeIds: new Set<string>(),
+      completedAssetReviewSubagentIds: new Set(['asset-reviewer']),
+      completedShotReviewSubagentIds: new Set(['shot-reviewer']),
+    });
+
+    expect(corrections.join('\n')).toContain('生成片段与编辑镜头不能一比一铺满整首歌');
+    expect(corrections.join('\n')).toContain('11–15 秒');
   });
 
   it('requires state 0/1 definitions for a state-changing prop anchor', () => {

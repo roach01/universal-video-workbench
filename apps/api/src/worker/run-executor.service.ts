@@ -47,7 +47,7 @@ import { ProviderSubmissionUncertainError } from '../providers/provider-errors.j
 import { selectVideoInputNodeIds } from '../runs/run-selection.js';
 import { TextProviderService } from '../providers/text-provider.service.js';
 import { renderSkillResources } from '../skills/skill-resources.js';
-import { isSystemSkillName, systemSkillVersionById } from '../skills/system-skills.js';
+import { isMinimaxH3SkillName, systemSkillVersionById } from '../skills/system-skills.js';
 import {
   buildPromptReferenceManifest,
   buildMinimaxH3SystemPrompt,
@@ -572,7 +572,7 @@ export class RunExecutorService {
         }
         for (const id of skillVersionIds) {
           const version = byId.get(id)!;
-          if (version.skill.capability === 'minimax-h3-prompt' || isSystemSkillName(version.skill.name)) usesMinimaxH3Skill = true;
+          if (version.skill.capability === 'minimax-h3-prompt' || isMinimaxH3SkillName(version.skill.name)) usesMinimaxH3Skill = true;
           const instructions = Mustache.render(version.promptTemplate, { input: prompt, upstream: upstreamText });
           const resources = renderSkillResources(version.resources);
           skillInstructions.push([
@@ -617,7 +617,10 @@ export class RunExecutorService {
       const systemVersion = systemSkillVersionById(node.config.skillVersionId);
       const version = systemVersion ?? await this.prisma.skillVersion.findFirst({ where: { id: node.config.skillVersionId, skill: { userId: run.userId, enabled: true } } });
       if (!version) throw new Error('Skill 版本不存在或已停用');
-      const prompt = Mustache.render(version.promptTemplate, { input: content, upstream: node.config.content ? '' : upstreamText });
+      const prompt = [
+        Mustache.render(version.promptTemplate, { input: content, upstream: node.config.content ? '' : upstreamText }),
+        renderSkillResources(version.resources),
+      ].filter(Boolean).join('\n\n');
       await this.recordInput(state.id, { prompt, skillVersionId: version.id, textProviderConfigId: node.config.textProviderConfigId, model: textModelId });
       const { text: rawText } = await this.textProviders.generate({
         userId: run.userId,
