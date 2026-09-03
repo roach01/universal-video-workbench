@@ -253,6 +253,13 @@ describe('ProductionGateEngine', () => {
             id: 'prop-1', continuityKey: 'prop-key', name: '信封', sceneIds: ['scene-missing'], crossShot: false,
             interactive: false, closeUp: false, stateful: false, fixedStructure: '', scale: '', state0: '', state1: '', triggerAction: '',
           }],
+          referenceAssignments: [{
+            sourceKind: 'ASSET' as const,
+            sourceId: 'char-key',
+            role: 'subject' as const,
+            continuityKey: 'char-key',
+            description: '连续性键不是真实素材',
+          }],
         };
         return { ...artifact, content, contentHash: hashProductionValue(content) };
       }
@@ -282,6 +289,7 @@ describe('ProductionGateEngine', () => {
     expect(codes).toContain('PRODUCTION_PROP_SCENE_MISSING');
     expect(codes).toContain('PRODUCTION_LOGICAL_REFERENCE_IS_NOT_MEDIA');
     expect(codes).toContain('PRODUCTION_REFERENCE_ARTIFACT_MISSING');
+    expect(result.issues.some((issue) => issue.targetPath === 'content.referenceAssignments[0].sourceId')).toBe(true);
   });
 
   it('rejects spoofed role completion, stale baselines and non-replayable output', () => {
