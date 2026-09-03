@@ -227,7 +227,10 @@ export class ProductionOrchestrationService {
     }
     if (input.role !== 'CRITIC') {
       const availableKinds = new Set(inputArtifacts.map((artifact) => artifact.kind));
-      const missingKinds = profile.inputKinds.filter((kind) => !availableKinds.has(kind));
+      const routedOutputKinds = new Set(plan.routing.assignments.flatMap((assignment) => (
+        assignment.outputKind ? [assignment.outputKind] : []
+      )));
+      const missingKinds = profile.inputKinds.filter((kind) => routedOutputKinds.has(kind) && !availableKinds.has(kind));
       if (missingKinds.length) {
         throw new DomainError(
           'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED',

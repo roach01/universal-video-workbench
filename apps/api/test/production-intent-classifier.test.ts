@@ -33,6 +33,11 @@ describe('ProductionIntentClassifier', () => {
       .toEqual(['CONTINUITY_DESIGNER', 'CINEMATOGRAPHER', 'PROMPT_AUTHOR', 'CRITIC']);
   });
 
+  it('establishes edit shot ids before cross-shot continuity', () => {
+    expect(classify('根据一个创意制作 30 秒短剧', 'story-video').assignments.map((entry) => entry.role))
+      .toEqual(['STORY_EDITOR', 'EDITOR', 'CONTINUITY_DESIGNER', 'CINEMATOGRAPHER', 'PROMPT_AUTHOR', 'CRITIC']);
+  });
+
   it('parses integer millisecond targets without float accumulation', () => {
     expect(classifier.targetDurationMs('总时长 1.5 分钟')).toBe(90_000);
     expect(classifier.targetDurationMs('做一个 7.5 秒镜头')).toBe(7_500);

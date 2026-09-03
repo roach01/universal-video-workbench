@@ -106,10 +106,15 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
         id: 'plan-1',
         request: { aspectRatio: '9:16' },
         routing: {
-          assignments: [{
-            role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN',
-            profileVersion: 'cinematographer.v2', reasonCodes: ['SHOT_DESIGN_REQUIRED'],
-          }],
+          assignments: [
+            { role: 'STORY_EDITOR', required: true, outputKind: 'STORY', profileVersion: 'story-editor.v1', reasonCodes: [] },
+            { role: 'EDITOR', required: true, outputKind: 'EDIT_PLAN', profileVersion: 'editor-rhythm.v1', reasonCodes: [] },
+            { role: 'CONTINUITY_DESIGNER', required: true, outputKind: 'ASSET_BIBLE', profileVersion: 'continuity-designer.v2', reasonCodes: [] },
+            {
+              role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN',
+              profileVersion: 'cinematographer.v2', reasonCodes: ['SHOT_DESIGN_REQUIRED'],
+            },
+          ],
         },
       }),
       listArtifacts: vi.fn().mockResolvedValue([
@@ -131,6 +136,48 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       },
     )).rejects.toMatchObject({ code: 'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED' });
     expect(plans.createAssignment).not.toHaveBeenCalled();
+  });
+
+  it('does not require artifact kinds that the selected route never produces', async () => {
+    const createAssignment = vi.fn().mockImplementation(async (_userId, _sessionId, _planId, input) => ({
+      assignment: { id: input.id, role: input.role, attempt: 1 },
+      taskPrompt: input.taskPrompt,
+    }));
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1', revision: 1, planHash: 'a'.repeat(64),
+        request: {
+          originalPrompt: '生成一个 8 秒产品视频镜头', targetDurationMs: 8_000,
+          aspectRatio: '16:9', requestedProvider: null,
+        },
+        routing: {
+          profile: 'SINGLE_SHOT',
+          assignments: [{
+            role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN',
+            profileVersion: 'cinematographer.v2', reasonCodes: ['SHOT_DESIGN_REQUIRED'],
+          }],
+        },
+      }),
+      listArtifacts: vi.fn().mockResolvedValue([]),
+      createAssignment,
+    });
+
+    await service.prepareAssignment(
+      'user-1',
+      'session-1',
+      'plan-1',
+      { role: 'CINEMATOGRAPHER' },
+      {
+        focusedNodeIds: [],
+        availableAssetFacts: [],
+        generationDefaults: { text: null, image: null, video: null },
+      },
+    );
+
+    expect(createAssignment).toHaveBeenCalledWith('user-1', 'session-1', 'plan-1', expect.objectContaining({
+      role: 'CINEMATOGRAPHER',
+      inputArtifactIds: [],
+    }));
   });
 
   it('selects the exact accepted dependencies for a role instead of asking the Director to wire artifact ids', async () => {

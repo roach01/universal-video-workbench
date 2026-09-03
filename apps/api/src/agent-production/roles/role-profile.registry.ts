@@ -204,10 +204,10 @@ const profiles: Record<Exclude<ProductionRole, 'DIRECTOR'>, ProductionRoleProfil
     forbidden: ['写画布或调用任何工具', '输出 StoryPlan 之外的制片资料', '把未确认假设写成用户事实'],
   },
   CONTINUITY_DESIGNER: {
-    role: 'CONTINUITY_DESIGNER', visibleName: '连续性设计师', version: 'continuity-designer.v1', outputKind: 'ASSET_BIBLE', inputKinds: ['STORY'], maxAttempts: 2,
+    role: 'CONTINUITY_DESIGNER', visibleName: '连续性设计师', version: 'continuity-designer.v2', outputKind: 'ASSET_BIBLE', inputKinds: ['STORY', 'EDIT_PLAN'], maxAttempts: 2,
     outputSchema: assetBibleOutputSchema,
-    goal: '建立人物、穿搭、地点、剧情道具、参考职责和逐镜连续性图，只规划真正会影响跨镜一致性的锚点。',
-    checklist: ['continuityKey 全局唯一', '已有身份素材时不重复要求基础人物三视图', '状态道具具备状态 0/1、触发动作、固定结构和尺度', '每个镜头只引用实际消费的锚点'],
+    goal: '在全片剪辑槽位确定后，建立人物、穿搭、地点、剧情道具、参考职责和逐镜连续性图，只规划真正会影响跨镜一致性的锚点。',
+    checklist: ['continuityKey 全局唯一', 'continuityGraph[].shotId 必须逐一使用 EditPlan.shots[].shotId，不得自创缩写', '已有身份素材时不重复要求基础人物三视图', '状态道具具备状态 0/1、触发动作、固定结构和尺度', '每个镜头只引用实际消费的锚点'],
     forbidden: ['写画布或调用任何工具', '把纯布景物件全部升级为独立道具', '让非 style 参考改变画风'],
   },
   EDITOR: {
@@ -331,7 +331,7 @@ export class ProductionRoleProfileRegistry {
         ? ['生成母片时长、画幅与分辨率必须服从 SCOPED_CONTEXT.generationTargets.video.capability；成片时长仍由 EditPlan 决定。']
         : []),
       ...(context.role === 'CRITIC'
-        ? ['把 SCOPED_CONTEXT.generationTargets 视为当前 Provider 事实；发现 PromptPackage 与非空目标不一致时，必须给出 CHANGES_REQUIRED。']
+        ? ['把 SCOPED_CONTEXT.generationTargets 视为当前 Provider 事实；发现 PromptPackage 与非空目标不一致时，必须给出 CHANGES_REQUIRED。AssetBible.continuityGraph[].shotId 必须与 EditPlan.shots[].shotId 对齐；它不要求与 StoryPlan.beats[].id 相同。']
         : []),
       ...(context.retryFeedback
         ? [`上一次对相同输入的输出被服务端拒绝：${context.retryFeedback.slice(0, 2_000)}。本次必须针对该精确错误重新输出完整 JSON，不得省略字段或重复同一格式错误。`]

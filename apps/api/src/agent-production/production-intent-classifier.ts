@@ -16,7 +16,7 @@ export interface ProductionIntentInput {
 
 const PROFILE_VERSION: Record<Exclude<ProductionRole, 'DIRECTOR'>, string> = {
   STORY_EDITOR: 'story-editor.v1',
-  CONTINUITY_DESIGNER: 'continuity-designer.v1',
+  CONTINUITY_DESIGNER: 'continuity-designer.v2',
   CINEMATOGRAPHER: 'cinematographer.v2',
   EDITOR: 'editor-rhythm.v1',
   PROMPT_AUTHOR: 'prompt-author.v2',
@@ -93,8 +93,8 @@ export class ProductionIntentClassifier {
         ],
         assignments: [
           createAssignment('STORY_EDITOR', true, ['STORY_CREATION_REQUESTED']),
-          createAssignment('CONTINUITY_DESIGNER', true, ['PRODUCTION_CONTINUITY_REQUIRED']),
           createAssignment('EDITOR', true, ['GLOBAL_RHYTHM_REQUIRED']),
+          createAssignment('CONTINUITY_DESIGNER', true, ['PRODUCTION_CONTINUITY_REQUIRED']),
           createAssignment('CINEMATOGRAPHER', true, ['SHOT_DESIGN_REQUIRED']),
           createAssignment('PROMPT_AUTHOR', true, ['GENERATION_PROMPTS_REQUIRED']),
           createAssignment('CRITIC', true, ['INDEPENDENT_PREFLIGHT_REQUIRED']),
@@ -113,8 +113,8 @@ export class ProductionIntentClassifier {
         ],
         assignments: [
           ...(needsStoryStructuring ? [createAssignment('STORY_EDITOR', true, ['STORY_STRUCTURE_PRESENT'])] : []),
-          createAssignment('CONTINUITY_DESIGNER', true, ['CROSS_SHOT_CONTINUITY_REQUIRED']),
           createAssignment('EDITOR', true, ['GLOBAL_RHYTHM_REQUIRED']),
+          createAssignment('CONTINUITY_DESIGNER', true, ['CROSS_SHOT_CONTINUITY_REQUIRED']),
           createAssignment('CINEMATOGRAPHER', true, ['MULTIPLE_SHOTS_REQUIRED']),
           createAssignment('PROMPT_AUTHOR', true, ['GENERATION_PROMPTS_REQUIRED']),
           createAssignment('CRITIC', true, ['INDEPENDENT_PREFLIGHT_REQUIRED']),
