@@ -27,13 +27,22 @@ import { ProductionCompileError, ProductionPlanCompiler } from './compiler/produ
 import { ProductionGateEngine, type ProductionGateAssignment } from './gates/production-gate.engine.js';
 import { ProductionCapabilityRegistry } from './production-capability.registry.js';
 import { ProductionIntentClassifier } from './production-intent-classifier.js';
-import { ProductionPlanRepository } from './production-plan.repository.js';
+import { canonicalSpecialistArtifactKey, ProductionPlanRepository } from './production-plan.repository.js';
 import {
   ProductionRoleProfileRegistry,
   type ProductionGenerationTargets,
 } from './roles/role-profile.registry.js';
 
 const specialistRoleSchema = productionRoleSchema.exclude(['DIRECTOR']);
+
+function latestSemanticArtifacts<T extends ProductionArtifactV1>(artifacts: T[]): T[] {
+  const latest = new Map<string, T>();
+  for (const artifact of artifacts) {
+    latest.set(canonicalSpecialistArtifactKey(artifact.kind, artifact.content), artifact);
+  }
+  return [...latest.values()];
+}
+
 export const prepareProductionAssignmentInputSchema = z.object({
   role: specialistRoleSchema,
 }).strict();
@@ -210,8 +219,8 @@ export class ProductionOrchestrationService {
       this.plans.listReviews(userId, sessionId),
       this.plans.latestFailedGateIssues(userId, sessionId, planId),
     ]);
-    const inputArtifacts = allArtifacts
-      .filter((artifact) => artifact.status === 'ACCEPTED' && profile.inputKinds.includes(artifact.kind));
+    const inputArtifacts = latestSemanticArtifacts(allArtifacts
+      .filter((artifact) => artifact.status === 'ACCEPTED' && profile.inputKinds.includes(artifact.kind)));
     const inputArtifactIds = inputArtifacts.map((artifact) => artifact.id);
     if (input.role === 'CRITIC' && !inputArtifacts.length) {
       throw new DomainError('PRODUCTION_REVIEW_TARGET_REQUIRED', 'Critic 任务必须明确指定至少一个已采纳 Artifact', HttpStatus.UNPROCESSABLE_ENTITY);
@@ -384,9 +393,18 @@ export class ProductionOrchestrationService {
       this.plans.listReviews(userId, sessionId),
       this.plans.listApprovals(userId, sessionId),
     ]);
+    const currentArtifacts = latestSemanticArtifacts(artifacts.filter((artifact) => artifact.status !== 'INVALIDATED'));
+    const currentArtifactIds = new Set(currentArtifacts.map((artifact) => artifact.id));
+    const currentAssignmentIds = new Set(currentArtifacts.flatMap((artifact) => artifact.assignmentId ? [artifact.assignmentId] : []));
+    const currentReviews = [...reviews].reverse().filter((review, index, all) => (
+      currentArtifactIds.has(review.targetArtifactId)
+      && currentArtifacts.some((artifact) => artifact.id === review.targetArtifactId && artifact.contentHash === review.targetContentHash)
+      && all.findIndex((candidate) => candidate.targetArtifactId === review.targetArtifactId
+        && candidate.targetContentHash === review.targetContentHash) === index
+    )).reverse();
     return {
       plan,
-      assignments: assignments.map((assignment) => ({
+      assignments: assignments.filter((assignment) => assignment.planId === plan?.id || currentAssignmentIds.has(assignment.id)).map((assignment) => ({
         id: assignment.id,
         planId: assignment.planId,
         role: assignment.role,
@@ -401,7 +419,7 @@ export class ProductionOrchestrationService {
         errorCode: assignment.errorCode,
         errorMessage: assignment.errorMessage,
       })),
-      artifacts: artifacts.map((artifact) => ({
+      artifacts: currentArtifacts.map((artifact) => ({
         id: artifact.id,
         kind: artifact.kind,
         artifactVersion: artifact.artifactVersion,
@@ -412,7 +430,7 @@ export class ProductionOrchestrationService {
         basedOn: artifact.basedOn,
         summary: this.artifactSummary(artifact),
       })),
-      reviews,
+      reviews: currentReviews,
       approvals,
     };
   }
