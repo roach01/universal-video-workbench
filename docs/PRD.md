@@ -4,6 +4,8 @@
 > 状态：产品原型基线
 > 平台：桌面 Web
 > 技术载体：Vite + React + TypeScript + React Flow
+>
+> Agent 制片编排专项：[PRD v1](./PRD_AGENT_PRODUCTION_ORCHESTRATION_V1.md) · [实施 TODO](./TODO_AGENT_PRODUCTION_ORCHESTRATION_V1.md)
 
 ## 1. 产品概述
 
