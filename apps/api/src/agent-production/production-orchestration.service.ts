@@ -3,6 +3,7 @@ import {
   productionGateResultSchema,
   productionHashSchema,
   productionRoleSchema,
+  type GenerationDefaults,
   type AgentStoryProposal,
   type CanvasGraph,
   type CanvasMutationPlanV1,
@@ -27,7 +28,10 @@ import { ProductionGateEngine, type ProductionGateAssignment } from './gates/pro
 import { ProductionCapabilityRegistry } from './production-capability.registry.js';
 import { ProductionIntentClassifier } from './production-intent-classifier.js';
 import { ProductionPlanRepository } from './production-plan.repository.js';
-import { ProductionRoleProfileRegistry } from './roles/role-profile.registry.js';
+import {
+  ProductionRoleProfileRegistry,
+  type ProductionGenerationTargets,
+} from './roles/role-profile.registry.js';
 
 const specialistRoleSchema = productionRoleSchema.exclude(['DIRECTOR']);
 export const prepareProductionAssignmentInputSchema = z.object({
@@ -79,6 +83,7 @@ export interface BeginProductionPlanInput {
 export interface ProductionScopedContext {
   focusedNodeIds: string[];
   availableAssetFacts: Array<{ id: string; name: string; kind: string; imageAnalysis?: string }>;
+  generationDefaults: GenerationDefaults;
 }
 
 export interface ProductionCollaborationResult {
@@ -97,6 +102,8 @@ export interface PreparedProductionAssignment {
   visibleName: string;
   attempt: number;
   taskPrompt: string;
+  outputJsonSchema: Record<string, unknown>;
+  generationTargets: ProductionGenerationTargets;
   instruction: string;
 }
 
@@ -216,12 +223,14 @@ export class ProductionOrchestrationService {
       }
     }
     const assignmentId = nanoid(24);
+    const generationTargets = this.generationTargets(contextSummary.generationDefaults, plan.request.aspectRatio);
     const taskPrompt = this.roles.buildPrompt({
       assignmentId,
       role: input.role,
       plan,
       inputArtifacts,
       contextSummary,
+      generationTargets,
     });
     const created = await this.plans.createAssignment(userId, sessionId, planId, {
       id: assignmentId,
@@ -239,6 +248,8 @@ export class ProductionOrchestrationService {
       visibleName: profile.visibleName,
       attempt: created.assignment.attempt,
       taskPrompt: created.taskPrompt,
+      outputJsonSchema: this.roles.outputJsonSchema(input.role, generationTargets),
+      generationTargets,
       instruction: '该任务由应用层启动隔离的只读专家线程并强制校验 JSON Schema；Root Director 不得再调用原生 spawnAgent。',
     };
   }
@@ -266,22 +277,46 @@ export class ProductionOrchestrationService {
     );
   }
 
-  completeAssignmentWorker(
+  async completeAssignmentWorker(
     userId: string,
     sessionId: string,
     assignment: PreparedProductionAssignment,
     workerThreadId: string,
     output: string,
   ): Promise<ProductionCollaborationResult> {
-    return this.handleCollaborationEvent(userId, sessionId, {
-      type: 'agent.completed',
-      payload: {
-        threadId: workerThreadId,
-        task: assignment.taskPrompt,
-        input: { taskPrompt: assignment.taskPrompt },
-        output,
-      },
-    });
+    try {
+      const parsed = this.roles.parseOutput(assignment.role, output, assignment.generationTargets);
+      if ('findings' in parsed) {
+        throw new DomainError('PRODUCTION_MEDIA_QC_NOT_IMPLEMENTED', '真实媒体质检写入属于 P1', HttpStatus.CONFLICT);
+      }
+      const ingested = await this.plans.ingestAssignmentOutput(
+        userId,
+        sessionId,
+        assignment.assignmentId,
+        workerThreadId,
+        parsed,
+      );
+      return {
+        handled: true,
+        assignmentId: assignment.assignmentId,
+        status: 'SUCCEEDED',
+        artifactIds: ingested.artifacts.map((artifact) => artifact.id),
+        reviewIds: ingested.reviews.map((review) => review.id),
+      };
+    } catch (error) {
+      const code = error instanceof DomainError ? error.code : 'PRODUCTION_ROLE_OUTPUT_INVALID';
+      const errorMessage = error instanceof Error ? error.message : '角色输出无法入库';
+      await this.plans.completeAssignment(userId, sessionId, assignment.assignmentId, {
+        status: 'FAILED', errorCode: code, errorMessage,
+      }).catch(() => undefined);
+      return {
+        handled: true,
+        assignmentId: assignment.assignmentId,
+        status: 'FAILED',
+        errorCode: code,
+        errorMessage,
+      };
+    }
   }
 
   failAssignmentWorker(
@@ -714,6 +749,38 @@ export class ProductionOrchestrationService {
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
+  }
+
+  private generationTargets(
+    defaults: GenerationDefaults,
+    aspectRatio: ProductionPlanV1['request']['aspectRatio'],
+  ): ProductionGenerationTargets {
+    const video = defaults.video
+      ? defaults.video.provider === 'autodl'
+        ? {
+          provider: defaults.video.provider,
+          modelId: defaults.video.autoDlModel,
+          capability: this.capabilities.find(defaults.video.provider, defaults.video.autoDlModel),
+        }
+        : defaults.video.provider === 'comfyui'
+          ? {
+            provider: defaults.video.provider,
+            modelId: defaults.video.comfyUiConfigId,
+            capability: this.capabilities.find(defaults.video.provider, defaults.video.comfyUiConfigId),
+          }
+          : {
+            provider: defaults.video.provider,
+            modelId: defaults.video.libtvModel,
+            capability: this.capabilities.find(defaults.video.provider, defaults.video.libtvModel),
+          }
+      : null;
+    return {
+      image: defaults.image
+        ? { providerConfigId: defaults.image.imageProviderConfigId, modelId: defaults.image.imageModelId }
+        : null,
+      video,
+      aspectRatio,
+    };
   }
 
   private aspectRatio(prompt: string): ProductionPlanV1['request']['aspectRatio'] {
