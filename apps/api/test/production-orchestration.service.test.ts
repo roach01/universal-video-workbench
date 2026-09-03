@@ -66,6 +66,40 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(result.artifacts[0]).not.toHaveProperty('content');
   });
 
+  it('returns a compact current snapshot instead of repeating superseded artifacts and reviews', async () => {
+    const active = {
+      id: 'story-current', planId: 'plan-2', sessionId: 'session-1', kind: 'STORY', schemaVersion: 'story-plan.v1',
+      artifactVersion: 2, status: 'ACCEPTED', authorRole: 'STORY_EDITOR', authorThreadId: 'worker-2', assignmentId: 'assignment-2', basedOn: [],
+      content: story, contentHash: 'b'.repeat(64), createdAt: '2026-09-04T00:01:00.000Z', acceptedAt: '2026-09-04T00:01:01.000Z',
+      invalidatedAt: null, invalidationReason: null,
+    };
+    const superseded = {
+      ...active, id: 'story-old', planId: 'plan-1', artifactVersion: 1, status: 'INVALIDATED',
+      contentHash: 'a'.repeat(64), assignmentId: 'assignment-1', createdAt: '2026-09-04T00:00:00.000Z',
+      acceptedAt: null, invalidatedAt: '2026-09-04T00:01:00.000Z', invalidationReason: 'SUPERSEDED_BY_NEW_VERSION',
+    };
+    const { service } = serviceWith({
+      getLatestPlan: vi.fn().mockResolvedValue({ id: 'plan-2' }),
+      listAssignments: vi.fn().mockResolvedValue([
+        { id: 'assignment-1', planId: 'plan-1' },
+        { id: 'assignment-2', planId: 'plan-2' },
+      ]),
+      listArtifacts: vi.fn().mockResolvedValue([superseded, active]),
+      listReviews: vi.fn().mockResolvedValue([{
+        id: 'review-old', targetArtifactId: 'story-old', targetContentHash: 'a'.repeat(64),
+      }, {
+        id: 'review-current', targetArtifactId: 'story-current', targetContentHash: 'b'.repeat(64),
+      }]),
+      listApprovals: vi.fn().mockResolvedValue([]),
+    });
+
+    const result = await service.inspect('user-1', 'session-1');
+
+    expect(result.artifacts.map((artifact) => artifact.id)).toEqual(['story-current']);
+    expect(result.reviews.map((review) => review.id)).toEqual(['review-current']);
+    expect(result.assignments.map((assignment) => assignment.id)).toEqual(['assignment-2']);
+  });
+
   it('rejects a downstream specialist until every required input kind is accepted', async () => {
     const { service, plans } = serviceWith({
       getPlan: vi.fn().mockResolvedValue({
@@ -142,6 +176,43 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(createAssignment).toHaveBeenCalledWith('user-1', 'session-1', 'plan-1', expect.objectContaining({
       role: 'EDITOR',
       inputArtifactIds: ['story-1'],
+    }));
+  });
+
+  it('selects only the newest accepted semantic version when legacy artifact keys left duplicates active', async () => {
+    const createAssignment = vi.fn().mockImplementation(async (_userId, _sessionId, _planId, input) => ({
+      assignment: { id: input.id, role: input.role, attempt: 1 },
+      taskPrompt: input.taskPrompt,
+    }));
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1', revision: 1, planHash: 'a'.repeat(64),
+        request: {
+          originalPrompt: '制作一个雨夜短片', targetDurationMs: 8_000,
+          aspectRatio: '16:9', requestedProvider: null,
+        },
+        routing: {
+          profile: 'MULTI_SHOT',
+          assignments: [{
+            role: 'EDITOR', required: true, outputKind: 'EDIT_PLAN',
+            profileVersion: 'editor-rhythm.v1', reasonCodes: ['GLOBAL_RHYTHM_REQUIRED'],
+          }],
+        },
+      }),
+      listArtifacts: vi.fn().mockResolvedValue([
+        { id: 'story-old', kind: 'STORY', status: 'ACCEPTED', content: story, contentHash: 'b'.repeat(64) },
+        { id: 'story-current', kind: 'STORY', status: 'ACCEPTED', content: { ...story, ending: '纸船被拾起' }, contentHash: 'c'.repeat(64) },
+      ]),
+      createAssignment,
+    });
+
+    await service.prepareAssignment(
+      'user-1', 'session-1', 'plan-1', { role: 'EDITOR' },
+      { focusedNodeIds: [], availableAssetFacts: [], generationDefaults: { text: null, image: null, video: null } },
+    );
+
+    expect(createAssignment).toHaveBeenCalledWith('user-1', 'session-1', 'plan-1', expect.objectContaining({
+      inputArtifactIds: ['story-current'],
     }));
   });
 
