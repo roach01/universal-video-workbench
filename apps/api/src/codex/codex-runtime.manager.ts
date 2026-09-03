@@ -148,7 +148,7 @@ export function createCodexAppServerLaunch(
         context_window: model.contextWindow ?? 128_000,
         max_context_window: model.contextWindow ?? 128_000,
         effective_context_window_percent: 95,
-        auto_compact_token_limit: null,
+        auto_compact_token_limit: Math.floor((model.contextWindow ?? 128_000) * 0.8),
         comp_hash: '3000',
         reasoning_summary_format: 'experimental',
         default_reasoning_summary: 'none',

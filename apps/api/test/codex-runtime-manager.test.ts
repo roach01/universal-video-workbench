@@ -84,6 +84,7 @@ describe('Codex runtime launch', () => {
       experimental_supported_tools: [],
       supports_search_tool: false,
       supports_reasoning_summaries: true,
+      auto_compact_token_limit: 102_400,
     });
   });
 });

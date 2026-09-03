@@ -19,6 +19,10 @@ function videoResolutionLabel(config: Record<string, unknown>): string {
   const dimensions = videoDimensions(aspectRatio.success ? aspectRatio.data : '16:9', resolution.success ? resolution.data : '480p');
   return `${dimensions.width} × ${dimensions.height}`;
 }
+function videoProviderLabel(config: Record<string, unknown>): string {
+  const provider = plainText(config.provider);
+  return provider === 'autodl' ? 'AutoDL' : provider === 'libtv' ? 'LibTV' : 'ComfyUI';
+}
 export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
   plainText(value),
   (nodeId) => `@${mentionNames[nodeId] ?? '已删除节点'}`,
@@ -41,9 +45,10 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
     case 'output':
       return { body: data.output?.file || '等待上游输出' };
     case 'generate.video':
+      const providerLabel = videoProviderLabel(data.config);
       return {
-        body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || (data.config.provider === 'libtv' ? '配置 LibTV 视频模型' : '配置 ComfyUI 工作流'),
-        meta: `${videoResolutionLabel(data.config)} / ${String(data.config.durationSeconds ?? 5)}s · ${data.config.provider === 'libtv' ? plainText(data.config.libtvModel) || 'Seedance 2.5' : 'ComfyUI'}`,
+        body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || `配置 ${providerLabel} 视频模型`,
+        meta: `${videoResolutionLabel(data.config)} / ${String(data.config.durationSeconds ?? 5)}s · ${providerLabel}`,
       };
     default:
       return { body: data.summary };
@@ -71,7 +76,7 @@ function PromptText({ data, value, template = authoredTemplate(data), className 
 }
 
 const runtimeLabels = {
-  WAITING: '排队',
+  WAITING: '等待中',
   SUBMITTING: '提交中',
   RUNNING: '运行中',
   SUCCEEDED: '完成',
@@ -106,7 +111,15 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const mediaOnlyResult = generatedMediaNode;
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
   const runnable = runnableNodeTypes.has(data.nodeType);
-  const videoUnavailable = data.nodeType === 'generate.video' && (data.config.provider === 'libtv' || !data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured');
+  const videoProvider = plainText(data.config.provider) || 'comfyui';
+  const videoUnavailable = data.nodeType === 'generate.video' && (
+    videoProvider === 'libtv'
+    || (videoProvider === 'comfyui' && (!data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured'))
+    || (videoProvider === 'autodl' && !plainText(data.config.autoDlModel))
+  );
+  const videoUnavailableMessage = videoProvider === 'libtv'
+    ? 'LibTV 暂未开放运行'
+    : videoProvider === 'autodl' ? '请先选择 AutoDL 模型' : '请先选择 ComfyUI 配置';
   const textProviderUnavailable = ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(data.nodeType)
     && (!plainText(data.config.textProviderConfigId) || !(plainText(data.config.textModelId) || plainText(data.config.model)));
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
@@ -135,7 +148,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const placeholderMeta = data.nodeType === 'generate.video'
     ? `${videoResolutionLabel(data.config)} · ${String(data.config.durationSeconds ?? 5)}s · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
-  const runControl = runnable && <AppTooltip content={data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? data.config.provider === 'libtv' ? 'LibTV 暂未开放运行' : '请先选择 ComfyUI 配置' : '运行到此节点'}><button
+  const runControl = runnable && <AppTooltip content={data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点'}><button
     type="button"
     className={`flow-node-run nodrag nopan ${generatedMediaNode ? 'media-run-control' : ''}`}
     aria-label="运行到此节点"

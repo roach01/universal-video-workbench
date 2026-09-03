@@ -14,6 +14,7 @@ Accepted
 
 - 画布只保存 Provider 类型和 `ComfyUiConfig.id`；LibTV 只保存模型选择并在运行边界明确拒绝。
 - 创建 Run 时，把被选中的 ComfyUI 名称、服务地址和 workflow 冻结进 `Run.inputSnapshot`。Worker 不读取可能已被编辑的实时配置。
+- 创建 Run 时若所需上游已有 `WAITING / SUBMITTING / RUNNING` 的 NodeRun，则在 `Run.inputSnapshot` 绑定该次上游运行并让下游保持等待；Worker 只在绑定的上游成功后复用其冻结产物并执行下游，不重复提交上游。上游失败、取消或产物失效时，下游明确阻塞而非永久等待。
 - Provider 适配层使用官方 `@comfyorg/sdk` 的 `submit`、`jobs.get`、`Job.result` 和 `Output.toFile`。
 - 创建 SDK 客户端时，在同一同步调用栈内临时设置、读取并恢复 `COMFY_BASE_URL`；客户端构造完成后不再依赖进程环境，因此不同服务可并发等待任务。
 - 视频先由 SDK 流式写入受控临时目录，再以已知长度流式上传 R2，避免把大视频完整载入内存。

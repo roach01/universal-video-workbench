@@ -190,7 +190,6 @@ export class AgentSessionStore {
             warnings: Prisma.DbNull,
             errorCode: null,
             errorMessage: null,
-            directorThreadId: null,
             storyThreadId: null,
             architectThreadId: null,
             reviewerThreadId: null,
@@ -223,6 +222,47 @@ export class AgentSessionStore {
       take: Math.min(Math.max(1, limit), 500),
     });
     return events.map((event) => ({ seq: event.seq, type: event.type as AgentEventType, payload: event.payload, createdAt: event.createdAt.toISOString() }));
+  }
+
+  async listWorkflowEvents(userId: string, sessionId: string): Promise<AgentEventDto[]> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    const events = await this.prisma.agentEvent.findMany({
+      where: {
+        sessionId,
+        type: { in: ['agent.completed', 'agent.question', 'user.answer', 'agent.message'] },
+      },
+      orderBy: { seq: 'asc' },
+    });
+    return events.map((event) => ({
+      seq: event.seq,
+      type: event.type as AgentEventType,
+      payload: event.payload,
+      createdAt: event.createdAt.toISOString(),
+    }));
+  }
+
+  async latestContextUsage(
+    userId: string,
+    sessionId: string,
+  ): Promise<{ totalTokens: number; modelContextWindow: number } | null> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    const events = await this.prisma.agentEvent.findMany({
+      where: { sessionId, type: 'agent.usage' },
+      orderBy: { seq: 'desc' },
+      select: { payload: true },
+      take: 20,
+    });
+    for (const event of events) {
+      if (!event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) continue;
+      const payload = event.payload as Record<string, unknown>;
+      if (payload.role !== 'director'
+        || typeof payload.totalTokens !== 'number'
+        || typeof payload.modelContextWindow !== 'number') continue;
+      return { totalTokens: payload.totalTokens, modelContextWindow: payload.modelContextWindow };
+    }
+    return null;
   }
 
   async inspectCanvas(userId: string, sessionId: string): Promise<{ revision: number; graph: CanvasGraph }> {

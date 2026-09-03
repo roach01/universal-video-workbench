@@ -25,6 +25,116 @@ describe('RunWorkerService', () => {
     expect(execute).toHaveBeenCalledWith('run-1', expect.any(String));
   });
 
+  it('keeps a downstream run waiting while its bound upstream node is still running', async () => {
+    const execute = vi.fn();
+    const updateMany = vi.fn();
+    const prisma = {
+      refresh: vi.fn().mockResolvedValue(true),
+      run: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: 'run-downstream', batchId: null, attempt: 1,
+          inputSnapshot: { upstreamRunDependencies: [{ nodeId: 'keyframe', nodeRunId: 'node-run-keyframe' }] },
+        }]),
+        updateMany,
+      },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([{
+        id: 'node-run-keyframe', status: 'RUNNING', output: null, run: { status: 'RUNNING' },
+      }]) },
+    };
+    const worker = new RunWorkerService(prisma as never, { execute } as never, {
+      getOrThrow: (key: string) => key === 'WORKER_CONCURRENCY' ? 2 : 60_000,
+    } as never);
+
+    await worker.scan();
+    await worker.waitForIdle();
+
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('hydrates a finished upstream result and then executes the waiting downstream run', async () => {
+    const execute = vi.fn().mockResolvedValue(undefined);
+    const now = new Date('2026-09-03T08:10:00.000Z');
+    const source = {
+      id: 'node-run-keyframe', nodeId: 'keyframe', nodeType: 'generate.image', status: 'SUCCEEDED',
+      input: { prompt: '雨夜车内' }, output: { kind: 'assets', assetIds: ['asset-keyframe'] },
+      startedAt: now, finishedAt: now, run: { status: 'SUCCEEDED' },
+      artifacts: [{ assetId: 'asset-keyframe', kind: 'IMAGE', name: '关键帧.png', mimeType: 'image/png', textContent: null, jsonContent: null }],
+    };
+    const nodeRunFindMany = vi.fn()
+      .mockResolvedValueOnce([source])
+      .mockResolvedValueOnce([source]);
+    const nodeRunCreate = vi.fn().mockResolvedValue({ id: 'cached-keyframe' });
+    const artifactCreateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const assetReferenceCreateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      refresh: vi.fn().mockResolvedValue(true),
+      run: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: 'run-downstream', batchId: null, attempt: 1,
+          inputSnapshot: { upstreamRunDependencies: [{ nodeId: 'keyframe', nodeRunId: 'node-run-keyframe' }] },
+        }]),
+        updateMany,
+      },
+      nodeRun: { findMany: nodeRunFindMany, findUnique: vi.fn().mockResolvedValue(null), create: nodeRunCreate },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-keyframe' }]) },
+      artifact: { createMany: artifactCreateMany },
+      assetReference: { createMany: assetReferenceCreateMany },
+      $transaction: vi.fn((callback: (client: typeof prisma) => unknown) => callback(prisma)),
+    };
+    const worker = new RunWorkerService(prisma as never, { execute } as never, {
+      getOrThrow: (key: string) => key === 'WORKER_CONCURRENCY' ? 2 : 60_000,
+    } as never);
+
+    await worker.scan();
+    await worker.waitForIdle();
+
+    expect(nodeRunCreate).toHaveBeenCalledWith({ data: expect.objectContaining({
+      runId: 'run-downstream', nodeId: 'keyframe', nodeType: 'generate.image', attempt: 1,
+      status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-keyframe'] },
+    }) });
+    expect(artifactCreateMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ runId: 'run-downstream', nodeRunId: 'cached-keyframe', assetId: 'asset-keyframe' })] });
+    expect(assetReferenceCreateMany).toHaveBeenCalledWith({ data: [{ assetId: 'asset-keyframe', runId: 'run-downstream', nodeId: 'keyframe' }] });
+    expect(execute).toHaveBeenCalledWith('run-downstream', expect.any(String));
+  });
+
+  it('fails a waiting downstream run when the bound upstream node fails', async () => {
+    const execute = vi.fn();
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const blockWaiting = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      refresh: vi.fn().mockResolvedValue(true),
+      run: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: 'run-downstream', batchId: null, attempt: 1,
+          inputSnapshot: { upstreamRunDependencies: [{ nodeId: 'keyframe', nodeRunId: 'node-run-keyframe' }] },
+        }]),
+        updateMany,
+      },
+      nodeRun: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'node-run-keyframe', status: 'FAILED', output: null, run: { status: 'FAILED' } }]),
+        updateMany: blockWaiting,
+      },
+      $transaction: vi.fn(async (operations: unknown[]) => Promise.all(operations)),
+    };
+    const worker = new RunWorkerService(prisma as never, { execute } as never, {
+      getOrThrow: (key: string) => key === 'WORKER_CONCURRENCY' ? 2 : 60_000,
+    } as never);
+
+    await worker.scan();
+
+    expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'run-downstream', status: 'QUEUED' }),
+      data: expect.objectContaining({ status: 'FAILED', errorCategory: 'UPSTREAM_NODE_FAILED' }),
+    }));
+    expect(blockWaiting).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ runId: 'run-downstream', status: 'WAITING' }),
+      data: expect.objectContaining({ status: 'BLOCKED', errorCategory: 'UPSTREAM_NODE_FAILED' }),
+    }));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('marks an abandoned ambiguous paid submission for manual review', async () => {
     const updateRun = vi.fn();
     const updateNode = vi.fn();

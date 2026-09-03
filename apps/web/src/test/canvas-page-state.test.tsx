@@ -33,13 +33,14 @@ vi.mock('../components/AgentPanel', () => ({
 }));
 
 vi.mock('../components/WorkflowCanvas', () => ({
-  default: (props: { runs?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void; agentPanel?: ReactNode }) => {
+  default: (props: { runs?: Array<{ id: string }>; nodeRuntimes?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void; agentPanel?: ReactNode }) => {
     const [selected, setSelected] = useState(false);
     const runtimeRuns = props.runs ?? [];
     return <>
       <button type="button" onClick={() => setSelected(true)}>{selected ? '测试节点已选中' : '选择测试节点'}</button>
       <button type="button" onClick={() => props.onGraphChange({ ...graph, nodes: graph.nodes.map((node) => ({ ...node, config: { text: 'changed' } })) })}>修改测试画布</button>
       <output aria-label="画布运行">{runtimeRuns.map((run) => run.id).join(',')}</output>
+      <output aria-label="画布节点运行">{(props.nodeRuntimes ?? []).map((runtime) => runtime.id).join(',')}</output>
       {props.agentPanel}
     </>;
   },
@@ -63,7 +64,7 @@ describe('CanvasPage state continuity', () => {
       if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: '2026-08-25T00:00:00.000Z', updatedAt: '2026-08-25T00:00:00.000Z' }]);
       if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: '2026-08-25T00:00:00.000Z' }]);
       if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: '2026-08-25T00:00:00.000Z' });
-      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?') || path.startsWith('runs/node-runtimes?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
   });
@@ -103,6 +104,7 @@ describe('CanvasPage state continuity', () => {
       if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
       if (path === 'skills' || path === 'asset-folders') return Promise.resolve([]);
       if (path === 'runs?projectId=project-1&canvasId=canvas-1') return Promise.resolve(summaries);
+      if (path === 'runs/node-runtimes?canvasId=canvas-1') return Promise.resolve([]);
       if (path === 'runs/run-new') return Promise.resolve({ ...summaries[0], nodeRuns: [], artifacts: [] });
       if (path === 'runs/run-old') return Promise.resolve({ ...summaries[1], nodeRuns: [], artifacts: [] });
       throw new Error(`Unexpected request: ${path}`);
@@ -120,6 +122,46 @@ describe('CanvasPage state continuity', () => {
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
   });
 
+  it('keeps an older successful node result visible after it falls outside the recent run window', async () => {
+    const now = '2026-09-03T11:30:00.000Z';
+    const summaries = Array.from({ length: 9 }, (_, index) => ({
+      id: `run-${9 - index}`,
+      projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: `node-${9 - index}`,
+      status: 'SUCCEEDED', progress: 100, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null,
+      createdAt: `2026-09-03T11:${String(30 - index).padStart(2, '0')}:00.000Z`, updatedAt: now,
+    }));
+    const durableRuntime = {
+      id: 'node-run-old', nodeId: 'node-1', nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart',
+      input: null, output: { assetIds: ['asset-old'] }, errorCategory: null, errorMessage: null, diagnostic: null,
+      startedAt: now, finishedAt: now, updatedAt: now,
+      artifacts: [{ id: 'artifact-old', nodeRunId: 'node-run-old', assetId: 'asset-old', kind: 'IMAGE', name: '已生成图片.png', mimeType: 'image/png', textContent: null, jsonContent: null, createdAt: now }],
+    };
+    apiJsonMock.mockImplementation((path: string) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 20, productionContext: {}, deletedAt: null, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 20, productionContext: {}, deletedAt: null, graph, updatedAt: now });
+      if (path === 'runs?projectId=project-1&canvasId=canvas-1') return Promise.resolve(summaries);
+      if (path === 'runs/node-runtimes?canvasId=canvas-1') return Promise.resolve([durableRuntime]);
+      if (/^runs\/run-[4-9]$/.test(path)) {
+        const run = summaries.find((item) => path === `runs/${item.id}`)!;
+        return Promise.resolve({ ...run, nodeRuns: [], artifacts: [] });
+      }
+      if (path === 'skills' || path === 'asset-folders') return Promise.resolve([]);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布节点运行' })).toHaveTextContent('node-run-old'));
+  });
+
   it('saves the latest local graph immediately when requested', async () => {
     const now = '2026-08-25T00:00:00.000Z';
     apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph: CanvasGraph } }) => {
@@ -129,7 +171,7 @@ describe('CanvasPage state continuity', () => {
         return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 2, productionContext: {}, deletedAt: null, graph: options.json?.graph, updatedAt: now });
       }
       if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
-      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?') || path.startsWith('runs/node-runtimes?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -174,7 +216,7 @@ describe('CanvasPage state continuity', () => {
       if (path === 'projects/project-1/canvases/canvas-1/agent-sessions') return Promise.resolve([stopped]);
       if (path === 'agent-sessions/session-1/messages') { order.push('message'); return Promise.resolve(resumed); }
       if (path === 'agent-sessions/session-1') return Promise.resolve(stopped);
-      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?') || path.startsWith('runs/node-runtimes?')) return Promise.resolve([]);
       if (path === 'generation-defaults' || path === 'agent-providers/codex') return Promise.resolve(null);
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -209,7 +251,7 @@ describe('CanvasPage state continuity', () => {
       if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active') return Promise.resolve(activeSession);
       if (path === 'projects/project-1/canvases/canvas-1/agent-sessions') return Promise.resolve([activeSession]);
       if (path === 'agent-sessions/session-active') return Promise.resolve(activeSession);
-      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?')) return Promise.resolve([]);
+      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs' || path.startsWith('runs?') || path.startsWith('runs/node-runtimes?')) return Promise.resolve([]);
       if (path === 'generation-defaults' || path === 'agent-providers/codex') return Promise.resolve(null);
       throw new Error(`Unexpected request: ${path}`);
     });

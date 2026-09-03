@@ -4,11 +4,15 @@ import type { DynamicToolCallParams } from './generated/v2/DynamicToolCallParams
 import type { DynamicToolCallOutputContentItem } from './generated/v2/DynamicToolCallOutputContentItem.js';
 import type { DynamicToolCallResponse } from './generated/v2/DynamicToolCallResponse.js';
 import type { DynamicToolSpec } from './generated/v2/DynamicToolSpec.js';
+import type { ContextCompactedNotification } from './generated/v2/ContextCompactedNotification.js';
 import type { ItemCompletedNotification } from './generated/v2/ItemCompletedNotification.js';
 import type { ItemStartedNotification } from './generated/v2/ItemStartedNotification.js';
 import type { ThreadItem } from './generated/v2/ThreadItem.js';
 import type { ThreadItemsListResponse } from './generated/v2/ThreadItemsListResponse.js';
+import type { ThreadTurnsListResponse } from './generated/v2/ThreadTurnsListResponse.js';
 import type { ThreadStartedNotification } from './generated/v2/ThreadStartedNotification.js';
+import type { ThreadResumeParams } from './generated/v2/ThreadResumeParams.js';
+import type { ThreadResumeResponse } from './generated/v2/ThreadResumeResponse.js';
 import type { ThreadStartParams } from './generated/v2/ThreadStartParams.js';
 import type { ThreadStartResponse } from './generated/v2/ThreadStartResponse.js';
 import type { TurnCompletedNotification } from './generated/v2/TurnCompletedNotification.js';
@@ -22,6 +26,13 @@ import { CodexRuntimeManager, type CodexRuntimeProfile } from './codex-runtime.m
 
 const DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS = 90_000;
 const DEFAULT_TURN_TIMEOUT_MS = 15 * 60_000;
+const CODEX_AGENT_DEVELOPER_INSTRUCTIONS = [
+  'Do not use shell, files, network, providers, or node execution.',
+  'Use only the supplied canvas dynamic tools and native collaboration tools.',
+  'Subagents are advisory and read-only. Only the root Director may call canvas write tools.',
+  'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
+  '画布节点名称和用户可见的图片、视频提示词默认使用中文；只保留必要模型标签、固定协议句式和原语言对白。引用节点必须使用工具协议要求的规范 token，禁止直接展示裸节点 ID。',
+].join(' ');
 
 export interface CodexDynamicToolContext {
   threadId: string;
@@ -57,6 +68,10 @@ export interface StartCodexAgentThread {
   dynamicTools?: DynamicToolSpec[];
   toolHandler?: CodexDynamicToolHandler;
   onCollaborationEvent?: CodexCollaborationEventHandler;
+}
+
+export interface ResumeCodexAgentThread extends Omit<StartCodexAgentThread, 'dynamicTools'> {
+  threadId: string;
 }
 
 export interface RunCodexAgentTurn {
@@ -108,6 +123,13 @@ interface CompletionWaiter {
   turnId: string;
 }
 
+interface CompactionWaiter {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer: NodeJS.Timeout;
+  turnId: string | null;
+}
+
 interface AgentTrace {
   rootThreadId: string;
   parentThreadId: string;
@@ -116,6 +138,7 @@ interface AgentTrace {
   modelId: string | null;
   reasoningEffort: string | null;
   output: string;
+  durationMs?: number;
   status: 'running' | 'completed' | 'failed';
 }
 
@@ -137,6 +160,7 @@ interface ClientState {
   agents: Map<string, AgentTrace>;
   processedCollaborationItems: Map<string, Set<string>>;
   collaborationReconciliations: Map<string, Promise<void>>;
+  compactionWaiters: Map<string, CompactionWaiter>;
 }
 
 @Injectable()
@@ -156,13 +180,7 @@ export class CodexAgentRuntime {
         approvalPolicy: 'never',
         sandbox: 'read-only',
         baseInstructions: input.baseInstructions,
-        developerInstructions: [
-          'Do not use shell, files, network, providers, or node execution.',
-          'Use only the supplied canvas dynamic tools and native collaboration tools.',
-          'Subagents are advisory and read-only. Only the root Director may call canvas write tools.',
-          'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
-          '画布节点名称和用户可见的图片、视频提示词默认使用中文；只保留必要模型标签、固定协议句式和原语言对白。引用节点必须使用工具协议要求的规范 token，禁止直接展示裸节点 ID。',
-        ].join(' '),
+        developerInstructions: CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
         ephemeral: false,
         historyMode: 'paginated',
         environments: [],
@@ -171,12 +189,29 @@ export class CodexAgentRuntime {
       };
       const response = await client.request<ThreadStartResponse>('thread/start', params, 30_000);
       const threadId = response.thread.id;
-      this.threadProfiles.set(this.threadKey(input.userId, threadId), profile);
-      state.threadRoots.set(threadId, threadId);
-      state.efforts.set(threadId, input.reasoningEffort);
-      state.models.set(threadId, input.modelId);
-      if (input.toolHandler) state.toolHandlers.set(threadId, input.toolHandler);
-      if (input.onCollaborationEvent) state.observers.set(threadId, input.onCollaborationEvent);
+      this.bindRootThread(state, input, threadId, profile);
+      return threadId;
+    }, profile);
+  }
+
+  async resumeThread(input: ResumeCodexAgentThread): Promise<string> {
+    const profile = input.runtimeProfile ?? { type: 'chatgpt' };
+    return this.runtime.withClient(input.userId, async (client) => {
+      const state = this.stateFor(client);
+      const params: ThreadResumeParams = {
+        threadId: input.threadId,
+        model: input.modelId,
+        ...(profile.type === 'responses' ? { modelProvider: 'uvb_text' } : {}),
+        approvalPolicy: 'never',
+        sandbox: 'read-only',
+        baseInstructions: input.baseInstructions,
+        developerInstructions: CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
+        runtimeWorkspaceRoots: [],
+        excludeTurns: true,
+      };
+      const response = await client.request<ThreadResumeResponse>('thread/resume', params, 30_000);
+      const threadId = response.thread.id;
+      this.bindRootThread(state, input, threadId, profile);
       return threadId;
     }, profile);
   }
@@ -270,6 +305,96 @@ export class CodexAgentRuntime {
     }, profile);
   }
 
+  async compactThread(userId: string, threadId: string): Promise<void> {
+    const profile = this.profileFor(userId, threadId);
+    await this.runtime.withClient(userId, async (client) => {
+      const state = this.stateFor(client);
+      if (state.activeTurns.has(threadId)) throw new Error('Cannot compact a thread while a turn is active');
+      if (state.compactionWaiters.has(threadId)) throw new Error('Context compaction is already running');
+      let resolveCompaction!: () => void;
+      let rejectCompaction!: (error: Error) => void;
+      const completed = new Promise<void>((resolve, reject) => {
+        resolveCompaction = resolve;
+        rejectCompaction = reject;
+      });
+      const timer = setTimeout(() => {
+        const waiter = state.compactionWaiters.get(threadId);
+        if (!waiter) return;
+        state.compactionWaiters.delete(threadId);
+        waiter.reject(new Error('Codex context compaction timed out'));
+      }, 2 * 60_000);
+      timer.unref();
+      state.compactionWaiters.set(threadId, {
+        resolve: resolveCompaction,
+        reject: rejectCompaction,
+        timer,
+        turnId: null,
+      });
+      try {
+        await client.request('thread/compact/start', { threadId }, 30_000);
+        await completed;
+      } catch (error) {
+        const waiter = state.compactionWaiters.get(threadId);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          state.compactionWaiters.delete(threadId);
+        }
+        throw error;
+      }
+    }, profile);
+  }
+
+  async detachThreadTree(userId: string, threadId: string): Promise<void> {
+    const profile = this.profileFor(userId, threadId);
+    await this.runtime.withClient(userId, async (client) => {
+      const state = this.stateFor(client);
+      const rootThreadId = state.threadRoots.get(threadId) ?? threadId;
+      await (state.eventQueues.get(rootThreadId) ?? Promise.resolve());
+      const threads = [...state.threadRoots.entries()]
+        .filter(([, root]) => root === rootThreadId)
+        .map(([candidate]) => candidate);
+      if (!threads.includes(rootThreadId)) threads.push(rootThreadId);
+      const detachOrder = [
+        ...threads.filter((candidate) => candidate !== rootThreadId).reverse(),
+        rootThreadId,
+      ];
+      for (const candidate of detachOrder) {
+        await client.request('thread/unsubscribe', { threadId: candidate }, 10_000).catch(() => undefined);
+      }
+      for (const candidate of threads) {
+        state.toolHandlers.delete(candidate);
+        state.efforts.delete(candidate);
+        state.models.delete(candidate);
+        state.deltaListeners.delete(candidate);
+        state.usageListeners.delete(candidate);
+        state.activeTurns.delete(candidate);
+        state.threadRoots.delete(candidate);
+        state.threadChildren.delete(candidate);
+        state.agents.delete(candidate);
+        if (candidate !== rootThreadId) this.threadProfiles.delete(this.threadKey(userId, candidate));
+        const keyPrefix = `${candidate}:`;
+        for (const [key, waiter] of state.waiters) {
+          if (!key.startsWith(keyPrefix)) continue;
+          this.clearWaiter(waiter);
+          state.waiters.delete(key);
+        }
+        for (const key of state.completed.keys()) if (key.startsWith(keyPrefix)) state.completed.delete(key);
+        for (const key of state.deltas.keys()) if (key.startsWith(keyPrefix)) state.deltas.delete(key);
+        for (const key of state.activityBeforeWaiter) if (key.startsWith(keyPrefix)) state.activityBeforeWaiter.delete(key);
+        const compaction = state.compactionWaiters.get(candidate);
+        if (compaction) {
+          clearTimeout(compaction.timer);
+          state.compactionWaiters.delete(candidate);
+          compaction.reject(new Error('Thread detached during context compaction'));
+        }
+      }
+      state.observers.delete(rootThreadId);
+      state.eventQueues.delete(rootThreadId);
+      state.processedCollaborationItems.delete(rootThreadId);
+      state.collaborationReconciliations.delete(rootThreadId);
+    }, profile);
+  }
+
   async forgetThreadTree(userId: string, threadId: string): Promise<void> {
     const profile = this.profileFor(userId, threadId);
     await this.runtime.withClient(userId, async (client) => {
@@ -313,6 +438,20 @@ export class CodexAgentRuntime {
     return this.forgetThreadTree(userId, threadId);
   }
 
+  private bindRootThread(
+    state: ClientState,
+    input: StartCodexAgentThread,
+    threadId: string,
+    profile: CodexRuntimeProfile,
+  ): void {
+    this.threadProfiles.set(this.threadKey(input.userId, threadId), profile);
+    state.threadRoots.set(threadId, threadId);
+    state.efforts.set(threadId, input.reasoningEffort);
+    state.models.set(threadId, input.modelId);
+    if (input.toolHandler) state.toolHandlers.set(threadId, input.toolHandler);
+    if (input.onCollaborationEvent) state.observers.set(threadId, input.onCollaborationEvent);
+  }
+
   private profileFor(userId: string, threadId: string): CodexRuntimeProfile {
     return this.threadProfiles.get(this.threadKey(userId, threadId)) ?? { type: 'chatgpt' };
   }
@@ -342,6 +481,7 @@ export class CodexAgentRuntime {
       agents: new Map(),
       processedCollaborationItems: new Map(),
       collaborationReconciliations: new Map(),
+      compactionWaiters: new Map(),
     };
     this.clients.set(client, state);
     client.onNotification((method, params) => this.receiveNotification(state, method, params));
@@ -350,6 +490,12 @@ export class CodexAgentRuntime {
   }
 
   private receiveNotification(state: ClientState, method: string, params: unknown): void {
+    if (method === 'thread/compacted') {
+      const notification = params as ContextCompactedNotification;
+      const waiter = state.compactionWaiters.get(notification.threadId);
+      if (waiter) waiter.turnId = notification.turnId;
+      return;
+    }
     if (method === 'thread/started') {
       this.receiveThreadStarted(state, params as ThreadStartedNotification);
       return;
@@ -410,6 +556,15 @@ export class CodexAgentRuntime {
       const notification = params as ItemCompletedNotification;
       const key = this.turnKey(notification.threadId, notification.turnId);
       if (this.isModelActivityItem(notification.item)) this.markActivity(state, key);
+      if (notification.item.type === 'contextCompaction') {
+        const rootThreadId = state.threadRoots.get(notification.threadId) ?? notification.threadId;
+        const waiter = state.compactionWaiters.get(notification.threadId);
+        if (waiter) waiter.turnId = notification.turnId;
+        this.emitCollaboration(state, rootThreadId, {
+          type: 'agent.progress',
+          payload: { role: 'director', state: 'context_compacted', message: '上下文已压缩，继续执行' },
+        });
+      }
       if (notification.item.type === 'agentMessage') {
         const received = state.deltas.get(key) ?? '';
         const completedText = notification.item.text;
@@ -451,7 +606,13 @@ export class CodexAgentRuntime {
     const key = this.turnKey(notification.threadId, notification.turn.id);
     this.markActivity(state, key);
     state.activeTurns.delete(notification.threadId);
+    const compaction = state.compactionWaiters.get(notification.threadId);
+    if (compaction && (!compaction.turnId || compaction.turnId === notification.turn.id)) {
+      if (notification.turn.status === 'completed') this.completeCompaction(state, notification.threadId);
+      else this.failCompaction(state, notification.threadId, new Error('Codex context compaction failed'));
+    }
     const trace = state.agents.get(notification.threadId);
+    if (trace && typeof notification.turn.durationMs === 'number') trace.durationMs = notification.turn.durationMs;
     if (trace && notification.turn.status === 'failed') {
       this.completeAgent(state, notification.threadId, trace, 'failed', notification.turn.error
         ? JSON.stringify(notification.turn.error)
@@ -602,6 +763,7 @@ export class CodexAgentRuntime {
       type: status === 'completed' ? 'agent.completed' : 'agent.failed',
       payload: this.agentPayload(agentId, trace, {
         output: trace.output,
+        ...(typeof trace.durationMs === 'number' ? { durationMs: trace.durationMs } : {}),
         ...(error ? { error } : {}),
       }),
     });
@@ -698,15 +860,26 @@ export class CodexAgentRuntime {
     const handler = state.toolHandlers.get(call.threadId);
     if (!handler) throw new CodexAppServerRpcError(-32601, 'Dynamic tools are registered only for the root Director thread');
     const qualifiedName = call.namespace ? `${call.namespace}.${call.tool}` : call.tool;
-    if (this.isStoryApprovalCall(qualifiedName, call.arguments)) {
+    if (this.requiresCollaborationEvidence(qualifiedName, call.arguments)) {
       await this.reconcileCollaborationItems(state, client, rootThreadId);
       await (state.eventQueues.get(rootThreadId) ?? Promise.resolve());
     }
-    const output = await handler(qualifiedName, call.arguments, {
-      threadId: call.threadId,
-      turnId: call.turnId,
-      callId: call.callId,
-    });
+    let output: unknown;
+    try {
+      output = await handler(qualifiedName, call.arguments, {
+        threadId: call.threadId,
+        turnId: call.turnId,
+        callId: call.callId,
+      });
+    } catch (error) {
+      const candidate = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+      const code = typeof candidate?.code === 'string' ? candidate.code : 'DYNAMIC_TOOL_FAILED';
+      const message = typeof candidate?.message === 'string' ? candidate.message.slice(0, 2_000) : '工具调用失败';
+      return {
+        contentItems: [{ type: 'inputText', text: JSON.stringify({ error: { code, message } }) }],
+        success: false,
+      };
+    }
     if (this.isDynamicToolContent(output)) return { contentItems: output.contentItems, success: true };
     return { contentItems: [{ type: 'inputText', text: JSON.stringify(output) }], success: true };
   }
@@ -714,6 +887,11 @@ export class CodexAgentRuntime {
   private isStoryApprovalCall(name: string, input: JsonValue): boolean {
     return (name === 'user.ask' || name === 'user_ask')
       && Boolean(input && typeof input === 'object' && !Array.isArray(input) && input.purpose === 'story-approval');
+  }
+
+  private requiresCollaborationEvidence(name: string, input: JsonValue): boolean {
+    return this.isStoryApprovalCall(name, input)
+      || ['canvas.create', 'canvas_create', 'canvas.group', 'canvas_group', 'canvas.finish', 'canvas_finish'].includes(name);
   }
 
   private async reconcileCollaborationItems(
@@ -738,7 +916,7 @@ export class CodexAgentRuntime {
           } else if (entry.item.type === 'subAgentActivity') {
             const childRootThreadId = state.threadRoots.get(entry.item.agentThreadId) ?? rootThreadId;
             state.threadRoots.set(entry.item.agentThreadId, childRootThreadId);
-            this.ensureAgent(state, entry.item.agentThreadId, {
+            const trace = this.ensureAgent(state, entry.item.agentThreadId, {
               rootThreadId: childRootThreadId,
               parentThreadId: rootThreadId,
               name: entry.item.agentPath.split('/').filter(Boolean).at(-1) ?? '子 Agent',
@@ -746,6 +924,9 @@ export class CodexAgentRuntime {
               modelId: state.models.get(rootThreadId) ?? null,
               reasoningEffort: 'low',
             });
+            if (entry.item.kind === 'completed') {
+              await this.restoreCompletedAgentResult(client, entry.item.agentThreadId, trace);
+            }
             this.receiveThreadItem(state, entry.item, 'completed');
           }
         }
@@ -757,6 +938,29 @@ export class CodexAgentRuntime {
       await reconciliation;
     } finally {
       state.collaborationReconciliations.delete(rootThreadId);
+    }
+  }
+
+  private async restoreCompletedAgentResult(
+    client: CodexAppServerClient,
+    threadId: string,
+    trace: AgentTrace,
+  ): Promise<void> {
+    try {
+      const page = await client.request<ThreadTurnsListResponse>('thread/turns/list', {
+        threadId,
+        cursor: null,
+        limit: 1,
+        sortDirection: 'desc',
+        itemsView: 'full',
+      }, 10_000);
+      const turn = page.data[0];
+      if (!turn) return;
+      const answer = [...turn.items].reverse().find((item) => item.type === 'agentMessage' && item.text.trim());
+      if (answer?.type === 'agentMessage') trace.output = answer.text;
+      if (typeof turn.durationMs === 'number') trace.durationMs = turn.durationMs;
+    } catch {
+      // Lifecycle recovery must remain available when an old child rollout cannot be read.
     }
   }
 
@@ -816,6 +1020,22 @@ export class CodexAgentRuntime {
   private clearWaiter(waiter: CompletionWaiter): void {
     if (waiter.firstActivityTimer) clearTimeout(waiter.firstActivityTimer);
     clearTimeout(waiter.totalTimer);
+  }
+
+  private completeCompaction(state: ClientState, threadId: string): void {
+    const waiter = state.compactionWaiters.get(threadId);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    state.compactionWaiters.delete(threadId);
+    waiter.resolve();
+  }
+
+  private failCompaction(state: ClientState, threadId: string, error: Error): void {
+    const waiter = state.compactionWaiters.get(threadId);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    state.compactionWaiters.delete(threadId);
+    waiter.reject(error);
   }
 
   private isModelActivityItem(item: ThreadItem): boolean {

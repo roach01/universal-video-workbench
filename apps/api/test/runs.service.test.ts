@@ -381,6 +381,48 @@ describe('RunsService detail', () => {
     expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ runId: 'run-2', nodeRunId: 'new-prompt-run', textContent: '电影感街景' })] });
   });
 
+  it('binds an active upstream node run instead of failing or submitting it again', async () => {
+    const now = new Date('2026-09-03T08:00:00.000Z');
+    const graph = {
+      nodes: [
+        { id: 'keyframe', type: 'generate.image', name: '镜头关键帧', position: { x: 0, y: 0 }, config: { prompt: '雨夜车内', size: '16:9', resolution: '2k', imageAssetIds: [] } },
+        {
+          id: 'video', type: 'generate.video', name: '依赖关键帧的下游', position: { x: 240, y: 0 },
+          config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:keyframe}} 开始运动', aspectRatio: '16:9', resolution: '768p', durationSeconds: 12, generationCount: 1 },
+        },
+      ],
+      edges: [{ id: 'keyframe-video', source: 'keyframe', target: 'video' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-current' }) },
+      run: { create: vi.fn().mockResolvedValue({
+        id: 'run-downstream', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'video',
+        status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now,
+        nodeRuns: [{ id: 'node-run-video', nodeId: 'video' }],
+      }) },
+      assetReference: { createMany: vi.fn() },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 9, graph, project: { id: 'project-1' } }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([{
+        id: 'node-run-keyframe-active', nodeId: 'keyframe', status: 'RUNNING', input: { prompt: '雨夜车内' }, output: null,
+        startedAt: now, finishedAt: null, artifacts: [], run: { status: 'RUNNING' },
+      }]) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue({ id: 'autodl-1', enabled: true, apiTokenHint: '***1234' }) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+
+    await new RunsService(prisma as never, {} as never).create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video' });
+
+    const createInput = transaction.run.create.mock.calls[0]![0].data;
+    expect(createInput.inputSnapshot).toEqual(expect.objectContaining({
+      upstreamRunDependencies: [{ nodeId: 'keyframe', nodeRunId: 'node-run-keyframe-active' }],
+    }));
+    expect(createInput.nodeRuns.create).toEqual([{ nodeId: 'video', nodeType: 'generate.video' }]);
+  });
+
   it('reuses the newest successful ancestor across canvas versions', async () => {
     const now = new Date('2026-08-26T08:30:00.000Z');
     const previousGraph = {
@@ -590,5 +632,28 @@ describe('RunsService detail', () => {
     expect(detail.nodeRuns[0]?.diagnostic).toMatchObject({ reason: 'APIMart 尚未配置', retryable: true });
     expect(detail.artifacts[0]).toMatchObject({ name: '定妆图.png', url: 'https://r2.test/output' });
     expect(assets.createAccessUrl).toHaveBeenCalledWith('user-1', 'asset-1');
+  });
+
+  it('returns the latest durable runtime for every canvas node beyond the run-list preview window', async () => {
+    const createdAt = new Date('2026-09-03T11:12:10.000Z');
+    const successful = {
+      id: 'node-run-old', nodeId: 'image-node', nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart',
+      input: null, output: { assetIds: ['asset-old'] }, errorCategory: null, errorMessage: null,
+      startedAt: createdAt, finishedAt: createdAt, updatedAt: createdAt, createdAt,
+      run: { id: 'run-old', createdAt },
+      artifacts: [{
+        id: 'artifact-old', nodeRunId: 'node-run-old', assetId: 'asset-old', kind: 'IMAGE', name: '已生成图片.png', mimeType: 'image/png',
+        textContent: null, jsonContent: null, createdAt,
+      }],
+    };
+    const prisma = { nodeRun: { findMany: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([successful]) } };
+    const service = new RunsService(prisma as never, {} as never);
+
+    const runtimes = await (service as unknown as { listNodeRuntimes: (userId: string, canvasId: string) => Promise<unknown[]> }).listNodeRuntimes('user-1', 'canvas-1');
+
+    expect(runtimes).toEqual([expect.objectContaining({
+      id: 'node-run-old', nodeId: 'image-node', status: 'SUCCEEDED', output: { assetIds: ['asset-old'] },
+      artifacts: [expect.objectContaining({ id: 'artifact-old', assetId: 'asset-old', name: '已生成图片.png' })],
+    })]);
   });
 });

@@ -3,14 +3,23 @@ import '../config/environment.js';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Interval } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
 import pLimit, { type LimitFunction } from 'p-limit';
 import { nanoid } from 'nanoid';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { readUpstreamRunDependencies, type UpstreamRunDependency } from '../runs/run-dependencies.js';
 import { RunExecutorService } from './run-executor.service.js';
 
 const scanInterval = Number(process.env.WORKER_SCAN_INTERVAL_MS || 1_000);
 const staleScanInterval = Math.max(Number(process.env.WORKER_HEARTBEAT_MS || 10_000), 5_000);
+const activeNodeStatuses = new Set(['WAITING', 'SUBMITTING', 'RUNNING']);
+const activeRunStatuses = new Set(['QUEUED', 'RUNNING', 'PAUSED']);
+
+type DependencyReadiness =
+  | { state: 'ready'; dependencies: UpstreamRunDependency[] }
+  | { state: 'waiting' }
+  | { state: 'failed'; category: string; message: string };
 
 @Injectable()
 export class RunWorkerService {
@@ -41,20 +50,44 @@ export class RunWorkerService {
     try {
       const queued = await this.prisma.run.findMany({
         where: { status: 'QUEUED', user: { queuePausedAt: null } },
-        select: { id: true, batchId: true },
+        select: { id: true, batchId: true, attempt: true, inputSnapshot: true },
         orderBy: { createdAt: 'asc' },
-        take: available,
+        take: Math.max(available * 10, 100),
       });
+      let claimed = 0;
       for (const run of queued) {
+        if (claimed >= available) break;
+        const readiness = await this.inspectDependencies(run.inputSnapshot);
+        if (readiness.state === 'waiting') continue;
+        if (readiness.state === 'failed') {
+          await this.failWaitingRun(run.id, run.attempt, readiness.category, readiness.message);
+          continue;
+        }
         const claim = await this.prisma.run.updateMany({
           where: { id: run.id, status: 'QUEUED', user: { queuePausedAt: null } },
           data: { status: 'RUNNING', workerId: this.workerId, heartbeatAt: new Date(), startedAt: new Date() },
         });
         if (claim.count !== 1) continue;
+        if (readiness.dependencies.length) {
+          try {
+            await this.materializeDependencies(run.id, run.attempt, readiness.dependencies);
+          } catch (error) {
+            await this.failClaimedRun(
+              run.id,
+              run.attempt,
+              error instanceof Error && error.message === 'UPSTREAM_OUTPUT_UNAVAILABLE' ? 'UPSTREAM_OUTPUT_UNAVAILABLE' : 'UPSTREAM_NODE_FAILED',
+              error instanceof Error && error.message === 'UPSTREAM_OUTPUT_UNAVAILABLE'
+                ? '等待的上游产物已不可用，请重新运行对应节点'
+                : '等待的上游节点未成功完成',
+            );
+            continue;
+          }
+        }
         if (run.batchId) await this.prisma.batch.updateMany({ where: { id: run.batchId, status: 'QUEUED' }, data: { status: 'RUNNING' } });
         const promise = this.limit(() => this.executor.execute(run.id, this.workerId)).then(() => undefined).catch(() => undefined);
         this.inFlight.add(promise);
         void promise.finally(() => this.inFlight.delete(promise));
+        claimed += 1;
       }
     } finally {
       this.scanning = false;
@@ -98,5 +131,126 @@ export class RunWorkerService {
 
   async waitForIdle(): Promise<void> {
     while (this.inFlight.size) await Promise.all([...this.inFlight]);
+  }
+
+  private async inspectDependencies(inputSnapshot: unknown): Promise<DependencyReadiness> {
+    const dependencies = readUpstreamRunDependencies(inputSnapshot);
+    if (!dependencies.length) return { state: 'ready', dependencies };
+    const sources = await this.prisma.nodeRun.findMany({
+      where: { id: { in: dependencies.map((dependency) => dependency.nodeRunId) } },
+      select: { id: true, status: true, output: true, run: { select: { status: true } } },
+    });
+    const sourceById = new Map(sources.map((source) => [source.id, source]));
+    let waiting = false;
+    for (const dependency of dependencies) {
+      const source = sourceById.get(dependency.nodeRunId);
+      if (!source) return { state: 'failed', category: 'UPSTREAM_OUTPUT_UNAVAILABLE', message: '等待的上游运行不存在，请重新运行对应节点' };
+      if (source.status === 'SUCCEEDED') {
+        if (source.output === null) return { state: 'failed', category: 'UPSTREAM_OUTPUT_UNAVAILABLE', message: '等待的上游运行没有可用产物，请重新运行对应节点' };
+        continue;
+      }
+      if (activeNodeStatuses.has(source.status) && activeRunStatuses.has(source.run.status)) {
+        waiting = true;
+        continue;
+      }
+      return { state: 'failed', category: 'UPSTREAM_NODE_FAILED', message: '等待的上游节点未成功完成' };
+    }
+    return waiting ? { state: 'waiting' } : { state: 'ready', dependencies };
+  }
+
+  private async materializeDependencies(runId: string, attempt: number, dependencies: UpstreamRunDependency[]): Promise<void> {
+    const sources = await this.prisma.nodeRun.findMany({
+      where: { id: { in: dependencies.map((dependency) => dependency.nodeRunId) } },
+      include: { artifacts: true },
+    });
+    const sourceById = new Map(sources.map((source) => [source.id, source]));
+    const resolved = dependencies.map((dependency) => ({ dependency, source: sourceById.get(dependency.nodeRunId) }));
+    if (resolved.some(({ source }) => !source || source.status !== 'SUCCEEDED' || source.output === null)) throw new Error('UPSTREAM_NODE_FAILED');
+    const assetIds = [...new Set(resolved.flatMap(({ source }) => source ? [
+      ...this.outputAssetIds(source.output),
+      ...source.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []),
+    ] : []))];
+    if (assetIds.length) {
+      const assets = await this.prisma.asset.findMany({
+        where: { id: { in: assetIds }, status: 'READY', deletedAt: null },
+        select: { id: true },
+      });
+      if (assets.length !== assetIds.length) throw new Error('UPSTREAM_OUTPUT_UNAVAILABLE');
+    }
+
+    await this.prisma.$transaction(async (transaction) => {
+      for (const { dependency, source } of resolved) {
+        if (!source) continue;
+        const existing = await transaction.nodeRun.findUnique({
+          where: { runId_nodeId_attempt: { runId, nodeId: dependency.nodeId, attempt } },
+        });
+        if (existing?.status === 'SUCCEEDED' && existing.output !== null) continue;
+        const data = {
+          status: 'SUCCEEDED' as const,
+          provider: 'cache',
+          ...(source.input === null ? {} : { input: source.input as Prisma.InputJsonValue }),
+          output: source.output as Prisma.InputJsonValue,
+          startedAt: source.startedAt ?? source.finishedAt ?? new Date(),
+          finishedAt: source.finishedAt ?? new Date(),
+        };
+        const destination = existing
+          ? await transaction.nodeRun.update({ where: { id: existing.id }, data })
+          : await transaction.nodeRun.create({ data: { runId, nodeId: dependency.nodeId, nodeType: source.nodeType, attempt, ...data } });
+        if (source.artifacts.length) {
+          await transaction.artifact.createMany({
+            data: source.artifacts.map((artifact) => ({
+              runId,
+              nodeRunId: destination.id,
+              assetId: artifact.assetId,
+              kind: artifact.kind,
+              name: artifact.name,
+              mimeType: artifact.mimeType,
+              textContent: artifact.textContent,
+              jsonContent: artifact.jsonContent === null ? Prisma.JsonNull : artifact.jsonContent as Prisma.InputJsonValue,
+            })),
+          });
+        }
+        const referencedAssetIds = [...new Set([
+          ...this.outputAssetIds(source.output),
+          ...source.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []),
+        ])];
+        if (referencedAssetIds.length) {
+          await transaction.assetReference.createMany({
+            data: referencedAssetIds.map((assetId) => ({ assetId, runId, nodeId: dependency.nodeId })),
+          });
+        }
+      }
+    });
+  }
+
+  private async failWaitingRun(runId: string, attempt: number, category: string, message: string): Promise<void> {
+    const now = new Date();
+    const failed = await this.prisma.run.updateMany({
+      where: { id: runId, status: 'QUEUED' },
+      data: { status: 'FAILED', progress: 100, errorCategory: category, errorMessage: message, finishedAt: now },
+    });
+    if (failed.count !== 1) return;
+    await this.prisma.nodeRun.updateMany({
+      where: { runId, attempt, status: 'WAITING' },
+      data: { status: 'BLOCKED', errorCategory: category, errorMessage: message, finishedAt: now },
+    });
+  }
+
+  private async failClaimedRun(runId: string, attempt: number, category: string, message: string): Promise<void> {
+    const now = new Date();
+    await this.prisma.run.updateMany({
+      where: { id: runId, status: 'RUNNING', workerId: this.workerId },
+      data: { status: 'FAILED', progress: 100, workerId: null, heartbeatAt: null, errorCategory: category, errorMessage: message, finishedAt: now },
+    });
+    await this.prisma.nodeRun.updateMany({
+      where: { runId, attempt, status: 'WAITING' },
+      data: { status: 'BLOCKED', errorCategory: category, errorMessage: message, finishedAt: now },
+    });
+  }
+
+  private outputAssetIds(output: unknown): string[] {
+    if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
+    const assetIds = (output as { assetIds?: unknown }).assetIds;
+    return Array.isArray(assetIds) ? assetIds.filter((assetId): assetId is string => typeof assetId === 'string') : [];
   }
 }

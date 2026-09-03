@@ -435,6 +435,10 @@ describe('AgentSessionsService', () => {
   it('restores an approved story and its review evidence when a stopped run simply continues', async () => {
     const events = [
       {
+        seq: 6, type: 'agent.message', createdAt: new Date().toISOString(),
+        payload: { role: 'user', text: '后续视频统一使用 AutoDL。' },
+      },
+      {
         seq: 8, type: 'agent.completed', createdAt: new Date().toISOString(),
         payload: { role: 'subagent', agentId: 'story-planner-1', task: '检查剧本冲突、节拍与反转' },
       },
@@ -453,16 +457,21 @@ describe('AgentSessionsService', () => {
         payload: { questionId: 'story-question', purpose: 'story-approval', action: 'approve', answer: '确认制作' },
       },
     ];
-    const store = { listEvents: vi.fn().mockResolvedValue(events) };
+    const store = { listWorkflowEvents: vi.fn().mockResolvedValue(events) };
     const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
     const restoreStoryWorkflowState = (service as unknown as {
-      restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{ approvedStoryProposal?: unknown; completedSubagentIds: Set<string> }>;
+      restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{
+        approvedStoryProposal?: unknown;
+        completedSubagentIds: Set<string>;
+        userDirectives: string[];
+      }>;
     }).restoreStoryWorkflowState.bind(service);
 
     const restored = await restoreStoryWorkflowState('user-1', 'session-1');
 
     expect(restored.approvedStoryProposal).toEqual(storyProposal);
     expect([...restored.completedSubagentIds]).toEqual(['story-planner-1']);
+    expect(restored.userDirectives).toContain('后续视频统一使用 AutoDL。');
   });
 
   it('restores only MV review evidence completed after the latest production-plan change', async () => {
@@ -484,7 +493,7 @@ describe('AgentSessionsService', () => {
         payload: { role: 'subagent', agentId: 'new-asset-reviewer', task: '重新审查 MV 人物、地点和道具资产锚点' },
       },
     ];
-    const store = { listEvents: vi.fn().mockResolvedValue(events) };
+    const store = { listWorkflowEvents: vi.fn().mockResolvedValue(events) };
     const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
     const restoreStoryWorkflowState = (service as unknown as {
       restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{
@@ -726,6 +735,97 @@ describe('AgentSessionsService', () => {
     );
   });
 
+  it('continues on the durable Director thread without replaying UI event deltas', async () => {
+    const graph: CanvasGraph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const now = new Date('2026-09-03T08:00:00.000Z');
+    const stopped = {
+      id: 'session-native-resume', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', title: '整理画布',
+      status: 'STOPPED', prompt: '整理画布', brainType: 'text', textProviderConfigId: 'provider-1',
+      startRevision: 2, startSettingsRevision: 0, finalRevision: 3, finalSettingsRevision: 0, lease: 1,
+      modelId: 'deepseek-v4-pro', reasoningEffort: 'high', warnings: null, errorCode: null, errorMessage: null,
+      directorThreadId: 'durable-director', storyThreadId: null, architectThreadId: null, reviewerThreadId: null,
+      startedAt: now, finishedAt: now, undoneAt: null, createdAt: now, updatedAt: now,
+    };
+    const resumed = { ...stopped, status: 'QUEUED', finalRevision: null, lease: 2, startedAt: null, finishedAt: null };
+    let recordCalls = 0;
+    let settle!: (status: 'completed' | 'failed') => void;
+    const settled = new Promise<'completed' | 'failed'>((resolve) => { settle = resolve; });
+    const store = {
+      getRecord: vi.fn(async () => (++recordCalls === 1 ? stopped : resumed)),
+      resume: vi.fn().mockResolvedValue(resumed),
+      transition: vi.fn().mockResolvedValue(resumed),
+      registerThread: vi.fn().mockResolvedValue(undefined),
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      listEvents: vi.fn().mockResolvedValue([{
+        seq: 1, type: 'agent.text.delta', createdAt: now.toISOString(),
+        payload: { role: 'director', delta: '不应重新注入模型的旧 UI delta' },
+      }]),
+      latestContextUsage: vi.fn().mockResolvedValue({ totalTokens: 96_000, modelContextWindow: 128_000 }),
+      inspectCanvas: vi.fn().mockResolvedValue({ revision: 3, graph }),
+      complete: vi.fn(async () => { settle('completed'); return resumed; }),
+      fail: vi.fn(async () => { settle('failed'); return resumed; }),
+    };
+    let toolHandler!: (name: string, args: unknown, context: { threadId: string; turnId: string; callId: string }) => Promise<unknown>;
+    const runtime = {
+      startThread: vi.fn(async (input: { toolHandler: typeof toolHandler }) => {
+        toolHandler = input.toolHandler;
+        return 'replacement-director';
+      }),
+      resumeThread: vi.fn(async (input: { toolHandler: typeof toolHandler; threadId: string }) => {
+        toolHandler = input.toolHandler;
+        return input.threadId;
+      }),
+      retainThread: vi.fn().mockResolvedValue(vi.fn()),
+      runTurn: vi.fn(async ({ threadId, message }: { threadId: string; message: string }) => {
+        await toolHandler('canvas_finish', {}, { threadId, turnId: 'turn-2', callId: 'finish-2' });
+        return { turnId: 'turn-2', status: 'completed', text: message, error: null };
+      }),
+      flushCollaborationEvents: vi.fn().mockResolvedValue(undefined),
+      compactThread: vi.fn().mockResolvedValue(undefined),
+      detachThreadTree: vi.fn().mockResolvedValue(undefined),
+      forgetThreadTree: vi.fn().mockResolvedValue(undefined),
+    };
+    const textProviders = { resolveAgentConnection: vi.fn().mockResolvedValue({
+      connection: { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret' },
+      availableModels: ['deepseek-v4-pro'], supportsVision: true,
+    }) };
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({
+        canvas: { id: 'canvas-1', name: '默认场景', revision: 3, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } },
+      }) },
+      agentProviderSetting: { findUnique: vi.fn().mockResolvedValue({ proxyUrl: null }) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      skill: { findMany: vi.fn().mockResolvedValue([]) },
+      user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: null }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
+    };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, textProviders as never, prisma as never);
+
+    await service.message('user-1', stopped.id, { message: '继续完成剩余节点', referencedNodeIds: [] });
+    await expect(settled).resolves.toBe('completed');
+
+    expect(runtime.resumeThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'durable-director' }));
+    expect(runtime.startThread).not.toHaveBeenCalled();
+    expect(store.listEvents).not.toHaveBeenCalled();
+    expect(runtime.compactThread).toHaveBeenCalledWith('user-1', 'durable-director');
+    expect(runtime.compactThread).toHaveBeenCalledBefore(runtime.runTurn);
+    expect(runtime.runTurn.mock.calls[0]?.[0].message).not.toContain('conversationHistory');
+    expect(runtime.runTurn.mock.calls[0]?.[0].message).not.toContain('不应重新注入模型的旧 UI delta');
+    const continuation = JSON.parse(runtime.runTurn.mock.calls[0]?.[0].message ?? '{}') as {
+      generation?: { autoDl?: { enabled?: boolean; models?: Array<{ id?: string }> } };
+    };
+    expect(continuation.generation?.autoDl?.enabled).toBe(true);
+    expect(continuation.generation?.autoDl?.models?.map((model) => model.id)).toEqual(expect.arrayContaining([
+      'minimax_h3_image_audio_to_video_v2_15s',
+      'minimax_h3_lightx2v_v5_15s',
+      'minimax_h3_lightx2v_v5',
+    ]));
+    expect(runtime.detachThreadTree).toHaveBeenCalledWith('user-1', 'durable-director');
+    expect(runtime.forgetThreadTree).not.toHaveBeenCalled();
+  });
+
   it('limits referenced-node context and canvas.inspect to the focused subgraph', async () => {
     const graph: CanvasGraph = {
       nodes: [
@@ -750,18 +850,25 @@ describe('AgentSessionsService', () => {
       user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: { text: null, image: null, video: null } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
     };
     const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, prisma as never);
     const snapshot = await (service as unknown as {
       contextSnapshot: (userId: string, sessionId: string, focusNodeIds: Set<string>) => Promise<{
         canvas: { graph: CanvasGraph };
         assets: Array<{ id: string }>;
+        autoDl: { enabled: boolean; models: Array<{ id: string; maxDurationSeconds: number }> };
       }>;
     }).contextSnapshot('user-1', 'session-1', new Set(['focus']));
 
     expect(snapshot.canvas.graph.nodes.map((node) => node.id)).toEqual(['focus']);
     expect(snapshot.canvas.graph.edges).toEqual([]);
     expect(snapshot.assets.map((asset) => asset.id)).toEqual(['asset-focus']);
+    expect(snapshot.autoDl.enabled).toBe(true);
+    expect(snapshot.autoDl.models).toHaveLength(3);
+    expect(snapshot.autoDl.models).toContainEqual(expect.objectContaining({
+      id: 'minimax_h3_lightx2v_v5', maxDurationSeconds: 10,
+    }));
 
     const invokeTool = (service as unknown as {
       handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
@@ -772,9 +879,11 @@ describe('AgentSessionsService', () => {
       {},
       { threadId: 'director', turnId: 'turn-1', callId: 'inspect-focus' },
       { finishRequested: false, warnings: [], focusMode: true, focusNodeIds: new Set(['focus']) },
-    ) as { graph: CanvasGraph };
+    ) as { graph: CanvasGraph; generation: { autoDl: { enabled: boolean; models: Array<{ id: string }> } } };
     expect(inspection.graph.nodes.map((node) => node.id)).toEqual(['focus']);
     expect(inspection.graph.edges).toEqual([]);
+    expect(inspection.generation.autoDl.enabled).toBe(true);
+    expect(inspection.generation.autoDl.models.map((model) => model.id)).toContain('minimax_h3_lightx2v_v5_15s');
   });
 
   it.each(['update_node', 'updateNode'])('normalizes the common %s canvas operation alias before applying it', async (type) => {
@@ -804,6 +913,54 @@ describe('AgentSessionsService', () => {
     expect(store.applyOperations).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: 'session-1' }),
       expect.objectContaining({ operations: [expect.objectContaining({ type: 'node.update' })] }),
+    );
+  });
+
+  it('merges a partial node.update into the current node before applying it', async () => {
+    const currentNode = {
+      id: 'scene-anchor', type: 'generate.image' as const, name: '公寓暖回忆', position: { x: 120, y: 240 },
+      config: {
+        prompt: '公寓客厅暖回忆空间关系', size: '16:9' as const, resolution: '2k' as const,
+        imageAssetIds: [], productionRole: 'shot.keyframe' as const,
+      },
+    };
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      inspectCanvas: vi.fn().mockResolvedValue({
+        revision: 7,
+        graph: { nodes: [currentNode], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } },
+      }),
+      applyOperations: vi.fn().mockResolvedValue({ applied: true, revision: 8, operations: [], idMap: {} }),
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+
+    await invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.apply',
+      {
+        requestId: 'patch-scene-role',
+        operations: [{ type: 'node.update', node: { id: 'scene-anchor', config: { productionRole: 'scene.anchor' } } }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'apply-partial-node' },
+      { finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set<string>() },
+    );
+
+    expect(store.applyOperations).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      expect.objectContaining({
+        operations: [{
+          type: 'node.update',
+          node: expect.objectContaining({
+            id: 'scene-anchor', type: 'generate.image', name: '公寓暖回忆', position: { x: 120, y: 240 },
+            config: expect.objectContaining({
+              prompt: '公寓客厅暖回忆空间关系', size: '16:9', resolution: '2k', productionRole: 'scene.anchor',
+            }),
+          }),
+        }],
+      }),
     );
   });
 
@@ -952,7 +1109,7 @@ describe('AgentSessionsService', () => {
         group: { id: 'tmp-shot-01', name: '镜头 01', position: { x: 400, y: 80 } },
         nodes: [
           { id: 'tmp-keyframe', type: 'generate.image', name: '镜头 01 关键帧', position: { x: 24, y: 52 }, config: { prompt: '人物推门', size: '9:16', resolution: '1k' } },
-          { id: 'tmp-video', type: 'generate.video', name: '镜头 01 视频', position: { x: 300, y: 52 }, config: { prompt: '镜头缓慢推进', aspectRatio: '9:16', resolution: '720p' } },
+          { id: 'tmp-video', type: 'generate.video', name: '镜头 01 视频', position: { x: 300, y: 52 }, config: { prompt: '镜头缓慢推进', provider: 'libtv', aspectRatio: '9:16', resolution: '720p' } },
         ],
         connections: [{ source: 'tmp-keyframe', target: 'tmp-video', referenceRole: 'first-frame' }],
       },
@@ -1067,6 +1224,65 @@ describe('AgentSessionsService', () => {
     const failed = store.appendSessionEvent.mock.calls.find((call) => call[3] === 'tool.failed')?.[4] as { message: string };
     expect(failed.message).toContain('默认使用中文');
     expect(store.applyOperations).not.toHaveBeenCalled();
+  });
+
+  it('allows the required English H3 structure with an explicit AutoDL model', async () => {
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      applyOperations: vi.fn().mockResolvedValue({ applied: true, revision: 2, operations: [], idMap: {} }),
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+    const prompt = [
+      'subject_definitions:',
+      'N/A.',
+      'summary:',
+      'A woman studies an intact photograph beside a rainy window.',
+      'retention_analysis:',
+      'Retain identity, room layout, and the intact-photo state.',
+      'detailed_description:',
+      'At 0.0s, she is already still. 0.0-9.5s: she lowers the photograph. 9.5-10.0s: hold.',
+      'overall_soundscape:',
+      'Low rain and room tone.',
+      'non_diegetic_music:',
+      'N/A.',
+    ].join('\n');
+
+    await expect(invokeTool(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
+      'canvas.create',
+      {
+        requestId: 'english-h3-video',
+        nodes: [{
+          id: 'tmp-video', type: 'generate.video', name: '镜头01视频', position: { x: 0, y: 0 },
+          productionContext: {
+            locationId: 'loc-apartment', characterIds: ['heroine'],
+            firstFrameBlocking: '女主已静止站在雨窗旁，手持完整照片。',
+            timing: '0.0–9.5 秒放下照片并转向雨窗；9.5–10.0 秒保持终态。',
+            action: '女主放低照片并转向雨窗。', camera: '单一缓慢前推。',
+          },
+          config: {
+            prompt,
+            provider: 'autodl',
+            autoDlModel: 'minimax_h3_lightx2v_v5',
+            aspectRatio: '16:9',
+            resolution: '1080p',
+            durationSeconds: 10,
+            productionRole: 'shot.video',
+            promptOptimization: { targetModel: 'minimax-h3' },
+          },
+        }],
+      },
+      { threadId: 'director', turnId: 'turn-1', callId: 'english-h3' },
+      {
+        finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set<string>(),
+        workflowKind: 'music-video', completedAssetReviewSubagentIds: new Set(['asset-reviewer']),
+      },
+    )).resolves.toMatchObject({ applied: true, revision: 2 });
+
+    expect(store.applyOperations).toHaveBeenCalledOnce();
   });
 
   it('reports misplaced story-generation fields before attempting a canvas.group write', async () => {
@@ -1265,8 +1481,12 @@ describe('AgentSessionsService', () => {
     )).rejects.toMatchObject({ code: 'AGENT_GENERATION_FORMAT_REQUIRED' });
 
     expect(store.applyOperations).not.toHaveBeenCalled();
-    expect(store.appendSessionEvent.mock.calls.filter((call) => call[3] === 'tool.failed').map((call) => (call[4] as { message: string }).message).join('\n'))
-      .toContain('画幅');
+    const formatErrors = store.appendSessionEvent.mock.calls
+      .filter((call) => call[3] === 'tool.failed')
+      .map((call) => (call[4] as { message: string }).message)
+      .join('\n');
+    expect(formatErrors).toContain('画幅');
+    expect(formatErrors).toContain('Provider');
   });
 
   it('rejects a second short-drama text stage before it is written to the canvas', async () => {
@@ -2019,6 +2239,7 @@ describe('AgentSessionsService', () => {
     expect(order[0]).toBe('lease');
     expect(order.slice(1, 3).sort()).toEqual(['interrupt:director', 'interrupt:story']);
     expect(order[3]).toBe('finish');
+    expect(runtime.forgetThread).not.toHaveBeenCalled();
     expect(result).toBe(stopped);
   });
 
@@ -2062,7 +2283,7 @@ describe('AgentSessionsService', () => {
       }),
       flushCollaborationEvents: vi.fn().mockResolvedValue(undefined),
       interrupt: vi.fn().mockResolvedValue(true),
-      forgetThreadTree: vi.fn().mockResolvedValue(undefined),
+      detachThreadTree: vi.fn().mockResolvedValue(undefined),
     };
     const providers = {
       getStatus: vi.fn().mockResolvedValue({ state: 'CONNECTED', proxyUrl: null }),
@@ -2082,6 +2303,7 @@ describe('AgentSessionsService', () => {
       user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: null }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue(null) },
     };
     const service = new AgentSessionsService(store as never, runtime as never, providers as never, {} as never, prisma as never);
 
@@ -2170,7 +2392,7 @@ describe('AgentSessionsService', () => {
         return { turnId: 'director-turn', status: 'completed', text: message, error: null };
       }),
       flushCollaborationEvents: vi.fn().mockResolvedValue(undefined),
-      forgetThreadTree: vi.fn().mockResolvedValue(undefined),
+      detachThreadTree: vi.fn().mockResolvedValue(undefined),
       forgetThread: vi.fn().mockResolvedValue(undefined),
     };
     const providers = {
@@ -2192,6 +2414,7 @@ describe('AgentSessionsService', () => {
       user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: { text: null, image: null, video: null } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue(null) },
       skillVersion: { count: vi.fn().mockResolvedValue(0) },
     };
     const textProviders = {

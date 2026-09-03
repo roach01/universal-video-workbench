@@ -47,7 +47,14 @@ interface ReusableNodeResult {
   }>;
 }
 
+interface ActiveNodeResult {
+  nodeId: string;
+  nodeRunId: string;
+}
+
 const prismaAssetKinds: Partial<Record<string, AssetKind>> = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' };
+const activeNodeRunStatuses = new Set(['WAITING', 'SUBMITTING', 'RUNNING']);
+const activeRunStatuses = new Set(['QUEUED', 'RUNNING', 'PAUSED']);
 
 @Injectable()
 export class RunsService {
@@ -102,15 +109,20 @@ export class RunsService {
         nodeId: { in: reusableIds },
         run: { userId, projectId: input.projectId, canvasId: canvas.id },
       },
-      include: { artifacts: true },
+      include: { artifacts: true, run: { select: { status: true } } },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
       distinct: ['nodeId'],
     }) : [];
     const latestCandidateIds = new Set<string>();
     const cachedByNode = new Map<string, ReusableNodeResult>();
+    const activeByNode = new Map<string, ActiveNodeResult>();
     for (const candidate of latestCandidates) {
       if (latestCandidateIds.has(candidate.nodeId)) continue;
       latestCandidateIds.add(candidate.nodeId);
+      if (activeNodeRunStatuses.has(candidate.status) && activeRunStatuses.has(candidate.run?.status)) {
+        activeByNode.set(candidate.nodeId, { nodeId: candidate.nodeId, nodeRunId: candidate.id });
+        continue;
+      }
       if (candidate.status !== 'SUCCEEDED' || candidate.output === null) continue;
       cachedByNode.set(candidate.nodeId, {
         nodeId: candidate.nodeId,
@@ -142,7 +154,7 @@ export class RunsService {
         })),
       });
     }
-    const scheduledIds = new Set(selectedIds.filter((nodeId) => !cachedByNode.has(nodeId)));
+    const scheduledIds = new Set(selectedIds.filter((nodeId) => !cachedByNode.has(nodeId) && !activeByNode.has(nodeId)));
     type TextCanvasNode = Extract<CanvasNode, { type: 'generate.text' | 'optimize.prompt' | 'skill.prompt' }>;
     const selectedTextNodes = parsed.data.nodes.filter((node): node is TextCanvasNode => scheduledIds.has(node.id)
       && !node.disabled
@@ -288,8 +300,9 @@ export class RunsService {
         }
         this.assertComfyUiInputLimits(parsed.data, selectedVideoNodes, comfyUiConfigSnapshots, reusableAssetKinds, cachedByNode);
       }
-      const executionIds = new Set([...selectedIds, ...cachedByNode.keys()]);
+      const executionIds = new Set([...selectedIds.filter((nodeId) => !activeByNode.has(nodeId)), ...cachedByNode.keys()]);
       const reusedCount = cachedByNode.size;
+      const upstreamRunDependencies = [...activeByNode.values()];
       const created = await transaction.run.create({
         data: {
           userId,
@@ -299,7 +312,7 @@ export class RunsService {
           batchId: batchId ?? null,
           mode: input.mode,
           targetNodeId: input.targetNodeId ?? null,
-          progress: Math.round(reusedCount / executionIds.size * 100),
+          progress: Math.round(reusedCount / (executionIds.size + activeByNode.size) * 100),
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
           inputSnapshot: {
             graph: compiled.graph,
@@ -314,6 +327,7 @@ export class RunsService {
             variables: input.variables ?? {},
             comfyUiConfigs: comfyUiConfigSnapshots,
             comfyUiReplaySeeds,
+            ...(upstreamRunDependencies.length ? { upstreamRunDependencies } : {}),
             ...(autoDlConfig ? { autoDlConfig: { id: autoDlConfig.id, apiTokenHint: autoDlConfig.apiTokenHint } } : {}),
             textProviderConfigs: textProviderConfigSnapshots,
           } as unknown as Prisma.InputJsonValue,
@@ -398,6 +412,64 @@ export class RunsService {
       take: 100,
     });
     return runs.map((run) => this.toDto(run));
+  }
+
+  async listNodeRuntimes(userId: string, canvasId: string) {
+    const relation = { userId, canvasId };
+    const include = { artifacts: { orderBy: { createdAt: 'asc' as const } } };
+    const orderBy = [{ createdAt: 'desc' as const }, { updatedAt: 'desc' as const }];
+    const [active, terminal] = await Promise.all([
+      this.prisma.nodeRun.findMany({
+        where: { run: relation, status: { in: ['WAITING', 'SUBMITTING', 'RUNNING'] } },
+        include,
+        orderBy,
+        distinct: ['nodeId'],
+      }),
+      this.prisma.nodeRun.findMany({
+        where: { run: relation, status: { notIn: ['WAITING', 'SUBMITTING', 'RUNNING'] } },
+        include,
+        orderBy,
+        distinct: ['nodeId'],
+      }),
+    ]);
+    const latestByNode = new Map(terminal.map((nodeRun) => [nodeRun.nodeId, nodeRun]));
+    for (const nodeRun of active) latestByNode.set(nodeRun.nodeId, nodeRun);
+    return Promise.all([...latestByNode.values()]
+      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())
+      .map(async (nodeRun) => ({
+        id: nodeRun.id,
+        nodeId: nodeRun.nodeId,
+        nodeType: nodeRun.nodeType,
+        status: nodeRun.status,
+        attempt: nodeRun.attempt,
+        provider: nodeRun.provider,
+        input: nodeRun.input,
+        output: nodeRun.output,
+        errorCategory: nodeRun.errorCategory,
+        errorMessage: nodeRun.errorMessage,
+        diagnostic: resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage),
+        startedAt: nodeRun.startedAt?.toISOString() ?? null,
+        finishedAt: nodeRun.finishedAt?.toISOString() ?? null,
+        updatedAt: nodeRun.updatedAt.toISOString(),
+        artifacts: await Promise.all(nodeRun.artifacts.map(async (artifact) => {
+          let url: string | undefined;
+          if (artifact.assetId) {
+            try { url = (await this.assets.createAccessUrl(userId, artifact.assetId)).url; } catch { /* preserve runtime metadata if storage is unavailable */ }
+          }
+          return {
+            id: artifact.id,
+            nodeRunId: artifact.nodeRunId,
+            assetId: artifact.assetId,
+            kind: artifact.kind,
+            name: artifact.name,
+            mimeType: artifact.mimeType,
+            textContent: artifact.textContent,
+            jsonContent: artifact.jsonContent,
+            ...(url ? { url } : {}),
+            createdAt: artifact.createdAt.toISOString(),
+          };
+        })),
+      })));
   }
 
   async listBatches(userId: string, projectId?: string, canvasId?: string) {

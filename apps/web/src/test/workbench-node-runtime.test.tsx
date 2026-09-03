@@ -166,6 +166,25 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('button', { name: /^图生图$/ })).toBeInTheDocument();
   });
 
+  it('runs an AutoDL video from the canvas card without requiring a ComfyUI config', () => {
+    const onRun = vi.fn();
+    renderNode({
+      name: 'AutoDL 视频', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+      config: {
+        provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '人物缓慢转身',
+        aspectRatio: '16:9', resolution: '768p', durationSeconds: 12, generationCount: 1,
+      },
+      summary: 'generate.video', onRun,
+    });
+
+    const runButton = screen.getByRole('button', { name: '运行到此节点' });
+    expect(runButton).toBeEnabled();
+    fireEvent.click(runButton);
+
+    expect(onRun).toHaveBeenCalledWith('image-node');
+    expect(screen.getByText(/AutoDL/)).toBeInTheDocument();
+  });
+
   it('blocks an unconfigured text node without falling back to DeepSeek', () => {
     renderNode({
       name: '文案生成', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
@@ -207,6 +226,21 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText('@人物参考')).not.toBeInTheDocument();
     expect(screen.queryByText('西装定妆照')).not.toBeInTheDocument();
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
+  });
+
+  it('shows a dependency-bound media node as waiting without exposing a failure', () => {
+    renderNode({
+      name: '下游视频', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+      config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '人物起身', aspectRatio: '16:9', resolution: '768p', durationSeconds: 12 },
+      summary: 'generate.video',
+      runtime: {
+        status: 'WAITING', input: null, output: null, errorCategory: null, errorMessage: null, diagnostic: null, artifacts: [],
+      },
+    });
+
+    expect(screen.getByText('等待中…')).toBeInTheDocument();
+    expect(screen.queryByText('生成失败')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
   });
 
   it('shows the generated image with an editable title after an image node succeeds', () => {

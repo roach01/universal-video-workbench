@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCanvasOperations, autoDlConfigSchema, canvasGraphSchema, canvasOperationSchema, type AgentEventDto, type AgentSessionAnswerInput, type AgentSessionDto, type AgentSessionMessageInput, type AssetFolderDto, type CanvasDto, type CanvasGraph, type CanvasNode, type CanvasSummaryDto, type CodexProviderStatus, type ComfyUiConfigDto, type CreateAgentSessionInput, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type ProjectProductionContext, type RunDetailDto, type RunDto, type SceneProductionContext, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCanvasOperations, autoDlConfigSchema, canvasGraphSchema, canvasOperationSchema, type AgentEventDto, type AgentSessionAnswerInput, type AgentSessionDto, type AgentSessionMessageInput, type AssetFolderDto, type CanvasDto, type CanvasGraph, type CanvasNode, type CanvasSummaryDto, type CodexProviderStatus, type ComfyUiConfigDto, type CreateAgentSessionInput, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type ProjectProductionContext, type RunDetailDto, type RunDto, type SceneProductionContext, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -99,6 +99,12 @@ export default function CanvasPage() {
     queryFn: () => apiJson<RunDto[]>(`runs?projectId=${projectId}&canvasId=${canvasId}`),
     enabled: Boolean(projectId && canvasId),
     refetchInterval: 2_000,
+  });
+  const nodeRuntimes = useQuery({
+    queryKey: ['node-runtimes', canvasId],
+    queryFn: () => apiJson<NodeRuntimeDto[]>(`runs/node-runtimes?canvasId=${canvasId}`),
+    enabled: Boolean(canvasId),
+    refetchInterval: (query) => query.state.data?.some((runtime) => ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status)) ? 2_000 : false,
   });
   const latestRun = runs.data?.[0];
   const runtimeRunIds = useMemo(() => (runs.data ?? [])
@@ -500,12 +506,12 @@ export default function CanvasPage() {
     }
     try {
       await apiJson<RunDto>('runs', { method: 'post', json: { projectId, canvasId, mode, ...(targetNodeId ? { targetNodeId } : {}) } });
-      await runs.refetch();
+      await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
       notify(mode === 'ALL' ? '整张画布已进入运行队列' : '节点已进入运行队列');
     } catch (error) {
       notify(error instanceof Error ? error.message : '运行创建失败');
     }
-  }, [agentActive, canvasId, notify, projectId, runs, saveCanvas]);
+  }, [agentActive, canvasId, nodeRuntimes, notify, projectId, runs, saveCanvas]);
 
   const optimizeVideoPrompt = useCallback(async (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => {
     if (await saveCanvas.flush() === false) throw new Error('画布保存失败，未执行提示词优化');
@@ -686,6 +692,7 @@ export default function CanvasPage() {
             onRun={(mode, targetNodeId) => void createRun(mode, targetNodeId)}
             onToast={notify}
             runs={runtimeRuns}
+            {...(nodeRuntimes.data ? { nodeRuntimes: nodeRuntimes.data } : {})}
             readOnly={agentActive}
             {...(agentAuthoritativeRevision === undefined ? {} : { authoritativeGraphRevision: agentAuthoritativeRevision })}
             agentPanel={<AgentPanel

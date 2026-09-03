@@ -1,5 +1,5 @@
 import type { Node } from '@xyflow/react';
-import type { CanvasNode, CanvasNodeNameMode, CanvasNodeResultSnapshot, NodeRunDto, ProductionVariables, RunArtifactDto } from '@uvb/contracts';
+import type { CanvasNode, CanvasNodeNameMode, CanvasNodeResultSnapshot, NodeRunDto, NodeRuntimeDto, ProductionVariables } from '@uvb/contracts';
 
 export type AssetKind = 'image' | 'audio' | 'video';
 
@@ -24,9 +24,7 @@ export interface NodeOutput {
   file: string;
 }
 
-export interface NodeRuntime extends NodeRunDto {
-  artifacts: RunArtifactDto[];
-}
+export type NodeRuntime = NodeRuntimeDto;
 
 export interface ReferencePreview {
   id: string;

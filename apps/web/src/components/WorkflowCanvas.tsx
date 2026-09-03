@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
-import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, compileCanvasProductionContext, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, projectProductionContextSchema, resolveCanvasNodeNameMode, sceneProductionContextSchema, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProductionVariables, type ProjectProductionContext, type PromptReferenceRole, type RunDetailDto, type SceneProductionContext, type TextProviderConfigDto } from '@uvb/contracts';
+import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, compileCanvasProductionContext, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, projectProductionContextSchema, resolveCanvasNodeNameMode, sceneProductionContextSchema, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProductionVariables, type ProjectProductionContext, type PromptReferenceRole, type RunDetailDto, type SceneProductionContext, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
@@ -74,6 +74,7 @@ interface WorkflowCanvasProps {
   onRun: (mode: 'NODE' | 'THROUGH', targetNodeId: string) => void;
   onToast: (message: string) => void;
   runs?: RunDetailDto[];
+  nodeRuntimes?: NodeRuntimeDto[];
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
   autoDlConfig?: AutoDlConfigDto | null;
@@ -248,7 +249,7 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
   });
 };
 
-export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, agentPanel, paletteHeader, projectProductionContext = emptyProjectProductionContext, sceneProductionContext = emptySceneProductionContext }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, agentPanel, paletteHeader, projectProductionContext = emptyProjectProductionContext, sceneProductionContext = emptySceneProductionContext }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -291,7 +292,9 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const groupNodes = useMemo(() => nodes.filter(isWorkflowGroup), [nodes]);
   const assetUrls = useMemo(() => new Map(assets.flatMap((asset) => asset.url ? [[asset.id, asset.url] as const] : [])), [assets]);
   const selectedEdgeIds = useMemo(() => edges.filter((edge) => edge.selected).map((edge) => edge.id), [edges]);
-  const runtimeByNode = useMemo(() => runtimeByNodeFromRuns(runs), [runs]);
+  const runtimeByNode = useMemo(() => nodeRuntimes
+    ? new Map(nodeRuntimes.map((runtime) => [runtime.nodeId, runtime]))
+    : runtimeByNodeFromRuns(runs), [nodeRuntimes, runs]);
   const runtimeContentNodes = useMemo(() => contentNodes.map((node): WorkflowNode => {
     const runtime = runtimeByNode.get(node.id) ?? runtimeFromResultSnapshot(node, assetUrls);
     if (!runtime) return node;
@@ -349,7 +352,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   }, [assets, authoritativeGraphRevision, initialGraph, readOnly, setEdges, setNodes]);
 
   useEffect(() => {
-    if (!runs.length) return;
+    if (!runtimeByNode.size) return;
     setNodes((items) => {
       let changed = false;
       const next = items.map((node): CanvasFlowNode => {
@@ -371,7 +374,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       });
       return changed ? next : items;
     });
-  }, [runs, runtimeByNode, setNodes]);
+  }, [runtimeByNode, setNodes]);
   const mentionNames = useMemo(() => {
     const next = Object.fromEntries(runtimeContentNodes.map((node) => [node.id, node.data.name]));
     if (shallowObjectEqual(mentionNamesRef.current, next)) return mentionNamesRef.current;

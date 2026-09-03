@@ -7,16 +7,45 @@ function fakeClient(options: {
   visibleChannels?: boolean;
   tokenUsage?: boolean;
   persistedItems?: unknown[];
+  persistedTurnsByThread?: Record<string, unknown[]>;
+  deferCompactionTurnCompletion?: boolean;
 } = {}) {
   let notification: ((method: string, params: unknown) => void) | undefined;
   let requestHandler: ((method: string, params: unknown) => Promise<unknown>) | undefined;
-  const request = vi.fn(async (method: string, _params?: unknown, _timeoutMs?: number) => {
+  const request = vi.fn(async (method: string, params?: unknown, _timeoutMs?: number) => {
     if (method === 'thread/start') return { thread: { id: 'thread-1' } };
+    if (method === 'thread/resume') return { thread: { id: 'thread-1' } };
+    if (method === 'thread/compact/start') {
+      queueMicrotask(() => {
+        notification?.('item/started', {
+          threadId: 'thread-1', turnId: 'compact-turn-1',
+          item: { type: 'contextCompaction', id: 'compact-1' },
+        });
+        notification?.('item/completed', {
+          threadId: 'thread-1', turnId: 'compact-turn-1', completedAtMs: Date.now(),
+          item: { type: 'contextCompaction', id: 'compact-1' },
+        });
+        if (!options.deferCompactionTurnCompletion) {
+          notification?.('turn/completed', {
+            threadId: 'thread-1', turn: { id: 'compact-turn-1', status: 'completed', error: null },
+          });
+        }
+      });
+      return {};
+    }
     if (method === 'thread/items/list') return {
       data: (options.persistedItems ?? []).map((item) => ({ turnId: 'turn-1', item })),
       nextCursor: null,
       backwardsCursor: null,
     };
+    if (method === 'thread/turns/list') {
+      const threadId = (params as { threadId?: string } | undefined)?.threadId ?? '';
+      return {
+        data: options.persistedTurnsByThread?.[threadId] ?? [],
+        nextCursor: null,
+        backwardsCursor: null,
+      };
+    }
     if (method === 'turn/start') {
       if (options.neverCompletes) {
         queueMicrotask(() => {
@@ -65,6 +94,75 @@ function fakeClient(options: {
 }
 
 describe('CodexAgentRuntime', () => {
+  it('resumes a durable thread and rebinds its current tool handler', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const toolHandler = vi.fn().mockResolvedValue({ revision: 8 });
+    const profile = {
+      type: 'responses' as const,
+      id: 'provider-1',
+      name: 'DeepSeek',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'secret',
+      models: [{ id: 'deepseek-v4-pro', displayName: 'DeepSeek V4 Pro', efforts: ['low', 'high'] }],
+    };
+
+    const threadId = await runtime.resumeThread({
+      userId: 'user-1', threadId: 'thread-1', modelId: 'deepseek-v4-pro', reasoningEffort: 'high',
+      baseInstructions: 'Director.', runtimeProfile: profile, toolHandler,
+    });
+    const response = await client.callTool({
+      threadId, turnId: 'turn-2', callId: 'inspect-2', namespace: 'canvas', tool: 'inspect', arguments: {},
+    });
+
+    expect(manager.withClient).toHaveBeenCalledWith('user-1', expect.any(Function), profile);
+    expect(client.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({
+      threadId: 'thread-1', model: 'deepseek-v4-pro', modelProvider: 'uvb_text',
+      approvalPolicy: 'never', sandbox: 'read-only', excludeTurns: true,
+    }), 30_000);
+    expect(response).toEqual({ contentItems: [{ type: 'inputText', text: '{"revision":8}' }], success: true });
+  });
+
+  it('waits for native context compaction and reports it as visible progress', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+
+    await runtime.compactThread('user-1', threadId);
+    await runtime.flushCollaborationEvents('user-1', threadId);
+
+    expect(client.request).toHaveBeenCalledWith('thread/compact/start', { threadId }, 30_000);
+    expect(events).toContainEqual({
+      type: 'agent.progress',
+      payload: { role: 'director', state: 'context_compacted', message: '上下文已压缩，继续执行' },
+    });
+  });
+
+  it('does not start the next turn before the native compaction turn completes', async () => {
+    const client = fakeClient({ deferCompactionTurnCompletion: true });
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+    });
+    let settled = false;
+
+    const compaction = runtime.compactThread('user-1', threadId).then(() => { settled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(settled).toBe(false);
+    client.emit('turn/completed', {
+      threadId, turn: { id: 'compact-turn-1', status: 'completed', error: null },
+    });
+    await compaction;
+  });
+
   it('keeps a Responses provider profile bound to its thread for later turns', async () => {
     const client = fakeClient();
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
@@ -191,6 +289,37 @@ describe('CodexAgentRuntime', () => {
     expect(response).toEqual({ contentItems: [{ type: 'inputText', text: '{"revision":2}' }], success: true });
   });
 
+  it('returns the original tool validation error to Codex instead of a generic RPC failure', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      dynamicTools: [{ type: 'namespace', name: 'canvas', description: 'Canvas tools', tools: [] }],
+      toolHandler: vi.fn().mockRejectedValue(Object.assign(
+        new Error('canvas.apply 参数错误：node.update 必须提交完整节点'),
+        { code: 'AGENT_TOOL_INPUT_INVALID' },
+      )),
+    });
+
+    const response = await client.callTool({
+      threadId, turnId: 'turn-1', callId: 'invalid-update', namespace: 'canvas', tool: 'apply', arguments: {},
+    });
+
+    expect(response).toEqual({
+      contentItems: [{
+        type: 'inputText',
+        text: JSON.stringify({
+          error: {
+            code: 'AGENT_TOOL_INPUT_INVALID',
+            message: 'canvas.apply 参数错误：node.update 必须提交完整节点',
+          },
+        }),
+      }],
+      success: false,
+    });
+  });
+
   it('forwards app-server token usage for the matching model turn', async () => {
     const client = fakeClient({ tokenUsage: true });
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
@@ -311,6 +440,52 @@ describe('CodexAgentRuntime', () => {
     });
   });
 
+  it('restores a completed native asset reviewer before an MV canvas write', async () => {
+    const client = fakeClient({
+      persistedItems: [
+        { type: 'subAgentActivity', id: 'asset-review-started', kind: 'started', agentThreadId: 'child-asset-review', agentPath: '/root/mv_asset_gate_refresh' },
+        { type: 'subAgentActivity', id: 'asset-review-completed', kind: 'completed', agentThreadId: 'child-asset-review', agentPath: '/root/mv_asset_gate_refresh' },
+      ],
+      persistedTurnsByThread: {
+        'child-asset-review': [{
+          id: 'child-turn-1', status: 'completed', error: null, startedAt: 1_788_433_619, completedAt: 1_788_433_631,
+          durationMs: 11_986, itemsView: 'full',
+          items: [{ type: 'agentMessage', id: 'child-answer-1', text: '资产审查通过；无需新增道具。', phase: 'final_answer', memoryCitation: null, delivery: null }],
+        }],
+      },
+    });
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const toolHandler = vi.fn(async () => ({ observedEvents: events.map((event) => event.type) }));
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      dynamicTools: [{ type: 'namespace', name: 'canvas', description: 'Canvas tools', tools: [] }],
+      toolHandler,
+      onCollaborationEvent: (event) => { events.push(event as never); },
+    });
+
+    const response = await client.callTool({
+      threadId, turnId: 'turn-1', callId: 'create-shot-1', namespace: 'canvas', tool: 'create', arguments: {},
+    });
+
+    expect(client.request).toHaveBeenCalledWith('thread/items/list', {
+      threadId, cursor: null, limit: 100, sortDirection: 'asc',
+    }, 10_000);
+    expect(events.map((event) => event.type)).toEqual(['agent.started', 'agent.progress', 'agent.completed']);
+    expect(events[2]?.payload).toMatchObject({
+      agentId: 'child-asset-review', task: '/root/mv_asset_gate_refresh',
+      output: '资产审查通过；无需新增道具。', durationMs: 11_986,
+    });
+    expect(client.request).toHaveBeenCalledWith('thread/turns/list', {
+      threadId: 'child-asset-review', cursor: null, limit: 1, sortDirection: 'desc', itemsView: 'full',
+    }, 10_000);
+    expect(response).toEqual({
+      contentItems: [{ type: 'inputText', text: '{"observedEvents":["agent.started","agent.progress","agent.completed"]}' }],
+      success: true,
+    });
+  });
+
   it('reports a failed spawn as both a failed tool call and a failed child Agent', async () => {
     const client = fakeClient();
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
@@ -360,6 +535,31 @@ describe('CodexAgentRuntime', () => {
       { threadId: 'child-1' },
       { threadId: 'thread-1' },
     ]);
+  });
+
+  it('detaches handlers from a durable thread tree without deleting its rollout', async () => {
+    const client = fakeClient();
+    const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+    const runtime = new CodexAgentRuntime(manager as never);
+    const threadId = await runtime.startThread({
+      userId: 'user-1', modelId: 'gpt-5.6-sol', reasoningEffort: 'high', baseInstructions: 'Director.',
+      dynamicTools: [{ type: 'namespace', name: 'canvas', description: 'Canvas tools', tools: [] }],
+      toolHandler: vi.fn().mockResolvedValue({}),
+    });
+    client.emit('thread/started', {
+      thread: { id: 'child-1', parentThreadId: threadId, preview: '只读检查', agentNickname: '检查员', agentRole: 'reviewer' },
+    });
+
+    await runtime.detachThreadTree('user-1', threadId);
+
+    expect(client.request.mock.calls.filter(([method]) => method === 'thread/unsubscribe').map(([, params]) => params)).toEqual([
+      { threadId: 'child-1' },
+      { threadId: 'thread-1' },
+    ]);
+    expect(client.request.mock.calls.some(([method]) => method === 'thread/delete')).toBe(false);
+    await expect(client.callTool({
+      threadId, turnId: 'turn-2', callId: 'late-write', namespace: 'canvas', tool: 'apply', arguments: {},
+    })).rejects.toThrow('root Director');
   });
 
   it('interrupts a silent turn after the first-activity deadline instead of waiting for an hour', async () => {

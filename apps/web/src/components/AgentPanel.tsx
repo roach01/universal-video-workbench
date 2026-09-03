@@ -427,6 +427,8 @@ function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => 
   const label = trace.name;
   const state = trace.failed ? '失败' : trace.completed ? '已完成' : trace.streamedText ? '正在输出' : '等待模型';
   const duration = typeof completed.durationMs === 'number' ? completed.durationMs : typeof failed.durationMs === 'number' ? failed.durationMs : null;
+  const durationLabel = duration === null ? trace.failed ? '已失败' : trace.completed ? '已完成' : '进行中' : formatElapsed(duration);
+  const hasOutput = typeof output === 'string' ? Boolean(output.trim()) : output !== undefined;
   const activityEvents = trace.events.filter((event) => event.type === 'agent.progress' || event.type.startsWith('tool.'));
   return <div className="agent-trace-detail">
     <button type="button" className="agent-trace-back" aria-label="返回执行轨迹" onClick={onBack}><ArrowLeft size={14} />执行轨迹</button>
@@ -436,16 +438,19 @@ function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => 
       <strong>{state}</strong>
     </header>
     <div className="agent-trace-metadata">
-      <span>模型 <b>{String(started.modelId ?? '—')}</b></span><span>推理 <b>{String(started.reasoningEffort ?? '—')}</b></span><span>耗时 <b>{duration === null ? '进行中' : formatElapsed(duration)}</b></span>
+      <span>模型 <b>{String(started.modelId ?? '—')}</b></span><span>推理 <b>{String(started.reasoningEffort ?? '—')}</b></span><span>耗时 <b>{durationLabel}</b></span>
     </div>
     <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用输入</span><small>传给该 Agent 的可见上下文</small></div><div className="agent-trace-facts"><FactValue value={started.input ?? { request: '历史事件未保存调用输入' }} /></div></section>
     <section className="agent-trace-section"><div className="agent-trace-section-title"><span>实时输出</span><small>SSE 文本分片按顺序合并</small></div>{trace.streamedText
       ? <div className="agent-trace-stream agent-markdown"><ReactMarkdown>{trace.streamedText}</ReactMarkdown></div>
-      : <div className="agent-trace-wait"><span className="agent-event-pulse" />尚未收到第一个文本分片，连接仍在等待模型。</div>}</section>
-    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>事实输出</span><small>Agent 完成后保存的原始结果</small></div><div className="agent-trace-facts">{output !== undefined
+      : trace.completed || trace.failed
+        ? <div className="agent-trace-wait">本次历史恢复未记录实时文本分片，请查看下方事实输出。</div>
+        : <div className="agent-trace-wait"><span className="agent-event-pulse" />尚未收到第一个文本分片，连接仍在等待模型。</div>}</section>
+    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>事实输出</span><small>Agent 完成后保存的原始结果</small></div><div className="agent-trace-facts">{hasOutput
       ? typeof output === 'string' ? <div className="agent-markdown"><ReactMarkdown>{output}</ReactMarkdown></div> : <FactValue value={output} />
       : trace.failed ? <p className="agent-trace-error">{String(failed.error ?? failed.message ?? 'Agent 执行失败')}</p>
-        : <span className="agent-fact-empty">等待 Agent 返回可核查结果</span>}</div></section>
+        : trace.completed ? <span className="agent-fact-empty">该次执行未保存事实输出</span>
+          : <span className="agent-fact-empty">等待 Agent 返回可核查结果</span>}</div></section>
     {activityEvents.length > 0 && <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用过程</span><small>{activityEvents.length} 条活动</small></div><div className="agent-timeline agent-trace-activity">{activityEvents.map((event) => <TimelineEvent key={event.seq} event={event} onOpenAgent={() => undefined} />)}</div></section>}
   </div>;
 }
@@ -453,6 +458,13 @@ function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => 
 function findPendingQuestion(events: AgentEventDto[]): AgentQuestion | null {
   const pending = new Map<string, AgentQuestion>();
   for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    if (event.type === 'session.status') {
+      const payload = record(event.payload);
+      const status = payload.status;
+      if (payload.resumed === true || status === 'STOPPED' || status === 'SUCCEEDED' || status === 'FAILED') {
+        pending.clear();
+      }
+    }
     if (event.type === 'agent.question') {
       const parsed = agentQuestionSchema.safeParse(event.payload);
       if (parsed.success) pending.set(parsed.data.id, parsed.data);

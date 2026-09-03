@@ -205,6 +205,37 @@ describe('AgentPanel', () => {
     expect(screen.getByText(/缺少环境音/)).toBeInTheDocument();
   });
 
+  it('does not describe a completed subagent without SSE deltas as still waiting', () => {
+    const now = '2026-09-03T11:07:27.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '继续', startRevision: 55, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'shot01_h3_review', parentRole: 'director',
+          task: '/root/shot01_h3_review', modelId: 'gpt-5.6-sol', reasoningEffort: 'low', input: { taskPrompt: '/root/shot01_h3_review' },
+        }, createdAt: now },
+        { seq: 2, type: 'agent.completed', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'shot01_h3_review',
+          output: '时间覆盖完整，必须修改项：无。',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: '查看 shot01_h3_review 事实输出' }));
+
+    expect(screen.getAllByText('已完成')).toHaveLength(2);
+    expect(screen.getByText('耗时').parentElement).toHaveTextContent('已完成');
+    expect(screen.getByText(/未记录实时文本分片/)).toBeInTheDocument();
+    expect(screen.queryByText(/连接仍在等待模型/)).not.toBeInTheDocument();
+    expect(screen.getByText(/时间覆盖完整/)).toBeInTheDocument();
+  });
+
   it('renders Markdown, tool calls, and agent output in exact event order', () => {
     const now = '2026-08-28T00:00:00.000Z';
     render(<AgentPanel
@@ -565,6 +596,36 @@ describe('AgentPanel', () => {
     expect(question.querySelector('.agent-question-answer')).toHaveTextContent('你搞笑反转');
     expect(document.querySelector('.agent-message.role-user')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
+  });
+
+  it('does not revive an unanswered question after the session ended and resumed', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '画布编排', status: 'RUNNING', prompt: '编排', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 2, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        {
+          seq: 3,
+          type: 'agent.question',
+          payload: {
+            id: 'stale-question', header: '画布写接口仍报错', question: '请确认修复部署后再继续。',
+            options: [{ id: 'retry', label: '已部署，立即重试', description: '继续执行' }],
+          },
+          createdAt: now,
+        },
+        { seq: 4, type: 'session.status', payload: { status: 'FAILED' }, createdAt: now },
+        { seq: 5, type: 'session.status', payload: { status: 'QUEUED', resumed: true, lease: 2 }, createdAt: now },
+        { seq: 6, type: 'session.status', payload: { status: 'RUNNING' }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Agent 输入操作')).toBeInTheDocument();
+    expect(screen.getByLabelText('Agent 进行中')).not.toHaveTextContent('等待你');
   });
 
   it('keeps the approved story proposal in history and marks it as confirmed', () => {

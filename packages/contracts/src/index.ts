@@ -1849,6 +1849,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
     R2_REQUEST_FAILED: { suggestion: '根据 R2 返回文字检查 Endpoint、Bucket、对象权限、凭据和后端网络。', retryable: true },
     SKILL_GIT_INSTALL_FAILED: { suggestion: '根据错误文字检查 Git 地址、仓库权限、DNS、代理和后端网络。', retryable: true },
+    UPSTREAM_NODE_FAILED: { suggestion: '先修复或重试失败的上游节点；上游成功后再运行当前节点。', retryable: true },
     UPSTREAM_OUTPUT_UNAVAILABLE: { suggestion: '对应素材已删除或未就绪，请先重新运行提示中的上游节点。', retryable: true },
     LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
@@ -1921,6 +1922,11 @@ export const runDetailSchema = runSchema.extend({
   artifacts: z.array(runArtifactSchema),
 });
 export type RunDetailDto = z.infer<typeof runDetailSchema>;
+
+export const nodeRuntimeSchema = nodeRunSchema.extend({
+  artifacts: z.array(runArtifactSchema),
+});
+export type NodeRuntimeDto = z.infer<typeof nodeRuntimeSchema>;
 
 export const installGitSkillInputSchema = z.object({
   url: z.string().url().max(1_000),

@@ -55,7 +55,7 @@ const schema = z.object({
   COMFYUI_REQUEST_TIMEOUT_MS: positiveInteger(30_000),
   COMFYUI_JOB_TIMEOUT_MS: positiveInteger(7_200_000),
   AUTODL_POLL_INTERVAL_MS: positiveInteger(5_000),
-  AUTODL_REQUEST_TIMEOUT_MS: positiveInteger(30_000),
+  AUTODL_REQUEST_TIMEOUT_MS: positiveInteger(120_000),
   AUTODL_JOB_TIMEOUT_MS: positiveInteger(7_200_000),
   WORKER_SCAN_INTERVAL_MS: positiveInteger(1_000),
   WORKER_CONCURRENCY: positiveInteger(6),

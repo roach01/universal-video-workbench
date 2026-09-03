@@ -49,6 +49,7 @@ import { TextProviderConfigsService } from '../text-provider-configs/text-provid
 import { AgentSessionStore, type AgentToolBinding } from './agent-session.store.js';
 
 const emptyToolInputSchema = z.object({}).strict();
+const NATIVE_COMPACTION_THRESHOLD = 0.75;
 const assetSearchInputSchema = z.object({
   query: z.string().trim().max(200).optional(),
   kind: z.enum(['image', 'audio', 'video']).optional(),
@@ -118,6 +119,7 @@ const canvasApplyDescription = [
   '每次提交 1–12 个严格类型化操作。',
   `操作 type 只能是：${canvasOperationTypes.join('、')}。`,
   'type 使用点号形式，不得使用蛇形或驼峰形式。示例：{"requestId":"唯一请求ID","operations":[{"type":"node.update","node":{...}}]}。',
+  'node.update 接受只含 id 和待修改字段的补丁，服务端会与最新节点合并；不要为了改一个 config 字段重复提交完整节点。',
   '连接既有节点的准确示例：{"type":"edge.connect","edge":{"id":"唯一连线ID","source":"来源节点ID","target":"目标节点ID","referenceRole":"subject"}}。',
   '只能使用 canvas.inspect 已返回的真实 ID；临时 ID 仅在单次创建请求内有效，不能跨调用复用。',
   '只有多个节点确实共享制作变量时才创建组；单节点可直接配置和运行。',
@@ -137,7 +139,10 @@ const canvasCreateDescription = [
   '可以省略 sourceNodeId，但凡节点文字或 mentions 已引用已有节点，服务端会自动补齐缺失连线；仍应准确填写引用与 referenceRole。',
   '每个 generate.image 必须明确设置 config.size（auto、1:1、3:2、2:3、4:3、3:4、5:4、4:5、16:9、9:16、2:1、1:2、21:9、9:21）和 config.resolution（1k、2k、4k）；需要多抽时设置 config.generationCount（1–10，省略为 1）。',
   '每个 generate.video 必须明确设置 config.aspectRatio（16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9）、config.resolution（480p、720p、1080p）和 config.durationSeconds（5–15 秒）。按剪辑节奏选时长：短反应/插入镜头 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，只有完整动作链确实需要时才用 12–15 秒；不得习惯性拉满 15 秒。',
+  '每个 generate.video 必须显式设置 config.provider。AutoDL 与 ComfyUI 是两个独立 Provider：AutoDL 使用 provider=autodl 和 autoDlModel；ComfyUI 使用 provider=comfyui 和 comfyUiConfigId；不得用 comfyUiConfigId 代替 AutoDL。',
+  'AutoDL 仅支持三种 autoDlModel：minimax_h3_image_audio_to_video_v2_15s、minimax_h3_lightx2v_v5_15s、minimax_h3_lightx2v_v5；具体图片数、音频数、分辨率与最长时长以启动快照的 autoDl.models 为准。',
   '所有生成字段都放进 node.config。短剧/MV 图片的 config.productionRole 使用 character.turnaround、character-costume.turnaround、prop.turnaround、scene.anchor 或 shot.keyframe；可复用锚点写 config.continuityKey，镜头在 config.continuityKeys 写入实际消费的全部锚点。视频使用 camera.preview 或 shot.video。',
+  'productionContext 是节点顶层字段，不放进 config。每个 H3 镜头创建时都要填写 locationId、characterIds、firstFrameBlocking、timing、action、camera；不要创建后再补。',
   '短剧/MV 视频是全能参考节点：关键帧以及本镜实际使用的人物穿装、场景、物件锚点直接连入视频；不要再把这些锚点的制作来源递归接入视频。sourceNodeId 只能生成一种共享来源，其余来源可显式连接，也可由节点引用触发服务端补边。',
   '每个视频输入都必须同时写成富文本 @ 引用。{{node:节点ID}} 绑定画布节点，但不定义 MiniMax H3 编号，也不决定 Provider 输入顺序；服务端会把连线来源规范成可见的 @节点。',
   'MiniMax H3 的每条输入边都设置 referenceRole。当前 ComfyUI 视频统一使用全能参考：人物、服装、物件用 subject，场景用 scene，关键画面与构图用 keyframe，动作视频用 motion，声音用 audio；不得使用 first-frame 或 last-frame。',
@@ -157,7 +162,7 @@ const canvasImageDescription = [
 const canvasGroupDescription = [
   '一次原子创建 1–6 个新节点、节点间连线和一个分组；不要先创建节点，再在后续调用中用临时 ID 分组。节点名称和用户可见提示词默认中文。',
   gptImage2PromptPolicy,
-  '节点顶层只能放 id、type、name、position、width、height。所有生成字段都放进 node.config：config.productionRole、config.continuityKey 或 config.continuityKeys、config.size、config.aspectRatio、config.resolution、config.durationSeconds、config.prompt；不得使用 config.duration。',
+  '节点顶层可放 id、type、name、position、width、height、productionContext。所有生成字段都放进 node.config：config.productionRole、config.continuityKey 或 config.continuityKeys、config.size、config.aspectRatio、config.resolution、config.durationSeconds、config.prompt；不得使用 config.duration。',
   '节点 position 相对分组左上角；connection 两端可以引用本次调用的临时 ID 或既有真实 ID。',
   '每个 shot.video 或 camera.preview 都必须直接连接关键帧及该关键帧实际消费的一致性锚点；不要递归连接穿搭锚点背后的人物本体等制作来源。',
   '生产视频一次只能创建一镜，即最多一个 shot.keyframe 和对应一个 shot.video/camera.preview；不要在同一组里批量塞入多镜。',
@@ -251,7 +256,13 @@ interface AgentContextSnapshot {
   generationDefaults: GenerationDefaults;
   textProviders: Array<{ id: string; name: string; kind: string; models: string[] }>;
   comfyUiConfigs: Array<{ id: string; name: string }>;
+  autoDl: {
+    enabled: boolean;
+    models: Array<{ id: string } & (typeof AUTO_DL_MODEL_CAPABILITIES)[keyof typeof AUTO_DL_MODEL_CAPABILITIES]>;
+  };
 }
+
+type AgentGenerationContext = Pick<AgentContextSnapshot, 'generationDefaults' | 'textProviders' | 'comfyUiConfigs' | 'autoDl'>;
 
 interface AgentReferencedNode {
   id: string;
@@ -385,9 +396,7 @@ export class AgentSessionsService {
     if (stopping.session.status !== 'STOPPING') return stopping.session;
     this.cancelPendingQuestion(sessionId, 'Agent 已停止，待回答问题已取消');
     await Promise.allSettled(stopping.threadIds.map((threadId) => this.runtime.interrupt(userId, threadId)));
-    const stopped = await this.store.finishStop(userId, sessionId);
-    await Promise.allSettled(stopping.threadIds.map((threadId) => this.runtime.forgetThread(userId, threadId)));
-    return stopped;
+    return this.store.finishStop(userId, sessionId);
   }
 
   async message(userId: string, sessionId: string, input: AgentSessionMessageInput): Promise<AgentSessionDto> {
@@ -529,10 +538,7 @@ export class AgentSessionsService {
         role: 'orchestrator', state: 'context', message: '正在读取画布、素材、Skills 与模型配置',
       });
       const focusNodeIds = new Set(referencedNodes.map((node) => node.id));
-      const [context, conversationHistory] = await Promise.all([
-        this.contextSnapshot(userId, sessionId, focusNodeIds),
-        continuation ? this.continuationHistory(userId, sessionId, continuation.message) : Promise.resolve([]),
-      ]);
+      const context = await this.contextSnapshot(userId, sessionId, focusNodeIds);
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
         role: 'orchestrator', state: 'ready', message: '上下文快照已准备，正在启动主 Agent',
       });
@@ -575,15 +581,14 @@ export class AgentSessionsService {
           control,
         );
       };
-      directorThreadId = await this.runtime.startThread({
+      const threadInput = {
         userId,
         modelId: selection.modelId,
         reasoningEffort: selection.reasoningEffort,
         baseInstructions: this.directorInstructions(selection.runtimeProfile.type, selection.supportsVision),
         runtimeProfile: selection.runtimeProfile,
-        dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
         toolHandler: handler,
-        onCollaborationEvent: (event) => {
+        onCollaborationEvent: (event: CodexCollaborationEvent) => {
           if (control.waitingForAnswer) return;
           this.recordCollaborationEvent(control, event);
           return this.store.appendSessionEvent(
@@ -594,7 +599,44 @@ export class AgentSessionsService {
             this.toInputJson(event.payload),
           );
         },
-      });
+      };
+      const durableThreadId = continuation ? record.directorThreadId : null;
+      let resumedDurableThread = false;
+      let fallbackUserDirectives: string[] = [];
+      if (durableThreadId) {
+        directorThreadId = durableThreadId;
+        try {
+          directorThreadId = await this.runtime.resumeThread({ ...threadInput, threadId: durableThreadId });
+          resumedDurableThread = true;
+        } catch (resumeError) {
+          const priorDirectives = [...(restoredStoryState?.userDirectives ?? [])];
+          let currentDirectiveIndex = -1;
+          for (let index = priorDirectives.length - 1; index >= 0; index -= 1) {
+            if (priorDirectives[index] === continuation?.message) {
+              currentDirectiveIndex = index;
+              break;
+            }
+          }
+          if (currentDirectiveIndex >= 0) priorDirectives.splice(currentDirectiveIndex, 1);
+          fallbackUserDirectives = [record.prompt.slice(0, 4_000), ...priorDirectives.slice(-10)];
+          await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
+            role: 'orchestrator', state: 'context_fallback', message: '原生线程不可恢复，已根据当前画布和历史用户决策建立新线程',
+          });
+          try {
+            directorThreadId = await this.runtime.startThread({
+              ...threadInput,
+              dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
+            });
+          } catch {
+            throw resumeError;
+          }
+        }
+      } else {
+        directorThreadId = await this.runtime.startThread({
+          ...threadInput,
+          dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision),
+        });
+      }
       releaseRuntime = await this.runtime.retainThread(userId, directorThreadId);
       await this.store.registerThread(userId, sessionId, lease, 'director', directorThreadId, {
         parentRole: 'orchestrator',
@@ -613,17 +655,47 @@ export class AgentSessionsService {
         role: 'director', state: 'starting', message: '主 Agent 已接管任务，并将自行决定是否委派子 Agent',
       });
 
-      let nextMessage = this.directorPrompt(
-        continuation?.message ?? record.prompt,
-        context,
-        referencedNodes,
-        selection.runtimeProfile.type,
-        control.workflowKind ?? 'general',
-        Boolean(control.storyApprovalRequired),
-        Boolean(control.storyApproved),
-        control.approvedStoryProposal,
-        conversationHistory,
-      );
+      if (resumedDurableThread) {
+        const usage = await this.store.latestContextUsage(userId, sessionId);
+        if (usage
+          && usage.modelContextWindow > 0
+          && usage.totalTokens >= usage.modelContextWindow * NATIVE_COMPACTION_THRESHOLD) {
+          await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
+            role: 'orchestrator', state: 'context_compacting', message: '上下文较长，正在使用 Codex 原生压缩',
+          });
+          try {
+            await this.runtime.compactThread(userId, directorThreadId);
+            await this.runtime.flushCollaborationEvents(userId, directorThreadId);
+          } catch (error) {
+            await this.store.appendSessionEvent(userId, sessionId, lease, 'warning', {
+              role: 'orchestrator',
+              message: `原生上下文压缩未完成，将由 Codex 自动管理：${error instanceof Error ? error.message : '未知错误'}`,
+            });
+          }
+        }
+      }
+
+      let nextMessage = resumedDurableThread && continuation
+        ? this.directorContinuationPrompt(
+          continuation.message,
+          context,
+          referencedNodes,
+          control.workflowKind ?? 'general',
+          Boolean(control.storyApprovalRequired),
+          Boolean(control.storyApproved),
+          control.approvedStoryProposal,
+        )
+        : this.directorPrompt(
+          continuation?.message ?? record.prompt,
+          context,
+          referencedNodes,
+          selection.runtimeProfile.type,
+          control.workflowKind ?? 'general',
+          Boolean(control.storyApprovalRequired),
+          Boolean(control.storyApproved),
+          control.approvedStoryProposal,
+          fallbackUserDirectives,
+        );
       let completionAttempts = 0;
       while (completionAttempts < 3 && !control.finishRequested) {
         const turn = await this.runAgentTurn(userId, sessionId, lease, 'director', directorThreadId, nextMessage, control);
@@ -649,7 +721,7 @@ export class AgentSessionsService {
     } finally {
       this.cancelPendingQuestion(sessionId, 'Agent Session 已结束，待回答问题已取消');
       this.directorControls.delete(sessionId);
-      if (directorThreadId) await this.runtime.forgetThreadTree(userId, directorThreadId).catch(() => undefined);
+      if (directorThreadId) await this.runtime.detachThreadTree(userId, directorThreadId).catch(() => undefined);
       releaseRuntime?.();
     }
   }
@@ -743,8 +815,12 @@ export class AgentSessionsService {
       let result: unknown;
       if (name === 'canvas.inspect') {
         emptyToolInputSchema.parse(args);
-        const canvas = await this.store.inspectCanvas(binding.userId, binding.sessionId);
-        result = control.focusMode ? this.scopeCanvas(canvas, control.focusNodeIds) : canvas;
+        const [canvas, generation] = await Promise.all([
+          this.store.inspectCanvas(binding.userId, binding.sessionId),
+          this.generationContext(binding.userId),
+        ]);
+        const visibleCanvas = control.focusMode ? this.scopeCanvas(canvas, control.focusNodeIds) : canvas;
+        result = { ...visibleCanvas, generation };
       } else if (name === 'production.inspect') {
         result = await this.store.inspectProduction(binding, productionInspectInputSchema.parse(args));
       } else if (name === 'production.update') {
@@ -770,7 +846,7 @@ export class AgentSessionsService {
         result = await this.handleCanvasImage(binding, imageInput);
       } else if (name === 'canvas.apply') {
         this.assertStoryWriteApproved(control);
-        result = await this.store.applyOperations(binding, this.parseCanvasOperationBatch(args));
+        result = await this.store.applyOperations(binding, await this.parseCanvasOperationBatch(binding, args));
         this.updateFocusAfterApply(control, result);
       } else if (name === 'canvas.validate') {
         emptyToolInputSchema.parse(args);
@@ -873,8 +949,9 @@ export class AgentSessionsService {
     completedSubagentIds: Set<string>;
     completedAssetReviewSubagentIds: Set<string>;
     completedShotReviewSubagentIds: Set<string>;
+    userDirectives: string[];
   }> {
-    const events = await this.store.listEvents(userId, sessionId, 0, 500);
+    const events = await this.store.listWorkflowEvents(userId, sessionId);
     const control: DirectorControl = {
       finishRequested: false,
       warnings: [],
@@ -886,6 +963,7 @@ export class AgentSessionsService {
     };
     const proposals = new Map<string, AgentStoryProposal>();
     let approvedStoryProposal: AgentStoryProposal | undefined;
+    const userDirectives: string[] = [];
     for (const event of events) {
       const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
         ? event.payload as Record<string, unknown>
@@ -893,10 +971,12 @@ export class AgentSessionsService {
       this.recordCollaborationEvent(control, { type: event.type, payload });
       if (event.type === 'agent.message'
         && payload.role === 'user'
-        && typeof payload.text === 'string'
-        && this.messageChangesProductionPlan(payload.text)) {
-        control.completedAssetReviewSubagentIds?.clear();
-        control.completedShotReviewSubagentIds?.clear();
+        && typeof payload.text === 'string') {
+        userDirectives.push(payload.text.slice(0, 2_000));
+        if (this.messageChangesProductionPlan(payload.text)) {
+          control.completedAssetReviewSubagentIds?.clear();
+          control.completedShotReviewSubagentIds?.clear();
+        }
       }
       if (event.type === 'agent.question') {
         const question = agentQuestionSchema.safeParse(event.payload);
@@ -906,6 +986,7 @@ export class AgentSessionsService {
         }
       }
       if (event.type === 'user.answer') {
+        if (typeof payload.answer === 'string') userDirectives.push(`用户回答：${payload.answer.slice(0, 1_000)}`);
         const proposal = typeof payload.questionId === 'string' ? proposals.get(payload.questionId) : undefined;
         if (!proposal) continue;
         approvedStoryProposal = payload.action === 'approve' ? proposal : undefined;
@@ -916,6 +997,7 @@ export class AgentSessionsService {
       completedSubagentIds: control.completedSubagentIds ?? new Set(),
       completedAssetReviewSubagentIds: control.completedAssetReviewSubagentIds ?? new Set(),
       completedShotReviewSubagentIds: control.completedShotReviewSubagentIds ?? new Set(),
+      userDirectives: userDirectives.slice(-12),
     };
   }
 
@@ -1096,7 +1178,10 @@ export class AgentSessionsService {
         ? node.config.content
         : null;
       const prompt = typeof content?.template === 'string' ? content.template : node.config.prompt;
-      return typeof prompt === 'string' && prompt.trim() && !/[\p{Script=Han}]/u.test(prompt)
+      const isStructuredH3Video = node.type === 'generate.video'
+        && typeof prompt === 'string'
+        && minimaxH3OnlyPromptPattern.test(prompt);
+      return typeof prompt === 'string' && prompt.trim() && !isStructuredH3Video && !/[\p{Script=Han}]/u.test(prompt)
         ? [`nodes[${index}] ${String(node.name ?? node.type)}`]
         : [];
     });
@@ -1123,14 +1208,16 @@ export class AgentSessionsService {
         if (fields.length) missing.push(`nodes[${index}] generate.image 缺少 ${fields.join('、')}`);
       }
       if (node.type === 'generate.video') {
-        const fields = ['aspectRatio', 'resolution'].filter((field) => typeof config?.[field] !== 'string');
+        const fields = ['provider', 'aspectRatio', 'resolution'].filter((field) => typeof config?.[field] !== 'string');
+        if (config?.provider === 'autodl' && typeof config.autoDlModel !== 'string') fields.push('autoDlModel');
+        if (config?.provider === 'comfyui' && typeof config.comfyUiConfigId !== 'string') fields.push('comfyUiConfigId');
         if (fields.length) missing.push(`nodes[${index}] generate.video 缺少 ${fields.join('、')}`);
       }
     }
     if (!missing.length) return;
     throw new DomainError(
       'AGENT_GENERATION_FORMAT_REQUIRED',
-      `Agent 新建生成节点时必须明确选择画幅与清晰度，不能依赖默认值：${missing.join('；')}。`,
+      `Agent 新建生成节点时必须明确选择 Provider、模型配置、画幅与清晰度，不能依赖隐式默认值：${missing.join('；')}。`,
       HttpStatus.UNPROCESSABLE_ENTITY,
     );
   }
@@ -1162,12 +1249,12 @@ export class AgentSessionsService {
     if (!issues.length) return;
     throw new DomainError(
       'AGENT_TOOL_INPUT_INVALID',
-      `生成字段层级或命名错误：${issues.join('；')}。节点顶层只放 id、type、name、position、width、height。`,
+      `生成字段层级或命名错误：${issues.join('；')}。节点顶层可放 id、type、name、position、width、height、productionContext。`,
       HttpStatus.UNPROCESSABLE_ENTITY,
     );
   }
 
-  private parseCanvasOperationBatch(args: JsonValue): CanvasOperationBatch {
+  private async parseCanvasOperationBatch(binding: AgentToolBinding, args: JsonValue): Promise<CanvasOperationBatch> {
     const input = args && typeof args === 'object' && !Array.isArray(args)
       ? args as Record<string, JsonValue>
       : null;
@@ -1210,12 +1297,13 @@ export class AgentSessionsService {
         : [];
     }) : [];
     this.assertReadableGenerationPrompts({ nodes: updateNodes });
-    const operations = Array.isArray(aliasedOperations) ? aliasedOperations.map((operation) => {
+    const normalizedOperations = Array.isArray(aliasedOperations) ? aliasedOperations.map((operation) => {
       if (!operation || typeof operation !== 'object' || Array.isArray(operation)) return operation;
       const item = operation as Record<string, JsonValue>;
       if (item.type !== 'node.update' || !item.node || typeof item.node !== 'object' || Array.isArray(item.node)) return operation;
       return { ...item, node: this.normalizeAgentNodeReferences(item.node, []) };
     }) : aliasedOperations;
+    const operations = await this.hydratePartialNodeUpdates(binding, normalizedOperations);
     const normalized = input ? { ...input, operations } : args;
     if (operations && Array.isArray(operations) && operations.some((operation) => operation && typeof operation === 'object' && !Array.isArray(operation)
       && (operation as Record<string, JsonValue>).type === 'node.add')) {
@@ -1247,6 +1335,49 @@ export class AgentSessionsService {
       return `${path}: ${issue.message}`;
     }).join('；');
     throw new DomainError('AGENT_TOOL_INPUT_INVALID', `canvas.apply 参数错误：${details}`, HttpStatus.UNPROCESSABLE_ENTITY);
+  }
+
+  private async hydratePartialNodeUpdates(
+    binding: AgentToolBinding,
+    operations: JsonValue[] | JsonValue | undefined,
+  ): Promise<JsonValue[] | JsonValue | undefined> {
+    if (!Array.isArray(operations)) return operations;
+    const partialIds = operations.flatMap((operation) => {
+      if (!operation || typeof operation !== 'object' || Array.isArray(operation)) return [];
+      const item = operation as Record<string, JsonValue>;
+      if (item.type !== 'node.update' || !item.node || typeof item.node !== 'object' || Array.isArray(item.node)) return [];
+      if (canvasNodeSchema.safeParse(item.node).success) return [];
+      return typeof item.node.id === 'string' ? [item.node.id] : [];
+    });
+    if (!partialIds.length) return operations;
+
+    const canvas = await this.store.inspectCanvas(binding.userId, binding.sessionId);
+    const nodesById = new Map(canvas.graph.nodes.map((node) => [node.id, node]));
+    return operations.map((operation) => {
+      if (!operation || typeof operation !== 'object' || Array.isArray(operation)) return operation;
+      const item = operation as Record<string, JsonValue>;
+      if (item.type !== 'node.update' || !item.node || typeof item.node !== 'object' || Array.isArray(item.node)
+        || canvasNodeSchema.safeParse(item.node).success || typeof item.node.id !== 'string') return operation;
+      const current = nodesById.get(item.node.id);
+      if (!current) {
+        throw new DomainError('AGENT_NODE_NOT_FOUND', `找不到要更新的节点：${item.node.id}`, HttpStatus.NOT_FOUND);
+      }
+      return { ...item, node: this.mergeAgentNodePatch(current, item.node) };
+    });
+  }
+
+  private mergeAgentNodePatch(current: unknown, patch: unknown): JsonValue {
+    if (!current || typeof current !== 'object' || Array.isArray(current)
+      || !patch || typeof patch !== 'object' || Array.isArray(patch)) return patch as JsonValue;
+    const merged = { ...(current as Record<string, unknown>) } as Record<string, JsonValue>;
+    for (const [key, value] of Object.entries(patch)) {
+      const previous = (current as Record<string, unknown>)[key];
+      merged[key] = previous && typeof previous === 'object' && !Array.isArray(previous)
+        && value && typeof value === 'object' && !Array.isArray(value)
+        ? this.mergeAgentNodePatch(previous, value)
+        : value as JsonValue;
+    }
+    return merged;
   }
 
   private assertCreateMatchesWorkflow(batch: CanvasOperationBatch, control: DirectorControl): void {
@@ -2035,48 +2166,8 @@ export class AgentSessionsService {
     });
   }
 
-  private async continuationHistory(userId: string, sessionId: string, currentMessage: string): Promise<Array<Record<string, unknown>>> {
-    const events = await this.store.listEvents(userId, sessionId, 0, 500);
-    const currentMessageSeq = [...events].reverse().find((event) => {
-      if (event.type !== 'agent.message' || !event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) return false;
-      const payload = event.payload as Record<string, unknown>;
-      return payload.continued === true && payload.text === currentMessage;
-    })?.seq;
-    const history = events.flatMap<Record<string, unknown>>((event) => {
-      const payload = event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
-        ? event.payload as Record<string, unknown>
-        : {};
-      if (event.type === 'agent.message' && payload.role === 'user' && typeof payload.text === 'string') {
-        if (event.seq === currentMessageSeq) return [];
-        return [{ role: 'user', text: payload.text }];
-      }
-      if (event.type === 'user.answer' && typeof payload.answer === 'string') return [{ role: 'user', text: payload.answer }];
-      if (event.type === 'agent.text.delta' && typeof payload.delta === 'string' && payload.role === 'director') {
-        return [{ role: 'assistant', channel: typeof payload.channel === 'string' ? payload.channel : 'message', text: payload.delta }];
-      }
-      if (event.type === 'agent.question' && typeof payload.question === 'string') return [{ role: 'assistant', kind: 'question', text: payload.question }];
-      if ((event.type === 'tool.completed' || event.type === 'tool.failed') && typeof payload.name === 'string') {
-        return [{
-          role: 'tool',
-          name: payload.name,
-          ...(event.type === 'tool.failed' ? { error: payload.message } : { result: payload.result }),
-        }];
-      }
-      return [];
-    }).slice(-160);
-    const bounded: Array<Record<string, unknown>> = [];
-    let characters = 0;
-    for (const item of [...history].reverse()) {
-      const size = JSON.stringify(item).length;
-      if (characters + size > 30_000) break;
-      bounded.unshift(item);
-      characters += size;
-    }
-    return bounded;
-  }
-
   private async contextSnapshot(userId: string, sessionId: string, focusNodeIds = new Set<string>()): Promise<AgentContextSnapshot> {
-    const [canvas, session, assets, skills, user, textProviders, comfyUiConfigs] = await Promise.all([
+    const [canvas, session, assets, skills, generation] = await Promise.all([
       this.store.inspectCanvas(userId, sessionId),
       this.prisma.agentSession.findFirst({
         where: { id: sessionId, userId },
@@ -2092,12 +2183,7 @@ export class AgentSessionsService {
         where: { userId, enabled: true },
         select: { name: true, description: true, versions: { select: { id: true, version: true }, orderBy: { createdAt: 'desc' }, take: 1 } },
       }),
-      this.prisma.user.findUnique({ where: { id: userId }, select: { generationDefaults: true } }),
-      this.prisma.textProviderConfig.findMany({
-        where: { userId },
-        select: { id: true, name: true, kind: true, discoveredModels: true, manualModels: true },
-      }),
-      this.prisma.comfyUiConfig.findMany({ where: { userId }, select: { id: true, name: true } }),
+      this.generationContext(userId),
     ]);
     const userSkills = skills.flatMap((skill) => skill.versions.map((version) => ({
       name: skill.name, description: skill.description, versionId: version.id, version: version.version,
@@ -2105,8 +2191,6 @@ export class AgentSessionsService {
     const systemSkills = SYSTEM_SKILLS.map((skill) => ({
       name: skill.name, description: skill.description, versionId: skill.version.id, version: skill.version.version,
     }));
-    const stringArray = (value: Prisma.JsonValue): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
-    const parsedDefaults = generationDefaultsSchema.safeParse(user?.generationDefaults);
     const scopedCanvas = focusNodeIds.size ? this.scopeCanvas(canvas, focusNodeIds) : canvas;
     const linkedValues = new Set<string>();
     const collectStrings = (value: unknown): void => {
@@ -2151,6 +2235,25 @@ export class AgentSessionsService {
         return { id: asset.id, name: asset.originalName, kind: asset.kind.toLowerCase(), mimeType: asset.mimeType, ...(imageAnalysis ? { imageAnalysis } : {}) };
       }),
       skills: [...systemSkills, ...userSkills],
+      ...generation,
+    };
+  }
+
+  private async generationContext(userId: string): Promise<AgentGenerationContext> {
+    const [user, textProviders, comfyUiConfigs, autoDlConfig] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: userId }, select: { generationDefaults: true } }),
+      this.prisma.textProviderConfig.findMany({
+        where: { userId },
+        select: { id: true, name: true, kind: true, discoveredModels: true, manualModels: true },
+      }),
+      this.prisma.comfyUiConfig.findMany({ where: { userId }, select: { id: true, name: true } }),
+      this.prisma.autoDlConfig.findUnique({ where: { userId }, select: { enabled: true } }),
+    ]);
+    const stringArray = (value: Prisma.JsonValue): string[] => Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string')
+      : [];
+    const parsedDefaults = generationDefaultsSchema.safeParse(user?.generationDefaults);
+    return {
       generationDefaults: parsedDefaults.success ? parsedDefaults.data : { text: null, image: null, video: null },
       textProviders: textProviders.map((provider) => ({
         id: provider.id,
@@ -2159,6 +2262,10 @@ export class AgentSessionsService {
         models: [...new Set([...stringArray(provider.discoveredModels), ...stringArray(provider.manualModels)])],
       })),
       comfyUiConfigs,
+      autoDl: {
+        enabled: autoDlConfig?.enabled === true,
+        models: Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([id, capability]) => ({ id, ...capability })),
+      },
     };
   }
 
@@ -2222,7 +2329,7 @@ export class AgentSessionsService {
   private directorTools(runtimeType: AgentSelection['runtimeProfile']['type'], supportsVision: boolean): DynamicToolSpec[] {
     if (runtimeType === 'responses') {
       return [
-        { type: 'function', name: 'canvas_inspect', description: '读取最新画布 revision 与完整可见图结构。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+        { type: 'function', name: 'canvas_inspect', description: '读取最新画布 revision、完整可见图结构，以及当前生图/生视频 Provider、配置和 AutoDL 合法模型标识。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
         { type: 'function', name: 'production_inspect', description: '读取项目、当前场景、指定组或节点的原始制作上下文、字段级有效值与来源。', inputSchema: this.jsonSchema(productionInspectInputSchema) },
         { type: 'function', name: 'production_update', description: '一次只更新 project、scene、group 或 node 中一个作用域的名称或制作上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。单节点差异直接写 node，不要求创建组。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) },
         { type: 'function', name: 'canvas_create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
@@ -2250,7 +2357,7 @@ export class AgentSessionsService {
         name: 'canvas',
         description: '检查、修改、校验并完成当前绑定项目的画布。',
         tools: [
-          { type: 'function', name: 'inspect', description: '读取最新画布 revision 与完整可见图结构。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+          { type: 'function', name: 'inspect', description: '读取最新画布 revision、完整可见图结构，以及当前生图/生视频 Provider、配置和 AutoDL 合法模型标识。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
           { type: 'function', name: 'create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
           { type: 'function', name: 'group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
           ...(supportsVision ? [{ type: 'function' as const, name: 'image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
@@ -2307,12 +2414,13 @@ export class AgentSessionsService {
       'MiniMax H3 视频工作流中的每个图片输入按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“<Subject N> is ... derived from <Picture N>”；两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
       '多参考 H3 的节点局部提示词依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。六段字段名以及镜头、动作、物理反应使用清晰英文，对白保留原语言。detailed_description 必须先写 0 秒已经成立的地点、站位、朝向、手中物与动静状态，再用连续、不重叠的时间段覆盖 config.durationSeconds，最后约 0.5 秒保持稳定终态；默认一个连续镜头、一个主运镜和一条主动作链，不得补前史、建立镜头、蒙太奇或其他地点转场。视觉风格与镜头语言基线由编译器注入，不在节点原始提示词中重复；retention_analysis 说明非 style 参考不转移原图画风。全能参考的 <Picture N> 不绑定具体时间，静态图片不是动作或运镜参考，只有 <Video N> motion 引用才提供时间运动参考。',
       '静态关键帧只提供构图与视觉状态，不自动等于视频首帧。0 秒状态以节点 productionContext.firstFrameBlocking 为准：先写动作开始前或上一镜 END_STATE 已经成立的静止/承接状态，再发生本镜动作；只有明确承接上一镜惯性时才允许从运动中开始。',
+      '每个新视频都显式填写 config.provider 及该 Provider 的模型/配置。用户明确指定 AutoDL 时，必须使用 provider=autodl 和 snapshot.autoDl.models 中的 autoDlModel，绝不能改用 ComfyUI、comfyUiConfigId 或 LibTV；AutoDL 未启用才向用户说明。用户明确指定其他 Provider 时同理，不得静默替换。',
       'AutoDL 模型没有 audio 输入或未实际连入 audio 引用时，不能要求模型继续、保留或同步指定原曲/音乐母版；non_diegetic_music 写 N/A，并注明母版音乐后期回铺，节点只生成必要的低电平叙事环境声。',
       `若一次创建超过 12 个原子操作，先用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'} 创建节点，再用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 和返回的真实 ID 补齐连线；只有共享变量确实需要组时才使用 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'}。临时 ID 绝不能跨工具调用复用。`,
       '组是共享变量的便利作用域，不是镜头、生成或校验前提。未分组的关键帧、视频与其他节点同样是有效生产拓扑。',
       `生产视频必须一次只落一镜：每次 ${runtimeType === 'responses' ? 'canvas_create/canvas_group' : 'canvas.create/canvas.group'} 最多创建一个 shot.keyframe 和对应一个 shot.video/camera.preview。写完该镜的 locationId、characterIds、首帧调度、完整时间段、单一动作链、唯一主运镜和稳定终态，再检查引用与连线，之后才创建下一镜。人物、场景和道具基础锚点可以先批量创建。`,
       '图片节点局部提示词只定义画面是什么（角色、场景、本镜构图、光线）；视频节点局部提示词只定义画面怎么动（动作、本镜运镜、时序与连续性限制）。最终编译提示词会分别继承共享视觉规则与镜头语言，不要在原始提示词中复写，也不要让二者互相发明新画风或新机位。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个镜头只连接实际使用的人物穿搭、场景区域和剧情物件；视频连接关键帧和这些直接锚点，不要把锚点的原始制作素材再次扇入视频。',
-      '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 aspectRatio、resolution 与符合剪辑节奏的 durationSeconds。视频支持 5–15 秒：短反应/插入镜头通常 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，12–15 秒只给确实需要完整长动作链的镜头；禁止统一写成 15 秒。竖屏短剧通常选择 9:16，但以用户目标为准。',
+      '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 provider、对应模型/配置、aspectRatio、resolution 与符合剪辑节奏的 durationSeconds。视频支持 5–15 秒：短反应/插入镜头通常 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，12–15 秒只给确实需要完整长动作链的镜头；禁止统一写成 15 秒。竖屏短剧通常选择 9:16，但以用户目标为准。',
       '绝不运行节点、调用生成 Provider、Shell、文件、数据库、网络或审批工具。',
       ...(supportsVision ? [`视觉事实确有必要，且素材快照/素材搜索及参考节点都没有可信 imageAnalysis 时，先调用 ${runtimeType === 'responses' ? 'canvas_image' : 'canvas.image'} 的 inspect；识别后用同一工具的 save 保存客观结果。不要改写节点提示词，也不要重复识别已有可信结果。`] : []),
       `新增节点一律使用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'}：一批新节点共享同一引用来源时可传一次 sourceNodeId；节点 prompt、content.template、content.mentions 或 productionContext 已引用的其他已有节点，即使未显式提交 edge.connect，服务端也会自动补齐无重复、无环的连线并推断视频引用角色。单次最多新建 6 个节点。`,
@@ -2332,7 +2440,7 @@ export class AgentSessionsService {
     storyApprovalRequired: boolean,
     storyApproved: boolean,
     approvedStoryProposal: AgentStoryProposal | undefined,
-    conversationHistory: Array<Record<string, unknown>> = [],
+    fallbackUserDirectives: string[] = [],
   ): string {
     const askToolName = runtimeType === 'responses' ? 'user_ask' : 'user.ask';
     const createToolName = runtimeType === 'responses' ? 'canvas_create' : 'canvas.create';
@@ -2347,7 +2455,7 @@ export class AgentSessionsService {
         : '用户已明确要求直接制作：可以跳过故事确认等待，但仍应自行判断是否委派只读子 Agent 做快速剧本审查，不得降低剧本和资产规划质量。';
     return JSON.stringify({
       request: prompt,
-      ...(conversationHistory.length ? { conversationHistory } : {}),
+      ...(fallbackUserDirectives.length ? { recoveryContext: { priorUserDirectives: fallbackUserDirectives } } : {}),
       contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
       storyWorkflowPolicy,
       ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
@@ -2357,7 +2465,41 @@ export class AgentSessionsService {
       referencedNodes,
       snapshot: context,
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
-      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一镜，每镜明确 locationId、实际 characterIds、初始调度、连续时间节拍、稳定终态与唯一主运镜或固定机位。让每个 shot.keyframe 通过 continuityKeys 和连线只消费本镜所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和本镜直接锚点，不递归连入锚点制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，并写出与 Provider 实际输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一镜，每镜明确 locationId、实际 characterIds、初始调度、连续时间节拍、稳定终态与唯一主运镜或固定机位。让每个 shot.keyframe 通过 continuityKeys 和连线只消费本镜所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和本镜直接锚点，不递归连入锚点制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，并写出与 Provider 实际输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。使用 AutoDL 时只从 snapshot.autoDl.models 选择 id，合法标识已经提供，不向用户索取内部模型标识。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+    });
+  }
+
+  private directorContinuationPrompt(
+    prompt: string,
+    context: AgentContextSnapshot,
+    referencedNodes: AgentReferencedNode[],
+    workflowKind: CanvasWorkflowKind,
+    storyApprovalRequired: boolean,
+    storyApproved: boolean,
+    approvedStoryProposal: AgentStoryProposal | undefined,
+  ): string {
+    return JSON.stringify({
+      request: prompt,
+      continuation: true,
+      contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
+      authoritativeState: {
+        canvasRevision: context.canvas.revision,
+        projectSettingsRevision: context.production.project.settingsRevision,
+        sceneId: context.production.scene.id,
+        sceneRevision: context.production.scene.revision,
+        workflowKind,
+        storyApprovalRequired,
+        storyApproved,
+        ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
+      },
+      generation: {
+        defaults: context.generationDefaults,
+        textProviders: context.textProviders,
+        comfyUiConfigs: context.comfyUiConfigs,
+        autoDl: context.autoDl,
+      },
+      referencedNodes,
+      instruction: '继续使用当前 Codex 持久线程中已经压缩和保留的任务上下文，不要重新执行已完成工作。数据库中的画布与制作设置是当前事实；写入前按需调用 canvas.inspect 或 production.inspect 核对最新状态。AutoDL 节点只能使用 generation.autoDl.models 中的 id；这些合法标识已经提供，不要再向用户索取内部模型标识。只处理本次新增请求，完成后调用 canvas.finish。',
     });
   }
 

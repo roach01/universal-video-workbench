@@ -35,6 +35,14 @@ export class RunsController {
     return this.runs.resumeQueue(user.id);
   }
 
+  @Get('runs/node-runtimes')
+  listNodeRuntimes(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('canvasId', new ZodValidationPipe(z.string().min(1))) canvasId: string,
+  ) {
+    return this.runs.listNodeRuntimes(user.id, canvasId);
+  }
+
   @Get('runs/:runId')
   detail(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
     return this.runs.detail(user.id, runId);

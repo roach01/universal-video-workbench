@@ -99,7 +99,7 @@ describe('AgentSessionStore', () => {
     };
     const resumed = {
       ...stopped, status: 'QUEUED', startRevision: 9, finalRevision: null, lease: 5, warnings: null,
-      directorThreadId: null, startedAt: null, finishedAt: null,
+      startedAt: null, finishedAt: null,
     };
     const transaction = {
       agentSession: {
@@ -123,10 +123,53 @@ describe('AgentSessionStore', () => {
     expect(transaction.agentSession.updateMany).toHaveBeenCalledWith({
       where: { id: 'session-1', userId: 'user-1', lease: 4, status: { in: ['STOPPED', 'SUCCEEDED', 'FAILED'] }, undoneAt: null },
       data: expect.objectContaining({
-        status: 'QUEUED', startRevision: 9, snapshotGraph: graph, lease: 5, finalRevision: null, directorThreadId: null, finishedAt: null,
+        status: 'QUEUED', startRevision: 9, snapshotGraph: graph, lease: 5, finalRevision: null, finishedAt: null,
       }),
     });
+    expect(transaction.agentSession.updateMany.mock.calls[0]?.[0].data).not.toHaveProperty('directorThreadId');
     expect(result).toMatchObject({ id: 'session-1', status: 'QUEUED', startRevision: 9, lease: 5, finalRevision: null });
+  });
+
+  it('loads workflow checkpoints without scanning streamed text deltas', async () => {
+    const createdAt = new Date('2026-09-03T08:00:00.000Z');
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentEvent: { findMany: vi.fn().mockResolvedValue([
+        { seq: 4, type: 'agent.completed', payload: { role: 'subagent' }, createdAt },
+      ]) },
+    };
+
+    const events = await new AgentSessionStore(prisma as never).listWorkflowEvents('user-1', 'session-1');
+
+    expect(prisma.agentEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        sessionId: 'session-1',
+        type: { in: ['agent.completed', 'agent.question', 'user.answer', 'agent.message'] },
+      },
+      orderBy: { seq: 'asc' },
+    });
+    expect(events).toEqual([{
+      seq: 4, type: 'agent.completed', payload: { role: 'subagent' }, createdAt: createdAt.toISOString(),
+    }]);
+  });
+
+  it('reads the latest Director context usage for compaction decisions', async () => {
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentEvent: { findMany: vi.fn().mockResolvedValue([{
+        payload: { role: 'director', totalTokens: 96_000, modelContextWindow: 128_000 },
+      }]) },
+    };
+
+    const usage = await new AgentSessionStore(prisma as never).latestContextUsage('user-1', 'session-1');
+
+    expect(prisma.agentEvent.findMany).toHaveBeenCalledWith({
+      where: { sessionId: 'session-1', type: 'agent.usage' },
+      orderBy: { seq: 'desc' },
+      select: { payload: true },
+      take: 20,
+    });
+    expect(usage).toEqual({ totalTokens: 96_000, modelContextWindow: 128_000 });
   });
 
   it('continues after manual canvas edits and preserves them as the next undo baseline', async () => {
