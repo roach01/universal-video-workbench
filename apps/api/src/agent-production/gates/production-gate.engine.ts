@@ -250,6 +250,30 @@ export class ProductionGateEngine {
           }
         }
       }
+      for (const [referenceIndex, reference] of bible.content.referenceAssignments.entries()) {
+        const targetPath = `content.referenceAssignments[${referenceIndex}].sourceId`;
+        if (reference.sourceKind === 'ASSET'
+          && (logicalContinuityKeys.has(reference.sourceId)
+            || Boolean(reference.continuityKey && reference.sourceId === reference.continuityKey))) {
+          add('CONTINUITY', 'PRODUCTION_LOGICAL_REFERENCE_IS_NOT_MEDIA', `AssetBible 把连续性键 ${reference.sourceId} 当成了真实素材 ID`, {
+            artifactId: bible.id,
+            targetPath,
+            suggestedFix: '移除该 referenceAssignment；生成锚点由 continuityKey 和锚点策略创建。ASSET 只能引用真实素材 ID。',
+          });
+        } else if (reference.sourceKind === 'ARTIFACT' && !selectedArtifactIdSet.has(reference.sourceId)) {
+          add('CONTINUITY', 'PRODUCTION_REFERENCE_ARTIFACT_MISSING', `AssetBible 引用了不在当前计划中的 Artifact ${reference.sourceId}`, {
+            artifactId: bible.id,
+            targetPath,
+            suggestedFix: '改用当前计划中真实存在的 Artifact ID。',
+          });
+        } else if (reference.sourceKind === 'CANVAS_NODE' && !existingReferenceNodeKeys.has(reference.sourceId)) {
+          add('CONTINUITY', 'PRODUCTION_REFERENCE_NODE_MISSING', `AssetBible 引用了不存在的现有画布节点 ${reference.sourceId}`, {
+            artifactId: bible.id,
+            targetPath,
+            suggestedFix: 'AssetBible referenceAssignments 只能引用当前画布已有节点；计划内生成锚点无需在这里自我引用。',
+          });
+        }
+      }
       if (edit) {
         const editShotIds = new Set(edit.content.shots.map((slot) => slot.shotId));
         const continuityShotIds = new Set<string>();
