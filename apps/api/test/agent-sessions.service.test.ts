@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { applyCanvasOperationBatch, type CanvasGraph } from '@uvb/contracts';
+import { productionCommitToolInputSchema } from '../src/agent-production/production-orchestration.service.js';
 import { AgentSessionsService, canvasWorkflowKind } from '../src/agent-sessions/agent-sessions.service.js';
 
 const storyProposal = {
@@ -99,6 +100,59 @@ describe('AgentSessionsService', () => {
 
     expect(instructions).toContain('routing.assignments 已按服务端依赖顺序排列');
     expect(instructions).toContain('STORY_EDITOR、EDITOR、CONTINUITY_DESIGNER');
+  });
+
+  it('keeps the session lease out of the model tool schema and injects it server-side', async () => {
+    const graph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const gateResult = { valid: true, issues: [] };
+    const mutation = { planId: 'plan-1', planHash: 'a'.repeat(64), compileHash: 'b'.repeat(64), baseRevision: 0 };
+    const store = {
+      appendSessionEvent: vi.fn().mockResolvedValue(undefined),
+      inspectProductionCompilation: vi.fn().mockResolvedValue({
+        canvasRevision: 0, settingsRevision: 0, graph, projectContext: {}, sceneContext: {},
+      }),
+      saveProductionPreview: vi.fn().mockResolvedValue({
+        receipt: {
+          requestId: 'preview-1', sessionId: 'session-1', planId: 'plan-1',
+          planHash: 'a'.repeat(64), compileHash: 'b'.repeat(64), baseRevision: 0,
+          expiresAt: '2026-09-04T00:10:00.000Z',
+        },
+        gateResult, summary: {}, stableKeyMap: {}, warnings: [], requiresApproval: false,
+      }),
+    };
+    const production = {
+      prepareCanvasMutation: vi.fn().mockResolvedValue({ gateResult, mutation, graph }),
+    };
+    const service = new AgentSessionsService(
+      store as never, {} as never, {} as never, {} as never, {} as never, undefined, production as never,
+    );
+    const invokeTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+    const binding = { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 };
+    const toolInput = {
+      mode: 'preview', requestId: 'preview-1', planId: 'plan-1', planHash: 'a'.repeat(64), baseRevision: 0,
+    };
+
+    expect(productionCommitToolInputSchema.safeParse(toolInput).success).toBe(true);
+    expect(productionCommitToolInputSchema.safeParse({ ...toolInput, lease: 3 }).success).toBe(false);
+    await invokeTool(
+      binding,
+      'canvas.commitProductionPlan',
+      toolInput,
+      { threadId: 'director', turnId: 'turn-1', callId: 'preview-1' },
+      {
+        finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set<string>(),
+        productionPlanMode: 'on', productionPlan: { id: 'plan-1', routing: { profile: 'MULTI_SHOT' } },
+      },
+    );
+
+    expect(store.saveProductionPreview).toHaveBeenCalledWith(
+      binding,
+      { ...toolInput, lease: 3 },
+      mutation,
+      gateResult,
+    );
   });
 
   it('stores model token usage with the matching Director turn', async () => {

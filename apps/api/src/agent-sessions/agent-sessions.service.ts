@@ -998,7 +998,8 @@ export class AgentSessionsService {
         if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
         }
-        const input = productionCommitToolInputSchema.parse(args);
+        const toolInput = productionCommitToolInputSchema.parse(args);
+        const input = { ...toolInput, lease: binding.lease };
         const context = await this.store.inspectProductionCompilation(binding);
         const prepared = await this.production.prepareCanvasMutation({
           userId: binding.userId,
@@ -2720,7 +2721,7 @@ export class AgentSessionsService {
           { type: 'function' as const, name: 'production_prepare_assignment', description: '签发并运行一个应用托管的隔离专业角色任务；调用会等待其结构化输出通过 JSON Schema 并入库，再返回 Artifact 或 Review ID。Root Director 不得为该任务另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
           { type: 'function' as const, name: 'production_accept_artifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
           { type: 'function' as const, name: 'production_adopt_plan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
-          { type: 'function' as const, name: 'canvas_commit_production_plan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash、baseRevision 和 lease 执行一次原子 commit。不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) },
+          { type: 'function' as const, name: 'canvas_commit_production_plan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash 和 baseRevision 执行一次原子 commit。当前 Session 租约由服务端注入，不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) },
         ] : []),
         ...(!authoritativeCompiler ? [
           { type: 'function' as const, name: 'canvas_create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
@@ -2756,7 +2757,7 @@ export class AgentSessionsService {
         description: '检查、修改、校验并完成当前绑定项目的画布。',
         tools: [
           { type: 'function', name: 'inspect', description: '读取最新画布 revision、完整可见图结构，以及当前生图/生视频 Provider、配置和 AutoDL 合法模型标识。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          ...(productionPlanActive ? [{ type: 'function' as const, name: 'commitProductionPlan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash、baseRevision 和 lease 执行一次原子 commit。不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) }] : []),
+          ...(productionPlanActive ? [{ type: 'function' as const, name: 'commitProductionPlan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash 和 baseRevision 执行一次原子 commit。当前 Session 租约由服务端注入，不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) }] : []),
           ...(!authoritativeCompiler ? [
             { type: 'function' as const, name: 'create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
             { type: 'function' as const, name: 'group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
@@ -2807,7 +2808,7 @@ export class AgentSessionsService {
         `全部当前 Artifact 经独立 Critic 审查并处置问题后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
         `随后调用 ${tool('canvas_commit_production_plan', 'canvas.commitProductionPlan')} mode=preview。只依据返回的 GateIssue 修订；不要手工计算节点 ID、连线、mention、H3 媒体编号或拆批。`,
         '若 preview.requiresApproval=true，使用 user.ask 明确展示删除、覆盖或结果失效风险并等待用户批准；不得绕过。纯新增且门禁通过可直接 commit。',
-        'commit 必须复用成功预览的 requestId、planId、planHash、compileHash、baseRevision 和当前 lease；提交只编排画布，不运行节点，不调用生图/生视频 Provider。',
+        'commit 必须复用成功预览的 requestId、planId、planHash、compileHash 和 baseRevision；当前 Session 租约由服务端注入。提交只编排画布，不运行节点，不调用生图/生视频 Provider。',
         `提交成功后调用 ${tool('canvas_finish', 'canvas.finish')} 完成本轮；失败时保留画布不变并根据稳定错误码修订相应 Artifact。`,
         '每次调用工具或委派前用 1–3 句简短 Markdown 告诉用户当前目标；只公开可核查结果，不公开隐藏推理、内部完整任务提示词或密钥。',
       ].join('\n');
