@@ -166,7 +166,7 @@ describe('ProductionPlanCompiler', () => {
     const second = compiler.compile(input);
 
     expect(second).toEqual(first);
-    expect(first.mutation.compileHash).toBe('8b7f99faff1a473b44892276b8f8f849131c614e7e51a46d9f09a8e4b783b50e');
+    expect(first.mutation.compileHash).toBe('8083256a5f22529a660eb0a1ffd0db37c2a615a8f1e719f7463429e7dccc3c31');
     expect(first.mutation.summary).toMatchObject({ createNodes: 5, updateNodes: 0, deleteNodes: 0, shotCount: 1, totalDurationMs: 5_000, destructive: false });
     expect(first.mutation.summary.timeline).toEqual([{
       shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000,
@@ -197,6 +197,33 @@ describe('ProductionPlanCompiler', () => {
     expect(Object.values(second.mutation.stableKeyMap).sort()).toEqual(Object.values(first.mutation.stableKeyMap).sort());
     expect(second.graph.nodes).toHaveLength(first.graph.nodes.length);
   });
+
+  it('keeps shot keyframe prompts attached to shots when they reference generated anchors', () => {
+    const compiler = new ProductionPlanCompiler();
+    const source = fixture();
+    const artifacts = source.artifacts.map((artifact) => {
+      if (artifact.kind !== 'PROMPT_PACKAGE' || artifact.content.mediaType !== 'IMAGE') return artifact;
+      const content = {
+        ...artifact.content,
+        references: [
+          { sourceKind: 'CANVAS_NODE' as const, sourceId: 'asset:character:char-key', role: 'subject' as const, continuityKey: 'char-key', description: '信使身份锚点' },
+          { sourceKind: 'CANVAS_NODE' as const, sourceId: 'asset:location:loc-key', role: 'scene' as const, continuityKey: 'loc-key', description: '雨巷场景锚点' },
+        ],
+      };
+      return { ...artifact, content, contentHash: hashProductionValue(content) };
+    }) as ProductionArtifactV1[];
+
+    const compiled = compiler.compile({ ...source, artifacts, capabilities: new ProductionCapabilityRegistry().list() });
+    const characterAnchor = compiled.graph.nodes.find((node) => node.type === 'generate.image' && node.config.productionRole === 'character.turnaround');
+    const keyframe = compiled.graph.nodes.find((node) => node.type === 'generate.image' && node.config.productionRole === 'shot.keyframe');
+    if (!characterAnchor || characterAnchor.type !== 'generate.image' || !keyframe || keyframe.type !== 'generate.image') {
+      throw new Error('missing compiled image nodes');
+    }
+    expect(characterAnchor.config.prompt).toContain('制作正面、侧面、背面三视图');
+    expect(characterAnchor.config.prompt).not.toContain('交接前一刻的静态关键画面');
+    expect(keyframe.config.prompt).toContain('交接前一刻的静态关键画面');
+    expect(keyframe.config.content?.mentions).toHaveLength(2);
+  });
 });
 
 describe('ProductionGateEngine', () => {
@@ -210,6 +237,51 @@ describe('ProductionGateEngine', () => {
     });
 
     expect(result).toEqual({ valid: true, issues: [] });
+  });
+
+  it('rejects dangling scene ids and logical continuity keys disguised as media references', () => {
+    const source = gateFixture();
+    const artifacts = source.artifacts.map((artifact) => {
+      if (artifact.kind === 'ASSET_BIBLE') {
+        const content = {
+          ...artifact.content,
+          costumes: [{
+            id: 'costume-1', continuityKey: 'costume-key', characterId: 'char-1', sceneIds: ['scene-missing'],
+            description: '深色雨衣', carriedItems: [], source: { sourceKind: 'GENERATED_ANCHOR' as const, sourceId: null, facts: [] }, turnaroundRequired: false,
+          }],
+          props: [{
+            id: 'prop-1', continuityKey: 'prop-key', name: '信封', sceneIds: ['scene-missing'], crossShot: false,
+            interactive: false, closeUp: false, stateful: false, fixedStructure: '', scale: '', state0: '', state1: '', triggerAction: '',
+          }],
+        };
+        return { ...artifact, content, contentHash: hashProductionValue(content) };
+      }
+      if (artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO') {
+        const content = {
+          ...artifact.content,
+          references: [
+            { sourceKind: 'ASSET' as const, sourceId: 'char-key', role: 'subject' as const, continuityKey: 'char-key', description: '逻辑身份键，不是真实素材' },
+            { sourceKind: 'ARTIFACT' as const, sourceId: 'shot:shot-1:keyframe', role: 'keyframe' as const, continuityKey: null, description: '错误地把计划节点当 Artifact' },
+          ],
+        };
+        return { ...artifact, content, contentHash: hashProductionValue(content) };
+      }
+      return artifact;
+    }) as ProductionArtifactV1[];
+    const { compiled: _compiled, ...withoutCompiled } = source;
+    const result = new ProductionGateEngine().evaluate({
+      ...withoutCompiled,
+      artifacts,
+      canvasRevision: 0,
+      settingsRevision: 0,
+      capabilityRevision: new ProductionCapabilityRegistry().revision(),
+    });
+    const codes = new Set(result.issues.map((issue) => issue.code));
+
+    expect(codes).toContain('PRODUCTION_COSTUME_SCENE_MISSING');
+    expect(codes).toContain('PRODUCTION_PROP_SCENE_MISSING');
+    expect(codes).toContain('PRODUCTION_LOGICAL_REFERENCE_IS_NOT_MEDIA');
+    expect(codes).toContain('PRODUCTION_REFERENCE_ARTIFACT_MISSING');
   });
 
   it('rejects spoofed role completion, stale baselines and non-replayable output', () => {

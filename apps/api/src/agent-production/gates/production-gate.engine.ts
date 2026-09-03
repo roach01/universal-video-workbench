@@ -127,6 +127,34 @@ export class ProductionGateEngine {
       .filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => artifact.kind === 'SHOT_PLAN')
       .sort((left, right) => left.content.order - right.content.order || left.id.localeCompare(right.id));
     const prompts = selected.filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'PROMPT_PACKAGE' }> => artifact.kind === 'PROMPT_PACKAGE');
+    const logicalContinuityKeys = new Set([
+      ...(bible?.content.characters.map((entry) => entry.continuityKey) ?? []),
+      ...(bible?.content.costumes.map((entry) => entry.continuityKey) ?? []),
+      ...(bible?.content.locations.map((entry) => entry.continuityKey) ?? []),
+      ...(bible?.content.props.map((entry) => entry.continuityKey) ?? []),
+    ]);
+    const plannedReferenceNodeKeys = new Set<string>([
+      ...shots.flatMap((shot) => [
+        `shot:${shot.content.shotId}:keyframe`,
+        `shot:${shot.content.shotId}:video`,
+        ...(shot.content.cameraPreview.required ? [`shot:${shot.content.shotId}:camera-preview`] : []),
+      ]),
+      ...(bible?.content.characters.flatMap((entry) => (
+        entry.needsBaseTurnaround
+          && (entry.identitySource.sourceKind === 'GENERATED_ANCHOR' || !entry.identitySource.sourceId)
+          ? [`asset:character:${entry.continuityKey}`]
+          : []
+      )) ?? []),
+      ...(bible?.content.costumes.flatMap((entry) => entry.turnaroundRequired
+        ? [`asset:costume:${entry.continuityKey}`]
+        : []) ?? []),
+      ...(bible?.content.locations.map((entry) => `asset:location:${entry.continuityKey}`) ?? []),
+      ...(bible?.content.props.flatMap((entry) => entry.crossShot || entry.interactive || entry.closeUp || entry.stateful
+        ? [`asset:prop:${entry.continuityKey}`]
+        : []) ?? []),
+    ]);
+    const existingReferenceNodeKeys = new Set(input.graph.nodes.flatMap((node) => [node.id, ...(node.stableKey ? [node.stableKey] : [])]));
+    const selectedArtifactIdSet = new Set(selectedIds);
 
     if (storyApprovalRequired(plan)) {
       if (!story) add('APPROVAL', 'PRODUCTION_STORY_REQUIRED', '故事制片档位缺少 Story Artifact');
@@ -200,6 +228,28 @@ export class ProductionGateEngine {
       ]);
       const locationIds = new Set(bible.content.locations.map((entry) => entry.sceneLocationId));
       const characterIds = new Set(bible.content.characters.map((entry) => entry.id));
+      for (const [index, costume] of bible.content.costumes.entries()) {
+        for (const [sceneIndex, sceneId] of costume.sceneIds.entries()) {
+          if (!locationIds.has(sceneId)) {
+            add('CONTINUITY', 'PRODUCTION_COSTUME_SCENE_MISSING', `服装 ${costume.id} 引用了不存在的场景 ${sceneId}`, {
+              artifactId: bible.id,
+              targetPath: `content.costumes[${index}].sceneIds[${sceneIndex}]`,
+              suggestedFix: '逐字使用 AssetBible.locations[].sceneLocationId。',
+            });
+          }
+        }
+      }
+      for (const [index, prop] of bible.content.props.entries()) {
+        for (const [sceneIndex, sceneId] of prop.sceneIds.entries()) {
+          if (!locationIds.has(sceneId)) {
+            add('CONTINUITY', 'PRODUCTION_PROP_SCENE_MISSING', `道具 ${prop.id} 引用了不存在的场景 ${sceneId}`, {
+              artifactId: bible.id,
+              targetPath: `content.props[${index}].sceneIds[${sceneIndex}]`,
+              suggestedFix: '逐字使用 AssetBible.locations[].sceneLocationId。',
+            });
+          }
+        }
+      }
       if (edit) {
         const editShotIds = new Set(edit.content.shots.map((slot) => slot.shotId));
         const continuityShotIds = new Set<string>();
@@ -262,6 +312,34 @@ export class ProductionGateEngine {
       if (!imagePrompts.length) add('PROMPT', 'PRODUCTION_KEYFRAME_PROMPT_REQUIRED', `镜头 ${shot.content.shotId} 缺少 IMAGE PromptPackage`, { artifactId: shot.id });
     }
     for (const prompt of prompts) {
+      for (const [referenceIndex, reference] of prompt.content.references.entries()) {
+        const targetPath = `content.references[${referenceIndex}].sourceId`;
+        if (reference.sourceKind === 'ASSET'
+          && (logicalContinuityKeys.has(reference.sourceId)
+            || Boolean(reference.continuityKey && reference.sourceId === reference.continuityKey))) {
+          add('PROMPT', 'PRODUCTION_LOGICAL_REFERENCE_IS_NOT_MEDIA', `PromptPackage 把连续性键 ${reference.sourceId} 当成了真实素材 ID`, {
+            artifactId: prompt.id,
+            targetPath,
+            suggestedFix: '若 AssetBible 要求生成该锚点，改用 sourceKind=CANVAS_NODE 与 asset:<type>:<continuityKey>；否则移除 reference，并把连续性事实保留在 authored 字段。',
+          });
+        } else if (reference.sourceKind === 'ARTIFACT' && !selectedArtifactIdSet.has(reference.sourceId)) {
+          add('PROMPT', 'PRODUCTION_REFERENCE_ARTIFACT_MISSING', `PromptPackage 引用了不在当前计划中的 Artifact ${reference.sourceId}`, {
+            artifactId: prompt.id,
+            targetPath,
+            suggestedFix: reference.sourceId.startsWith('shot:')
+              ? '计划内关键帧必须使用 sourceKind=CANVAS_NODE 与 shot:<shotId>:keyframe。'
+              : '改用当前计划中真实存在的 Artifact ID。',
+          });
+        } else if (reference.sourceKind === 'CANVAS_NODE'
+          && !existingReferenceNodeKeys.has(reference.sourceId)
+          && !plannedReferenceNodeKeys.has(reference.sourceId)) {
+          add('PROMPT', 'PRODUCTION_REFERENCE_NODE_MISSING', `PromptPackage 引用了不存在且不会由本计划创建的节点 ${reference.sourceId}`, {
+            artifactId: prompt.id,
+            targetPath,
+            suggestedFix: '使用现有节点 id/stableKey，或本计划定义的 asset:<type>:<continuityKey> / shot:<shotId>:keyframe。',
+          });
+        }
+      }
       if (prompt.content.mediaType === 'IMAGE') {
         if (H3_TAG_OR_SECTION.test(prompt.content.authoredPrompt)) {
           add('PROMPT', 'PRODUCTION_IMAGE_PROMPT_CONTAINS_VIDEO_SYNTAX', '图片 PromptPackage 不能包含 H3 标签或六段字段', { artifactId: prompt.id, targetPath: 'content.authoredPrompt' });
