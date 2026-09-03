@@ -65,6 +65,8 @@ describe('AgentSessionsService', () => {
     }).messageChangesProductionPlan.bind(service);
 
     expect(messageChangesProductionPlan('继续生成剩下的镜头')).toBe(false);
+    expect(messageChangesProductionPlan('继续完成当前计划，不修改原始需求。请根据最新 Review 和 GateIssue 修正问题并完成预览与提交，不要从头新建计划。')).toBe(false);
+    expect(messageChangesProductionPlan('继续当前计划，但把第 2 镜头的运镜改成固定机位')).toBe(true);
     expect(messageChangesProductionPlan('把第 3 镜头的运镜改成固定机位')).toBe(true);
     expect(messageChangesProductionPlan('新增屋顶钥匙这个道具锚点')).toBe(true);
   });
