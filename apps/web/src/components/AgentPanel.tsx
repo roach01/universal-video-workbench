@@ -19,7 +19,9 @@ import { ArrowLeft, Bot, ChevronRight, CircleAlert, History, LoaderCircle, Messa
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { AgentEventStreamState } from '../lib/agent-events';
+import { buildProductionPanelState } from '../lib/production-plan-events';
 import type { WorkflowNode } from '../types';
+import ProductionPlanPanel from './ProductionPlanPanel';
 import RichTextEditor from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
 
@@ -83,7 +85,7 @@ function mentionText(content: RichTextContent, nodes: WorkflowNode[]): string {
 }
 
 const statusLabels: Record<AgentSessionDto['status'], string> = {
-  QUEUED: '已排队', PLANNING: '正在规划', RUNNING: '正在修改画布', REVIEWING: '连续性复核',
+  QUEUED: '已排队', PLANNING: '正在规划', RUNNING: '正在处理', REVIEWING: '正在独立复核',
   STOPPING: '正在停止', STOPPED: '已停止', SUCCEEDED: '已完成', FAILED: '失败',
 };
 const roleLabels: Record<string, string> = {
@@ -365,7 +367,8 @@ function TimelineEvent({ event, answer, onOpenAgent }: { event: AgentEventDto; a
     const answerPayload = record(answer?.payload);
     const answerText = typeof answerPayload.answer === 'string' ? answerPayload.answer : '';
     const action = answerPayload.action;
-    const state = answered ? action === 'approve' ? '已确认' : action === 'revise' ? '需调整' : '已回答' : '等待你';
+    const destructive = parsed.data.purpose === 'destructive-approval';
+    const state = answered ? action === 'approve' ? destructive ? '已授权' : '已确认' : action === 'revise' ? destructive ? '已拒绝' : '需调整' : '已回答' : '等待你';
     return <article className={`agent-timeline-event agent-timeline-question${answered ? ' answered' : ''}`}><Bot size={12} /><div className="agent-event-copy"><strong>{parsed.data.header}</strong><span>{parsed.data.question}</span>{answered && parsed.data.proposal && <StoryProposalCard proposal={parsed.data.proposal} label={action === 'approve' ? '已确认剧本方案' : '待修改剧本方案'} />}{answered && answerText && <span className="agent-question-answer"><strong>你</strong><span>{answerText}</span>{answer && <EventStamp event={answer} />}</span>}</div><small className="agent-question-state">{state}</small><EventStamp event={event} /></article>;
   }
   if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'tool.failed') {
@@ -543,8 +546,9 @@ function AgentQuestionComposer({
     }
   };
   const storyApproval = question.purpose === 'story-approval' && question.proposal;
-  return <section className="agent-question-composer" aria-label="Agent 对齐问题">
-    <div className="agent-question-heading"><span>{question.header}</span><strong>{question.question}</strong><small>选择或提交回答前，Agent 将保持暂停</small></div>
+  const destructiveApproval = question.purpose === 'destructive-approval';
+  return <section className={`agent-question-composer${destructiveApproval ? ' destructive' : ''}`} aria-label="Agent 对齐问题">
+    <div className="agent-question-heading"><span>{question.header}</span><strong>{question.question}</strong><small>{destructiveApproval ? '确认前不会删除、覆盖或使现有结果失效' : '选择或提交回答前，Agent 将保持暂停'}</small></div>
     {storyApproval && <StoryProposalCard proposal={question.proposal!} label="待确认剧本方案" />}
     <div className="agent-question-options" aria-label="回答选项">{question.options.map((option) => <button
       key={option.id}
@@ -566,7 +570,7 @@ function AgentQuestionComposer({
       ><strong>用户作答</strong><small>以上选项都不准确时，输入你自己的答案</small></button> : <div className="agent-question-custom-option">
         <div><strong>用户作答</strong><small>这条内容将作为当前问题的唯一回答提交</small></div>
         <div className="agent-question-own-answer">
-          <textarea aria-label="自己回答" value={text} disabled={locked} placeholder={storyApproval ? '说明希望怎么修改，或补充新的要求…' : '输入你自己的回答…'} onChange={(event) => setText(event.target.value)} />
+          <textarea aria-label="自己回答" value={text} disabled={locked} placeholder={storyApproval ? '说明希望怎么修改，或补充新的要求…' : destructiveApproval ? '说明哪些现有内容不能删除或覆盖…' : '输入你自己的回答…'} onChange={(event) => setText(event.target.value)} />
         <button type="button" aria-label="提交自定义回答" aria-busy={submitting === 'custom'} disabled={locked || !text.trim()} onClick={() => {
           const answer = text.trim();
           if (answer) submit('custom', { questionId: question.id, kind: 'text', text: answer });
@@ -641,6 +645,7 @@ export default function AgentPanel({
   const selectedBrainKey = brainOptions.some((option) => option.key === brainKey) ? brainKey : defaultBrainKey;
   const selectedBrain = brainOptions.find((option) => option.key === selectedBrainKey)?.brain;
   const timeline = useMemo(() => buildTimeline(events), [events]);
+  const productionPlan = useMemo(() => buildProductionPanelState(events), [events]);
   const selectedTrace = useMemo(() => selectedAgentId ? buildAgentTrace(events, selectedAgentId) : null, [events, selectedAgentId]);
   const pendingQuestion = useMemo(() => findPendingQuestion(events), [events]);
   const latestEvent = events.reduce<AgentEventDto | undefined>((latest, event) => {
@@ -753,7 +758,7 @@ export default function AgentPanel({
     <div className="agent-empty">
       <span><Bot size={22} /></span>
       <h3>让 Agent 直接编排画布</h3>
-      <p>Agent 会渐进添加和调整节点，但不会执行节点。开始后仍可随时停止。</p>
+      <p>复杂制作会先分工、评审和预览，再一次性写入画布；普通小修改直接处理。不会自动运行生成节点。</p>
       <label className="agent-brain-field"><span>智能体大脑</span><AppSelect ariaLabel="智能体大脑" value={selectedBrainKey} onValueChange={(value) => {
         setBrainKey(value);
         const brain = brainOptions.find((option) => option.key === value)?.brain;
@@ -784,6 +789,7 @@ export default function AgentPanel({
     }}>
       {selectedTrace ? <AgentTraceDetail trace={selectedTrace} onBack={() => { setSelectedAgentId(null); followStreamRef.current = true; }} /> : <>
         <article className="agent-request agent-user-message"><header><strong>你</strong><small>任务</small></header><p>{session.prompt}</p></article>
+        {productionPlan && <ProductionPlanPanel state={productionPlan} />}
         {timeline.length > 0 && <div className="agent-timeline-wrap">
           <div className="agent-timeline-heading"><span>主对话</span></div>
           <div className="agent-timeline agent-transcript" aria-label="Agent 主对话">{timeline.map((item) => item.kind === 'message'

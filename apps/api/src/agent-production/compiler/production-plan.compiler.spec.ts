@@ -164,8 +164,9 @@ describe('ProductionPlanCompiler', () => {
     const second = compiler.compile(input);
 
     expect(second).toEqual(first);
-    expect(first.mutation.compileHash).toBe('3069f925b4f4b3993256f8b516231959743fdd7da0162507c383ed2d251d854d');
+    expect(first.mutation.compileHash).toBe('426c31013394aa5e8c7f4facf03e3afa4a4e55aa1447100aa96cf4e2cc54b743');
     expect(first.mutation.summary).toMatchObject({ createNodes: 5, updateNodes: 0, deleteNodes: 0, shotCount: 1, totalDurationMs: 5_000, destructive: false });
+    expect(first.mutation.summary.timeline).toEqual([{ shotId: 'shot-1', startMs: 0, endMs: 5_000, durationMs: 5_000 }]);
     expect(first.graph.nodes.filter((node) => node.type === 'input.text')).toHaveLength(1);
     expect(first.graph.nodes.filter((node) => node.type === 'generate.image').map((node) => node.config.productionRole).sort()).toEqual([
       'character.turnaround', 'scene.anchor', 'shot.keyframe',
