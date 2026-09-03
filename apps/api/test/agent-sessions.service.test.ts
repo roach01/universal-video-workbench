@@ -204,6 +204,20 @@ describe('AgentSessionsService', () => {
     expect(runtime.runTurn).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 45 * 60_000 }));
   });
 
+  it('compacts production Directors at an absolute token cap even with a very large model window', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const shouldCompact = (service as unknown as {
+      shouldCompactDirectorContext: (
+        usage: { totalTokens: number; modelContextWindow: number },
+        mode: 'off' | 'shadow' | 'on',
+      ) => boolean;
+    }).shouldCompactDirectorContext.bind(service);
+
+    expect(shouldCompact({ totalTokens: 147_774, modelContextWindow: 996_147 }, 'on')).toBe(true);
+    expect(shouldCompact({ totalTokens: 147_774, modelContextWindow: 996_147 }, 'off')).toBe(false);
+    expect(shouldCompact({ totalTokens: 96_000, modelContextWindow: 128_000 }, 'off')).toBe(true);
+  });
+
   it('runs typed production roles in an app-owned leaf thread and returns only validated artifact ids', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const runtime = {

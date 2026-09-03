@@ -64,6 +64,7 @@ import { AgentSessionStore, type AgentToolBinding, type ProductionPreviewResult 
 
 const emptyToolInputSchema = z.object({}).strict();
 const NATIVE_COMPACTION_THRESHOLD = 0.75;
+const PRODUCTION_DIRECTOR_COMPACTION_TOKEN_CAP = 100_000;
 const DEFAULT_DIRECTOR_TURN_TIMEOUT_MS = 15 * 60_000;
 const PRODUCTION_DIRECTOR_TURN_TIMEOUT_MS = 45 * 60_000;
 const assetSearchInputSchema = z.object({
@@ -764,9 +765,7 @@ export class AgentSessionsService {
 
       if (resumedDurableThread) {
         const usage = await this.store.latestContextUsage(userId, sessionId);
-        if (usage
-          && usage.modelContextWindow > 0
-          && usage.totalTokens >= usage.modelContextWindow * NATIVE_COMPACTION_THRESHOLD) {
+        if (usage && this.shouldCompactDirectorContext(usage, productionPlanMode)) {
           await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
             role: 'orchestrator', state: 'context_compacting', message: '上下文较长，正在使用 Codex 原生压缩',
           });
@@ -3027,6 +3026,18 @@ export class AgentSessionsService {
 
   private agentProgressMessage(): string {
     return '正在分析下一步画布修改';
+  }
+
+  private shouldCompactDirectorContext(
+    usage: { totalTokens: number; modelContextWindow: number },
+    productionPlanMode: ProductionPlanFeatureMode,
+  ): boolean {
+    if (usage.modelContextWindow <= 0) return false;
+    const fractionalLimit = usage.modelContextWindow * NATIVE_COMPACTION_THRESHOLD;
+    const tokenLimit = productionPlanMode === 'on'
+      ? Math.min(fractionalLimit, PRODUCTION_DIRECTOR_COMPACTION_TOKEN_CAP)
+      : fractionalLimit;
+    return usage.totalTokens >= tokenLimit;
   }
 
   private roleDisplayName(): string {
