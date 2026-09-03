@@ -15,11 +15,22 @@ describe('AutoDL contracts', () => {
       'minimax_h3_lightx2v_v5_15s',
       'minimax_h3_lightx2v_v5',
     ]);
-    expect(autoDlConfigSchema.parse({
+    const parsed = autoDlConfigSchema.parse({
       id: 'autodl-1', apiTokenHint: '••••1234', enabled: true,
       models: Object.keys(AUTO_DL_MODEL_CAPABILITIES),
       createdAt: '2026-09-02T00:00:00.000Z', updatedAt: '2026-09-02T00:00:00.000Z',
-    }).models).toHaveLength(3);
+    });
+    expect(parsed.models).toHaveLength(3);
+    expect(parsed.tokenCount).toBe(1);
+    expect(parsed.apiTokenHints).toEqual([]);
+
+    const multiTokenConfig = autoDlConfigSchema.parse({
+      id: 'autodl-2', apiTokenHint: '••••1234 (+2)', tokenCount: 3, apiTokenHints: ['••••1234', '••••5678', '••••9999'],
+      enabled: true, models: Object.keys(AUTO_DL_MODEL_CAPABILITIES),
+      createdAt: '2026-09-02T00:00:00.000Z', updatedAt: '2026-09-02T00:00:00.000Z',
+    });
+    expect(multiTokenConfig.tokenCount).toBe(3);
+    expect(multiTokenConfig.apiTokenHints).toHaveLength(3);
   });
 
   it('maps workbench video settings to the official AutoDL resolution labels', () => {

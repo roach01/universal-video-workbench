@@ -2431,15 +2431,21 @@ export type ImageProviderConfigDto = z.infer<typeof imageProviderConfigSchema>;
 
 export const autoDlApiTokenSchema = z.string().trim().min(1).max(2_000);
 export const updateAutoDlConfigInputSchema = z.object({
-  apiToken: autoDlApiTokenSchema.optional(),
+  apiToken: z.string().trim().min(1).max(50_000).optional(),
+  apiTokens: z.array(autoDlApiTokenSchema).min(1).max(100).optional(),
   enabled: z.boolean(),
 });
 export type UpdateAutoDlConfigInput = z.infer<typeof updateAutoDlConfigInputSchema>;
-export const testAutoDlConnectionInputSchema = z.object({ apiToken: autoDlApiTokenSchema.optional() });
+export const testAutoDlConnectionInputSchema = z.object({
+  apiToken: z.string().trim().min(1).max(50_000).optional(),
+  apiTokens: z.array(autoDlApiTokenSchema).min(1).max(100).optional(),
+});
 export type TestAutoDlConnectionInput = z.infer<typeof testAutoDlConnectionInputSchema>;
 export const autoDlConfigSchema = z.object({
   id: idSchema,
   apiTokenHint: z.string(),
+  apiTokenHints: z.array(z.string()).default([]).optional(),
+  tokenCount: z.number().int().min(1).default(1).optional(),
   enabled: z.boolean(),
   models: z.array(autoDlModelSchema).length(3),
   createdAt: z.string(),

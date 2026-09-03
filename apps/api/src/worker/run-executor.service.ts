@@ -42,7 +42,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PromptOptimizationsService } from '../prompt-optimizations/prompt-optimizations.service.js';
 import { ImageProviderService } from '../providers/image-provider.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
-import { AutoDlService } from '../providers/autodl.service.js';
+import { AutoDlService, type AutoDlVideoInput } from '../providers/autodl.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
 import { selectVideoInputNodeIds } from '../runs/run-selection.js';
 import { TextProviderService } from '../providers/text-provider.service.js';
@@ -709,94 +709,130 @@ export class RunExecutorService {
         : '当前 AutoDL 模型不支持参考音频', HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const connection = await this.autoDlConfig.resolve(run.userId);
-    const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
-    const generationCount = node.config.generationCount ?? 1;
-    const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
-    await this.recordInput(state.id, {
-      prompt: content,
-      ...(providerPrompt !== content ? { providerPrompt } : {}),
-      provider: 'autodl',
-      model: autoDlModel,
-      durationSeconds: node.config.durationSeconds,
-      aspectRatio: node.config.aspectRatio,
-      resolution,
-      providerResolution,
-      generationCount,
-      dimensions: outputDimensions,
-      mediaAssetIds: groupedIds,
-    });
-    const progress = await this.recoverMediaProgress(state, 'VIDEO');
-    const assetIds = [...progress.assetIds];
-    let completedDraws = progress.completedDraws;
-    const output = () => ({
-      kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
-      dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
-    });
-    if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
-    let assetBaseName: string | undefined;
-    while (completedDraws < generationCount) {
-      let taskId = state.providerTaskId;
-      if (!taskId) {
-        const providerReferences = async (assetIds: string[]) => Promise.all(assetIds.map(async (assetId) => ({
-          value: await this.assets.createProviderReference(run.userId, assetId),
-          sizeBytes: Number(byId.get(assetId)!.size),
-        })));
-        const [imageReferences, audioReferences] = await Promise.all([
-          providerReferences(groupedIds.image),
-          providerReferences(groupedIds.audio),
-        ]);
-        assertAutoDlInlineReferenceLimit([...imageReferences, ...audioReferences]);
-        await this.markSubmitting(state.id, 'autodl');
-        taskId = await this.autoDl.submit(connection.apiToken, {
-          model: autoDlModel,
-          prompt: providerPrompt,
-          durationSeconds: node.config.durationSeconds,
-          resolution: providerResolution,
-          imageUrls: imageReferences.map((reference) => reference.value),
-          audioUrls: audioReferences.map((reference) => reference.value),
-        });
-        const pendingOutput = { ...output(), _completedDraws: completedDraws };
-        await this.prisma.nodeRun.update({
-          where: { id: state.id },
-          data: { status: 'RUNNING', output: pendingOutput as unknown as Prisma.InputJsonValue, providerTaskId: taskId, heartbeatAt: new Date() },
-        });
-        state.providerTaskId = taskId;
-        state.output = pendingOutput;
-      }
-      const resultUrl = await this.autoDl.waitForResult(connection.apiToken, taskId, () => this.controlState(run.id, workerId));
-      assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
-      const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-autodl-output-'));
-      const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
-      try {
-        const filePath = path.join(temporaryDirectory, 'result.mp4');
-        const downloaded = await this.autoDl.downloadToFile(resultUrl, filePath);
-        const extension = extensionForMime(downloaded.mimeType) || 'mp4';
-        const sequence = assetIds.length + 1;
-        const asset = await this.assets.storeGeneratedFile({
-          userId: run.userId,
-          projectId: run.projectId,
-          runId: run.id,
-          nodeRunId: state.id,
-          name: generationCount === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${String(sequence).padStart(2, '0')}.${extension}`,
-          mimeType: downloaded.mimeType,
-          filePath,
-          metadata: {
-            aspectRatio: node.config.aspectRatio,
-            resolution,
-            dimensions: outputDimensions,
+    try {
+      const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
+      const generationCount = node.config.generationCount ?? 1;
+      const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
+      await this.recordInput(state.id, {
+        prompt: content,
+        ...(providerPrompt !== content ? { providerPrompt } : {}),
+        provider: 'autodl',
+        model: autoDlModel,
+        durationSeconds: node.config.durationSeconds,
+        aspectRatio: node.config.aspectRatio,
+        resolution,
+        providerResolution,
+        generationCount,
+        dimensions: outputDimensions,
+        mediaAssetIds: groupedIds,
+      });
+      const progress = await this.recoverMediaProgress(state, 'VIDEO');
+      const assetIds = [...progress.assetIds];
+      let completedDraws = progress.completedDraws;
+      const output = () => ({
+        kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+        dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
+      });
+      if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+      let assetBaseName: string | undefined;
+      while (completedDraws < generationCount) {
+        let taskId = state.providerTaskId;
+        let tokenToUse = connection.apiToken;
+        if (!taskId) {
+          const providerReferences = async (assetIds: string[]) => Promise.all(assetIds.map(async (assetId) => ({
+            value: await this.assets.createProviderReference(run.userId, assetId),
+            sizeBytes: Number(byId.get(assetId)!.size),
+          })));
+          const [imageReferences, audioReferences] = await Promise.all([
+            providerReferences(groupedIds.image),
+            providerReferences(groupedIds.audio),
+          ]);
+          assertAutoDlInlineReferenceLimit([...imageReferences, ...audioReferences]);
+          await this.markSubmitting(state.id, 'autodl');
+          const submitted = await this.submitAutoDlWithFailover(connection, {
+            model: autoDlModel,
+            prompt: providerPrompt,
             durationSeconds: node.config.durationSeconds,
-            autoDlGeneration: { provider: 'autodl', model: autoDlModel, taskId },
-          },
-        });
-        assetIds.push(asset.id);
-      } finally {
-        const checked = path.resolve(temporaryDirectory);
-        if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
+            resolution: providerResolution,
+            imageUrls: imageReferences.map((reference) => reference.value),
+            audioUrls: audioReferences.map((reference) => reference.value),
+          });
+          taskId = submitted.taskId;
+          tokenToUse = submitted.tokenUsed;
+          const pendingOutput = { ...output(), _completedDraws: completedDraws, _autoDlToken: tokenToUse };
+          await this.prisma.nodeRun.update({
+            where: { id: state.id },
+            data: { status: 'RUNNING', output: pendingOutput as unknown as Prisma.InputJsonValue, providerTaskId: taskId, heartbeatAt: new Date() },
+          });
+          state.providerTaskId = taskId;
+          state.output = pendingOutput;
+        } else {
+          const recorded = (state.output && typeof state.output === 'object' && '_autoDlToken' in state.output && typeof (state.output as Record<string, unknown>)._autoDlToken === 'string')
+            ? (state.output as Record<string, unknown>)._autoDlToken as string
+            : undefined;
+          if (recorded) tokenToUse = recorded;
+        }
+        const resultUrl = await this.autoDl.waitForResult(tokenToUse, taskId, () => this.controlState(run.id, workerId));
+        assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
+        const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-autodl-output-'));
+        const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+        try {
+          const filePath = path.join(temporaryDirectory, 'result.mp4');
+          const downloaded = await this.autoDl.downloadToFile(resultUrl, filePath);
+          const extension = extensionForMime(downloaded.mimeType) || 'mp4';
+          const sequence = assetIds.length + 1;
+          const asset = await this.assets.storeGeneratedFile({
+            userId: run.userId,
+            projectId: run.projectId,
+            runId: run.id,
+            nodeRunId: state.id,
+            name: generationCount === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${String(sequence).padStart(2, '0')}.${extension}`,
+            mimeType: downloaded.mimeType,
+            filePath,
+            metadata: {
+              aspectRatio: node.config.aspectRatio,
+              resolution,
+              dimensions: outputDimensions,
+              durationSeconds: node.config.durationSeconds,
+              autoDlGeneration: { provider: 'autodl', model: autoDlModel, taskId },
+            },
+          });
+          assetIds.push(asset.id);
+        } finally {
+          const checked = path.resolve(temporaryDirectory);
+          if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
+        }
+        completedDraws += 1;
+        await this.checkpointMediaProgress(state, output(), completedDraws);
       }
-      completedDraws += 1;
-      await this.checkpointMediaProgress(state, output(), completedDraws);
+      return output();
+    } finally {
+      connection.release?.();
     }
-    return output();
+  }
+
+  private async submitAutoDlWithFailover(
+    connection: { apiToken: string; apiTokens?: string[] },
+    input: AutoDlVideoInput,
+  ): Promise<{ taskId: string; tokenUsed: string }> {
+    const candidateTokens = connection.apiTokens && connection.apiTokens.length > 0
+      ? [connection.apiToken, ...connection.apiTokens.filter((t) => t !== connection.apiToken)]
+      : [connection.apiToken];
+
+    let lastError: unknown;
+    for (const token of candidateTokens) {
+      try {
+        const taskId = await this.autoDl!.submit(token, input);
+        return { taskId, tokenUsed: token };
+      } catch (error) {
+        lastError = error;
+        if (error instanceof DomainError && error.code === 'AUTODL_RATE_LIMITED' && candidateTokens.length > 1) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw lastError;
   }
 
   private async generatedAssetBaseName(
