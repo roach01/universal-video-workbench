@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const { apiJsonMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn() }));
 vi.mock('../lib/api', () => ({ apiJson: apiJsonMock }));
 
-import { uploadMediaFiles, type MediaUploadProgress } from '../lib/assets';
+import { fetchMediaAssets, uploadMediaFiles, type MediaUploadProgress } from '../lib/assets';
 
 class FakeXMLHttpRequest {
   status = 200;
@@ -50,5 +50,41 @@ describe('uploadMediaFiles', () => {
     expect(progress.map((event) => event.phase)).toEqual(['preparing', 'uploading', 'uploading', 'uploading', 'verifying', 'complete']);
     expect(progress.some((event) => event.loaded === 5 && event.percent === 50)).toBe(true);
     expect(progress.at(-1)).toMatchObject({ phase: 'complete', loaded: 10, total: 10, percent: 100 });
+  });
+});
+
+describe('fetchMediaAssets', () => {
+  afterEach(() => {
+    apiJsonMock.mockReset();
+  });
+
+  it('loads every page so older folder assets are not hidden by the 100 item page limit', async () => {
+    const asset = (id: number, folderId: string | null = null) => ({
+      id: `asset-${id}`,
+      kind: id <= 31 ? 'video' : 'image',
+      status: 'READY',
+      originalName: `asset-${id}.png`,
+      mimeType: id <= 31 ? 'video/mp4' : 'image/png',
+      size: '10',
+      folderId,
+      sourceProjectId: null,
+      sourceType: 'UPLOAD',
+      createdAt: new Date(2026, 8, 3, 0, 0, id).toISOString(),
+      accessUrl: `https://assets.example/asset-${id}`,
+    });
+    const firstPage = Array.from({ length: 100 }, (_, index) => asset(index + 1));
+    const secondPage = Array.from({ length: 30 }, (_, index) => asset(index + 101, index < 3 ? 'characters' : null));
+    apiJsonMock.mockImplementation((path: string) => {
+      if (path === 'assets?page=1&pageSize=100') return Promise.resolve({ items: firstPage, total: 130, page: 1, pageSize: 100 });
+      if (path === 'assets?page=2&pageSize=100') return Promise.resolve({ items: secondPage, total: 130, page: 2, pageSize: 100 });
+      throw new Error(`unexpected API path: ${path}`);
+    });
+
+    const assets = await fetchMediaAssets();
+
+    expect(assets).toHaveLength(130);
+    expect(assets.filter((item) => item.folderId === 'characters')).toHaveLength(3);
+    expect(assets.at(100)?.id).toBe('asset-101');
+    expect(apiJsonMock).toHaveBeenCalledTimes(2);
   });
 });

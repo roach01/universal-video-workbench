@@ -665,13 +665,32 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it('runs an AutoDL H3 workflow with an inline local image reference and archives the result', async () => {
+    const authoredPrompt = [
+      'subject_definitions:',
+      '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
+      '',
+      'summary:',
+      '<Subject 9> walks toward the camera.',
+      '',
+      'retention_analysis:',
+      'Keep <Subject 9> identity stable.',
+      '',
+      'detailed_description:',
+      'The character walks toward the camera in one continuous shot.',
+      '',
+      'overall_soundscape:',
+      'Quiet footsteps.',
+      '',
+      'non_diegetic_music:',
+      'None.',
+    ].join('\n');
     const graph = {
       nodes: [
         { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
         {
           id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
           config: {
-            provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:reference}} 人物向镜头走来',
+            provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: authoredPrompt,
             durationSeconds: 12, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
           },
         },
@@ -725,10 +744,13 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-autodl', 'worker-1');
 
-    expect(autoDl.submit).toHaveBeenCalledWith('token-1', {
-      model: 'minimax_h3_lightx2v_v5_15s', prompt: '人物向镜头走来', durationSeconds: 12,
+    expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
+      model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12,
       resolution: '768p横', imageUrls: [localImageReference], audioUrls: [],
-    });
+      prompt: expect.stringContaining('<Subject 1> is the fixed character, derived from <Picture 1>.'),
+    }));
+    expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
+    expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
     expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', 'image-1');
     expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function));
     expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({

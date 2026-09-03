@@ -55,4 +55,22 @@ describe('AutoDL contracts', () => {
       video: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s' },
     }).video).toEqual({ provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s' });
   });
+
+  it('keeps rhythm-driven AutoDL clips within the allowed 5–15 second range', () => {
+    expect(AUTO_DL_MODEL_CAPABILITIES.minimax_h3_lightx2v_v5_15s.minDurationSeconds).toBe(5);
+    expect(canvasGraphSchema.safeParse({
+      nodes: [{
+        id: 'autodl-five-seconds', type: 'generate.video', name: '反应镜头', position: { x: 0, y: 0 },
+        config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: 'A brief reaction.', durationSeconds: 5 },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    }).success).toBe(true);
+    expect(canvasGraphSchema.safeParse({
+      nodes: [{
+        id: 'autodl-too-short', type: 'generate.video', name: '反应镜头', position: { x: 0, y: 0 },
+        config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: 'A brief reaction.', durationSeconds: 4 },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    }).success).toBe(false);
+  });
 });

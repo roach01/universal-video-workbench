@@ -52,6 +52,7 @@ import {
   buildPromptReferenceManifest,
   buildMinimaxH3SystemPrompt,
   cleanFinalPrompt,
+  normalizeMinimaxH3ReferenceTags,
   removeUnknownCanvasReferenceTokens,
   stripCanvasReferenceTokens,
   type PromptReferenceManifestItem,
@@ -114,14 +115,29 @@ export function normalizeGeneratedAssetTitle(value: string): string | null {
 }
 
 export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string, graph: CanvasGraph, upstream: VideoInputState[]): string[] {
+  return resolveVideoInputSources(nodeId, renderedPrompt, graph, upstream).flatMap((source) => source.assetIds);
+}
+
+export function resolveVideoInputSources(
+  nodeId: string,
+  renderedPrompt: string,
+  graph: CanvasGraph,
+  upstream: VideoInputState[],
+): Array<{ nodeId: string; assetIds: string[] }> {
   const states = new Map(upstream.map((state) => [state.nodeId, state]));
-  return uniq(selectVideoInputNodeIds(graph, nodeId, renderedPrompt, (sourceId) => assetIdsFromOutput(states.get(sourceId)?.output).length > 0)
+  const seenAssetIds = new Set<string>();
+  return selectVideoInputNodeIds(graph, nodeId, renderedPrompt, (sourceId) => assetIdsFromOutput(states.get(sourceId)?.output).length > 0)
     .flatMap((sourceId) => {
       const source = graph.nodes.find((candidate) => candidate.id === sourceId);
       if (!source) return [];
-      const staticAssetIds = source?.type === 'asset.reference' ? source.config.assetIds : [];
-      return [...staticAssetIds, ...assetIdsFromOutput(states.get(source.id)?.output)];
-    }));
+      const staticAssetIds = source.type === 'asset.reference' ? source.config.assetIds : [];
+      const assetIds = [...staticAssetIds, ...assetIdsFromOutput(states.get(source.id)?.output)].filter((assetId) => {
+        if (seenAssetIds.has(assetId)) return false;
+        seenAssetIds.add(assetId);
+        return true;
+      });
+      return assetIds.length ? [{ nodeId: sourceId, assetIds }] : [];
+    });
 }
 
 export const AUTO_DL_INLINE_REFERENCE_MAX_BYTES = 50 * 1024 * 1024;
@@ -347,11 +363,10 @@ export class RunExecutorService {
       const replaySeeds = comfyUiMode === 'replay' ? this.comfyUiReplaySeeds(run.inputSnapshot, replaySourceAssetId) : undefined;
       const resolution = comfyUiMode === 'replay' ? '1080p' : '480p';
       const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
-      const providerPrompt = normalizeComfyUiOmniReferencePrompt(this.renderVideoProviderContent(node, upstream, graph));
       const outputDimensions = videoDimensions(node.config.aspectRatio, resolution);
       const generationCount = comfyUiMode === 'replay' ? 1 : node.config.generationCount ?? 1;
-      if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
-      const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
+      const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+      const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
       const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
         where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
         select: { id: true, kind: true },
@@ -362,6 +377,16 @@ export class RunExecutorService {
       const groupedIds: Record<AssetKind, string[]> = { image: [], video: [], audio: [] };
       const prismaKinds = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
       for (const assetId of upstreamAssetIds) groupedIds[prismaKinds[byId.get(assetId)!]].push(assetId);
+      const references = buildPromptReferenceManifest(graph, node.id, inputSources.map((source) => ({
+        nodeId: source.nodeId,
+        mediaKinds: uniq(source.assetIds.map((assetId) => prismaKinds[byId.get(assetId)!])),
+        media: source.assetIds.map((assetId) => ({ assetId, kind: prismaKinds[byId.get(assetId)!] })),
+      })));
+      const reboundPrompt = node.config.promptOptimization?.targetModel === 'minimax-h3'
+        ? normalizeMinimaxH3ReferenceTags(referencePrompt, references)
+        : referencePrompt;
+      const providerPrompt = normalizeComfyUiOmniReferencePrompt(this.renderVideoProviderContent(node, upstream, graph, reboundPrompt));
+      if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
       for (const kind of ['image', 'video', 'audio'] as const) {
         const group = snapshot.template.media.find((candidate) => candidate.kind === kind);
         if (groupedIds[kind].length && !group) throw new DomainError('COMFYUI_INPUT_TYPE_UNSUPPORTED', `当前模板没有识别到${kind === 'image' ? '图片' : kind === 'video' ? '视频' : '音频'}输入原型`);
@@ -683,13 +708,12 @@ export class RunExecutorService {
     if (!capability.aspectRatios.includes(node.config.aspectRatio as '16:9' | '9:16' | '1:1')) {
       throw new DomainError('AUTODL_ASPECT_RATIO_UNSUPPORTED', `当前 AutoDL 模型不支持 ${node.config.aspectRatio} 画幅`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    if (node.config.durationSeconds > capability.maxDurationSeconds) {
-      throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `当前 AutoDL 模型最长支持 ${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
+    if (node.config.durationSeconds < capability.minDurationSeconds || node.config.durationSeconds > capability.maxDurationSeconds) {
+      throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `当前 AutoDL 模型支持 ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
-    const providerPrompt = this.renderVideoProviderContent(node, upstream, graph);
-    if (!providerPrompt.trim()) throw new DomainError('AUTODL_PROMPT_REQUIRED', 'AutoDL 视频节点必须填写提示词', HttpStatus.UNPROCESSABLE_ENTITY);
-    const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
+    const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
     const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
       where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
       select: { id: true, kind: true, size: true },
@@ -700,6 +724,18 @@ export class RunExecutorService {
     const groupedIds = { image: [] as string[], audio: [] as string[], video: [] as string[] };
     const kinds = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const;
     for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
+    const references = buildPromptReferenceManifest(graph, node.id, inputSources.map((source) => ({
+      nodeId: source.nodeId,
+      mediaKinds: uniq(source.assetIds.map((assetId) => kinds[byId.get(assetId)!.kind])),
+      media: source.assetIds.map((assetId) => ({ assetId, kind: kinds[byId.get(assetId)!.kind] })),
+    })));
+    const providerPrompt = this.renderVideoProviderContent(
+      node,
+      upstream,
+      graph,
+      normalizeMinimaxH3ReferenceTags(referencePrompt, references),
+    );
+    if (!providerPrompt.trim()) throw new DomainError('AUTODL_PROMPT_REQUIRED', 'AutoDL 视频节点必须填写提示词', HttpStatus.UNPROCESSABLE_ENTITY);
     if (groupedIds.video.length) throw new DomainError('AUTODL_VIDEO_REFERENCE_UNSUPPORTED', '这三个 AutoDL 工作流不支持视频参考输入', HttpStatus.UNPROCESSABLE_ENTITY);
     if (groupedIds.image.length > capability.maxImages) throw new DomainError('AUTODL_IMAGE_INPUT_LIMIT_EXCEEDED', `当前 AutoDL 模型最多支持 ${capability.maxImages} 张参考图`, HttpStatus.UNPROCESSABLE_ENTITY);
     if (capability.imageRequired && !groupedIds.image.length) throw new DomainError('AUTODL_IMAGE_REQUIRED', '当前 AutoDL 模型至少需要 1 张参考图', HttpStatus.UNPROCESSABLE_ENTITY);
@@ -992,8 +1028,13 @@ export class RunExecutorService {
     });
   }
 
-  private renderVideoProviderContent(node: Extract<CanvasNode, { type: 'generate.video' }>, upstream: ExecutionNodeState[], graph: CanvasGraph): string {
-    const template = node.config.content?.template ?? node.config.prompt;
+  private renderVideoProviderContent(
+    node: Extract<CanvasNode, { type: 'generate.video' }>,
+    upstream: ExecutionNodeState[],
+    graph: CanvasGraph,
+    templateOverride?: string,
+  ): string {
+    const template = templateOverride ?? node.config.content?.template ?? node.config.prompt;
     const byId = new Map(upstream.map((state) => [state.nodeId, state]));
     const rendered = template.replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => {
       const state = byId.get(nodeId);

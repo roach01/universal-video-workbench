@@ -219,6 +219,114 @@ describe('production context compilation', () => {
     expect(prompt).not.toContain('不应注入场景锚点');
     expect(prompt).not.toContain('组级摄像机');
   });
+
+  it('uses a unique upstream location for H3 video and embeds constraints inside its six sections', () => {
+    const multiLocationScene = sceneProductionContextSchema.parse({
+      locations: [
+        { id: 'overpass', name: '雨夜高架', location: '湿润高架桥下', geo: '道路向右延伸', lighting: '冷青路灯', axis: '车辆向右', ambience: '雨声', characterIds: [] },
+        { id: 'garage', name: '地下车库', location: '地下车库深处通道', geo: '服务门在右侧', lighting: '冷白顶灯', axis: '驾驶位在左', ambience: '地库回响', characterIds: [] },
+      ],
+      defaultLocationId: 'overpass',
+    });
+    const authored = [
+      'subject_definitions:',
+      '{{node:keyframe}} <Picture 1> is the composition reference.',
+      '',
+      'summary:',
+      'The pair gets into the car.',
+      '',
+      'retention_analysis:',
+      'Keep identity and vehicle geometry stable.',
+      '',
+      'detailed_description:',
+      'The driver opens the door and looks back.',
+      '',
+      'overall_soundscape:',
+      'Footsteps and two car-door sounds.',
+      '',
+      'non_diegetic_music:',
+      'None.',
+    ].join('\n');
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        {
+          id: 'costume', type: 'generate.image', name: '人物穿搭', position: { x: 0, y: 180 },
+          productionContext: { locationId: 'overpass' },
+          config: { prompt: '人物穿搭三视图', productionRole: 'character-costume.turnaround', continuityKey: 'costume:lead' },
+        },
+        {
+          id: 'keyframe', type: 'generate.image', name: '地库关键帧', position: { x: 0, y: 0 },
+          productionContext: { locationId: 'garage' },
+          config: { prompt: '两人在地库车旁', productionRole: 'shot.keyframe' },
+        },
+        {
+          id: 'video', type: 'generate.video', name: '地库脱身', position: { x: 320, y: 0 },
+          config: { provider: 'autodl', prompt: authored, promptOptimization: { targetModel: 'minimax-h3' }, durationSeconds: 7, resolution: '768p' },
+        },
+      ],
+      edges: [
+        { id: 'costume-video', source: 'costume', target: 'video', referenceRole: 'subject' },
+        { id: 'keyframe-video', source: 'keyframe', target: 'video', referenceRole: 'keyframe' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    const compiled = compileCanvasProductionContext({ graph, project, scene: multiLocationScene }).nodes.video!;
+    expect(compiled.effective.location?.id).toBe('garage');
+    expect(compiled.prompt.startsWith('subject_definitions:')).toBe(true);
+    expect(compiled.prompt).toContain('Selected location: 地下车库 — 地下车库深处通道');
+    expect(compiled.prompt).toContain('Start directly in the selected location and initial action state');
+    expect(compiled.prompt).not.toContain('地点条目：雨夜高架');
+    expect(compiled.prompt).not.toMatch(/^视觉风格：/);
+  });
+
+  it('moves an unbound master song to post-production for an AutoDL model without audio input', () => {
+    const musicProject = projectProductionContextSchema.parse({
+      ...project,
+      audioBaseline: '用户后续导入《哥只是个传说》发行版原曲作为唯一背景音乐，不生成替代歌曲。',
+    });
+    const authored = [
+      'subject_definitions:',
+      '',
+      'summary:',
+      'The protagonist inserts the evidence card.',
+      '',
+      'retention_analysis:',
+      'Keep the card and hand stable.',
+      '',
+      'detailed_description:',
+      'One continuous insert action, then hold the final state.',
+      '',
+      'overall_soundscape:',
+      'Low wind and a soft click.',
+      '',
+      'non_diegetic_music:',
+      'Continue the exact user-specified original track throughout this clip.',
+    ].join('\n');
+    const graph = canvasGraphSchema.parse({
+      nodes: [{
+        id: 'video', type: 'generate.video', name: '天台插卡', position: { x: 0, y: 0 },
+        productionContext: {
+          firstFrameBlocking: '人物静止站在控制箱前，卡片尚未插入。',
+          timing: '0.0–5.5 秒插卡；5.5–6.0 秒保持终态。',
+          action: '把卡片插入控制箱。',
+          camera: '固定中景。',
+        },
+        config: {
+          provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5', prompt: authored,
+          promptOptimization: { targetModel: 'minimax-h3' }, durationSeconds: 6, resolution: '768p',
+        },
+      }],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    const prompt = compileCanvasProductionContext({ graph, project: musicProject, scene }).nodes.video!.prompt;
+    expect(prompt).not.toContain('哥只是个传说');
+    expect(prompt).not.toContain('Continue the exact user-specified original track');
+    expect(prompt).toContain('master music will be added in post-production');
+    expect(prompt).toContain('do not generate music or singing');
+  });
 });
 
 describe('scene graph duplication', () => {

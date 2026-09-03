@@ -74,8 +74,18 @@ export async function toMediaAsset(asset: AssetDto): Promise<MediaAsset> {
 }
 
 export async function fetchMediaAssets(query = ''): Promise<MediaAsset[]> {
-  const response = await apiJson<AssetListResponse>(`assets?pageSize=100${query ? `&${query}` : ''}`);
-  return Promise.all(response.items.map(toMediaAsset));
+  const items: AssetDto[] = [];
+  let page = 1;
+  while (true) {
+    const params = new URLSearchParams(query);
+    params.set('page', String(page));
+    params.set('pageSize', '100');
+    const response = await apiJson<AssetListResponse>(`assets?${params.toString()}`);
+    items.push(...response.items);
+    if (items.length >= response.total || response.items.length === 0) break;
+    page += 1;
+  }
+  return Promise.all(items.map(toMediaAsset));
 }
 
 export async function uploadMediaFiles(

@@ -255,6 +255,7 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: '视频 Provider' })).toHaveTextContent('AutoDL');
     expect(screen.getByRole('combobox', { name: 'AutoDL 模型' })).toHaveTextContent('H3 多图生视频 15 秒');
     expect(screen.getByRole('combobox', { name: '视频分辨率' })).toHaveTextContent('1344 × 768');
+    expect(screen.getByRole('slider', { name: '视频时长' })).toHaveAttribute('min', '5');
     expect(screen.getByText('图片 1 / 9')).toBeInTheDocument();
     expect(screen.getByText('音频 0 / 0')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();

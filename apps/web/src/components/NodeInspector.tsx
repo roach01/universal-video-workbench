@@ -239,7 +239,9 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
   const configuredVideoResolution = parsedVideoResolution.success ? parsedVideoResolution.data : '480p';
   const videoResolution = videoProvider === 'comfyui' ? comfyUiMode === 'replay' ? '1080p' : '480p' : configuredVideoResolution;
-  const videoDurationSeconds = Math.min(15, Math.max(5, Number(node.data.config.durationSeconds) || 5));
+  const videoMinDurationSeconds = videoProvider === 'autodl' ? autoDlCapability.minDurationSeconds : 5;
+  const videoMaxDurationSeconds = videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15;
+  const videoDurationSeconds = Math.min(videoMaxDurationSeconds, Math.max(videoMinDurationSeconds, Number(node.data.config.durationSeconds) || 5));
   const mediaGenerationCount = String(Math.min(10, Math.max(1, Number(node.data.config.generationCount) || 1)));
   const videoGenerationCount = comfyUiMode === 'replay' ? '1' : mediaGenerationCount;
   const autoDlDimensionAspect = ['16:9', '9:16', '1:1'].includes(videoAspectRatio) ? videoAspectRatio as '16:9' | '9:16' | '1:1' : '16:9';
@@ -535,12 +537,13 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </div>
           <label className="field video-duration-field">
             <span className="video-duration-heading"><span>时长</span><output>{videoDurationSeconds} 秒</output></span>
-            <input aria-label="视频时长" type="range" min="5" max={videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15} step="1" value={Math.min(videoDurationSeconds, videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15)} onChange={(event) => updateConfig({ durationSeconds: Number(event.target.value) })} />
-            <span className="video-duration-scale" aria-hidden="true"><span>5</span><span>{videoProvider === 'autodl' && autoDlCapability.maxDurationSeconds === 10 ? '7' : '10'}</span><span>{videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15} 秒</span></span>
+            <input aria-label="视频时长" type="range" min={videoMinDurationSeconds} max={videoMaxDurationSeconds} step="1" value={videoDurationSeconds} onChange={(event) => updateConfig({ durationSeconds: Number(event.target.value) })} />
+            <span className="video-duration-scale" aria-hidden="true"><span>{videoMinDurationSeconds}</span><span>{Math.round((videoMinDurationSeconds + videoMaxDurationSeconds) / 2)}</span><span>{videoMaxDurationSeconds} 秒</span></span>
           </label>
           <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig(value === 'autodl'
             ? { provider: value, autoDlModel: AUTO_DL_DEFAULT_MODEL, resolution: '768p', aspectRatio: '16:9', durationSeconds: Math.min(videoDurationSeconds, 15) }
-            : value === 'comfyui' ? { provider: value, resolution: '480p' } : { provider: value, resolution: videoResolution === '768p' ? '480p' : videoResolution })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'autodl', label: 'AutoDL' }, { value: 'libtv', label: 'LibTV' }]} /></div>
+            : value === 'comfyui' ? { provider: value, resolution: '480p', durationSeconds: Math.max(5, videoDurationSeconds) }
+              : { provider: value, resolution: videoResolution === '768p' ? '480p' : videoResolution, durationSeconds: Math.max(5, videoDurationSeconds) })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'autodl', label: 'AutoDL' }, { value: 'libtv', label: 'LibTV' }]} /></div>
           {videoProvider === 'comfyui' ? <>
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
             {selectedComfyUiConfig && <><div className="comfy-input-capacity"><span>本次引用</span>{(['image', 'video', 'audio'] as const).map((kind) => {
@@ -556,9 +559,9 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
                 autoDlModel: nextModel,
                 resolution: next.resolutions.includes(videoResolution as '480p' | '768p' | '1080p') ? videoResolution : '768p',
                 aspectRatio: next.aspectRatios.includes(videoAspectRatio as '16:9' | '9:16' | '1:1') ? videoAspectRatio : '16:9',
-                durationSeconds: Math.min(videoDurationSeconds, next.maxDurationSeconds),
+                durationSeconds: Math.min(Math.max(videoDurationSeconds, next.minDurationSeconds), next.maxDurationSeconds),
               });
-            }} options={Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.maxImages} 图${capability.maxAudio ? ` + ${capability.maxAudio} 音频` : ''} · 最长 ${capability.maxDurationSeconds} 秒` }))} /></div>
+            }} options={Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.maxImages} 图${capability.maxAudio ? ` + ${capability.maxAudio} 音频` : ''} · ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))} /></div>
             <div className="comfy-input-capacity"><span>本次引用</span><small className={referencedMediaCounts.image > autoDlCapability.maxImages || (autoDlCapability.imageRequired && !referencedMediaCounts.image) ? 'over-limit' : ''}>图片 {referencedMediaCounts.image} / {autoDlCapability.maxImages}</small><small className={referencedMediaCounts.audio > autoDlCapability.maxAudio ? 'over-limit' : ''}>音频 {referencedMediaCounts.audio} / {autoDlCapability.maxAudio}</small></div>
             {autoDlInputViolation && <div className="provider-note error" role="alert"><CircleAlert size={13} />无法运行：{autoDlInputViolation}</div>}
             <div className={`provider-note${autoDlEnabled ? '' : ' muted'}`}>{autoDlEnabled ? `使用已保存 Token ${autoDlConfig?.apiTokenHint}；参考素材会通过对象存储临时 HTTPS 地址提交。` : <>尚未配置可用 Token，<Link to="/settings">前往系统设置</Link>。</>}</div>

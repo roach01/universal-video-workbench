@@ -197,8 +197,8 @@ export class RunsService {
       if (!capability.aspectRatios.includes(autoDlNode.config.aspectRatio as '16:9' | '9:16' | '1:1')) {
         throw new DomainError('AUTODL_ASPECT_RATIO_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型不支持 ${autoDlNode.config.aspectRatio} 画幅`, HttpStatus.UNPROCESSABLE_ENTITY);
       }
-      if (autoDlNode.config.durationSeconds > capability.maxDurationSeconds) {
-        throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型最长支持 ${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
+      if (autoDlNode.config.durationSeconds < capability.minDurationSeconds || autoDlNode.config.durationSeconds > capability.maxDurationSeconds) {
+        throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型支持 ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
       }
       const compiledNode = compiled.graph.nodes.find((node) => node.id === autoDlNode.id);
       if (compiledNode?.type !== 'generate.video' || !compiledNode.config.prompt.trim()) {

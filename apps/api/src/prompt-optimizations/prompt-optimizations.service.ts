@@ -9,6 +9,7 @@ import {
   buildMinimaxH3SystemPrompt,
   buildPromptReferenceManifest,
   cleanFinalPrompt,
+  normalizeMinimaxH3ReferenceTags,
   removeUnknownCanvasReferenceTokens,
   stripCanvasReferenceTokens,
   type PromptOptimizerVideoConstraints,
@@ -53,7 +54,10 @@ export class PromptOptimizationsService {
       systemPrompt,
       ...(input.onSubmitting ? { onSubmitting: input.onSubmitting } : {}),
     });
-    const text = removeUnknownCanvasReferenceTokens(cleanFinalPrompt(result.text), input.references).trim();
+    const cleaned = removeUnknownCanvasReferenceTokens(cleanFinalPrompt(result.text), input.references).trim();
+    const text = input.targetModel === 'minimax-h3'
+      ? normalizeMinimaxH3ReferenceTags(cleaned, input.references)
+      : cleaned;
     if (!text) throw new DomainError('TEXT_PROVIDER_EMPTY_RESULT', '生文服务未返回最终提示词', HttpStatus.BAD_GATEWAY);
     return { text, providerText: stripCanvasReferenceTokens(text), provider: result.provider };
   }
@@ -138,7 +142,7 @@ export class PromptOptimizationsService {
         resolution: target.config.resolution,
         ...dimensions,
       },
-      referenceMode: target.config.provider === 'comfyui' ? 'omni-reference' : 'frame-aware',
+      referenceMode: target.config.provider === 'comfyui' || target.config.provider === 'autodl' ? 'omni-reference' : 'frame-aware',
     });
     return { text: result.text, providerText: result.providerText };
   }

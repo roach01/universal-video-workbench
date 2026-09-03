@@ -1,6 +1,6 @@
 import { videoDimensions, type VideoAspectRatio, type VideoResolution } from '@uvb/contracts';
 import { describe, expect, it } from 'vitest';
-import { buildMinimaxH3SystemPrompt, buildPromptReferenceManifest, cleanFinalPrompt, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
+import { buildMinimaxH3SystemPrompt, buildPromptReferenceManifest, cleanFinalPrompt, normalizeMinimaxH3ReferenceTags, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
 
 describe('MiniMax H3 prompt optimizer', () => {
   it('returns only the final prompt body from a wrapped model response', () => {
@@ -89,5 +89,32 @@ describe('MiniMax H3 prompt optimizer', () => {
   it('drops hallucinated node tokens before they can render as deleted references', () => {
     const references: PromptReferenceManifestItem[] = [{ token: '{{node:image-1}}', nodeId: 'image-1', nodeName: '人物.png', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>', businessTag: '<Subject 1>' }];
     expect(removeUnknownCanvasReferenceTokens('{{node:image-1}} <Subject 1> 与 {{node:invented}} 同行', references)).toBe('{{node:image-1}} <Subject 1> 与 同行');
+  });
+
+  it('rebinds H3 Picture and Subject tags to the actual provider input order', () => {
+    const references: PromptReferenceManifestItem[] = [
+      { token: '{{node:character}}', nodeId: 'character', nodeName: '人物', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>', businessTag: '<Subject 1>' },
+      { token: '{{node:garage}}', nodeId: 'garage', nodeName: '地下车库', nodeType: 'generate.image', mediaKinds: ['image'], role: 'scene', mediaTags: [{ kind: 'image', tag: '<Picture 2>' }], subjectTag: '<Subject 2>', businessTag: '<Subject 2>' },
+      { token: '{{node:keyframe}}', nodeId: 'keyframe', nodeName: '关键画面', nodeType: 'generate.image', mediaKinds: ['image'], role: 'keyframe', mediaTags: [{ kind: 'image', tag: '<Picture 3>' }], businessTag: '<Picture 3>' },
+    ];
+    const authored = [
+      'subject_definitions:',
+      '{{node:garage}} <Subject 1> is the fixed garage, derived from <Picture 1>.',
+      '{{node:character}} <Subject 2> is the fixed character, derived from <Picture 2>.',
+      '{{node:keyframe}} <Picture 3> is the composition reference.',
+      '',
+      'summary:',
+      '<Subject 2> enters <Subject 1> using the composition in <Picture 3>.',
+    ].join('\n');
+
+    expect(normalizeMinimaxH3ReferenceTags(authored, references)).toBe([
+      'subject_definitions:',
+      '{{node:garage}} <Subject 2> is the fixed garage, derived from <Picture 2>.',
+      '{{node:character}} <Subject 1> is the fixed character, derived from <Picture 1>.',
+      '{{node:keyframe}} <Picture 3> is the composition reference.',
+      '',
+      'summary:',
+      '<Subject 1> enters <Subject 2> using the composition in <Picture 3>.',
+    ].join('\n'));
   });
 });

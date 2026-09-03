@@ -246,6 +246,51 @@ describe('AgentSessionStore', () => {
     }) });
   });
 
+  it('persists a missing edge inferred from an Agent node reference', async () => {
+    const graph = {
+      nodes: [{
+        id: 'keyframe', type: 'generate.image', name: '镜头关键帧', position: { x: 0, y: 0 },
+        config: { prompt: '人物在车旁', productionRole: 'shot.keyframe' },
+      }],
+      edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const transaction = {
+      agentSession: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'session-1', userId: 'user-1', projectId: 'project-1', status: 'RUNNING', lease: 2, directorThreadId: 'director' }),
+        update: vi.fn().mockResolvedValue({ nextEventSeq: 2 }),
+      },
+      agentProjectLock: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentOperation: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: 'operation-1' }) },
+      canvas: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', revision: 7, graph }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      assetReference: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), createMany: vi.fn() },
+      agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-2' }) },
+    };
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+
+    const result = await new AgentSessionStore(prisma as never).applyOperations({
+      userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 2,
+    }, {
+      requestId: 'create-video-with-reference',
+      operations: [{
+        type: 'node.add',
+        node: {
+          id: 'tmp-video', type: 'generate.video', name: '镜头视频', position: { x: 320, y: 0 },
+          config: { provider: 'autodl', libtvModel: 'seedance-2.5', prompt: '{{node:keyframe}} starts in the shown composition.', durationSeconds: 6, aspectRatio: '16:9', resolution: '768p' },
+        },
+      }],
+    });
+
+    expect(result.operations).toHaveLength(2);
+    expect(result.operations[1]).toMatchObject({ type: 'edge.connect', edge: { source: 'keyframe', referenceRole: 'keyframe' } });
+    expect(transaction.canvas.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      graph: expect.objectContaining({ edges: [expect.objectContaining({ source: 'keyframe', referenceRole: 'keyframe' })] }),
+    }) }));
+  });
+
   it('inspects a node with raw, effective and field-source production context', async () => {
     const graph = {
       groups: [{ id: 'group-1', name: '共享动作', position: { x: 0, y: 0 }, width: 640, height: 360, productionContext: { camera: '固定机位' } }],

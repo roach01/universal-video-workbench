@@ -141,7 +141,7 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
           <AppSelect ariaLabel={selections.videoProvider === 'comfyui' ? '默认 ComfyUI 配置' : '默认视频模型'} value={selections.videoTargetId} disabled={selections.videoProvider === none} onValueChange={(value) => setSelections((current) => ({ ...current, videoTargetId: value }))} options={selections.videoProvider === 'comfyui'
             ? [{ value: none, label: '请选择工作流' }, ...videoConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]
             : selections.videoProvider === 'autodl'
-              ? Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `最长 ${capability.maxDurationSeconds} 秒` }))
+              ? Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))
             : selections.videoProvider === 'libtv'
               ? [{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]
               : [{ value: none, label: '请先选择 Provider' }]} />

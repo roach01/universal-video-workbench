@@ -24,4 +24,9 @@ describe('global typography scale', () => {
     expect(css).toMatch(/\.agent-conversation-detail-header\s*\{[^}]*min-height:\s*52px/);
     expect(css).toMatch(/\.palette-footnote\s*\{[^}]*padding:\s*8px 14px/);
   });
+
+  it('keeps the Agent panel stretched across the full inspector width', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8');
+    expect(css).toMatch(/\.canvas-side-content > \.agent-panel\s*\{[^}]*width:\s*100%/);
+  });
 });

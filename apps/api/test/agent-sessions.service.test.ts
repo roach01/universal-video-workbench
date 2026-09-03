@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { applyCanvasOperationBatch, type CanvasGraph } from '@uvb/contracts';
-import { AgentSessionsService } from '../src/agent-sessions/agent-sessions.service.js';
+import { AgentSessionsService, canvasWorkflowKind } from '../src/agent-sessions/agent-sessions.service.js';
 
 const storyProposal = {
   title: '神秘快递',
@@ -26,6 +26,25 @@ const visualStyleLine = `视觉风格基线：${visualStyleBaseline}`;
 const cameraLanguageLine = `镜头语言基线：${cameraLanguageBaseline}`;
 
 describe('AgentSessionsService', () => {
+  it('classifies MV requests as production-video workflows without enabling story approval', () => {
+    expect(canvasWorkflowKind('制作个只是个传说的 MV')).toBe('music-video');
+    expect(canvasWorkflowKind('继续完善顶级mv3.0')).toBe('music-video');
+    expect(canvasWorkflowKind('做一支音乐视频 music video')).toBe('music-video');
+    expect(canvasWorkflowKind('制作 30 秒剧情短片')).toBe('story-video');
+    expect(canvasWorkflowKind('把图片放大一点')).toBe('general');
+  });
+
+  it('keeps MV review evidence for continuation-only messages and clears it for plan changes', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const messageChangesProductionPlan = (service as unknown as {
+      messageChangesProductionPlan: (message: string) => boolean;
+    }).messageChangesProductionPlan.bind(service);
+
+    expect(messageChangesProductionPlan('继续生成剩下的镜头')).toBe(false);
+    expect(messageChangesProductionPlan('把第 3 镜头的运镜改成固定机位')).toBe(true);
+    expect(messageChangesProductionPlan('新增屋顶钥匙这个道具锚点')).toBe(true);
+  });
+
   it('stores model token usage with the matching Director turn', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const runtime = {
@@ -389,6 +408,30 @@ describe('AgentSessionsService', () => {
     expect([...control.completedSubagentIds]).toEqual(['story-planner-1']);
   });
 
+  it('records separate read-only asset and shot reviews for MV production', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const recordCollaborationEvent = (service as unknown as {
+      recordCollaborationEvent: (control: unknown, event: unknown) => void;
+    }).recordCollaborationEvent.bind(service);
+    const control = {
+      completedSubagentIds: new Set<string>(),
+      completedAssetReviewSubagentIds: new Set<string>(),
+      completedShotReviewSubagentIds: new Set<string>(),
+    };
+
+    recordCollaborationEvent(control, {
+      type: 'agent.completed',
+      payload: { role: 'subagent', agentId: 'asset-auditor', task: '审查人物、场景、剧情道具和状态锚点资产清单' },
+    });
+    recordCollaborationEvent(control, {
+      type: 'agent.completed',
+      payload: { role: 'subagent', agentId: 'h3-reviewer', task: '逐镜检查 MiniMax H3 提示词、动作预算和段间连续性' },
+    });
+
+    expect([...control.completedAssetReviewSubagentIds]).toEqual(['asset-auditor']);
+    expect([...control.completedShotReviewSubagentIds]).toEqual(['h3-reviewer']);
+  });
+
   it('restores an approved story and its review evidence when a stopped run simply continues', async () => {
     const events = [
       {
@@ -420,6 +463,40 @@ describe('AgentSessionsService', () => {
 
     expect(restored.approvedStoryProposal).toEqual(storyProposal);
     expect([...restored.completedSubagentIds]).toEqual(['story-planner-1']);
+  });
+
+  it('restores only MV review evidence completed after the latest production-plan change', async () => {
+    const events = [
+      {
+        seq: 1, type: 'agent.completed', createdAt: new Date().toISOString(),
+        payload: { role: 'subagent', agentId: 'old-asset-reviewer', task: '审查 MV 人物、地点和道具资产锚点' },
+      },
+      {
+        seq: 2, type: 'agent.completed', createdAt: new Date().toISOString(),
+        payload: { role: 'subagent', agentId: 'old-shot-reviewer', task: '逐镜检查 H3 提示词和连续性' },
+      },
+      {
+        seq: 3, type: 'agent.message', createdAt: new Date().toISOString(),
+        payload: { role: 'user', text: '把第 3 镜头的运镜改成固定机位' },
+      },
+      {
+        seq: 4, type: 'agent.completed', createdAt: new Date().toISOString(),
+        payload: { role: 'subagent', agentId: 'new-asset-reviewer', task: '重新审查 MV 人物、地点和道具资产锚点' },
+      },
+    ];
+    const store = { listEvents: vi.fn().mockResolvedValue(events) };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const restoreStoryWorkflowState = (service as unknown as {
+      restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{
+        completedAssetReviewSubagentIds: Set<string>;
+        completedShotReviewSubagentIds: Set<string>;
+      }>;
+    }).restoreStoryWorkflowState.bind(service);
+
+    const restored = await restoreStoryWorkflowState('user-1', 'session-1');
+
+    expect([...restored.completedAssetReviewSubagentIds]).toEqual(['new-asset-reviewer']);
+    expect([...restored.completedShotReviewSubagentIds]).toEqual([]);
   });
 
   it('defaults story requests to collaborative approval unless the user explicitly waives confirmation', () => {
@@ -1225,6 +1302,111 @@ describe('AgentSessionsService', () => {
     expect(failed.message).toContain('generate.image');
   });
 
+  it('requires an MV asset review and writes at most one shot per create call', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const assertCreateMatchesWorkflow = (service as unknown as {
+      assertCreateMatchesWorkflow: (batch: unknown, control: unknown) => void;
+    }).assertCreateMatchesWorkflow.bind(service);
+    const keyframe = (id: string) => ({
+      id,
+      type: 'generate.image' as const,
+      name: `${id}关键帧`,
+      position: { x: 0, y: 0 },
+      productionContext: {
+        locationId: 'loc-rooftop',
+        characterIds: ['hero'],
+        firstFrameBlocking: '中景平视，主角静止站在天台控制箱左侧，右手悬停在卡槽前。',
+      },
+      config: {
+        prompt: '本镜构图：中景平视，主角站在控制箱左侧。',
+        size: '16:9' as const,
+        resolution: '2k' as const,
+        imageAssetIds: [],
+        productionRole: 'shot.keyframe' as const,
+        continuityKeys: ['costume:hero', 'scene:rooftop', 'prop:control-box'],
+      },
+    });
+    const video = {
+      id: 'video-1',
+      type: 'generate.video' as const,
+      name: '镜头01视频',
+      position: { x: 320, y: 0 },
+      productionContext: {
+        locationId: 'loc-rooftop',
+        characterIds: ['hero'],
+        firstFrameBlocking: '主角静止站在控制箱左侧，右手悬停在卡槽前。',
+        timing: '0.0–5.5 秒插卡并等待指示灯变绿；5.5–6.0 秒保持终态。',
+        action: '主角把卡片插入控制箱，指示灯由红转绿。',
+        camera: '固定中景。',
+      },
+      config: {
+        prompt: 'subject_definitions:\n{{node:shot-1}} <Picture 1> is the composition reference.\n\nsummary:\nInsert the card.\n\nretention_analysis:\nKeep the prop stable.\n\ndetailed_description:\nOne continuous action ending in a stable hold.\n\noverall_soundscape:\nWind.\n\nnon_diegetic_music:\nN/A.',
+        provider: 'autodl' as const,
+        autoDlModel: 'minimax_h3_lightx2v_v5' as const,
+        aspectRatio: '16:9' as const,
+        resolution: '768p' as const,
+        durationSeconds: 6,
+        productionRole: 'shot.video' as const,
+      },
+    };
+    const oneShotBatch = {
+      requestId: 'shot-1',
+      operations: [
+        { type: 'node.add', node: keyframe('shot-1') },
+        { type: 'node.add', node: video },
+      ],
+    };
+    const control = {
+      workflowKind: 'music-video',
+      createdNodeTypes: new Map(),
+      completedAssetReviewSubagentIds: new Set<string>(),
+    };
+
+    expect(() => assertCreateMatchesWorkflow(oneShotBatch, control)).toThrowError(expect.objectContaining({
+      code: 'AGENT_VIDEO_ASSET_REVIEW_REQUIRED',
+    }));
+
+    control.completedAssetReviewSubagentIds.add('asset-auditor');
+    expect(() => assertCreateMatchesWorkflow(oneShotBatch, control)).not.toThrow();
+
+    const twoShotBatch = {
+      requestId: 'shots-2-3',
+      operations: [
+        { type: 'node.add', node: keyframe('shot-2') },
+        { type: 'node.add', node: keyframe('shot-3') },
+      ],
+    };
+    expect(() => assertCreateMatchesWorkflow(twoShotBatch, control)).toThrowError(expect.objectContaining({
+      code: 'AGENT_VIDEO_SHOT_BATCH_TOO_LARGE',
+    }));
+  });
+
+  it('requires explicit location and cast context for character-based MV shots', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const assertCreateMatchesWorkflow = (service as unknown as {
+      assertCreateMatchesWorkflow: (batch: unknown, control: unknown) => void;
+    }).assertCreateMatchesWorkflow.bind(service);
+    const batch = {
+      requestId: 'shot-without-context',
+      operations: [{
+        type: 'node.add',
+        node: {
+          id: 'shot-1', type: 'generate.image', name: '镜头01关键帧', position: { x: 0, y: 0 },
+          config: {
+            prompt: '本镜构图：主角站在雨巷中景左侧。', size: '16:9', resolution: '2k', imageAssetIds: [],
+            productionRole: 'shot.keyframe', continuityKeys: ['costume:hero', 'scene:alley'],
+          },
+        },
+      }],
+    };
+
+    expect(() => assertCreateMatchesWorkflow(batch, {
+      workflowKind: 'music-video',
+      createdNodeTypes: new Map(),
+      completedAssetReviewSubagentIds: new Set(['asset-auditor']),
+    })).toThrowError(expect.objectContaining({ code: 'AGENT_VIDEO_SHOT_CONTEXT_REQUIRED' }));
+  });
+
   it('rejects short-drama media creation without locked visual and camera baselines', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined), applyOperations: vi.fn() };
     const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
@@ -1324,6 +1506,114 @@ describe('AgentSessionsService', () => {
     expect(corrections.join('\n')).not.toContain('镜头语言基线');
     expect(corrections.join('\n')).toContain('首帧调度');
     expect(corrections.join('\n')).toContain('机位');
+  });
+
+  it('rejects an AutoDL sequence that habitually maxes every clip to 15 seconds', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const nodes: CanvasGraph['nodes'] = Array.from({ length: 3 }, (_, index) => ({
+      id: `video-${index + 1}`,
+      type: 'generate.video' as const,
+      name: `镜头${index + 1}视频`,
+      position: { x: index * 300, y: 0 },
+      productionContext: {
+        purpose: '', locationId: null, characterIds: [], characterStates: '',
+        firstFrameBlocking: '人物已在当前场景就位。',
+        timing: '0.0–14.5 秒完成动作；14.5–15.0 秒保持终态。',
+        action: '人物完成当前镜头的单一动作。',
+        camera: '固定机位。',
+        performance: '', dialogue: '', audio: '',
+      },
+      config: {
+        prompt: 'subject_definitions:\n\nsummary:\nOne shot.\n\nretention_analysis:\nPreserve references.\n\ndetailed_description:\nOne continuous action.\n\noverall_soundscape:\nRoom tone.\n\nnon_diegetic_music:\nN/A.',
+        provider: 'autodl' as const,
+        autoDlModel: 'minimax_h3_lightx2v_v5_15s' as const,
+        libtvModel: 'seedance-2.5' as const,
+        aspectRatio: '16:9' as const,
+        resolution: '768p' as const,
+        durationSeconds: 15,
+        productionRole: 'shot.video' as const,
+      },
+    }));
+    const corrections = workflowCorrections({
+      nodes,
+      edges: [],
+      groups: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    }, {
+      workflowKind: 'story-video',
+      focusMode: false,
+      focusNodeIds: new Set<string>(),
+      createdNodeIds: new Set(nodes.map((node) => node.id)),
+      referenceAssetNodeIds: new Set<string>(),
+    });
+
+    expect(corrections.join('\n')).toContain('不能统一拉满 15 秒');
+    expect(corrections.join('\n')).toContain('5–6 秒');
+  });
+
+  it('requires state 0/1 definitions for a state-changing prop anchor', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const graph: CanvasGraph = {
+      nodes: [{
+        id: 'prop', type: 'generate.image', name: '天台控制箱', position: { x: 0, y: 0 },
+        config: {
+          prompt: '固定控制箱结构，人物插入红色卡片后指示灯亮起。', size: '3:2', resolution: '2k', imageAssetIds: [],
+          productionRole: 'prop.turnaround', continuityKey: 'prop:control-box',
+        },
+      }],
+      edges: [],
+      groups: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+
+    const corrections = workflowCorrections(graph, {
+      workflowKind: 'music-video',
+      createdNodeIds: new Set(['prop']),
+      completedAssetReviewSubagentIds: new Set(['asset-auditor']),
+      completedShotReviewSubagentIds: new Set(['h3-reviewer']),
+    });
+
+    expect(corrections.join('\n')).toContain('状态 0、状态 1');
+  });
+
+  it('requires a second MV reviewer and moves unbound master music to post-production', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const graph = {
+      nodes: [{
+        id: 'video', type: 'generate.video', name: '镜头01视频', position: { x: 0, y: 0 },
+        productionContext: {
+          purpose: '', locationId: 'loc-1', characterIds: [], characterStates: '',
+          firstFrameBlocking: '人物静止站在控制箱前。', timing: '0.0–5.5 秒插卡；5.5–6.0 秒保持终态。',
+          action: '插入卡片。', camera: '固定机位。', performance: '', dialogue: '', audio: '',
+        },
+        config: {
+          prompt: 'subject_definitions:\n\nsummary:\nInsert the card.\n\nretention_analysis:\nKeep structure.\n\ndetailed_description:\nHold the final state.\n\noverall_soundscape:\nWind.\n\nnon_diegetic_music:\nContinue the exact user-specified original track.',
+          provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5', libtvModel: 'seedance-2.5',
+          aspectRatio: '16:9', resolution: '768p', durationSeconds: 6, productionRole: 'shot.video',
+          promptOptimization: { targetModel: 'minimax-h3' },
+        },
+      }],
+      edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+    } as CanvasGraph;
+
+    const corrections = workflowCorrections(graph, {
+      workflowKind: 'music-video',
+      createdNodeIds: new Set(['video']),
+      completedAssetReviewSubagentIds: new Set(['shared-reviewer']),
+      completedShotReviewSubagentIds: new Set(['shared-reviewer']),
+    });
+
+    expect(corrections.join('\n')).toContain('另一个只读子 Agent');
+    expect(corrections.join('\n')).toContain('母版歌曲后期回铺');
   });
 
   it('rejects frame-bound roles on ComfyUI omni-reference videos', () => {
@@ -1457,7 +1747,7 @@ describe('AgentSessionsService', () => {
     expect(control.finishRequested).toBe(false);
   });
 
-  it('accepts an existing character reference as the identity source for a generated costume anchor', async () => {
+  it('accepts an existing character reference without reattaching it behind the costume anchor', async () => {
     const graph: CanvasGraph = {
       nodes: [
         { id: 'reference', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 240 }, config: { assetIds: ['asset-1'], imageAnalysis: { assetId: 'asset-1', text: '黑发青年，红色短袖，全身清晰可见。' } } },
@@ -1510,7 +1800,7 @@ describe('AgentSessionsService', () => {
 
     expect(result.corrections.join('\n')).not.toContain('人物三视图');
     expect(result.corrections.join('\n')).not.toContain('必须由对应人物三视图连入');
-    expect(result.corrections.join('\n')).toContain('白白.png');
+    expect(result.corrections.join('\n')).not.toContain('白白.png');
   });
 
   it('requires the canvas overview to preserve the user-approved story proposal', () => {
@@ -1538,7 +1828,7 @@ describe('AgentSessionsService', () => {
     expect(corrections.join('\n')).toContain('剧本概览必须完整承载已确认故事方案');
   });
 
-  it('requires every shot video to connect and @ mention its keyframe and original consistency assets', async () => {
+  it('requires every shot video to connect and @ mention its keyframe and direct consistency anchors', async () => {
     const graph = {
       nodes: [
         { id: 'reference', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 240 }, config: { assetIds: ['asset-1'] } },
@@ -1613,7 +1903,7 @@ describe('AgentSessionsService', () => {
     ) as { approved: boolean; corrections: string[] };
 
     expect(incomplete.approved).toBe(false);
-    expect(incomplete.corrections.join('\n')).toContain('原始一致性资产');
+    expect(incomplete.corrections.join('\n')).toContain('一致性锚点');
     expect(incomplete.corrections.join('\n')).toContain('@ 引用');
     expect(control.finishRequested).toBe(false);
 
@@ -1654,6 +1944,12 @@ describe('AgentSessionsService', () => {
         template: h3Prompt,
         mentions: ['shot', 'reference', 'character', 'costume', 'scene', 'prop'],
       },
+    };
+    video.productionContext = {
+      purpose: '', locationId: null, characterIds: [], characterStates: '',
+      firstFrameBlocking: '0.0 秒已在客厅，白白站在包裹左侧，双手空闲。',
+      timing: '0.0–2.0 秒观察；2.0–4.5 秒弯腰；4.5–5.0 秒稳定停留。',
+      action: '白白弯腰检查包裹。', camera: '单一缓慢推进。', performance: '', dialogue: '', audio: '',
     };
     const keyframeEdge = graph.edges.find((edge) => edge.id === 'edge-shot-video')!;
     keyframeEdge.referenceRole = 'first-frame';
@@ -1949,7 +2245,9 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).toContain('视觉风格基线');
     expect(director.input.baseInstructions).toContain('只有 referenceRole=style 的输入可以定义画风');
     expect(director.input.baseInstructions).toContain('每镜只有一个主运镜或明确固定机位');
-    expect(director.input.baseInstructions).toContain('关键帧和本镜实际使用的全部一致性资产都必须直接连入');
+    expect(director.input.baseInstructions).toContain('直接连接关键帧与本镜实际使用的一致性锚点');
+    expect(director.input.baseInstructions).toContain('禁止统一写成 15 秒');
+    expect(director.input.baseInstructions).toContain('服务端也会自动补齐无重复、无环的连线');
     expect(director.input.baseInstructions).toContain('{{node:节点ID}}');
     expect(director.input.baseInstructions).toContain('<Subject N>');
     expect(director.input.baseInstructions).toContain('derived from <Picture N>');

@@ -89,6 +89,69 @@ export function buildPromptReferenceManifest(
   });
 }
 
+type MinimaxReferenceTagKind = 'Subject' | 'Picture' | 'Video' | 'Audio';
+
+function desiredReferenceTags(reference: PromptReferenceManifestItem, kind: MinimaxReferenceTagKind): string[] {
+  if (kind === 'Subject') return reference.subjectTag ? [reference.subjectTag] : [];
+  const mediaKind = kind === 'Picture' ? 'image' : kind === 'Video' ? 'video' : 'audio';
+  return reference.mediaTags.filter((item) => item.kind === mediaKind).map((item) => item.tag);
+}
+
+function replaceReferenceTags(value: string, kind: MinimaxReferenceTagKind, replacements: string[]): string {
+  let index = 0;
+  return value.replace(new RegExp(`<${kind}\\s+\\d+>`, 'gi'), (tag) => replacements[index++] ?? tag);
+}
+
+export function normalizeMinimaxH3ReferenceTags(
+  prompt: string,
+  references: PromptReferenceManifestItem[],
+): string {
+  const lines = prompt.split(/\r?\n/);
+  for (const kind of ['Subject', 'Picture', 'Video', 'Audio'] as const) {
+    const candidates = new Map<string, Set<string>>();
+    for (const reference of references) {
+      const desired = desiredReferenceTags(reference, kind);
+      if (!desired.length) continue;
+      const line = lines.find((candidate) => candidate.includes(reference.token));
+      if (!line) continue;
+      const observed = line.match(new RegExp(`<${kind}\\s+\\d+>`, 'gi')) ?? [];
+      for (const [index, expected] of desired.entries()) {
+        const current = observed[index];
+        if (!current) continue;
+        const normalized = current.replace(/\s+/g, ' ');
+        candidates.set(normalized, (candidates.get(normalized) ?? new Set()).add(expected));
+      }
+    }
+    const mapping = new Map([...candidates.entries()].flatMap(([current, expected]) => (
+      expected.size === 1 ? [[current, [...expected][0]!] as const] : []
+    )));
+    if (mapping.size) {
+      const placeholders = new Map<string, string>();
+      const pattern = new RegExp(`<${kind}\\s+\\d+>`, 'gi');
+      for (let index = 0; index < lines.length; index += 1) {
+        lines[index] = lines[index]!.replace(pattern, (tag) => {
+          const expected = mapping.get(tag.replace(/\s+/g, ' '));
+          if (!expected) return tag;
+          const placeholder = `\uE100${kind}${placeholders.size}\uE101`;
+          placeholders.set(placeholder, expected);
+          return placeholder;
+        });
+      }
+      for (let index = 0; index < lines.length; index += 1) {
+        for (const [placeholder, expected] of placeholders) lines[index] = lines[index]!.replaceAll(placeholder, expected);
+      }
+    }
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const reference = references.find((candidate) => lines[index]!.includes(candidate.token));
+    if (!reference) continue;
+    for (const kind of ['Subject', 'Picture', 'Video', 'Audio'] as const) {
+      lines[index] = replaceReferenceTags(lines[index]!, kind, desiredReferenceTags(reference, kind));
+    }
+  }
+  return lines.join('\n');
+}
+
 const roleInstructions: Record<PromptReferenceRole, string> = {
   context: '文字上下文：吸收需求，但引用其内容时仍保留对应 node token。',
   subject: '人物/主体参考：先按工作流输入获得 <Picture N>，再用 <Subject N> 锁定身份、外观、服装或物体特征并声明来源；不得把它写成首帧、关键帧或 0.00 秒画面。',
@@ -126,15 +189,19 @@ export function buildMinimaxH3SystemPrompt(
     '- 不要输出标题、模式名、分析、解释、确认语、选项、Markdown 代码围栏或“最终提示词：”前缀。',
     '- 不要向用户追问；信息不足时做保守且不冲突的补全。',
     '- 使用清晰的英文镜头与动作描述；用户给出的对白保持原语言。',
-    '- 描述连续时间内的主体动作、镜头运动、最终状态和必要声音，避免互相冲突的动作。',
+    '- 提示词是时间计划：先明确视频开始时已经成立的地点、人物站位、手中物、朝向和静止/运动状态，再按时间顺序写连续动作、物理反应、镜头运动和最终状态。',
+    '- 默认一个连续不切镜的镜头、一个主运镜和一条主动作链；用户没有明确要求时，不得添加蒙太奇、插叙、建立镜头、切空镜或从其他地点过渡。',
+    '- 最后约 0.5 秒保持可辨识的稳定终态，便于剪辑；不得把尚未发生的前史补成视频开头。',
+    '- 静态图片只约束其声明的人物、物件、场景或构图事实，不提供动作过程或运镜；只有 <Video N> motion 引用才能作为时间运动参考。',
     omniReference
-      ? '- 当前是 ComfyUI 全能参考模式：有图片时一律按 Ref2VA / 多参考编写；所有图片都是平等的参考输入，不存在首帧或尾帧插槽。'
+      ? '- 当前是 ComfyUI 全能参考模式，AutoDL 多参考也遵循同一规则：有图片时一律按 Ref2VA / 多参考编写；所有图片都是平等的参考输入，不存在首帧或尾帧插槽。'
       : '- 只有文字上下文时按 T2VA 编写；存在 subject/style/scene/reference 图片且没有 first-frame 时按 Ref2VA 编写；只有显式 first-frame 才按 I2VA 编写。不要在正文前打印模式名称。',
     '- Ref2VA / 多参考必须依次使用 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music 六个字段，不要附加字段解释。',
     ...(constraints ? [
       '',
       '## 当前视频硬约束',
       `- 时长：${constraints.durationSeconds} 秒。所有镜头、动作与结尾必须在该时长内完成。`,
+      `- detailed_description 使用从 0.0 秒开始、连续且不重叠的时间段，覆盖完整 ${constraints.durationSeconds} 秒；动作少时减少节拍，不得为了填满时长发明前奏。`,
       `- 画幅：${constraints.aspectRatio}。`,
       `- 分辨率：${constraints.resolution}，实际输出 ${constraints.width} × ${constraints.height}。`,
       '- 用户文字与以上参数冲突时，必须采用以上参数；不要提出其他时长、画幅或分辨率。',

@@ -635,7 +635,10 @@ export class AgentSessionStore {
       const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId } });
       if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
       const graph = canvasGraphSchema.parse(canvas.graph);
-      const reduced = applyCanvasOperationBatch(graph, batch, { createId: () => globalThis.crypto.randomUUID() });
+      const reduced = applyCanvasOperationBatch(graph, batch, {
+        createId: () => globalThis.crypto.randomUUID(),
+        autoConnectReferences: true,
+      });
       const references = this.assetReferences(reduced.graph);
       const assetIds = [...new Set(references.map((reference) => reference.assetId))];
       if (assetIds.length) {

@@ -274,6 +274,30 @@ describe('canvas agent operations', () => {
     expect(result.operations[2]).toEqual({ type: 'edge.connect', edge: { id: 'edge-real', source: 'image-real', target: 'video-real', referenceRole: 'keyframe' } });
   });
 
+  it('auto-connects missing Agent edges from node references without duplicating existing pairs', () => {
+    const source: CanvasGraph = {
+      ...emptyGraph,
+      nodes: [{
+        id: 'scene-anchor', type: 'generate.image', name: '地下车库', position: { x: 0, y: 0 },
+        config: { prompt: '地下车库', productionRole: 'scene.anchor', size: '16:9', resolution: '2k', imageAssetIds: [] },
+      }],
+    };
+    const ids = ['video-real', 'edge-real'];
+    const result = applyCanvasOperationBatch(source, {
+      requestId: 'agent-add-referenced-video',
+      operations: [{
+        type: 'node.add',
+        node: {
+          id: 'tmp-video', type: 'generate.video', name: '地库脱身', position: { x: 320, y: 0 },
+          config: { provider: 'autodl', libtvModel: 'seedance-2.5', prompt: '{{node:scene-anchor}} the subjects enter the garage.', durationSeconds: 6, aspectRatio: '16:9', resolution: '768p' },
+        },
+      }],
+    }, { createId: () => ids.shift()!, autoConnectReferences: true });
+
+    expect(result.graph.edges).toEqual([{ id: 'edge-real', source: 'scene-anchor', target: 'video-real', referenceRole: 'scene' }]);
+    expect(result.operations.at(-1)).toEqual({ type: 'edge.connect', edge: { id: 'edge-real', source: 'scene-anchor', target: 'video-real', referenceRole: 'scene' } });
+  });
+
   it('wraps dense generated layers and keeps large result nodes from overlapping', () => {
     const images: CanvasGraph['nodes'] = Array.from({ length: 10 }, (_, index) => ({
       id: `image-${index + 1}`,

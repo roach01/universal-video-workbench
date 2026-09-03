@@ -46,21 +46,22 @@ export const AUTO_DL_MODEL_CAPABILITIES: Record<AutoDlModel, {
   maxImages: number;
   maxAudio: number;
   imageRequired: boolean;
+  minDurationSeconds: 5;
   maxDurationSeconds: 10 | 15;
   resolutions: Array<'480p' | '768p' | '1080p'>;
   aspectRatios: Array<'16:9' | '9:16' | '1:1'>;
 }> = {
   minimax_h3_image_audio_to_video_v2_15s: {
     label: 'H3 多图多音频生视频 15 秒', maxImages: 9, maxAudio: 3, imageRequired: false,
-    maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16'],
+    minDurationSeconds: 5, maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16'],
   },
   minimax_h3_lightx2v_v5_15s: {
     label: 'H3 多图生视频 15 秒', maxImages: 9, maxAudio: 0, imageRequired: true,
-    maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16', '1:1'],
+    minDurationSeconds: 5, maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16', '1:1'],
   },
   minimax_h3_lightx2v_v5: {
     label: 'H3 多图参考生视频', maxImages: 9, maxAudio: 0, imageRequired: true,
-    maxDurationSeconds: 10, resolutions: ['480p', '768p', '1080p'], aspectRatios: ['16:9', '9:16', '1:1'],
+    minDurationSeconds: 5, maxDurationSeconds: 10, resolutions: ['480p', '768p', '1080p'], aspectRatios: ['16:9', '9:16', '1:1'],
   },
 };
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
@@ -688,6 +689,127 @@ function productionPromptLines(
   return lines;
 }
 
+const minimaxH3SectionNames = [
+  'subject_definitions',
+  'summary',
+  'retention_analysis',
+  'detailed_description',
+  'overall_soundscape',
+  'non_diegetic_music',
+] as const;
+type MinimaxH3SectionName = typeof minimaxH3SectionNames[number];
+const externalMasterMusicPattern = /发行版|原曲|原版|(?:音乐|歌曲|音频)母版|后期导入|用户(?:提供|指定|上传).{0,32}(?:歌曲|音乐|音频|音轨)|user[- ]specified|provided\s+(?:song|music|audio|track)|uploaded\s+(?:song|music|audio|track)|original\s+track|master\s+(?:song|music|audio|track)/i;
+
+function parseMinimaxH3Sections(prompt: string): Record<MinimaxH3SectionName, string> | null {
+  const heading = new RegExp(`^[ \\t]*(${minimaxH3SectionNames.join('|')})[ \\t]*:[ \\t]*$`, 'gim');
+  const matches = [...prompt.matchAll(heading)];
+  if (matches.length !== minimaxH3SectionNames.length) return null;
+  if (matches.some((match, index) => match[1]?.toLowerCase() !== minimaxH3SectionNames[index])) return null;
+  const preamble = prompt.slice(0, matches[0]?.index ?? 0).trim();
+  const sections = {} as Record<MinimaxH3SectionName, string>;
+  for (const [index, match] of matches.entries()) {
+    const name = minimaxH3SectionNames[index]!;
+    const start = (match.index ?? 0) + match[0].length;
+    const end = matches[index + 1]?.index ?? prompt.length;
+    sections[name] = prompt.slice(start, end).trim();
+  }
+  if (preamble) sections.retention_analysis = `Authored non-temporal constraints:\n${preamble}\n${sections.retention_analysis}`.trim();
+  return sections;
+}
+
+function productionConstraintBlock(title: string, lines: string[]): string {
+  return lines.length ? `${title}\n${lines.map((line) => `- ${line}`).join('\n')}` : '';
+}
+
+function compileMinimaxH3ProductionPrompt(
+  node: Extract<CanvasNode, { type: 'generate.video' }>,
+  resolved: ReturnType<typeof resolveNodeProductionContext>,
+  authoredPrompt: string,
+  hasAudioReference: boolean,
+): string | null {
+  const sections = parseMinimaxH3Sections(authoredPrompt);
+  if (!sections) return null;
+  const project = resolved.effective.project;
+  const scene = resolved.effective.scene;
+  const variables = resolved.effective.variables;
+  const location = resolved.effective.location;
+  const autoDlCapability = node.config.provider === 'autodl' && node.config.autoDlModel
+    ? AUTO_DL_MODEL_CAPABILITIES[node.config.autoDlModel]
+    : undefined;
+  const masterMusicHandledInPost = node.config.provider === 'autodl'
+    && externalMasterMusicPattern.test(`${project.audioBaseline}\n${sections.non_diegetic_music}`)
+    && (!autoDlCapability || autoDlCapability.maxAudio === 0 || !hasAudioReference);
+  const retention = productionConstraintBlock('Production continuity constraints:', [
+    populated(project.visualStyle) ? `Visual style: ${project.visualStyle}` : '',
+    populated(project.qualityRules) ? `Quality rules: ${project.qualityRules}` : '',
+    populated(project.negativePrompt) ? `Forbidden elements: ${project.negativePrompt}` : '',
+    ...resolved.effective.characters.map((character) => [
+      `Character lock — ${character.name}`,
+      populated(character.visualDescription) ? `appearance: ${character.visualDescription}` : '',
+      populated(character.behaviorProfile) ? `behavior: ${character.behaviorProfile}` : '',
+      populated(character.voiceProfile) ? `voice: ${character.voiceProfile}` : '',
+    ].filter(Boolean).join('; ')),
+    'Non-style reference images preserve only their assigned identity, object, scene, or composition facts; they do not transfer source-image style.',
+  ].filter(Boolean));
+  const detailed = productionConstraintBlock('Production constraints (apply throughout; do not stage them as extra events):', [
+    `Duration: ${node.config.durationSeconds} seconds total; fit the described beats inside this exact duration.`,
+    location ? `Selected location: ${location.name} — ${location.location}` : '',
+    populated(scene.geo) ? `Spatial geometry: ${scene.geo}` : '',
+    populated(scene.lighting) ? `Lighting: ${scene.lighting}` : '',
+    populated(scene.axis) ? `Screen direction and axis: ${scene.axis}` : '',
+    populated(project.cameraLanguage) ? `Camera-language baseline: ${project.cameraLanguage}` : '',
+    populated(variables.purpose) ? `Shot purpose: ${variables.purpose}` : '',
+    populated(variables.characterStates) ? `Character state: ${variables.characterStates}` : '',
+    populated(variables.firstFrameBlocking) ? `Initial state and blocking: ${variables.firstFrameBlocking}` : '',
+    populated(variables.timing) ? `Timeline and beat budget: ${variables.timing}` : '',
+    populated(variables.action) ? `Action: ${variables.action}` : '',
+    populated(variables.camera) ? `Camera: ${variables.camera}` : '',
+    populated(variables.performance) ? `Performance: ${variables.performance}` : '',
+    populated(variables.dialogue) ? `Dialogue: ${variables.dialogue}` : '',
+    'Start directly in the selected location and initial action state. Do not add an establishing prelude, travel shot, montage, cutaway, or transition from another location.',
+    'Reference pictures are identity, scene, prop, or composition references only; they do not prescribe an opening action or a motion path.',
+    'Use one continuous shot and one primary camera move unless the authored shot explicitly requires a cut.',
+    'Complete only the authored action chain, then keep the final state stable for roughly the last 0.5 seconds.',
+  ].filter(Boolean));
+  const sound = productionConstraintBlock('Inherited sound constraints:', [
+    masterMusicHandledInPost
+      ? 'Audio baseline: The master music will be added in post-production; generate only the authored low-level diegetic sounds and do not generate music or singing.'
+      : populated(project.audioBaseline) ? `Audio baseline: ${project.audioBaseline}` : '',
+    populated(scene.ambience) ? `Location ambience: ${scene.ambience}` : '',
+    populated(variables.audio) ? `Shot audio: ${variables.audio}` : '',
+  ].filter(Boolean));
+  const prepend = (block: string, current: string) => [block, current].filter(Boolean).join('\n');
+  return minimaxH3SectionNames.map((name) => {
+    const content = name === 'retention_analysis' ? prepend(retention, sections[name])
+      : name === 'detailed_description' ? prepend(detailed, sections[name])
+        : name === 'overall_soundscape' ? prepend(sound, sections[name])
+          : name === 'non_diegetic_music' && masterMusicHandledInPost
+            ? 'N/A — The master music will be added in post-production; do not generate music or singing.'
+            : sections[name];
+    return `${name}:\n${content}`.trimEnd();
+  }).join('\n\n');
+}
+
+function uniqueUpstreamLocationId(
+  graph: CanvasGraph,
+  nodeId: string,
+  groups: ReadonlyMap<string, CanvasGroup>,
+  scene: SceneProductionContext | undefined,
+): string | undefined {
+  if (!scene) return undefined;
+  const validLocationIds = new Set(sceneLocationsForContext(scene).map((location) => location.id));
+  const sourceIds = new Set(graph.edges.filter((edge) => edge.target === nodeId).map((edge) => edge.source));
+  const directSources = graph.nodes.filter((node) => sourceIds.has(node.id));
+  const spatialSources = directSources.filter((node) => node.type === 'generate.image'
+    && (node.config.productionRole === 'scene.anchor' || node.config.productionRole === 'shot.keyframe'));
+  const locationIds = new Set((spatialSources.length ? spatialSources : directSources).flatMap((node) => {
+    const locationId = node.productionContext?.locationId
+      ?? (node.groupId ? groups.get(node.groupId)?.productionContext?.locationId : undefined);
+    return locationId && validLocationIds.has(locationId) ? [locationId] : [];
+  }));
+  return locationIds.size === 1 ? [...locationIds][0] : undefined;
+}
+
 export function compileCanvasProductionContext(input: {
   graph: CanvasGraph;
   project?: ProjectProductionContext;
@@ -700,17 +822,32 @@ export function compileCanvasProductionContext(input: {
     if (node.type !== 'generate.image' && node.type !== 'generate.video') return node;
     const group = node.groupId ? groups.get(node.groupId) : undefined;
     const sceneAnchor = node.type === 'generate.image' && node.config.productionRole === 'scene.anchor';
+    const inferredLocationId = node.type === 'generate.video' && !node.productionContext?.locationId && !group?.productionContext?.locationId
+      ? uniqueUpstreamLocationId(graph, node.id, groups, input.scene)
+      : undefined;
+    const effectiveNodeContext = node.productionContext || inferredLocationId
+      ? productionVariablesSchema.parse({ ...(node.productionContext ?? {}), ...(inferredLocationId ? { locationId: inferredLocationId } : {}) })
+      : undefined;
     const resolved = resolveNodeProductionContext({
       ...(input.project ? { project: input.project } : {}),
       ...(input.scene ? { scene: input.scene } : {}),
       ...(!sceneAnchor && group?.productionContext ? { group: group.productionContext } : {}),
-      ...(node.productionContext ? { node: node.productionContext } : {}),
+      ...(effectiveNodeContext ? { node: effectiveNodeContext } : {}),
     });
     const authoredPrompt = node.config.content?.template ?? node.config.prompt;
     const inherited = productionPromptLines(node, resolved);
-    const prompt = inherited.length
+    const structuredH3Prompt = node.type === 'generate.video' && inherited.length
+      && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3')
+      ? compileMinimaxH3ProductionPrompt(
+        node,
+        resolved,
+        authoredPrompt,
+        graph.edges.some((edge) => edge.target === node.id && edge.referenceRole === 'audio'),
+      )
+      : null;
+    const prompt = structuredH3Prompt ?? (inherited.length
       ? `${inherited.join('\n')}\n\n节点局部指令：\n${authoredPrompt}`.trim()
-      : authoredPrompt;
+      : authoredPrompt);
     nodes[node.id] = { authoredPrompt, prompt, ...resolved };
     return canvasNodeSchema.parse({
       ...node,
@@ -933,6 +1070,18 @@ function rewriteProductionVariableReferences(
   return productionVariablesSchema.parse(rewritten);
 }
 
+function rewriteProductionVariablePatchReferences(
+  context: z.infer<typeof productionVariablesPatchSchema>,
+  resolveId: (id: string) => string,
+): z.infer<typeof productionVariablesPatchSchema> {
+  return productionVariablesPatchSchema.parse(Object.fromEntries(Object.entries(context).map(([field, value]) => [
+    field,
+    typeof value === 'string'
+      ? value.replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => `{{node:${resolveId(nodeId)}}}`)
+      : value,
+  ])));
+}
+
 function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<string, string>>): CanvasNode {
   const resolveId = (id: string) => idMap[id] ?? id;
   const rewriteTokens = (value: unknown) => typeof value === 'string'
@@ -1007,10 +1156,52 @@ function normalizeComfyUiReferenceEdges(graph: CanvasGraph): void {
     : edge);
 }
 
+function canvasNodeReferenceIds(node: CanvasNode): string[] {
+  const config = node.config as Record<string, unknown>;
+  const content = config.content && typeof config.content === 'object' && !Array.isArray(config.content)
+    ? config.content as Record<string, unknown>
+    : undefined;
+  const textValues = [config.prompt, config.text, config.input, content?.template];
+  if (node.productionContext) textValues.push(...Object.values(node.productionContext));
+  const tokenIds = textValues.flatMap((value) => typeof value === 'string'
+    ? [...value.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!)
+    : []);
+  const mentionIds = Array.isArray(content?.mentions)
+    ? content.mentions.filter((value): value is string => typeof value === 'string')
+    : [];
+  return [...new Set([...mentionIds, ...tokenIds])];
+}
+
+function inferredCanvasReferenceRole(source: CanvasNode, target: CanvasNode): PromptReferenceRole | undefined {
+  if (target.type !== 'generate.video') return undefined;
+  if (source.type === 'generate.image') {
+    if (source.config.productionRole === 'shot.keyframe') return 'keyframe';
+    if (source.config.productionRole === 'scene.anchor') return 'scene';
+    if (['character.turnaround', 'character-costume.turnaround', 'prop.turnaround'].includes(source.config.productionRole ?? '')) return 'subject';
+    return 'reference';
+  }
+  if (source.type === 'generate.video') return 'motion';
+  if (source.type === 'input.text' || source.type === 'generate.text' || source.type === 'skill.prompt' || source.type === 'optimize.prompt') return 'context';
+  return 'reference';
+}
+
+function hasCanvasPath(graph: CanvasGraph, sourceId: string, targetId: string): boolean {
+  const pending = [sourceId];
+  const visited = new Set<string>();
+  while (pending.length) {
+    const current = pending.shift()!;
+    if (current === targetId) return true;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    pending.push(...graph.edges.filter((edge) => edge.source === current).map((edge) => edge.target));
+  }
+  return false;
+}
+
 export function applyCanvasOperationBatch(
   currentGraph: CanvasGraph,
   input: CanvasOperationBatch,
-  options: { createId?: (temporaryId: string) => string; appliedRequestIds?: ReadonlySet<string> } = {},
+  options: { createId?: (temporaryId: string) => string; appliedRequestIds?: ReadonlySet<string>; autoConnectReferences?: boolean } = {},
 ): CanvasOperationResult {
   const graph = canvasGraphSchema.parse(currentGraph);
   normalizeComfyUiReferenceEdges(graph);
@@ -1216,15 +1407,39 @@ export function applyCanvasOperationBatch(
   }
 
   const touchedNodeIds = new Set(operations.flatMap((operation) => (
-    operation.type === 'node.add' || operation.type === 'node.update' ? [operation.node.id] : []
+    operation.type === 'node.add' || operation.type === 'node.update' ? [operation.node.id]
+      : operation.type === 'node.context.update' ? [operation.nodeId]
+        : []
   )));
   graph.nodes = graph.nodes.map((node) => touchedNodeIds.has(node.id) ? rewriteCanvasNodeReferences(node, idMap) : node);
-  normalizeComfyUiReferenceEdges(graph);
   for (const [index, operation] of operations.entries()) {
     if (operation.type === 'node.add' || operation.type === 'node.update') {
       operations[index] = { ...operation, node: rewriteCanvasNodeReferences(operation.node, idMap) };
+    } else if (operation.type === 'node.context.update') {
+      operations[index] = {
+        ...operation,
+        productionContext: rewriteProductionVariablePatchReferences(operation.productionContext, resolveId),
+      };
     }
   }
+  if (options.autoConnectReferences) {
+    for (const target of graph.nodes.filter((node) => touchedNodeIds.has(node.id))) {
+      for (const sourceId of canvasNodeReferenceIds(target)) {
+        const source = graph.nodes.find((node) => node.id === sourceId);
+        if (!source || source.id === target.id) continue;
+        if (graph.edges.some((edge) => edge.source === source.id && edge.target === target.id)) continue;
+        if (hasCanvasPath(graph, target.id, source.id)) continue;
+        const id = createId(`auto-edge:${source.id}:${target.id}`);
+        if (!id || usedIds.has(id)) throw new Error(`服务端生成了重复 ID：${id}`);
+        usedIds.add(id);
+        const referenceRole = inferredCanvasReferenceRole(source, target);
+        const edge: CanvasEdge = { id, source: source.id, target: target.id, ...(referenceRole ? { referenceRole } : {}) };
+        graph.edges.push(edge);
+        operations.push({ type: 'edge.connect', edge });
+      }
+    }
+  }
+  normalizeComfyUiReferenceEdges(graph);
 
   const parsedGraph = canvasGraphSchema.parse(graph);
   assertCanvasOperationGraph(parsedGraph);
@@ -1233,10 +1448,14 @@ export function applyCanvasOperationBatch(
 
 export function applyNormalizedCanvasOperations(currentGraph: CanvasGraph, operations: CanvasOperation[]): CanvasGraph {
   if (!operations.length) return canvasGraphSchema.parse(currentGraph);
-  return applyCanvasOperationBatch(currentGraph, {
-    requestId: 'normalized-operation-replay',
-    operations,
-  }, { createId: (providedId) => providedId }).graph;
+  let graph = canvasGraphSchema.parse(currentGraph);
+  for (let index = 0; index < operations.length; index += 12) {
+    graph = applyCanvasOperationBatch(graph, {
+      requestId: `normalized-operation-replay-${Math.floor(index / 12) + 1}`,
+      operations: operations.slice(index, index + 12),
+    }, { createId: (providedId) => providedId }).graph;
+  }
+  return graph;
 }
 
 export const agentSessionStatusSchema = z.enum([
