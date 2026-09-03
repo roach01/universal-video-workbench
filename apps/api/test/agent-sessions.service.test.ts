@@ -124,7 +124,7 @@ describe('AgentSessionsService', () => {
       startThread: vi.fn().mockResolvedValue('worker-story-1'),
       runTurn: vi.fn(async ({ onUsage }: { onUsage?: (usage: Record<string, number | string>) => Promise<void> }) => {
         await onUsage?.({ turnId: 'worker-turn-1', totalTokens: 900, inputTokens: 700, cachedInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 0, cumulativeTotalTokens: 900, modelContextWindow: 128_000 });
-        return { turnId: 'worker-turn-1', status: 'completed', text: '{"artifacts":[{"artifactKey":"story","content":{}}]}', error: null };
+        return { turnId: 'worker-turn-1', status: 'completed', text: '{"artifacts":[{"content":{}}]}', error: null };
       }),
       detachThreadTree: vi.fn().mockResolvedValue(undefined),
     };
@@ -171,7 +171,7 @@ describe('AgentSessionsService', () => {
     }));
     expect(production.bindAssignmentWorker).toHaveBeenCalledWith('user-1', 'session-1', assignment, 'worker-story-1');
     expect(production.completeAssignmentWorker).toHaveBeenCalledWith(
-      'user-1', 'session-1', assignment, 'worker-story-1', expect.stringContaining('artifactKey'),
+      'user-1', 'session-1', assignment, 'worker-story-1', expect.stringContaining('content'),
     );
     expect(result).toMatchObject({ status: 'SUCCEEDED', artifactIds: ['artifact-story-1'] });
     expect(result).not.toHaveProperty('taskPrompt');

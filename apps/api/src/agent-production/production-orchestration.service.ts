@@ -36,7 +36,6 @@ import {
 const specialistRoleSchema = productionRoleSchema.exclude(['DIRECTOR']);
 export const prepareProductionAssignmentInputSchema = z.object({
   role: specialistRoleSchema,
-  inputArtifactIds: z.array(z.string().trim().min(1).max(128)).max(512).default([]),
 }).strict();
 
 export const acceptProductionArtifactInputSchema = z.object({
@@ -206,8 +205,13 @@ export class ProductionOrchestrationService {
     if (route.profileVersion !== profile.version || route.outputKind !== profile.outputKind) {
       throw new DomainError('PRODUCTION_ROLE_PROFILE_STALE', '计划中的角色配置与当前注册表版本不一致', HttpStatus.CONFLICT);
     }
-    const inputArtifacts = await this.plans.getAcceptedArtifacts(userId, sessionId, input.inputArtifactIds);
-    this.assertScopedInputs(profile.inputKinds, inputArtifacts, input.role);
+    const [allArtifacts, reviews] = await Promise.all([
+      this.plans.listArtifacts(userId, sessionId),
+      this.plans.listReviews(userId, sessionId),
+    ]);
+    const inputArtifacts = allArtifacts
+      .filter((artifact) => artifact.status === 'ACCEPTED' && profile.inputKinds.includes(artifact.kind));
+    const inputArtifactIds = inputArtifacts.map((artifact) => artifact.id);
     if (input.role === 'CRITIC' && !inputArtifacts.length) {
       throw new DomainError('PRODUCTION_REVIEW_TARGET_REQUIRED', 'Critic 任务必须明确指定至少一个已采纳 Artifact', HttpStatus.UNPROCESSABLE_ENTITY);
     }
@@ -226,8 +230,29 @@ export class ProductionOrchestrationService {
     const previousFailure = [...priorAssignments].reverse().find((assignment) => assignment.planId === planId
       && assignment.role === input.role
       && assignment.status === 'FAILED'
-      && JSON.stringify(assignment.inputArtifactIds) === JSON.stringify(input.inputArtifactIds)
+      && JSON.stringify(assignment.inputArtifactIds) === JSON.stringify(inputArtifactIds)
       && assignment.errorMessage);
+    const currentRoleArtifacts = new Map(allArtifacts
+      .filter((artifact) => artifact.authorRole === input.role && (
+        artifact.status === 'ACCEPTED'
+        || (artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED')
+      ))
+      .map((artifact) => [artifact.id, artifact]));
+    const revisionFeedback = reviews.flatMap((review) => {
+      const target = currentRoleArtifacts.get(review.targetArtifactId);
+      if (!target || target.contentHash !== review.targetContentHash || (!review.issues.length && review.verdict === 'PASS')) return [];
+      return [{
+        targetArtifactId: review.targetArtifactId,
+        verdict: review.verdict,
+        issues: review.issues.map((issue) => ({
+          severity: issue.severity,
+          code: issue.code,
+          targetPath: issue.targetPath,
+          message: issue.message,
+          suggestedFix: issue.suggestedFix,
+        })),
+      }];
+    });
     const assignmentId = nanoid(24);
     const generationTargets = this.generationTargets(contextSummary.generationDefaults, plan.request.aspectRatio);
     const taskPrompt = this.roles.buildPrompt({
@@ -238,13 +263,14 @@ export class ProductionOrchestrationService {
       contextSummary,
       generationTargets,
       ...(previousFailure?.errorMessage ? { retryFeedback: previousFailure.errorMessage } : {}),
+      ...(revisionFeedback.length ? { revisionFeedback } : {}),
     });
     const created = await this.plans.createAssignment(userId, sessionId, planId, {
       id: assignmentId,
       role: input.role,
       required: route.required,
       reasonCodes: route.reasonCodes,
-      inputArtifactIds: input.inputArtifactIds,
+      inputArtifactIds,
       outputKind: route.outputKind,
       profileVersion: route.profileVersion,
       taskPrompt,
@@ -741,21 +767,6 @@ export class ProductionOrchestrationService {
     return typeof payload.threadId === 'string'
       ? payload.threadId
       : typeof payload.agentId === 'string' ? payload.agentId : null;
-  }
-
-  private assertScopedInputs(
-    allowedKinds: ProductionArtifactV1['kind'][],
-    artifacts: ProductionArtifactV1[],
-    role: Exclude<ProductionRole, 'DIRECTOR'>,
-  ): void {
-    const disallowed = artifacts.find((artifact) => !allowedKinds.includes(artifact.kind));
-    if (disallowed) {
-      throw new DomainError(
-        'PRODUCTION_ASSIGNMENT_INPUT_KIND_INVALID',
-        `${role} 不应读取 ${disallowed.kind} Artifact`,
-        HttpStatus.UNPROCESSABLE_ENTITY,
-      );
-    }
   }
 
   private generationTargets(

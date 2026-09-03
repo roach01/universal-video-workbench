@@ -396,10 +396,10 @@ export class ProductionPlanCompiler {
       externalSourceIds.set(`USER_ASSET:${assetId}`, node.id);
     }
     for (const nodeId of allReferenceAssignments.flatMap((entry) => entry.sourceKind === 'CANVAS_NODE' ? [entry.sourceId] : [])) {
-      if (!baseline.nodes.some((node) => node.id === nodeId)) {
-        throw new ProductionCompileError('PRODUCTION_REFERENCE_NODE_MISSING', `引用的画布节点 ${nodeId} 不存在`);
+      const existing = baseline.nodes.find((node) => node.id === nodeId || node.stableKey === nodeId);
+      if (existing) {
+        externalSourceIds.set(`CANVAS_NODE:${nodeId}`, existing.id);
       }
-      externalSourceIds.set(`CANVAS_NODE:${nodeId}`, nodeId);
     }
     for (const entry of [...(bible?.content.characters ?? []), ...(bible?.content.costumes ?? [])]) {
       const source = 'identitySource' in entry ? entry.identitySource : entry.source;
@@ -509,6 +509,9 @@ export class ProductionPlanCompiler {
 
     const resolveReference = (reference: ProductionReferenceAssignment, targetNodeId?: string): ResolvedReference => {
       let nodeId = externalSourceIds.get(`${reference.sourceKind}:${reference.sourceId}`);
+      if (!nodeId && reference.sourceKind === 'CANVAS_NODE') {
+        nodeId = semanticNodeIds.get(reference.sourceId) ?? stableKeyMap[reference.sourceId];
+      }
       if (!nodeId && reference.sourceKind === 'ARTIFACT') {
         nodeId = promptNodeIds.get(reference.sourceId);
         const sourceArtifact = selected.find((artifact) => artifact.id === reference.sourceId);

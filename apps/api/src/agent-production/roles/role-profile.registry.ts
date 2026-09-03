@@ -17,8 +17,6 @@ import {
 import { z } from 'zod';
 import { DomainError } from '../../common/domain-error.js';
 
-const artifactKeySchema = z.string().trim().min(1).max(128);
-
 const normalizeProviderJsonSchema = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(normalizeProviderJsonSchema);
   if (!value || typeof value !== 'object') return value;
@@ -105,23 +103,23 @@ const constrainPromptPackageJsonSchema = (
 };
 
 const storyOutputSchema = z.object({
-  artifacts: z.array(z.object({ artifactKey: artifactKeySchema, content: storyPlanV1Schema }).strict()).length(1),
+  artifacts: z.array(z.object({ content: storyPlanV1Schema }).strict()).length(1),
 }).strict();
 
 const assetBibleOutputSchema = z.object({
-  artifacts: z.array(z.object({ artifactKey: artifactKeySchema, content: assetBibleV1Schema }).strict()).length(1),
+  artifacts: z.array(z.object({ content: assetBibleV1Schema }).strict()).length(1),
 }).strict();
 
 const editPlanOutputSchema = z.object({
-  artifacts: z.array(z.object({ artifactKey: artifactKeySchema, content: editPlanV1Schema }).strict()).length(1),
+  artifacts: z.array(z.object({ content: editPlanV1Schema }).strict()).length(1),
 }).strict();
 
 const shotPlanOutputSchema = z.object({
-  artifacts: z.array(z.object({ artifactKey: artifactKeySchema, content: shotPlanV1Schema }).strict()).min(1).max(256),
+  artifacts: z.array(z.object({ content: shotPlanV1Schema }).strict()).min(1).max(256),
 }).strict();
 
 const promptPackageOutputSchema = z.object({
-  artifacts: z.array(z.object({ artifactKey: artifactKeySchema, content: promptPackageV1Schema }).strict()).min(1).max(512),
+  artifacts: z.array(z.object({ content: promptPackageV1Schema }).strict()).min(1).max(512),
 }).strict();
 
 const criticOutputSchema = z.object({
@@ -162,6 +160,17 @@ export interface RolePromptContext {
   };
   generationTargets: ProductionGenerationTargets;
   retryFeedback?: string;
+  revisionFeedback?: Array<{
+    targetArtifactId: string;
+    verdict: string;
+    issues: Array<{
+      severity: string;
+      code: string;
+      targetPath: string;
+      message: string;
+      suggestedFix: string | null;
+    }>;
+  }>;
 }
 
 export interface ProductionRoleProfile {
@@ -317,6 +326,9 @@ export class ProductionRoleProfileRegistry {
         : []),
       ...(context.retryFeedback
         ? [`上一次对相同输入的输出被服务端拒绝：${context.retryFeedback.slice(0, 2_000)}。本次必须针对该精确错误重新输出完整 JSON，不得省略字段或重复同一格式错误。`]
+        : []),
+      ...(context.revisionFeedback?.length
+        ? [`以下是独立 Critic 对你当前已采纳版本的定向修订反馈。必须逐条修复后输出完整替代版本，不得只解释或复述；没有把握时以 suggestedFix 和 targetPath 为准：${JSON.stringify(context.revisionFeedback).slice(0, 8_000)}`]
         : []),
       '只返回一个 JSON 对象。不要 Markdown 代码块，不要解释、前言、结尾或隐藏思维过程。字段必须严格匹配下面的 JSON Schema，未知字段会被拒绝。',
       `OUTPUT_JSON_SCHEMA=${JSON.stringify(outputSchema)}`,
