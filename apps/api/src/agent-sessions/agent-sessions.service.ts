@@ -64,6 +64,8 @@ import { AgentSessionStore, type AgentToolBinding, type ProductionPreviewResult 
 
 const emptyToolInputSchema = z.object({}).strict();
 const NATIVE_COMPACTION_THRESHOLD = 0.75;
+const DEFAULT_DIRECTOR_TURN_TIMEOUT_MS = 15 * 60_000;
+const PRODUCTION_DIRECTOR_TURN_TIMEOUT_MS = 45 * 60_000;
 const assetSearchInputSchema = z.object({
   query: z.string().trim().max(200).optional(),
   kind: z.enum(['image', 'audio', 'video']).optional(),
@@ -603,6 +605,7 @@ export class AgentSessionsService {
           kind: asset.kind,
           ...(asset.imageAnalysis?.text ? { imageAnalysis: asset.imageAnalysis.text.slice(0, 4_000) } : {}),
         })),
+        generationDefaults: context.generationDefaults,
       };
       const productionPlan = await this.production?.begin({
         userId,
@@ -853,7 +856,10 @@ export class AgentSessionsService {
         threadId,
         message,
         firstActivityTimeoutMs: 90_000,
-        timeoutMs: 15 * 60_000,
+        timeoutMs: control?.productionPlanMode === 'on'
+          && control.productionPlan?.routing.profile !== 'DIRECT_EDIT'
+          ? PRODUCTION_DIRECTOR_TURN_TIMEOUT_MS
+          : DEFAULT_DIRECTOR_TURN_TIMEOUT_MS,
         onDelta: (delta, channel, context) => {
           if (control?.waitingForAnswer) return;
           const firstDelta = !receivedFirstDelta;
@@ -954,7 +960,11 @@ export class AgentSessionsService {
           binding.sessionId,
           control.productionPlan.id,
           prepareProductionAssignmentInputSchema.parse(args),
-          control.productionScopedContext ?? { focusedNodeIds: [], availableAssetFacts: [] },
+          control.productionScopedContext ?? {
+            focusedNodeIds: [],
+            availableAssetFacts: [],
+            generationDefaults: { text: null, image: null, video: null },
+          },
         );
         result = control.productionAssignmentRunner
           ? await control.productionAssignmentRunner(assignment)
@@ -1103,6 +1113,7 @@ export class AgentSessionsService {
     const startedAt = Date.now();
     const workerEffort = selection.reasoningEffort;
     let workerThreadId = '';
+    let assignmentFinished = false;
     try {
       workerThreadId = await this.runtime.startThread({
         userId: binding.userId,
@@ -1131,7 +1142,7 @@ export class AgentSessionsService {
         userId: binding.userId,
         threadId: workerThreadId,
         message: assignment.taskPrompt,
-        outputSchema: this.production.assignmentOutputSchema(assignment.role) as JsonValue,
+        outputSchema: assignment.outputJsonSchema as JsonValue,
         reasoningEffort: workerEffort,
         onUsage: (usage) => this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.usage', {
           role: 'subagent',
@@ -1154,6 +1165,7 @@ export class AgentSessionsService {
         workerThreadId,
         turn.text,
       );
+      assignmentFinished = true;
       if (completed.status !== 'SUCCEEDED') {
         throw new DomainError(
           completed.errorCode ?? 'PRODUCTION_ROLE_OUTPUT_INVALID',
@@ -1186,7 +1198,7 @@ export class AgentSessionsService {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 2_000) : `${assignment.visibleName}执行失败`;
-      if (workerThreadId) {
+      if (workerThreadId && !assignmentFinished) {
         await this.production.failAssignmentWorker(
           binding.userId,
           binding.sessionId,

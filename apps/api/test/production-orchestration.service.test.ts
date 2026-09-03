@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ProductionCapabilityRegistry } from '../src/agent-production/production-capability.registry.js';
 import { ProductionOrchestrationService } from '../src/agent-production/production-orchestration.service.js';
 import { ProductionRoleProfileRegistry } from '../src/agent-production/roles/role-profile.registry.js';
 
@@ -17,7 +18,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     plans as never,
     {} as never,
     new ProductionRoleProfileRegistry(),
-    {} as never,
+    new ProductionCapabilityRegistry(),
   );
   return { service, plans };
 }
@@ -65,6 +66,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     const { service, plans } = serviceWith({
       getPlan: vi.fn().mockResolvedValue({
         id: 'plan-1',
+        request: { aspectRatio: '9:16' },
         routing: {
           assignments: [{
             role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN',
@@ -84,7 +86,11 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       'session-1',
       'plan-1',
       { role: 'CINEMATOGRAPHER', inputArtifactIds: ['story-1', 'bible-1'] },
-      { focusedNodeIds: [], availableAssetFacts: [] },
+      {
+        focusedNodeIds: [],
+        availableAssetFacts: [],
+        generationDefaults: { text: null, image: null, video: null },
+      },
     )).rejects.toMatchObject({ code: 'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED' });
     expect(plans.createAssignment).not.toHaveBeenCalled();
   });

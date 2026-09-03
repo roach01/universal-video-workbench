@@ -11,6 +11,7 @@ import {
   type ProductionArtifactKind,
   type ProductionArtifactV1,
   type ProductionPlanV1,
+  type ProductionProviderCapability,
   type ProductionRole,
 } from '@uvb/contracts';
 import { z } from 'zod';
@@ -41,6 +42,66 @@ const normalizeProviderJsonSchema = (value: unknown): unknown => {
     );
   }
   return normalized;
+};
+
+export interface ProductionGenerationTargets {
+  image: {
+    providerConfigId: string;
+    modelId: string;
+  } | null;
+  video: {
+    provider: ProductionProviderCapability['provider'];
+    modelId: string;
+    capability: ProductionProviderCapability | null;
+  } | null;
+  aspectRatio: ProductionPlanV1['request']['aspectRatio'];
+}
+
+const constrainPromptPackageJsonSchema = (
+  value: unknown,
+  targets: ProductionGenerationTargets,
+): unknown => {
+  if (Array.isArray(value)) return value.map((child) => constrainPromptPackageJsonSchema(child, targets));
+  if (!value || typeof value !== 'object') return value;
+  const constrained = Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .map(([key, child]) => [key, constrainPromptPackageJsonSchema(child, targets)]),
+  );
+  const properties = constrained.properties;
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return constrained;
+  const fields = properties as Record<string, unknown>;
+  const mediaType = fields.mediaType;
+  const mediaTypeValue = mediaType && typeof mediaType === 'object' && !Array.isArray(mediaType)
+    ? (mediaType as Record<string, unknown>).const
+    : null;
+  const withConst = (field: string, expected: string): void => {
+    const schema = fields[field];
+    if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+      fields[field] = { ...(schema as Record<string, unknown>), const: expected };
+    }
+  };
+  if (mediaTypeValue === 'IMAGE') {
+    if (targets.image) {
+      withConst('providerConfigId', targets.image.providerConfigId);
+      withConst('modelId', targets.image.modelId);
+    }
+    if (targets.aspectRatio) withConst('size', targets.aspectRatio);
+  }
+  if (mediaTypeValue === 'VIDEO') {
+    if (targets.video) {
+      withConst('provider', targets.video.provider);
+      withConst('modelId', targets.video.modelId);
+      const resolution = fields.resolution;
+      if (targets.video.capability && resolution && typeof resolution === 'object' && !Array.isArray(resolution)) {
+        fields.resolution = {
+          ...(resolution as Record<string, unknown>),
+          enum: targets.video.capability.resolutions,
+        };
+      }
+    }
+    if (targets.aspectRatio) withConst('aspectRatio', targets.aspectRatio);
+  }
+  return constrained;
 };
 
 const storyOutputSchema = z.object({
@@ -99,6 +160,7 @@ export interface RolePromptContext {
     focusedNodeIds: string[];
     availableAssetFacts: Array<{ id: string; name: string; kind: string; imageAnalysis?: string }>;
   };
+  generationTargets: ProductionGenerationTargets;
 }
 
 export interface ProductionRoleProfile {
@@ -174,7 +236,11 @@ export class ProductionRoleProfileRegistry {
     return profile;
   }
 
-  parseOutput(role: Exclude<ProductionRole, 'DIRECTOR'>, rawOutput: string): SpecialistOutput {
+  parseOutput(
+    role: Exclude<ProductionRole, 'DIRECTOR'>,
+    rawOutput: string,
+    generationTargets?: ProductionGenerationTargets,
+  ): SpecialistOutput {
     const profile = this.get(role);
     let parsedJson: unknown;
     try {
@@ -193,16 +259,23 @@ export class ProductionRoleProfileRegistry {
         .join('；');
       throw new DomainError('PRODUCTION_ROLE_OUTPUT_INVALID', `${profile.visibleName}输出不符合 ${profile.version}：${details}`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
+    if (generationTargets) this.assertGenerationTargets(role, parsed.data, generationTargets);
     return parsed.data;
   }
 
-  outputJsonSchema(role: Exclude<ProductionRole, 'DIRECTOR'>): Record<string, unknown> {
-    return normalizeProviderJsonSchema(z.toJSONSchema(this.get(role).outputSchema)) as Record<string, unknown>;
+  outputJsonSchema(
+    role: Exclude<ProductionRole, 'DIRECTOR'>,
+    generationTargets?: ProductionGenerationTargets,
+  ): Record<string, unknown> {
+    const normalized = normalizeProviderJsonSchema(z.toJSONSchema(this.get(role).outputSchema));
+    return (role === 'PROMPT_AUTHOR' && generationTargets
+      ? constrainPromptPackageJsonSchema(normalized, generationTargets)
+      : normalized) as Record<string, unknown>;
   }
 
   buildPrompt(context: RolePromptContext): string {
     const profile = this.get(context.role);
-    const outputSchema = this.outputJsonSchema(context.role);
+    const outputSchema = this.outputJsonSchema(context.role, context.generationTargets);
     const scopedContext = {
       userRequest: context.plan.request.originalPrompt,
       plan: {
@@ -216,6 +289,9 @@ export class ProductionRoleProfileRegistry {
       },
       focusedNodeIds: context.contextSummary.focusedNodeIds,
       availableAssetFacts: context.contextSummary.availableAssetFacts,
+      ...(['CINEMATOGRAPHER', 'PROMPT_AUTHOR', 'CRITIC'].includes(context.role)
+        ? { generationTargets: context.generationTargets }
+        : {}),
       inputArtifacts: context.inputArtifacts.map((artifact) => ({
         id: artifact.id,
         kind: artifact.kind,
@@ -229,6 +305,15 @@ export class ProductionRoleProfileRegistry {
       '这是只读任务。不得使用 Shell、文件、网络、数据库、Provider、画布工具或任何其他工具。',
       `检查清单：\n- ${profile.checklist.join('\n- ')}`,
       `禁止事项：\n- ${profile.forbidden.join('\n- ')}`,
+      ...(context.role === 'PROMPT_AUTHOR'
+        ? ['SCOPED_CONTEXT.generationTargets 中非空的图片和视频目标是服务端当前配置。对应 PromptPackage 必须逐字段使用完全相同的 providerConfigId、provider、modelId 与 aspectRatio；视频 resolution 只能从 capability.resolutions 选择，禁止猜测或替换 Provider/模型。']
+        : []),
+      ...(context.role === 'CINEMATOGRAPHER'
+        ? ['生成母片时长、画幅与分辨率必须服从 SCOPED_CONTEXT.generationTargets.video.capability；成片时长仍由 EditPlan 决定。']
+        : []),
+      ...(context.role === 'CRITIC'
+        ? ['把 SCOPED_CONTEXT.generationTargets 视为当前 Provider 事实；发现 PromptPackage 与非空目标不一致时，必须给出 CHANGES_REQUIRED。']
+        : []),
       '只返回一个 JSON 对象。不要 Markdown 代码块，不要解释、前言、结尾或隐藏思维过程。字段必须严格匹配下面的 JSON Schema，未知字段会被拒绝。',
       `OUTPUT_JSON_SCHEMA=${JSON.stringify(outputSchema)}`,
       `SCOPED_CONTEXT=${JSON.stringify(scopedContext)}`,
@@ -237,6 +322,56 @@ export class ProductionRoleProfileRegistry {
       throw new DomainError('PRODUCTION_ASSIGNMENT_CONTEXT_TOO_LARGE', `${profile.visibleName}的最小上下文仍超过 40000 字符`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     return prompt;
+  }
+
+  private assertGenerationTargets(
+    role: Exclude<ProductionRole, 'DIRECTOR'>,
+    output: SpecialistOutput,
+    targets: ProductionGenerationTargets,
+  ): void {
+    if (role !== 'PROMPT_AUTHOR' || !('artifacts' in output)) return;
+    for (const [index, artifact] of output.artifacts.entries()) {
+      if (!('mediaType' in artifact.content)) continue;
+      const content = artifact.content;
+      if (content.mediaType === 'IMAGE') {
+        if (targets.image && (content.providerConfigId !== targets.image.providerConfigId || content.modelId !== targets.image.modelId)) {
+          throw new DomainError(
+            'PRODUCTION_GENERATION_TARGET_MISMATCH',
+            `生成提示词设计师输出不符合当前图片默认配置：artifacts.${index}.content.providerConfigId/modelId 必须使用服务端指定值`,
+            HttpStatus.UNPROCESSABLE_ENTITY,
+          );
+        }
+        if (targets.aspectRatio && content.size !== targets.aspectRatio) {
+          throw new DomainError(
+            'PRODUCTION_GENERATION_TARGET_MISMATCH',
+            `生成提示词设计师输出画幅不一致：artifacts.${index}.content.size 必须为 ${targets.aspectRatio}`,
+            HttpStatus.UNPROCESSABLE_ENTITY,
+          );
+        }
+        continue;
+      }
+      if (targets.video && (content.provider !== targets.video.provider || content.modelId !== targets.video.modelId)) {
+        throw new DomainError(
+          'PRODUCTION_GENERATION_TARGET_MISMATCH',
+          `生成提示词设计师输出不符合当前视频默认配置：artifacts.${index}.content.provider/modelId 必须使用服务端指定值`,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      if (targets.aspectRatio && content.aspectRatio !== targets.aspectRatio) {
+        throw new DomainError(
+          'PRODUCTION_GENERATION_TARGET_MISMATCH',
+          `生成提示词设计师输出画幅不一致：artifacts.${index}.content.aspectRatio 必须为 ${targets.aspectRatio}`,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      if (targets.video?.capability && !targets.video.capability.resolutions.includes(content.resolution)) {
+        throw new DomainError(
+          'PRODUCTION_GENERATION_TARGET_MISMATCH',
+          `生成提示词设计师输出分辨率不受当前视频模型支持：artifacts.${index}.content.resolution=${content.resolution}`,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+    }
   }
 
   private extractJson(rawOutput: string): string {

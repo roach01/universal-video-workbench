@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { ProductionRoleProfileRegistry } from '../src/agent-production/roles/role-profile.registry.js';
+import {
+  ProductionRoleProfileRegistry,
+  type ProductionGenerationTargets,
+} from '../src/agent-production/roles/role-profile.registry.js';
 
 const registry = new ProductionRoleProfileRegistry();
 const story = {
@@ -14,6 +17,37 @@ const story = {
   ],
   ending: '空座上留下林未来的工牌', dialogueNotes: '', visualStyleBaseline: '克制写实夜景',
   cameraLanguageBaseline: '稳定中近景，关键时刻缓慢推进', audioBaseline: '发动机与雨刷声', productionNotes: [], assumptions: [],
+};
+
+const generationTargets: ProductionGenerationTargets = {
+  image: { providerConfigId: 'image-provider-default', modelId: 'gpt-image-2' },
+  video: {
+    provider: 'autodl',
+    modelId: 'minimax_h3_lightx2v_v5_15s',
+    capability: {
+      provider: 'autodl', modelId: 'minimax_h3_lightx2v_v5_15s', revision: 'test.v1',
+      minDurationMs: 5_000, maxDurationMs: 15_000, supportedDurationMs: null,
+      aspectRatios: ['16:9', '9:16', '1:1'], resolutions: ['480p', '768p'],
+      maxImages: 9, maxVideos: 0, maxAudio: 0, imageRequired: true,
+      referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'audio'],
+      strictFirstFrame: false, strictLastFrame: false, motionReference: false,
+      audioContinuation: false, mediaOrdering: 'EDGE_ORDER',
+    },
+  },
+  aspectRatio: '16:9',
+};
+
+const imagePrompt = {
+  schemaVersion: 'prompt-package.image.v1' as const,
+  mediaType: 'IMAGE' as const,
+  shotId: 'shot-1',
+  nodeStableKey: 'shot:shot-1:keyframe',
+  providerConfigId: 'image-provider-default',
+  modelId: 'gpt-image-2',
+  purpose: '镜头关键帧', scene: '雨夜街道', subjects: '女孩与纸船', details: '女孩俯身',
+  composition: '中景', camera: '固定机位', lighting: '霓虹侧光', color: '青蓝冷调',
+  constraints: ['无文字'], references: [], size: '16:9' as const, resolution: '2k' as const,
+  generationCount: 1, authoredPrompt: '雨夜街道中女孩俯身拾起纸船。',
 };
 
 describe('ProductionRoleProfileRegistry', () => {
@@ -65,5 +99,49 @@ describe('ProductionRoleProfileRegistry', () => {
     expect(JSON.stringify(schema)).toContain('"anyOf"');
     expect(JSON.stringify(schema)).not.toContain('"targetToken"');
     assertStrictObjects(schema);
+  });
+
+  it('pins prompt packages to the server-selected generation targets', () => {
+    const schema = registry.outputJsonSchema('PROMPT_AUTHOR', generationTargets);
+    const mediaBranches: Record<string, unknown>[] = [];
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        value.forEach(visit);
+        return;
+      }
+      if (!value || typeof value !== 'object') return;
+      const record = value as Record<string, unknown>;
+      const properties = record.properties as Record<string, unknown> | undefined;
+      const mediaType = properties?.mediaType as Record<string, unknown> | undefined;
+      if (mediaType?.const === 'IMAGE' || mediaType?.const === 'VIDEO') mediaBranches.push(record);
+      Object.values(record).forEach(visit);
+    };
+    visit(schema);
+
+    const imageBranch = mediaBranches.find((branch) => ((branch.properties as Record<string, unknown>).mediaType as Record<string, unknown>).const === 'IMAGE')!;
+    const imageFields = imageBranch.properties as Record<string, Record<string, unknown>>;
+    expect(imageFields.providerConfigId!.const).toBe('image-provider-default');
+    expect(imageFields.modelId!.const).toBe('gpt-image-2');
+    expect(imageFields.size!.const).toBe('16:9');
+
+    const videoBranch = mediaBranches.find((branch) => ((branch.properties as Record<string, unknown>).mediaType as Record<string, unknown>).const === 'VIDEO')!;
+    const videoFields = videoBranch.properties as Record<string, Record<string, unknown>>;
+    expect(videoFields.provider!.const).toBe('autodl');
+    expect(videoFields.modelId!.const).toBe('minimax_h3_lightx2v_v5_15s');
+    expect(videoFields.aspectRatio!.const).toBe('16:9');
+    expect(videoFields.resolution!.enum).toEqual(['480p', '768p']);
+  });
+
+  it('rejects a schema-valid prompt package that changes the configured generation target', () => {
+    expect(() => registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
+      artifacts: [{
+        artifactKey: 'shot:shot-1:keyframe',
+        content: { ...imagePrompt, providerConfigId: null, modelId: null },
+      }],
+    }), generationTargets)).toThrowError(expect.objectContaining({ code: 'PRODUCTION_GENERATION_TARGET_MISMATCH' }));
+
+    expect(registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
+      artifacts: [{ artifactKey: 'shot:shot-1:keyframe', content: imagePrompt }],
+    }), generationTargets)).toHaveProperty('artifacts');
   });
 });

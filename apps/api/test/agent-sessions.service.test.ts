@@ -100,6 +100,24 @@ describe('AgentSessionsService', () => {
     });
   });
 
+  it('gives multi-role production turns enough time to finish sequential specialists', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const runtime = {
+      runTurn: vi.fn().mockResolvedValue({ turnId: 'turn-production-1', status: 'completed', text: '', error: null }),
+    };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
+    const runAgentTurn = (service as unknown as {
+      runAgentTurn: (...args: unknown[]) => Promise<unknown>;
+    }).runAgentTurn.bind(service);
+
+    await runAgentTurn('user-1', 'session-1', 2, 'director', 'thread-1', '开始', {
+      productionPlanMode: 'on',
+      productionPlan: { routing: { profile: 'MULTI_SHOT' } },
+    });
+
+    expect(runtime.runTurn).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 45 * 60_000 }));
+  });
+
   it('runs typed production roles in an app-owned leaf thread and returns only validated artifact ids', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const runtime = {
@@ -111,7 +129,6 @@ describe('AgentSessionsService', () => {
       detachThreadTree: vi.fn().mockResolvedValue(undefined),
     };
     const production = {
-      assignmentOutputSchema: vi.fn().mockReturnValue({ type: 'object', properties: { artifacts: { type: 'array' } }, required: ['artifacts'] }),
       bindAssignmentWorker: vi.fn().mockResolvedValue(undefined),
       completeAssignmentWorker: vi.fn().mockResolvedValue({ handled: true, status: 'SUCCEEDED', artifactIds: ['artifact-story-1'], reviewIds: [] }),
       failAssignmentWorker: vi.fn(),
@@ -124,7 +141,10 @@ describe('AgentSessionsService', () => {
     }).runProductionAssignment.bind(service);
     const assignment = {
       assignmentId: 'assignment-story-1', role: 'STORY_EDITOR', visibleName: '剧本编辑', attempt: 1,
-      taskPrompt: '[UVB_ASSIGNMENT:assignment-story-1]\n只返回 JSON。', instruction: 'app-owned',
+      taskPrompt: '[UVB_ASSIGNMENT:assignment-story-1]\n只返回 JSON。',
+      outputJsonSchema: { type: 'object', properties: { artifacts: { type: 'array' } }, required: ['artifacts'] },
+      generationTargets: { image: null, video: null, aspectRatio: null },
+      instruction: 'app-owned',
     };
     const control = { activeProductionWorkerThreadIds: new Set<string>() };
     const selection = {
