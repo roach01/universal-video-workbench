@@ -48,8 +48,22 @@ describe('ProductionRoleProfileRegistry', () => {
 
   it('normalizes nested discriminated unions to provider-compatible anyOf schemas', () => {
     const schema = registry.outputJsonSchema('PROMPT_AUTHOR');
+    const assertStrictObjects = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        value.forEach(assertStrictObjects);
+        return;
+      }
+      if (!value || typeof value !== 'object') return;
+      const record = value as Record<string, unknown>;
+      if (record.type === 'object' && record.properties && typeof record.properties === 'object') {
+        expect(new Set(record.required as string[])).toEqual(new Set(Object.keys(record.properties)));
+      }
+      Object.values(record).forEach(assertStrictObjects);
+    };
     expect(schema).toMatchObject({ type: 'object' });
     expect(JSON.stringify(schema)).not.toContain('"oneOf"');
     expect(JSON.stringify(schema)).toContain('"anyOf"');
+    expect(JSON.stringify(schema)).not.toContain('"targetToken"');
+    assertStrictObjects(schema);
   });
 });

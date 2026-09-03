@@ -28,6 +28,18 @@ const normalizeProviderJsonSchema = (value: unknown): unknown => {
   );
   const oneOf = (value as Record<string, unknown>).oneOf;
   if (Array.isArray(oneOf)) normalized.anyOf = oneOf.map(normalizeProviderJsonSchema);
+  if (normalized.type === 'object'
+    && normalized.properties
+    && typeof normalized.properties === 'object'
+    && !Array.isArray(normalized.properties)) {
+    const required = new Set(Array.isArray(normalized.required)
+      ? normalized.required.filter((key): key is string => typeof key === 'string')
+      : []);
+    normalized.properties = Object.fromEntries(
+      Object.entries(normalized.properties as Record<string, unknown>)
+        .filter(([key]) => required.has(key)),
+    );
+  }
   return normalized;
 };
 
