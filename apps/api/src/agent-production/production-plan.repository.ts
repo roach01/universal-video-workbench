@@ -514,16 +514,29 @@ export class ProductionPlanRepository {
 
   async latestFailedGateIssues(userId: string, sessionId: string, planId: string): Promise<ProductionGateIssue[]> {
     await this.requireSession(userId, sessionId);
-    const events = await this.prisma.agentEvent.findMany({
-      where: { sessionId, type: { in: ['production.gate.failed', 'production.gate.passed'] } },
-      orderBy: { seq: 'desc' },
-      take: 50,
-      select: { type: true, payload: true },
-    });
+    const [planRecords, events] = await Promise.all([
+      this.prisma.agentProductionPlan.findMany({
+        where: { sessionId },
+        select: { id: true, previousPlanId: true },
+      }),
+      this.prisma.agentEvent.findMany({
+        where: { sessionId, type: { in: ['production.gate.failed', 'production.gate.passed'] } },
+        orderBy: { seq: 'desc' },
+        take: 50,
+        select: { type: true, payload: true },
+      }),
+    ]);
+    const previousPlanById = new Map(planRecords.map((plan) => [plan.id, plan.previousPlanId]));
+    const lineagePlanIds = new Set<string>();
+    let currentPlanId: string | null = planId;
+    while (currentPlanId && !lineagePlanIds.has(currentPlanId)) {
+      lineagePlanIds.add(currentPlanId);
+      currentPlanId = previousPlanById.get(currentPlanId) ?? null;
+    }
     for (const event of events) {
       if (!event.payload || typeof event.payload !== 'object' || Array.isArray(event.payload)) continue;
       const payload = event.payload as Record<string, unknown>;
-      if (payload.planId !== planId) continue;
+      if (typeof payload.planId !== 'string' || !lineagePlanIds.has(payload.planId)) continue;
       if (event.type === 'production.gate.passed' && payload.phase === 'COMPILE_PREVIEW') return [];
       if (event.type !== 'production.gate.failed' || !Array.isArray(payload.issues)) continue;
       const parsed = productionGateIssueSchema.array().safeParse(payload.issues);

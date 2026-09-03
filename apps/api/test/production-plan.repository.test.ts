@@ -69,6 +69,7 @@ describe('ProductionPlanRepository', () => {
   it('returns only the newest failed compile gate issues for the requested plan', async () => {
     const prisma = {
       agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentProductionPlan: { findMany: vi.fn().mockResolvedValue([{ id: 'plan-1', previousPlanId: null }]) },
       agentEvent: { findMany: vi.fn().mockResolvedValue([{
         type: 'production.gate.failed',
         payload: {
@@ -89,6 +90,7 @@ describe('ProductionPlanRepository', () => {
   it('clears stale failed gate feedback after a successful compile preview', async () => {
     const prisma = {
       agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentProductionPlan: { findMany: vi.fn().mockResolvedValue([{ id: 'plan-1', previousPlanId: null }]) },
       agentEvent: { findMany: vi.fn().mockResolvedValue([{
         type: 'production.gate.passed', payload: { planId: 'plan-1', phase: 'COMPILE_PREVIEW' },
       }, {
@@ -98,6 +100,30 @@ describe('ProductionPlanRepository', () => {
     const repository = new ProductionPlanRepository(prisma as never);
 
     await expect(repository.latestFailedGateIssues('user-1', 'session-1', 'plan-1')).resolves.toEqual([]);
+  });
+
+  it('carries the newest failed compile gate issues into a repair revision', async () => {
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session-1' }) },
+      agentProductionPlan: { findMany: vi.fn().mockResolvedValue([
+        { id: 'plan-1', previousPlanId: null },
+        { id: 'plan-2', previousPlanId: 'plan-1' },
+      ]) },
+      agentEvent: { findMany: vi.fn().mockResolvedValue([{
+        type: 'production.gate.failed',
+        payload: {
+          planId: 'plan-1',
+          issues: [{
+            gate: 'CONTINUITY', severity: 'BLOCKER', code: 'PRODUCTION_LOCATION_MISSING',
+            message: '地点不存在', artifactId: 'shot-1', targetPath: 'content.locationId', suggestedFix: '使用 sceneLocationId',
+          }],
+        },
+      }]) },
+    };
+    const repository = new ProductionPlanRepository(prisma as never);
+
+    await expect(repository.latestFailedGateIssues('user-1', 'session-1', 'plan-2'))
+      .resolves.toEqual([expect.objectContaining({ code: 'PRODUCTION_LOCATION_MISSING', artifactId: 'shot-1' })]);
   });
 
   it('creates an immutable first plan revision with a deterministic hash and routing event', async () => {
