@@ -75,7 +75,8 @@ function harness(reviewRows = [reviewRecord()]) {
     },
     agentArtifact: { findMany: vi.fn().mockResolvedValue([storyRecord()]) },
     agentRoleAssignment: { findMany: vi.fn().mockResolvedValue([
-      { role: 'STORY_EDITOR', status: 'SUCCEEDED' }, { role: 'CRITIC', status: 'SUCCEEDED' },
+      { id: 'assignment-story', planId: 'plan-1', role: 'STORY_EDITOR', status: 'SUCCEEDED', childThreadId: 'story-child' },
+      { id: 'assignment-critic', planId: 'plan-1', role: 'CRITIC', status: 'SUCCEEDED', childThreadId: 'critic-child' },
     ]) },
     agentArtifactReview: { findMany: vi.fn().mockResolvedValue(reviewRows) },
     agentPlanApproval: { findMany: vi.fn().mockResolvedValue([]) },
@@ -96,6 +97,43 @@ describe('ProductionPlanRepository adoption gate', () => {
     expect(transaction.agentProductionPlan.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       previousPlanId: 'plan-1', state: 'READY_TO_COMMIT', planHash: plan.planHash,
     }) });
+  });
+
+  it('reuses authenticated upstream role completion when adopting a repair revision', async () => {
+    const { repository, transaction } = harness();
+    const revisedRecord = {
+      ...planRecord(),
+      id: 'plan-2',
+      previousPlanId: 'plan-1',
+      revision: 2,
+    };
+    revisedRecord.planHash = hashProductionValue({
+      schemaVersion: revisedRecord.schemaVersion,
+      id: revisedRecord.id,
+      revision: revisedRecord.revision,
+      sessionId: revisedRecord.sessionId,
+      projectId: revisedRecord.projectId,
+      canvasId: revisedRecord.canvasId,
+      state: revisedRecord.state,
+      request: revisedRecord.request,
+      baseline: revisedRecord.baseline,
+      routing: revisedRecord.routing,
+      artifacts: revisedRecord.artifactRefs,
+      approvalIds: revisedRecord.approvalIds,
+      reviewIds: revisedRecord.reviewIds,
+      issueDispositions: revisedRecord.issueDispositions,
+    });
+    transaction.agentProductionPlan.findFirst.mockResolvedValue(revisedRecord);
+    transaction.agentRoleAssignment.findMany.mockResolvedValue([
+      { id: 'assignment-story', planId: 'plan-1', role: 'STORY_EDITOR', status: 'SUCCEEDED', childThreadId: 'story-child' },
+      { id: 'assignment-critic-2', planId: 'plan-2', role: 'CRITIC', status: 'SUCCEEDED', childThreadId: 'critic-child' },
+    ]);
+    transaction.agentArtifactReview.findMany.mockResolvedValue([{ ...reviewRecord(), planId: 'plan-2' }]);
+
+    await expect(repository.adoptPlan('user-1', 'session-1', 'plan-2', 'director-1', {
+      artifactIds: ['story-1'], issueDispositions: [],
+    })).resolves.toMatchObject({ revision: 3, state: 'READY_TO_COMMIT' });
+    expect(transaction.agentRoleAssignment.findMany).toHaveBeenCalledWith({ where: { sessionId: 'session-1' } });
   });
 
   it('fails closed when a selected artifact has no review for its current hash', async () => {

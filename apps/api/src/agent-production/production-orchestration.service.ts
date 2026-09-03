@@ -67,7 +67,6 @@ const productionCommitToolBase = {
   planId: z.string().trim().min(1).max(128),
   planHash: productionHashSchema,
   baseRevision: z.number().int().nonnegative(),
-  lease: z.number().int().positive(),
 } as const;
 
 export const productionCommitToolInputSchema = z.discriminatedUnion('mode', [

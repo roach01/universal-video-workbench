@@ -586,20 +586,7 @@ export class ProductionPlanRepository {
       }
       const artifacts = artifactRecords.map((record) => this.toArtifact(record));
       const requiredRoutes = basePlan.routing.assignments.filter((route) => route.required);
-      const assignments = await transaction.agentRoleAssignment.findMany({ where: { sessionId, planId } });
-      for (const route of requiredRoutes) {
-        if (!assignments.some((assignment) => assignment.role === route.role && assignment.status === 'SUCCEEDED')) {
-          throw new DomainError('PRODUCTION_REQUIRED_ROLE_INCOMPLETE', `必需角色 ${route.role} 尚未成功完成`, HttpStatus.CONFLICT, { role: route.role });
-        }
-        if (route.outputKind && !artifacts.some((artifact) => artifact.kind === route.outputKind)) {
-          throw new DomainError('PRODUCTION_REQUIRED_ARTIFACT_MISSING', `缺少 ${route.outputKind} Artifact`, HttpStatus.CONFLICT, { kind: route.outputKind });
-        }
-      }
-      this.assertSingularArtifact(artifacts, 'STORY');
-      this.assertSingularArtifact(artifacts, 'ASSET_BIBLE');
-      this.assertSingularArtifact(artifacts, 'EDIT_PLAN');
-
-      const criticRequired = requiredRoutes.some((route) => route.role === 'CRITIC');
+      const assignments = await transaction.agentRoleAssignment.findMany({ where: { sessionId } });
       const reviewRecords = artifactIds.length
         ? await transaction.agentArtifactReview.findMany({
           where: { sessionId, targetArtifactId: { in: artifactIds } },
@@ -610,9 +597,34 @@ export class ProductionPlanRepository {
         const record = reviewRecords.find((review) => review.targetArtifactId === artifact.id && review.targetContentHash === artifact.contentHash);
         return record ? [this.toReview(record)] : [];
       });
+      const criticRequired = requiredRoutes.some((route) => route.role === 'CRITIC');
       if (criticRequired && currentReviews.length !== artifacts.length) {
         throw new DomainError('PRODUCTION_FRESH_REVIEW_REQUIRED', '每个最终 Artifact 都必须有绑定当前 contentHash 的独立 Critic Review', HttpStatus.CONFLICT);
       }
+      for (const route of requiredRoutes) {
+        const completed = route.outputKind
+          ? artifacts.some((artifact) => artifact.kind === route.outputKind
+            && Boolean(artifact.assignmentId)
+            && assignments.some((assignment) => assignment.id === artifact.assignmentId
+              && assignment.planId === artifact.planId
+              && assignment.role === route.role
+              && assignment.status === 'SUCCEEDED'
+              && assignment.childThreadId === artifact.authorThreadId))
+          : currentReviews.some((review) => assignments.some((assignment) => assignment.planId === review.planId
+            && assignment.role === route.role
+            && assignment.status === 'SUCCEEDED'
+            && assignment.childThreadId === review.reviewerThreadId));
+        if (!completed) {
+          throw new DomainError('PRODUCTION_REQUIRED_ROLE_INCOMPLETE', `必需角色 ${route.role} 尚未成功完成`, HttpStatus.CONFLICT, { role: route.role });
+        }
+        if (route.outputKind && !artifacts.some((artifact) => artifact.kind === route.outputKind)) {
+          throw new DomainError('PRODUCTION_REQUIRED_ARTIFACT_MISSING', `缺少 ${route.outputKind} Artifact`, HttpStatus.CONFLICT, { kind: route.outputKind });
+        }
+      }
+      this.assertSingularArtifact(artifacts, 'STORY');
+      this.assertSingularArtifact(artifacts, 'ASSET_BIBLE');
+      this.assertSingularArtifact(artifacts, 'EDIT_PLAN');
+
       if (currentReviews.some((review) => review.verdict === 'CHANGES_REQUIRED'
         || review.issues.some((issue) => issue.severity === 'BLOCKER' || issue.severity === 'MAJOR'))) {
         throw new DomainError('PRODUCTION_REVIEW_BLOCKING', '最终 Artifact 仍有 Blocker、Major 或 CHANGES_REQUIRED 评审结论', HttpStatus.CONFLICT);
