@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export * from './canonical-json.js';
+export * from './production-plan.js';
+
 export const textProviderKindSchema = z.enum(['deepseek', 'openai-compatible']);
 export type TextProviderKind = z.infer<typeof textProviderKindSchema>;
 export const textModelIdSchema = z.string().trim().min(1).max(255);
@@ -1662,7 +1665,12 @@ export type AgentSessionDto = z.infer<typeof agentSessionSchema>;
 export const agentEventTypeSchema = z.enum([
   'session.status', 'session.title', 'agent.started', 'agent.completed', 'agent.failed', 'agent.progress', 'agent.text.delta', 'agent.message',
   'agent.question', 'agent.usage', 'user.answer',
-  'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'production.updated', 'warning', 'error',
+  'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'production.updated',
+  'production.routing.completed', 'production.role.started', 'production.role.completed', 'production.role.failed',
+  'production.artifact.accepted', 'production.artifact.rejected', 'production.artifact.invalidated',
+  'production.review.completed', 'production.gate.failed', 'production.gate.passed',
+  'production.preview.ready', 'production.commit.started', 'production.commit.completed', 'production.commit.failed',
+  'warning', 'error',
 ]);
 export type AgentEventType = z.infer<typeof agentEventTypeSchema>;
 export const agentEventSchema = z.object({
@@ -2564,6 +2572,10 @@ export const serverSetupStatusSchema = z.object({
   runtime: z.enum(['local', 'docker']),
   databaseKind: z.enum(['sqlite', 'mysql', 'postgresql']).nullable(),
   storageKind: z.enum(['local', 'r2']).nullable(),
+  featureFlags: z.object({
+    agentProductionPlanV1: z.enum(['off', 'shadow', 'on']),
+    agentProductionMediaQc: z.boolean(),
+  }).strict().default({ agentProductionPlanV1: 'off', agentProductionMediaQc: false }),
   issue: z.string().nullable(),
 });
 export type ServerSetupStatus = z.infer<typeof serverSetupStatusSchema>;

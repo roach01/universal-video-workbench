@@ -1,0 +1,2 @@
+-- MySQL-only compatibility preparation. PostgreSQL does not require a
+-- temporary foreign-key index while replacing the legacy composite indexes.

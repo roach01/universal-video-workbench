@@ -120,6 +120,8 @@ model User {
   agentSessions   AgentSession[]
   agentProjectLocks AgentProjectLock[]
   agentOperations AgentOperation[]
+  agentProductionPlans AgentProductionPlan[]
+  agentPlanCommits AgentPlanCommit[]
 }
 
 model ComfyUiConfig {
@@ -202,6 +204,8 @@ model Project {
   agentSessions AgentSession[]
   agentProjectLock AgentProjectLock?
   agentOperations AgentOperation[]
+  agentProductionPlans AgentProductionPlan[]
+  agentPlanCommits AgentPlanCommit[]
 
   @@index([userId, deletedAt, updatedAt])
 }
@@ -224,6 +228,8 @@ model Canvas {
   batches   Batch[]
   agentSessions AgentSession[]
   agentOperations AgentOperation[]
+  agentProductionPlans AgentProductionPlan[]
+  agentPlanCommits AgentPlanCommit[]
 
   @@index([projectId, deletedAt, sortOrder])
 }
@@ -491,6 +497,12 @@ model AgentSession {
   lock               AgentProjectLock?
   operations         AgentOperation[]
   events             AgentEvent[]
+  productionPlans    AgentProductionPlan[]
+  roleAssignments    AgentRoleAssignment[]
+  productionArtifacts AgentArtifact[]
+  artifactReviews    AgentArtifactReview[]
+  planApprovals      AgentPlanApproval[]
+  planCommits        AgentPlanCommit[]
 
   @@index([userId, projectId, canvasId, createdAt])
   @@index([status, updatedAt])
@@ -531,6 +543,7 @@ model AgentOperation {
   @@unique([sessionId, requestId])
   @@unique([canvasId, resultRevision])
   @@index([sessionId, createdAt])
+  @@index([projectId])
 }
 
 model AgentEvent {
@@ -544,6 +557,163 @@ model AgentEvent {
 
   @@unique([sessionId, seq])
   @@index([sessionId, createdAt])
+}
+
+model AgentProductionPlan {
+  id                String       @id @default(cuid()) @db.VarChar(30)
+  sessionId         String       @db.VarChar(30)
+  userId            String       @db.VarChar(30)
+  projectId         String       @db.VarChar(30)
+  canvasId          String       @db.VarChar(30)
+  previousPlanId    String?      @db.VarChar(30)
+  schemaVersion     String       @default("production-plan.v1") @db.VarChar(64)
+  revision          Int
+  state             String       @db.VarChar(40)
+  request           Json
+  baseline          Json
+  routing           Json
+  artifactRefs      Json
+  approvalIds       Json
+  reviewIds         Json
+  issueDispositions Json
+  planHash          String       @db.VarChar(64)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  session           AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project           Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvas            Canvas       @relation(fields: [canvasId], references: [id], onDelete: Cascade)
+  previousPlan      AgentProductionPlan? @relation("AgentProductionPlanRevision", fields: [previousPlanId], references: [id], onDelete: SetNull)
+  nextPlans         AgentProductionPlan[] @relation("AgentProductionPlanRevision")
+  assignments       AgentRoleAssignment[]
+  commits           AgentPlanCommit[]
+
+  @@unique([sessionId, revision])
+  @@index([sessionId, state, updatedAt])
+  @@index([sessionId, planHash])
+  @@index([projectId, canvasId, createdAt])
+}
+
+model AgentRoleAssignment {
+  id               String       @id @default(cuid()) @db.VarChar(30)
+  sessionId        String       @db.VarChar(30)
+  planId           String       @db.VarChar(30)
+  role             String       @db.VarChar(40)
+  required         Boolean
+  status           String       @db.VarChar(24)
+  reasonCodes      Json
+  inputArtifactIds Json
+  inputHash        String       @db.VarChar(64)
+  outputKind       String?      @db.VarChar(40)
+  profileVersion   String       @db.VarChar(64)
+  taskPromptHash   String       @db.VarChar(64)
+  childThreadId    String?      @db.VarChar(255)
+  attempt          Int          @default(1)
+  errorCode        String?      @db.VarChar(100)
+  errorMessage     String?      @db.Text
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  session          AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  plan             AgentProductionPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, childThreadId])
+  @@index([planId, role, status])
+  @@index([sessionId, createdAt])
+}
+
+model AgentArtifact {
+  id                 String       @id @default(cuid()) @db.VarChar(30)
+  sessionId          String       @db.VarChar(30)
+  originPlanId       String       @db.VarChar(30)
+  artifactKey        String       @db.VarChar(128)
+  kind               String       @db.VarChar(40)
+  schemaVersion      String       @db.VarChar(64)
+  artifactVersion    Int
+  status             String       @db.VarChar(24)
+  authorRole         String       @db.VarChar(40)
+  authorThreadId     String       @db.VarChar(255)
+  assignmentId       String?      @db.VarChar(30)
+  basedOn            Json
+  content            Json
+  contentHash        String       @db.VarChar(64)
+  acceptedAt         DateTime?
+  invalidatedAt      DateTime?
+  invalidationReason String?      @db.Text
+  createdAt          DateTime     @default(now())
+  session            AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  reviews            AgentArtifactReview[]
+
+  @@unique([sessionId, artifactKey, artifactVersion])
+  @@index([sessionId, kind, status, createdAt])
+  @@index([sessionId, contentHash])
+  @@index([originPlanId])
+  @@index([assignmentId])
+}
+
+model AgentArtifactReview {
+  id                String       @id @default(cuid()) @db.VarChar(30)
+  sessionId         String       @db.VarChar(30)
+  planId            String       @db.VarChar(30)
+  targetArtifactId  String       @db.VarChar(30)
+  targetContentHash String       @db.VarChar(64)
+  reviewType        String       @db.VarChar(40)
+  reviewerRole      String       @db.VarChar(40)
+  reviewerThreadId  String       @db.VarChar(255)
+  verdict           String       @db.VarChar(40)
+  issues            Json
+  createdAt         DateTime     @default(now())
+  session           AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  targetArtifact    AgentArtifact @relation(fields: [targetArtifactId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, planId, createdAt])
+  @@index([targetArtifactId, targetContentHash])
+}
+
+model AgentPlanApproval {
+  id         String       @id @default(cuid()) @db.VarChar(30)
+  sessionId  String       @db.VarChar(30)
+  planId     String       @db.VarChar(30)
+  userId     String       @db.VarChar(30)
+  targetKind String       @db.VarChar(40)
+  targetId   String       @db.VarChar(128)
+  targetHash String       @db.VarChar(64)
+  decision   String       @db.VarChar(24)
+  createdAt  DateTime     @default(now())
+  session    AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, planId, createdAt])
+  @@index([targetKind, targetId, targetHash])
+}
+
+model AgentPlanCommit {
+  id             String       @id @default(cuid()) @db.VarChar(30)
+  sessionId      String       @db.VarChar(30)
+  planId         String       @db.VarChar(30)
+  userId         String       @db.VarChar(30)
+  projectId      String       @db.VarChar(30)
+  canvasId       String       @db.VarChar(30)
+  requestId      String       @db.VarChar(128)
+  lease          Int
+  planHash       String       @db.VarChar(64)
+  compileHash    String       @db.VarChar(64)
+  baseRevision   Int
+  resultRevision Int
+  operations     Json
+  idMap          Json
+  preview        Json
+  undoneAt       DateTime?
+  createdAt      DateTime     @default(now())
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  plan           AgentProductionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project        Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvas         Canvas       @relation(fields: [canvasId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, requestId])
+  @@unique([canvasId, resultRevision])
+  @@index([planId, createdAt])
 }
 
 model AuditLog {

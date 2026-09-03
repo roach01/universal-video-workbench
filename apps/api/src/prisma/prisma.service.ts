@@ -83,6 +83,12 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get agentProjectLock(): PrismaClient['agentProjectLock'] { return this.requireClient().agentProjectLock; }
   get agentOperation(): PrismaClient['agentOperation'] { return this.requireClient().agentOperation; }
   get agentEvent(): PrismaClient['agentEvent'] { return this.requireClient().agentEvent; }
+  get agentProductionPlan(): PrismaClient['agentProductionPlan'] { return this.requireClient().agentProductionPlan; }
+  get agentRoleAssignment(): PrismaClient['agentRoleAssignment'] { return this.requireClient().agentRoleAssignment; }
+  get agentArtifact(): PrismaClient['agentArtifact'] { return this.requireClient().agentArtifact; }
+  get agentArtifactReview(): PrismaClient['agentArtifactReview'] { return this.requireClient().agentArtifactReview; }
+  get agentPlanApproval(): PrismaClient['agentPlanApproval'] { return this.requireClient().agentPlanApproval; }
+  get agentPlanCommit(): PrismaClient['agentPlanCommit'] { return this.requireClient().agentPlanCommit; }
   get auditLog(): PrismaClient['auditLog'] { return this.requireClient().auditLog; }
   get $transaction(): PrismaClient['$transaction'] { return this.requireClient().$transaction.bind(this.requireClient()) as PrismaClient['$transaction']; }
 
