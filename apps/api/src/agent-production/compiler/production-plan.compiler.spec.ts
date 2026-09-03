@@ -299,4 +299,32 @@ describe('ProductionGateEngine', () => {
       expect.objectContaining({ code: 'PRODUCTION_PROMPT_BINDING_PRECOMPILED', gate: 'PROMPT' }),
     ]));
   });
+
+  it('requires the asset continuity graph to cover exact edit shot ids once', () => {
+    const source = gateFixture();
+    const artifacts = source.artifacts.map((artifact) => {
+      if (artifact.kind !== 'ASSET_BIBLE') return artifact;
+      const content = {
+        ...artifact.content,
+        continuityGraph: [
+          { shotId: 'shot-short-name', continuityKeys: ['char-key', 'loc-key'] },
+          { shotId: 'shot-short-name', continuityKeys: ['char-key', 'loc-key'] },
+        ],
+      };
+      return { ...artifact, content, contentHash: hashProductionValue(content) };
+    }) as ProductionArtifactV1[];
+    const result = new ProductionGateEngine().evaluate({
+      ...source,
+      artifacts,
+      canvasRevision: 0,
+      settingsRevision: 0,
+      capabilityRevision: new ProductionCapabilityRegistry().revision(),
+    });
+
+    expect(result.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'PRODUCTION_CONTINUITY_GRAPH_SHOT_UNKNOWN', gate: 'CONTINUITY' }),
+      expect.objectContaining({ code: 'PRODUCTION_CONTINUITY_GRAPH_SHOT_DUPLICATE', gate: 'CONTINUITY' }),
+      expect.objectContaining({ code: 'PRODUCTION_CONTINUITY_GRAPH_SHOT_MISSING', gate: 'CONTINUITY' }),
+    ]));
+  });
 });

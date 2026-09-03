@@ -200,6 +200,30 @@ export class ProductionGateEngine {
       ]);
       const locationIds = new Set(bible.content.locations.map((entry) => entry.sceneLocationId));
       const characterIds = new Set(bible.content.characters.map((entry) => entry.id));
+      if (edit) {
+        const editShotIds = new Set(edit.content.shots.map((slot) => slot.shotId));
+        const continuityShotIds = new Set<string>();
+        for (const [index, entry] of bible.content.continuityGraph.entries()) {
+          if (continuityShotIds.has(entry.shotId)) {
+            add('CONTINUITY', 'PRODUCTION_CONTINUITY_GRAPH_SHOT_DUPLICATE', `AssetBible 重复定义镜头 ${entry.shotId} 的连续性覆盖`, {
+              artifactId: bible.id, targetPath: `content.continuityGraph[${index}].shotId`, suggestedFix: '每个 EditPlan shotId 只保留一条 continuityGraph 记录。',
+            });
+          }
+          continuityShotIds.add(entry.shotId);
+          if (!editShotIds.has(entry.shotId)) {
+            add('CONTINUITY', 'PRODUCTION_CONTINUITY_GRAPH_SHOT_UNKNOWN', `AssetBible 连续性图引用的镜头 ${entry.shotId} 不在 EditPlan`, {
+              artifactId: bible.id, targetPath: `content.continuityGraph[${index}].shotId`, suggestedFix: '逐字使用 EditPlan.shots[].shotId，不得自创缩写。',
+            });
+          }
+        }
+        for (const [index, slot] of edit.content.shots.entries()) {
+          if (!continuityShotIds.has(slot.shotId)) {
+            add('CONTINUITY', 'PRODUCTION_CONTINUITY_GRAPH_SHOT_MISSING', `AssetBible 连续性图缺少 EditPlan 镜头 ${slot.shotId}`, {
+              artifactId: bible.id, targetPath: 'content.continuityGraph', suggestedFix: `增加 shotId=${slot.shotId} 的连续性覆盖；对应 EditPlan 路径为 content.shots[${index}]。`,
+            });
+          }
+        }
+      }
       for (const shot of shots) {
         for (const key of shot.content.continuityKeys) {
           if (!keys.has(key)) add('CONTINUITY', 'PRODUCTION_CONTINUITY_KEY_MISSING', `镜头 ${shot.content.shotId} 引用了不存在的 continuityKey ${key}`, { artifactId: shot.id, targetPath: 'content.continuityKeys' });
