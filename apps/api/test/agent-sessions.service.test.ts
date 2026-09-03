@@ -71,11 +71,14 @@ describe('AgentSessionsService', () => {
     expect(messageChangesProductionPlan('继续当前计划，但把第 2 镜头的运镜改成固定机位')).toBe(true);
     expect(messageChangesProductionPlan('把第 3 镜头的运镜改成固定机位')).toBe(true);
     expect(messageChangesProductionPlan('新增屋顶钥匙这个道具锚点')).toBe(true);
+    expect(messageChangesProductionPlan('继续当前已保存的 ProductionPlan，不改变也不重做原始需求。ShotPlan v3 的六个地点字段已经验证，不要重跑 STORY_EDITOR、EDITOR、CONTINUITY_DESIGNER 或 CINEMATOGRAPHER。仅重新运行 PROMPT_AUTHOR。')).toBe(false);
+    expect(messageChangesProductionPlan('继续当前计划，但不要这个道具，改成一片红叶')).toBe(true);
 
     const messageRequestsProductionRetry = (service as unknown as {
       messageRequestsProductionRetry: (message: string) => boolean;
     }).messageRequestsProductionRetry.bind(service);
     expect(messageRequestsProductionRetry('继续当前已保存的 ProductionPlan，不改变原始需求。修复 Critic 指出的问题。')).toBe(true);
+    expect(messageRequestsProductionRetry('继续当前已保存的 ProductionPlan，不改变原始需求。仅重新运行 PROMPT_AUTHOR。')).toBe(true);
     expect(messageRequestsProductionRetry('继续生成剩下的镜头')).toBe(false);
     expect(messageRequestsProductionRetry('把第 2 镜头改成固定机位')).toBe(false);
   });

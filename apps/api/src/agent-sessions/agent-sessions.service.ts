@@ -1277,7 +1277,10 @@ export class AgentSessionsService {
 
   private messageChangesProductionPlan(message: string): boolean {
     const preservesCurrentPlan = /(?:继续|恢复|接着).{0,36}(?:当前|原有|已有|这(?:个|份|段))?.{0,36}(?:计划|ProductionPlan|任务|编排|对话)|不(?:修改|改变|改动)原始需求|不(?:要|需).{0,12}(?:从头|重新).{0,12}(?:新建|建立|创建|规划|开始)/i.test(message);
-    const explicitCreativeMutation = /(?:把|将).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId).{0,80}(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加)|(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId)/i.test(message);
+    const mutationProbe = message
+      .replace(/不(?:修改|改变|改动|重做)(?:也不(?:修改|改变|改动|重做))?原始需求/giu, '保留原始需求')
+      .replace(/(?:不要|无需|不必)(?:重新)?(?:运行|重跑|执行)[^。；;\n]{0,160}/giu, '');
+    const explicitCreativeMutation = /(?:把|将).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId).{0,80}(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再)|(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId)/i.test(mutationProbe);
     if (preservesCurrentPlan && !explicitCreativeMutation) return false;
     const productionScope = /MV|音乐视频|资产|物料|道具|地点|场景|镜头|分镜|提示词|时序|首帧|终态|连续性|H3|AutoDL|剧本|故事|剧情|人物|角色|时长|视觉风格|镜头语言|运镜|构图|机位/i;
     const mutationIntent = /修改|调整|重写|重做|重新规划|重新设计|新增|增加|补充|删除|移除|替换|换成|改成|不要|不再|应该|需要把|修正|修复|纠正|改进|优化|推翻/i;
@@ -1286,7 +1289,7 @@ export class AgentSessionsService {
 
   private messageRequestsProductionRetry(message: string): boolean {
     const preservesCurrentPlan = /(?:继续|恢复|接着).{0,36}(?:当前|原有|已有|这(?:个|份|段))?.{0,36}(?:计划|ProductionPlan|任务|编排|对话)|不(?:修改|改变|改动)原始需求/i.test(message);
-    const repairIntent = /重试|再试|再次触发|重跑|修订链|修复|修正|纠正|(?:Critic|Review|GateIssue|门禁|审查|校验).{0,40}(?:问题|错误|失败|阻塞|反馈)/i.test(message);
+    const repairIntent = /重试|再试|再次触发|重跑|重新(?:运行|执行)|修订链|修复|修正|纠正|(?:Critic|Review|GateIssue|门禁|审查|校验).{0,40}(?:问题|错误|失败|阻塞|反馈)/i.test(message);
     return preservesCurrentPlan && repairIntent;
   }
 
