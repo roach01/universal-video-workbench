@@ -36,7 +36,7 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 ### AP-001：新增架构 ADR
 
-- [ ] 新建 `docs/adr/0011-typed-production-plan-and-deterministic-canvas-compiler.md`。
+- [ ] 新建 `docs/adr/0012-typed-production-plan-and-deterministic-canvas-compiler.md`。
 - 范围：正式记录“一位 Director、条件式只读专家、确定性编译器、Root-only Commit、P1 Media QC”的决策。
 - 依赖：无。
 - 完成标准：说明替代方案、兼容策略、负面后果和回滚；不与 ADR-0006/0007/0009/0010 冲突。
