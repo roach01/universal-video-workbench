@@ -263,6 +263,15 @@ describe('ProductionGateEngine', () => {
         };
         return { ...artifact, content, contentHash: hashProductionValue(content) };
       }
+      if (artifact.kind === 'SHOT_PLAN') {
+        const content = {
+          ...artifact.content,
+          locationId: 'loc-asset-1',
+          startState: { ...artifact.content.startState, locationId: 'loc-asset-1' },
+          endState: { ...artifact.content.endState, locationId: 'loc-asset-1' },
+        };
+        return { ...artifact, content, contentHash: hashProductionValue(content) };
+      }
       if (artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO') {
         const content = {
           ...artifact.content,
@@ -287,9 +296,12 @@ describe('ProductionGateEngine', () => {
 
     expect(codes).toContain('PRODUCTION_COSTUME_SCENE_MISSING');
     expect(codes).toContain('PRODUCTION_PROP_SCENE_MISSING');
+    expect(codes).toContain('PRODUCTION_LOCATION_MISSING');
     expect(codes).toContain('PRODUCTION_LOGICAL_REFERENCE_IS_NOT_MEDIA');
     expect(codes).toContain('PRODUCTION_REFERENCE_ARTIFACT_MISSING');
     expect(result.issues.some((issue) => issue.targetPath === 'content.referenceAssignments[0].sourceId')).toBe(true);
+    expect(result.issues.filter((issue) => issue.code === 'PRODUCTION_LOCATION_MISSING')).toHaveLength(3);
+    expect(result.issues.find((issue) => issue.code === 'PRODUCTION_LOCATION_MISSING')?.suggestedFix).toContain('sceneLocationId');
   });
 
   it('rejects spoofed role completion, stale baselines and non-replayable output', () => {
