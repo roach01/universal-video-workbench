@@ -59,6 +59,11 @@ export default function AutoDlSettings({ notify }: { notify: (message: string) =
       <div>
         <h3>AutoDL <small className={config.data.enabled ? 'status-ready' : 'muted'}>{config.data.enabled ? '已启用' : '已停用'}</small></h3>
         <code>{config.data.apiTokenHint}</code>
+        {config.data.tokenCount && config.data.tokenCount > 1 ? (
+          <small className="muted" style={{ marginLeft: '8px' }}>
+            （共 {config.data.tokenCount} 个 Token，并发负载均衡）
+          </small>
+        ) : null}
         <div className="workflow-template-capacities">{config.data.models.map((model) => <span key={model}>{AUTO_DL_MODEL_CAPABILITIES[model].label}</span>)}</div>
       </div>
       <button className="icon-button quiet" aria-label="编辑 AutoDL" onClick={openEditor}><Pencil size={15} /></button>
@@ -68,9 +73,22 @@ export default function AutoDlSettings({ notify }: { notify: (message: string) =
 
     {editing && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="autodl-config-title">
       <div className="modal comfy-config-modal autodl-config-modal">
-        <header><div><h2 id="autodl-config-title">{config.data ? '编辑 AutoDL' : '配置 AutoDL'}</h2><p>Token 在 AutoDL 令牌管理中创建，分组必须选择 ComfyUI。</p></div><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="关闭"><X size={16} /></button></header>
+        <header><div><h2 id="autodl-config-title">{config.data ? '编辑 AutoDL' : '配置 AutoDL'}</h2><p>Token 在 AutoDL 令牌管理中创建，分组必须选择 ComfyUI。支持配置多个 Token 并发负载均衡。</p></div><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="关闭"><X size={16} /></button></header>
         <div className="settings-form-grid">
-          <label className="field"><span>AutoDL Token</span><input autoFocus type="password" aria-label="AutoDL Token" value={apiToken} onChange={(event) => setApiToken(event.target.value)} placeholder={config.data ? `留空则继续使用 ${config.data.apiTokenHint}` : '粘贴 ComfyUI 分组 Token'} /></label>
+          <label className="field">
+            <span>AutoDL Token（支持多个，换行分隔）</span>
+            <textarea
+              autoFocus
+              rows={4}
+              aria-label="AutoDL Token"
+              value={apiToken}
+              onChange={(event) => setApiToken(event.target.value)}
+              placeholder={config.data ? `留空则继续使用已保存的 ${config.data.tokenCount ?? 1} 个 Token (${config.data.apiTokenHint})` : '粘贴 ComfyUI 分组 Token，支持一行一个配置多个 Token 实现负载均衡'}
+            />
+          </label>
+          <div className="provider-note" style={{ marginTop: '-4px' }}>
+            💡 支持配置多个 Token（一行一个），并发生成任务将自动进行负载均衡调用，大幅提升视频生成速度。
+          </div>
           <label className="toggle-field"><input type="checkbox" aria-label="启用 AutoDL" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /><span>启用 AutoDL 视频生成</span></label>
           <div className="provider-note">支持：{Object.values(AUTO_DL_MODEL_CAPABILITIES).map((model) => model.label).join('、')}。<a href="https://autodl.art/docs/comfyui_api/" target="_blank" rel="noreferrer">查看官方 API 文档 <ExternalLink size={12} /></a></div>
         </div>

@@ -739,6 +739,79 @@ describe('RunExecutorService diagnostics', () => {
     expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset'], resolution: '768p' }));
   });
 
+  it('fails over to secondary token when primary AutoDL token is rate-limited and releases lease', async () => {
+    const graph = {
+      nodes: [
+        { id: 'ref-1', type: 'asset.reference', name: '参考图', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
+        {
+          id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
+          config: {
+            provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:ref-1}} 人物向前走',
+            resolution: '768p', aspectRatio: '16:9', durationSeconds: 15, generationCount: 1,
+          },
+        },
+      ],
+      edges: [{ id: 'edge-1', source: 'ref-1', target: 'video-node' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-failover', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { graph }, canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'ref-run', nodeId: 'ref-1', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'image-1', kind: 'IMAGE', size: BigInt(1024) },
+        ]),
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'video-asset', sourceRunId: 'run-failover', kind: 'VIDEO', originalName: 'AutoDL 成片.mp4',
+          mimeType: 'video/mp4', metadata: { autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'task-tok2' } },
+        }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const assets = {
+      createProviderReference: vi.fn().mockResolvedValue('data:image/png;base64,mock'),
+      storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
+    };
+    const release = vi.fn();
+    const autoDlConfig = {
+      resolve: vi.fn().mockResolvedValue({
+        apiToken: 'token-rate-limited',
+        apiTokens: ['token-rate-limited', 'token-backup'],
+        release,
+      }),
+    };
+    const autoDl = {
+      submit: vi.fn()
+        .mockRejectedValueOnce(new DomainError('AUTODL_RATE_LIMITED', 'AutoDL 请求过于频繁', HttpStatus.TOO_MANY_REQUESTS))
+        .mockResolvedValueOnce('task-tok2'),
+      waitForResult: vi.fn().mockResolvedValue('https://1.1.1.1/video.mp4'),
+      downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 5000 }),
+    };
+    const service = new RunExecutorService(
+      prisma as never, {} as never, {} as never, assets as never,
+      { getOrThrow: (k: string) => k === 'WORKER_NODE_CONCURRENCY' ? 6 : 5_000 } as never,
+      {} as never, undefined,
+      autoDlConfig as never, autoDl as never,
+    );
+    await service.execute('run-failover', 'worker-1');
+
+    expect(autoDl.submit).toHaveBeenCalledWith('token-rate-limited', expect.any(Object));
+    expect(autoDl.submit).toHaveBeenCalledWith('token-backup', expect.any(Object));
+    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-backup', 'task-tok2', expect.any(Function));
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('replays one selected draw at high resolution with its frozen seed map', async () => {
     const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } }, '2': { class_type: 'SaveVideo', inputs: {} } };
     const seeds = [{ nodeId: '1', inputName: 'noise_seed', value: 987654321 }];
