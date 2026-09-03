@@ -100,6 +100,65 @@ describe('AgentSessionsService', () => {
     });
   });
 
+  it('runs typed production roles in an app-owned leaf thread and returns only validated artifact ids', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const runtime = {
+      startThread: vi.fn().mockResolvedValue('worker-story-1'),
+      runTurn: vi.fn(async ({ onUsage }: { onUsage?: (usage: Record<string, number | string>) => Promise<void> }) => {
+        await onUsage?.({ turnId: 'worker-turn-1', totalTokens: 900, inputTokens: 700, cachedInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 0, cumulativeTotalTokens: 900, modelContextWindow: 128_000 });
+        return { turnId: 'worker-turn-1', status: 'completed', text: '{"artifacts":[{"artifactKey":"story","content":{}}]}', error: null };
+      }),
+      detachThreadTree: vi.fn().mockResolvedValue(undefined),
+    };
+    const production = {
+      assignmentOutputSchema: vi.fn().mockReturnValue({ type: 'object', properties: { artifacts: { type: 'array' } }, required: ['artifacts'] }),
+      bindAssignmentWorker: vi.fn().mockResolvedValue(undefined),
+      completeAssignmentWorker: vi.fn().mockResolvedValue({ handled: true, status: 'SUCCEEDED', artifactIds: ['artifact-story-1'], reviewIds: [] }),
+      failAssignmentWorker: vi.fn(),
+    };
+    const service = new AgentSessionsService(
+      store as never, runtime as never, {} as never, {} as never, {} as never, undefined, production as never,
+    );
+    const runProductionAssignment = (service as unknown as {
+      runProductionAssignment: (...args: unknown[]) => Promise<Record<string, unknown>>;
+    }).runProductionAssignment.bind(service);
+    const assignment = {
+      assignmentId: 'assignment-story-1', role: 'STORY_EDITOR', visibleName: '剧本编辑', attempt: 1,
+      taskPrompt: '[UVB_ASSIGNMENT:assignment-story-1]\n只返回 JSON。', instruction: 'app-owned',
+    };
+    const control = { activeProductionWorkerThreadIds: new Set<string>() };
+    const selection = {
+      brainType: 'text', textProviderConfigId: 'provider-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'high', supportsVision: false,
+      runtimeProfile: {
+        type: 'responses', id: 'provider-1', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', apiKey: 'secret',
+        models: [{ id: 'deepseek-v4-flash', displayName: 'DeepSeek V4 Flash', efforts: ['low', 'high'] }],
+      },
+    };
+
+    const result = await runProductionAssignment(
+      { userId: 'user-1', sessionId: 'session-1', threadId: 'director-1', lease: 2 },
+      selection,
+      control,
+      assignment,
+    );
+
+    expect(runtime.startThread).toHaveBeenCalledWith(expect.objectContaining({
+      threadMode: 'production-leaf', modelId: 'deepseek-v4-flash', reasoningEffort: 'low',
+    }));
+    expect(runtime.runTurn).toHaveBeenCalledWith(expect.objectContaining({
+      threadId: 'worker-story-1', message: assignment.taskPrompt,
+      outputSchema: expect.objectContaining({ type: 'object' }),
+    }));
+    expect(production.bindAssignmentWorker).toHaveBeenCalledWith('user-1', 'session-1', assignment, 'worker-story-1');
+    expect(production.completeAssignmentWorker).toHaveBeenCalledWith(
+      'user-1', 'session-1', assignment, 'worker-story-1', expect.stringContaining('artifactKey'),
+    );
+    expect(result).toMatchObject({ status: 'SUCCEEDED', artifactIds: ['artifact-story-1'] });
+    expect(result).not.toHaveProperty('taskPrompt');
+    expect(runtime.detachThreadTree).toHaveBeenCalledWith('user-1', 'worker-story-1');
+    expect(control.activeProductionWorkerThreadIds.size).toBe(0);
+  });
+
   it('drops model text emitted after a blocking user question begins', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const control = { finishRequested: false, warnings: [] } as Record<string, unknown>;
@@ -1344,11 +1403,17 @@ describe('AgentSessionsService', () => {
   it('exposes image inspection only when the selected Agent brain was confirmed vision-capable', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const directorTools = (service as unknown as {
-      directorTools: (runtimeType: 'responses', supportsVision: boolean) => Array<{ type: string; name: string }>;
+      directorTools: (runtimeType: 'responses', supportsVision: boolean) => Array<{ type: string; name: string; inputSchema: unknown }>;
     }).directorTools.bind(service);
 
     expect(directorTools('responses', false).map((tool) => tool.name)).not.toContain('canvas_image');
     expect(directorTools('responses', true).map((tool) => tool.name)).toContain('canvas_image');
+    expect(directorTools('responses', false).every((tool) => (
+      tool.inputSchema !== null
+      && typeof tool.inputSchema === 'object'
+      && !Array.isArray(tool.inputSchema)
+      && (tool.inputSchema as { type?: unknown }).type === 'object'
+    ))).toBe(true);
   });
 
   it('returns an owned image to the Agent and saves recognition on the library asset', async () => {

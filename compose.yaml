@@ -5,6 +5,8 @@ x-api-environment: &api-environment
   API_HOST: 0.0.0.0
   API_PORT: 55001
   TRUST_PROXY: "true"
+  AGENT_PRODUCTION_PLAN_V1: ${AGENT_PRODUCTION_PLAN_V1:-off}
+  AGENT_PRODUCTION_MEDIA_QC: ${AGENT_PRODUCTION_MEDIA_QC:-false}
 
 services:
   api:

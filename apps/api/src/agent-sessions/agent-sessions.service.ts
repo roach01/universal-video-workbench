@@ -40,6 +40,7 @@ import {
   prepareProductionAssignmentInputSchema,
   productionCommitToolInputSchema,
   ProductionOrchestrationService,
+  type PreparedProductionAssignment,
   type ProductionScopedContext,
 } from '../agent-production/production-orchestration.service.js';
 import { AssetsService } from '../assets/assets.service.js';
@@ -47,6 +48,7 @@ import { DomainError } from '../common/domain-error.js';
 import {
   CodexAgentRuntime,
   codexDynamicToolContent,
+  type CodexAgentThreadMode,
   type CodexAgentTurnResult,
   type CodexCollaborationEvent,
   type CodexDynamicToolContext,
@@ -322,6 +324,8 @@ interface DirectorControl {
   productionPlanMode?: ProductionPlanFeatureMode;
   productionPlan?: ProductionPlanV1;
   productionScopedContext?: ProductionScopedContext;
+  productionAssignmentRunner?: (assignment: PreparedProductionAssignment) => Promise<unknown>;
+  activeProductionWorkerThreadIds?: Set<string>;
   waitingForAnswer?: Promise<AgentQuestionResolution>;
   blockingError?: DomainError;
 }
@@ -421,7 +425,9 @@ export class AgentSessionsService {
     const stopping = await this.store.beginStop(userId, sessionId);
     if (stopping.session.status !== 'STOPPING') return stopping.session;
     this.cancelPendingQuestion(sessionId, 'Agent 已停止，待回答问题已取消');
-    await Promise.allSettled(stopping.threadIds.map((threadId) => this.runtime.interrupt(userId, threadId)));
+    const activeProductionWorkers = [...(this.directorControls.get(sessionId)?.activeProductionWorkerThreadIds ?? [])];
+    await Promise.allSettled([...new Set([...stopping.threadIds, ...activeProductionWorkers])]
+      .map((threadId) => this.runtime.interrupt(userId, threadId)));
     return this.store.finishStop(userId, sessionId);
   }
 
@@ -633,7 +639,14 @@ export class AgentSessionsService {
         productionPlanMode,
         ...(productionPlan ? { productionPlan } : {}),
         productionScopedContext,
+        activeProductionWorkerThreadIds: new Set(),
       };
+      control.productionAssignmentRunner = (assignment) => this.runProductionAssignment(
+        { userId, sessionId, threadId: directorThreadId, lease },
+        selection,
+        control,
+        assignment,
+      );
       this.directorControls.set(sessionId, control);
       const handler = (name: string, args: JsonValue, toolContext: CodexDynamicToolContext) => {
         if (!directorThreadId || toolContext.threadId !== directorThreadId) {
@@ -647,6 +660,10 @@ export class AgentSessionsService {
           control,
         );
       };
+      const threadMode: CodexAgentThreadMode = productionPlanMode === 'on'
+        && productionPlan?.routing.profile !== 'DIRECT_EDIT'
+        ? 'production-director'
+        : 'director';
       const threadInput = {
         userId,
         modelId: selection.modelId,
@@ -657,6 +674,7 @@ export class AgentSessionsService {
           productionPlanMode === 'on' ? productionPlan ?? undefined : undefined,
         ),
         runtimeProfile: selection.runtimeProfile,
+        threadMode,
         toolHandler: handler,
         onCollaborationEvent: async (event: CodexCollaborationEvent) => {
           if (control.waitingForAnswer) return;
@@ -931,13 +949,16 @@ export class AgentSessionsService {
         if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
         }
-        result = await this.production.prepareAssignment(
+        const assignment = await this.production.prepareAssignment(
           binding.userId,
           binding.sessionId,
           control.productionPlan.id,
           prepareProductionAssignmentInputSchema.parse(args),
           control.productionScopedContext ?? { focusedNodeIds: [], availableAssetFacts: [] },
         );
+        result = control.productionAssignmentRunner
+          ? await control.productionAssignmentRunner(assignment)
+          : assignment;
       } else if (name === 'production.acceptArtifact') {
         if (!this.production || control.productionPlanMode !== 'on') {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
@@ -1069,6 +1090,129 @@ export class AgentSessionsService {
         setImmediate(() => { void this.runtime.interrupt?.(binding.userId, binding.threadId).catch(() => false); });
       }
       throw error;
+    }
+  }
+
+  private async runProductionAssignment(
+    binding: AgentToolBinding,
+    selection: AgentSelection,
+    control: DirectorControl,
+    assignment: PreparedProductionAssignment,
+  ): Promise<unknown> {
+    if (!this.production) throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
+    const startedAt = Date.now();
+    const supportsLowEffort = selection.runtimeProfile.type === 'responses'
+      && selection.runtimeProfile.models.find((model) => model.id === selection.modelId)?.efforts.includes('low');
+    const workerEffort = supportsLowEffort ? 'low' : selection.reasoningEffort;
+    let workerThreadId = '';
+    try {
+      workerThreadId = await this.runtime.startThread({
+        userId: binding.userId,
+        modelId: selection.modelId,
+        reasoningEffort: workerEffort,
+        baseInstructions: `你是${assignment.visibleName}，只完成应用签发的结构化制片任务。`,
+        runtimeProfile: selection.runtimeProfile,
+        threadMode: 'production-leaf',
+      });
+      control.activeProductionWorkerThreadIds?.add(workerThreadId);
+      await this.production.bindAssignmentWorker(binding.userId, binding.sessionId, assignment, workerThreadId);
+      await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.started', {
+        role: 'subagent',
+        agentId: workerThreadId,
+        threadId: workerThreadId,
+        parentThreadId: binding.threadId,
+        parentRole: 'director',
+        name: assignment.visibleName,
+        assignmentId: assignment.assignmentId,
+        task: `[UVB_ASSIGNMENT:${assignment.assignmentId}]`,
+        modelId: selection.modelId,
+        reasoningEffort: workerEffort,
+        input: { assignmentId: assignment.assignmentId },
+      });
+      const turn = await this.runtime.runTurn({
+        userId: binding.userId,
+        threadId: workerThreadId,
+        message: assignment.taskPrompt,
+        outputSchema: this.production.assignmentOutputSchema(assignment.role) as JsonValue,
+        reasoningEffort: workerEffort,
+        onUsage: (usage) => this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.usage', {
+          role: 'subagent',
+          agentId: workerThreadId,
+          assignmentId: assignment.assignmentId,
+          ...usage,
+        }).catch(() => undefined),
+      });
+      if (turn.status !== 'completed' || turn.error) {
+        throw new DomainError(
+          'PRODUCTION_ROLE_RUNTIME_FAILED',
+          turn.error ?? `${assignment.visibleName}线程以 ${turn.status} 状态结束`,
+          HttpStatus.BAD_GATEWAY,
+        );
+      }
+      const completed = await this.production.completeAssignmentWorker(
+        binding.userId,
+        binding.sessionId,
+        assignment,
+        workerThreadId,
+        turn.text,
+      );
+      if (completed.status !== 'SUCCEEDED') {
+        throw new DomainError(
+          completed.errorCode ?? 'PRODUCTION_ROLE_OUTPUT_INVALID',
+          completed.errorMessage ?? `${assignment.visibleName}输出未通过校验`,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+      await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.completed', {
+        role: 'subagent',
+        agentId: workerThreadId,
+        threadId: workerThreadId,
+        parentThreadId: binding.threadId,
+        parentRole: 'director',
+        name: assignment.visibleName,
+        assignmentId: assignment.assignmentId,
+        durationMs: Date.now() - startedAt,
+        outputCaptured: true,
+        artifactIds: completed.artifactIds ?? [],
+        reviewIds: completed.reviewIds ?? [],
+      });
+      return {
+        assignmentId: assignment.assignmentId,
+        role: assignment.role,
+        visibleName: assignment.visibleName,
+        attempt: assignment.attempt,
+        status: 'SUCCEEDED',
+        artifactIds: completed.artifactIds ?? [],
+        reviewIds: completed.reviewIds ?? [],
+        instruction: '专家输出已由应用层按 Schema 校验并入库；下一步调用 production.inspectPlan，并由 Root Director 决定采纳或修订。',
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message.slice(0, 2_000) : `${assignment.visibleName}执行失败`;
+      if (workerThreadId) {
+        await this.production.failAssignmentWorker(
+          binding.userId,
+          binding.sessionId,
+          assignment,
+          workerThreadId,
+          message,
+        ).catch(() => undefined);
+      }
+      await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.failed', {
+        role: 'subagent',
+        agentId: workerThreadId || undefined,
+        parentThreadId: binding.threadId,
+        parentRole: 'director',
+        name: assignment.visibleName,
+        assignmentId: assignment.assignmentId,
+        durationMs: Date.now() - startedAt,
+        message,
+      }).catch(() => undefined);
+      throw error;
+    } finally {
+      if (workerThreadId) {
+        control.activeProductionWorkerThreadIds?.delete(workerThreadId);
+        await this.runtime.detachThreadTree(binding.userId, workerThreadId).catch(() => undefined);
+      }
     }
   }
 
@@ -2552,7 +2696,7 @@ export class AgentSessionsService {
         ...(!authoritativeCompiler ? [{ type: 'function' as const, name: 'production_update', description: '一次只更新 project、scene、group 或 node 中一个作用域的名称或制作上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。单节点差异直接写 node，不要求创建组。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) }] : []),
         ...(productionPlanActive ? [
           { type: 'function' as const, name: 'production_plan_inspect', description: '读取当前类型化制片计划、角色任务、Artifact、Review 与 Approval 摘要。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          { type: 'function' as const, name: 'production_prepare_assignment', description: '为路由中一个专业角色签发只读任务。把返回的 taskPrompt 逐字交给一个原生 spawnAgent；禁止自行改写或伪造角色输出。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+          { type: 'function' as const, name: 'production_prepare_assignment', description: '签发并运行一个应用托管的隔离专业角色任务；调用会等待其结构化输出通过 JSON Schema 并入库，再返回 Artifact 或 Review ID。Root Director 不得为该任务另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
           { type: 'function' as const, name: 'production_accept_artifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
           { type: 'function' as const, name: 'production_adopt_plan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
           { type: 'function' as const, name: 'canvas_commit_production_plan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash、baseRevision 和 lease 执行一次原子 commit。不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) },
@@ -2579,7 +2723,7 @@ export class AgentSessionsService {
           ...(!authoritativeCompiler ? [{ type: 'function' as const, name: 'update', description: '一次更新一个作用域的名称或上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。多个节点共用时才写组，单节点差异直接写节点。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) }] : []),
           ...(productionPlanActive ? [
             { type: 'function' as const, name: 'inspectPlan', description: '读取当前类型化制片计划、角色任务、Artifact、Review 与 Approval 摘要。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-            { type: 'function' as const, name: 'prepareAssignment', description: '为路由中一个专业角色签发只读任务。把返回的 taskPrompt 逐字交给一个原生 spawnAgent；禁止自行改写或伪造角色输出。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+            { type: 'function' as const, name: 'prepareAssignment', description: '签发并运行一个应用托管的隔离专业角色任务；调用会等待其结构化输出通过 JSON Schema 并入库，再返回 Artifact 或 Review ID。Root Director 不得为该任务另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
             { type: 'function' as const, name: 'acceptArtifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
             { type: 'function' as const, name: 'adoptPlan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
           ] : []),
@@ -2636,8 +2780,8 @@ export class AgentSessionsService {
         '你是根 Director，负责决定、调度、验收和向用户解释；专业子 Agent 只提交结构化 Artifact，画布由确定性编译器落地。',
         `只使用这些业务工具：${toolNames}。低层节点增删改和 production.update 在本档位不可用。`,
         `当前计划 ${productionPlan.id}，档位 ${productionPlan.routing.profile}；只调度：${productionPlan.routing.assignments.map((assignment) => assignment.role).join('、') || '无专业角色'}。`,
-        `每次委派前调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}，把服务端 taskPrompt 逐字交给一个原生 spawnAgent；不得自行改写，也不得把无关画布或 Provider 密钥传给子 Agent。`,
-        `子 Agent 完成后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
+        `每次专业分工调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}；该调用由应用层直接启动隔离专家、强制 JSON Schema 并完成入库。你不得再为类型化角色调用原生 spawnAgent，也不会看到内部完整 taskPrompt。`,
+        `工具成功返回 Artifact 或 Review ID 后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
         `全部当前 Artifact 经独立 Critic 审查并处置问题后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
         `随后调用 ${tool('canvas_commit_production_plan', 'canvas.commitProductionPlan')} mode=preview。只依据返回的 GateIssue 修订；不要手工计算节点 ID、连线、mention、H3 媒体编号或拆批。`,
         '若 preview.requiresApproval=true，使用 user.ask 明确展示删除、覆盖或结果失效风险并等待用户批准；不得绕过。纯新增且门禁通过可直接 commit。',
@@ -2651,8 +2795,8 @@ export class AgentSessionsService {
       `画布业务工具只能使用 ${toolNames}。`,
       ...(productionPlan ? [
         `当前启用类型化制片计划 ${productionPlan.id}，档位为 ${productionPlan.routing.profile}。只调度计划列出的角色：${productionPlan.routing.assignments.map((assignment) => assignment.role).join('、') || '无'}。`,
-        `每次委派专业任务前必须先调用 ${runtimeType === 'responses' ? 'production_prepare_assignment' : 'production.prepareAssignment'}；随后将返回的 taskPrompt 逐字作为一个原生 spawnAgent 的完整任务。不要自行撰写、拼接或转述角色提示词。`,
-        `子 Agent 完成后先调用 ${runtimeType === 'responses' ? 'production_plan_inspect' : 'production.inspectPlan'} 查看服务端 Schema 与 Hash 结果；只有 DRAFT Artifact 可由你调用 ${runtimeType === 'responses' ? 'production_accept_artifact' : 'production.acceptArtifact'} 采纳。自由文本或未绑定 assignment 的审查不算完成。`,
+        `每次专业任务直接调用 ${runtimeType === 'responses' ? 'production_prepare_assignment' : 'production.prepareAssignment'}；该工具由应用层启动隔离专家并强制 JSON Schema，你不得另行 spawnAgent、拼接或转述角色提示词。`,
+        `工具完成后先调用 ${runtimeType === 'responses' ? 'production_plan_inspect' : 'production.inspectPlan'} 查看服务端 Schema 与 Hash 结果；只有 DRAFT Artifact 可由你调用 ${runtimeType === 'responses' ? 'production_accept_artifact' : 'production.acceptArtifact'} 采纳。自由文本或未绑定 assignment 的审查不算完成。`,
         `所有最终 Artifact 都被独立 Critic 按当前 contentHash 评审并处理完问题后，调用 ${runtimeType === 'responses' ? 'production_adopt_plan' : 'production.adoptPlan'} 形成 READY_TO_COMMIT revision。`,
       ] : []),
       '会话名称由后端在创建时直接归纳；不要为命名调用工具或消耗对话步骤。',
@@ -2730,7 +2874,7 @@ export class AgentSessionsService {
           comfyUiConfigs: context.comfyUiConfigs.map((config) => ({ id: config.id, name: config.name })),
           autoDl: { enabled: context.autoDl.enabled, models: context.autoDl.models.map((model) => ({ id: model.id })) },
         },
-        instruction: `先按 productionPlan 路由签发并完成结构化角色任务；每次只把服务端 taskPrompt 原样交给对应只读子 Agent。通过 Review 和 adoption 后，用 ${runtimeType === 'responses' ? 'canvas_commit_production_plan' : 'canvas.commitProductionPlan'} 先 preview、再 commit。不要手写节点、连线、Provider 编号或 H3 绑定，也不要运行生成节点。`,
+        instruction: `先按 productionPlan 路由调用专业任务工具；每次调用由应用层启动一个隔离只读专家并只返回经 Schema 校验的 Artifact 或 Review ID，不要再调用原生 spawnAgent。通过 Review 和 adoption 后，用 ${runtimeType === 'responses' ? 'canvas_commit_production_plan' : 'canvas.commitProductionPlan'} 先 preview、再 commit。不要手写节点、连线、Provider 编号或 H3 绑定，也不要运行生成节点。`,
       });
     }
     const storyWorkflowPolicy = workflowKind === 'music-video'
@@ -2934,6 +3078,24 @@ export class AgentSessionsService {
   }
 
   private jsonSchema(schema: z.ZodType): JsonValue {
-    return z.toJSONSchema(schema) as JsonValue;
+    const converted = z.toJSONSchema(schema) as Record<string, unknown>;
+    if (converted.type === 'object') return converted as JsonValue;
+
+    // Zod emits a root `oneOf` (without `type`) for discriminated unions.
+    // Responses-compatible providers require every function parameter schema
+    // to declare an object at the root, even when each union branch is already
+    // object-shaped.
+    const unionBranches = ['oneOf', 'anyOf'].flatMap((keyword) => (
+      Array.isArray(converted[keyword]) ? converted[keyword] as unknown[] : []
+    ));
+    const objectUnion = unionBranches.length > 0 && unionBranches.every((branch) => (
+      branch !== null
+      && typeof branch === 'object'
+      && !Array.isArray(branch)
+      && (branch as Record<string, unknown>).type === 'object'
+    ));
+    if (objectUnion) return { ...converted, type: 'object' } as JsonValue;
+
+    throw new Error('Agent dynamic tool input schema must be object-shaped');
   }
 }
