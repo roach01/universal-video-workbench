@@ -221,7 +221,7 @@ const profiles: Record<Exclude<ProductionRole, 'DIRECTOR'>, ProductionRoleProfil
     role: 'CINEMATOGRAPHER', visibleName: '摄影与场面调度', version: 'cinematographer.v2', outputKind: 'SHOT_PLAN', inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN'], maxAttempts: 2,
     outputSchema: shotPlanOutputSchema,
     goal: '逐镜把成片剪辑槽位映射为 5–15 秒生成母片，定义取用区间、0 秒调度、连续动作预算、单一主运镜、表演、声音和可衔接的稳定终态。',
-    checklist: ['editRange/editDurationMs 精确匹配 EditPlan；成片镜头允许短于 5 秒', 'generationDurationMs 为 5–15 秒整数秒，sourceRange 位于母片内且长度等于 editDurationMs', 'generationTiming 从 0 连续覆盖完整生成母片；未取用尾部保持可剪辑稳定状态', '一个主运镜或明确固定机位', 'START_STATE 承接上一镜 END_STATE', '成片取用区间末尾 400–1000ms 保持稳定终态', 'camera.preview 只在复杂运镜确有必要时启用'],
+    checklist: ['editRange/editDurationMs 精确匹配 EditPlan；成片镜头允许短于 5 秒', 'locationId、startState.locationId 与 endState.locationId 必须逐字使用 AssetBible.locations[].sceneLocationId，不得使用 locations[].id 或 continuityKey', 'generationDurationMs 为 5–15 秒整数秒，sourceRange 位于母片内且长度等于 editDurationMs', 'generationTiming 从 0 连续覆盖完整生成母片；未取用尾部保持可剪辑稳定状态', '一个主运镜或明确固定机位', 'START_STATE 的 characterStates、propStates 与 screenDirection 必须逐字复制上一枚相邻镜头 END_STATE，新动作从本镜 generationTiming 开始后发生', '成片取用区间末尾 400–1000ms 保持稳定终态', 'camera.preview 只在复杂运镜确有必要时启用'],
     forbidden: ['写画布或调用任何工具', '发明新故事事实', '为静态参考承诺严格首帧或尾帧能力'],
   },
   PROMPT_AUTHOR: {

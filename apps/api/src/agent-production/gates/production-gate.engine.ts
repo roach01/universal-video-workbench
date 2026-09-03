@@ -302,7 +302,18 @@ export class ProductionGateEngine {
         for (const key of shot.content.continuityKeys) {
           if (!keys.has(key)) add('CONTINUITY', 'PRODUCTION_CONTINUITY_KEY_MISSING', `镜头 ${shot.content.shotId} 引用了不存在的 continuityKey ${key}`, { artifactId: shot.id, targetPath: 'content.continuityKeys' });
         }
-        if (!locationIds.has(shot.content.locationId)) add('CONTINUITY', 'PRODUCTION_LOCATION_MISSING', `镜头 ${shot.content.shotId} 的地点不在 AssetBible`, { artifactId: shot.id, targetPath: 'content.locationId' });
+        const locationPaths = [
+          ['content.locationId', shot.content.locationId],
+          ['content.startState.locationId', shot.content.startState.locationId],
+          ['content.endState.locationId', shot.content.endState.locationId],
+        ] as const;
+        for (const [targetPath, locationId] of locationPaths) {
+          if (!locationIds.has(locationId)) add('CONTINUITY', 'PRODUCTION_LOCATION_MISSING', `镜头 ${shot.content.shotId} 的地点 ${locationId} 不是 AssetBible.locations[].sceneLocationId`, {
+            artifactId: shot.id,
+            targetPath,
+            suggestedFix: '逐字复制 AssetBible.locations[].sceneLocationId；不要使用 locations[].id 或 continuityKey。',
+          });
+        }
         for (const characterId of shot.content.characterIds) {
           if (!characterIds.has(characterId)) add('CONTINUITY', 'PRODUCTION_CHARACTER_MISSING', `镜头 ${shot.content.shotId} 的人物 ${characterId} 不在 AssetBible`, { artifactId: shot.id, targetPath: 'content.characterIds' });
         }
