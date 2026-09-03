@@ -2,7 +2,7 @@
 
 > 对应 PRD：[Agent 制片编排架构 PRD v1](./PRD_AGENT_PRODUCTION_ORCHESTRATION_V1.md)
 >
-> 状态：待迭代
+> 状态：迭代中（P0 核心链路与一条真实供应商链路已验证）
 >
 > 更新日期：2026-09-04
 >
@@ -13,10 +13,23 @@
 - 所有新能力先在 `AGENT_PRODUCTION_PLAN_V1` 下开发，默认生产关闭。
 - Canonical Prisma schema 仍是 MySQL；SQLite/PostgreSQL schema 由现有脚本生成，但三套 migration 必须提交并验证。
 - `packages/contracts` 先定义严格 Zod Schema，再实现 API、存储、前端和 Runtime。
-- 子 Agent 永远只读；Root Director 是唯一动态业务工具调用者。
+- 专家 Agent 运行在应用托管、无动态工具的隔离 worker thread；Root Director 是唯一动态业务工具调用者。
 - ProductionPlan 到 CanvasGraph 的转换必须是 TypeScript 确定性编译，不允许再调用模型。
 - 每个 PR 都必须有测试、错误码、事件和回退路径，不能只改 Prompt。
 - 文档里的 `[ ]` 表示未开始，`[~]` 表示进行中，`[x]` 表示完成。
+
+### 1.1 当前迭代快照
+
+本节是当前分支的状态总览；下方 AP 清单继续保留细粒度拆分与后续加固项。
+
+- [x] Contracts、canonical hash、六张制片表及 MySQL/SQLite/PostgreSQL migrations 已实现并在隔离数据库验证。
+- [x] 确定性路由、应用托管隔离专家、Role Profile、严格结构化输出、真实 worker 身份绑定与独立 Critic 已接通。
+- [x] 成片镜头与 Provider 生成母片已拆成两层时间；`sourceRange` 明确记录取用区间。
+- [x] G0–G9 门禁、确定性编译、预览回执、Root-only 原子提交与幂等审计已实现。
+- [x] Agent 面板已显示角色、Artifact、Review、Gate、Preview 与 Commit 进度；Director 只接收有界 Artifact 摘要。
+- [x] Docker 真实 Agent brain 全链路及一组关键帧图片/对应视频小额验证完成；真实视频抽帧人工验收通过。
+- [ ] Shadow 观测、规模/对抗测试、错误定位交互与默认启用仍属后续发布工作。
+- [ ] `AGENT_PRODUCTION_MEDIA_QC` 下的真实产物自动质检仍是独立 P1，不属于本轮 P0。
 
 ## 2. 关键路径
 
@@ -36,7 +49,7 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 ### AP-001：新增架构 ADR
 
-- [ ] 新建 `docs/adr/0012-typed-production-plan-and-deterministic-canvas-compiler.md`。
+- [x] 新建 `docs/adr/0012-typed-production-plan-and-deterministic-canvas-compiler.md`。
 - 范围：正式记录“一位 Director、条件式只读专家、确定性编译器、Root-only Commit、P1 Media QC”的决策。
 - 依赖：无。
 - 完成标准：说明替代方案、兼容策略、负面后果和回滚；不与 ADR-0006/0007/0009/0010 冲突。
@@ -107,9 +120,10 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 ### AP-106：定义 `ShotPlan v1`
 
-- [ ] 包含 shotId/order/time range/location/characters/continuityKeys/firstFrameBlocking/timing/action/camera/performance/dialogue/audio/startState/endState/stableEnding。
+- [x] 分开保存 `editRange/editDurationMs` 与 `generationDurationMs/generationTiming`，并用 `sourceRange` 将生成母片映射到成片。
+- [x] 包含 shotId/order/location/characters/continuityKeys/firstFrameBlocking/action/camera/performance/dialogue/audio/startState/endState/stableEnding。
 - [ ] 支持可选 camera.preview reason。
-- [ ] 镜内 timing 段使用与 EditPlan 相同的整数时间基准。
+- [x] 两层时间字段均使用整数毫秒；成片覆盖由 EditPlan 校验，母片时长由 Provider 能力校验。
 - 依赖：AP-104、AP-105。
 
 ### AP-107：定义 `PromptPackage v1`
@@ -218,8 +232,8 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 ### AP-204：Typed Artifact Ingestion
 
-- [ ] Root 先通过 `production.prepareAssignment` 获取服务端生成的 assignmentId 和完整 task prompt，再使用现有 native collaboration 启动子 Agent。
-- [ ] 将 native subagent completed 事件与 role assignment、threadId、target plan 关联。
+- [x] Root 调用 `production.prepareAssignment` 后，由后端启动应用托管的 root worker thread；不依赖 native nested collaboration。
+- [x] 将 worker completed/failed 结果与 role assignment、threadId、target plan 关联；worker 不暴露动态工具。
 - [ ] 从完成输出解析严格 JSON，进行 Schema 校验、规范化、Hash 和保存。
 - [ ] 第一次 Schema 失败时给子 Agent 精确字段错误并重试 1 次；第二次失败转为稳定 role failure。
 - [ ] Root 提交 Artifact 时验证其 authorThreadId 对应真实已完成子线程，防止伪造评审者。
@@ -496,25 +510,27 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 ### AP-410：真实 Agent Brain E2E
 
-- [ ] Docker 启动 API/Web/Worker/MySQL，配置测试 Agent brain。
-- [ ] 完成一次不调用生成 Provider 的 30 秒短剧全流程：路由、角色、故事批准、审查、预览、Commit。
-- [ ] 验证主对话、子 Agent 详情、SSE 续传、Stop/Resume 和画布结果。
-- [ ] 保存脱敏的 planHash、compileHash、角色时长与失败证据，不保存账号凭据。
+- [x] Docker 启动 API/Web/Worker/MySQL，使用已配置 DeepSeek Agent brain；本次 API 实际运行时为 SQLite，MySQL 容器健康但不是该次链路的数据源。
+- [x] 完成一次不调用生成 Provider 的 8 秒两镜头全流程：路由、6 类角色、审查、预览、Commit。
+- [ ] 再补一个 30 秒、至少 4 镜头规模案例，确认更大 Artifact 数与节奏差异。
+- [x] 验证主对话、专家详情、SSE、Stop/Resume、长上下文压缩和画布结果；Undo/stale conflict 的完整浏览器自动化仍归 AP-412。
+- [x] 保存脱敏的 planHash/compileHash、角色时长、Schema 重试与 Gate 失败证据，不保存账号凭据。
 - 依赖：AP-407、AP-408。
 
 ### AP-411：真实 Provider 小额验证
 
-- [ ] 使用测试额度生成至少一张关键帧和一条短视频。
-- [ ] 人工核对 Prompt、参考素材排序、referenceRole、时长、0 秒状态与终态。
-- [ ] 明确记录“结构通过”和“视觉质量通过/不通过”，不能把接口成功等同于成片质量。
+- [x] 经用户明确授权，生成 2 张锚点图、1 张关键帧和 1 条 AutoDL H3 短视频。
+- [x] 人工核对 Prompt、3 张参考素材排序、`scene / subject / keyframe`、成片/母片时间、0 秒状态与终态。
+- [x] 结构通过；本次单样本图片与视频抽帧视觉质量通过。实际文件 6.583 秒而请求/元数据为 6 秒，已转入 AP-503，不能外推为全局质量保证。
 - 依赖：AP-410；必须由用户明确授权付费调用。
 
 ### AP-412：PR4 测试门槛
 
-- [ ] Web component tests 覆盖计划状态、Issue、Preview、断线恢复、键盘和失败状态。
+- [x] Web component tests 覆盖计划状态、Issue、Preview、断线恢复、键盘和失败状态。
+- [x] 现有 Playwright 回归 3/3 通过：主画布交互、四层制作上下文/撤销、受限 Agent 编排。
 - [ ] Playwright E2E 覆盖完整生产路径与 DIRECT_EDIT 快速路径。
-- [ ] Docker 内运行 contracts/api/web tests；记录准确通过数量。
-- [ ] `pnpm typecheck`、`pnpm build`、`git diff --check` 全部通过。
+- [x] 在同一 checkout 运行 contracts/api/web tests：81 + 379 + 152 = 612 通过，API 另有 1 跳过；真实链路在 Docker 服务中验证。
+- [x] `pnpm typecheck`、`pnpm build`、`git diff --check` 全部通过。
 
 ## 8. PR5 — 真实生成产物 QC（P1）
 
@@ -533,7 +549,7 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 ### AP-503：视频 QC Role
 
-- [ ] 检查实际时长、动作链、镜头运动、首尾状态、跨镜连续性、轴线、闪烁、形变、对白与声音。
+- [ ] 以 ffprobe/解码结果检查真实时长，不信任请求参数或 Provider 元数据；检查动作链、镜头运动、首尾状态、跨镜连续性、轴线、闪烁、形变、对白与声音。
 - [ ] 支持抽帧 + 元数据；不能只看封面帧判断整段视频。
 - [ ] 输出定位到时间码的问题。
 - 依赖：AP-501、视频抽帧/元数据读取能力。
@@ -628,7 +644,7 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 
 - [ ] 仅开发/测试账号启用 `on`。
 - [ ] 完成真实 Agent brain E2E、Stop/Resume/Undo、stale conflict 和数据库备份恢复演练。
-- [ ] 至少一条真实图片和视频小额测试经用户授权并人工验收。
+- [x] 至少一条真实图片和视频小额测试经用户授权并人工验收。
 
 ### 默认启用
 
@@ -637,13 +653,14 @@ PR1 内的 Contract、Hash 和数据库工作完成后，PR2 的角色实现与 
 - [ ] 兼容低层路径保留一个发布周期并验证一键回退。
 - [ ] 默认启用后继续保留 Media QC 为独立 P1 Flag。
 
-## 12. 推荐第一批迭代范围
+## 12. 下一轮推荐迭代范围
 
-第一批只做 PR0 + PR1，不急着改 Director Prompt 或画布写路径：
+P0 核心链路和单条真实生成链已经成立，下一轮按发布风险排序：
 
-1. AP-001–AP-004：冻结架构和黄金 Fixture；
-2. AP-101–AP-110：完成所有 Contract 与 Hash；
-3. AP-111–AP-115：完成数据库、Repository、只读 API 和事件；
-4. AP-116：三数据库与兼容测试收口。
+1. AP-004、AP-316、AP-410、AP-412：补齐 30 秒/4 镜头、100 节点边界、DIRECT_EDIT、Stop/Resume/Undo/stale conflict 的自动化 E2E。
+2. AP-501–AP-503：先做只读媒体溯源、ffprobe 元数据与视频抽帧 QC；本次真实运行已证明 Provider 声明时长可能与文件时长不一致。
+3. AP-408：把 Gate/Provider 错误定位到具体 Artifact、字段和节点，并为可信结果主机提供受控修复入口。
+4. AP-409、AP-604：进入 Shadow，收集至少 50 次脱敏 semantic diff、角色耗时、Schema 重试、Gate/Compile/Commit 指标。
+5. AP-505–AP-507：只有在 QC 稳定后再开放带成本上限和用户批准的局部再生成闭环。
 
-这一批完成后，系统已经能在不影响现有生产路径的情况下记录和展示结构化制片计划；随后再接专业角色和编译器，风险最小、回滚最清楚。
+完成 1–4 后再考虑默认启用；Media QC 在达到足够准确率前继续作为独立 Feature Flag，不阻塞用户手工判断。

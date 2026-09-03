@@ -6,7 +6,7 @@ Accepted — 2026-09-04
 
 ## Context
 
-ADR-0006 established one canvas-writing Director and read-only native subagents. ADR-0007 added story approval and review gates, ADR-0009 added inherited production context, and ADR-0010 fixed H3 temporal/reference semantics. The current Director still carries creative decisions, specialist checklists, provider syntax, reference numbering, node IDs, edge construction, batching, validation, and completion rules in one long prompt and service. Native subagent completion proves that collaboration occurred, but free-text output does not provide durable authorship, dependency, review-adoption, or staleness evidence.
+ADR-0006 established one canvas-writing Director and read-only specialists. ADR-0007 added story approval and review gates, ADR-0009 added inherited production context, and ADR-0010 fixed H3 temporal/reference semantics. The previous Director still carried creative decisions, specialist checklists, provider syntax, reference numbering, node IDs, edge construction, batching, validation, and completion rules in one long prompt and service. A specialist completion event alone does not provide durable authorship, dependency, review-adoption, or staleness evidence.
 
 Multi-shot production also needs whole-program invariants that should not be entrusted to model attention: exact duration coverage, continuity-key closure, provider capability compatibility, current-hash review evidence, idempotent compilation, and revision-safe writes.
 
@@ -14,7 +14,8 @@ Multi-shot production also needs whole-program invariants that should not be ent
 
 - Introduce immutable, versioned, canonical-JSON-hashed production artifacts: `StoryPlan`, `AssetBible`, `EditPlan`, `ShotPlan`, `PromptPackage`, and `ReviewReport`, assembled by reference into `ProductionPlan v1`.
 - Keep one user-facing Showrunner/Director. Route only the roles required by the task: Story Editor, Continuity Designer, Cinematographer, Editor/Rhythm, Prompt Author, Independent Critic, and later generated-media QC.
-- Native subagents remain read-only. Each specialist is bound to a server-issued `AgentRoleAssignment`, a scoped context hash, a versioned role profile, a strict output schema, and its real child thread ID. A Director assertion that review occurred is not evidence.
+- Specialists run as application-owned root worker threads with no dynamic tools. Each is bound to a server-issued `AgentRoleAssignment`, a scoped context hash, a versioned role profile, a server-owned strict output schema, and its real worker thread ID. A Director assertion that review occurred is not evidence. Native nested collaboration is not used for this path because the parent cannot reliably observe and ingest child tool output before the native spawn call returns.
+- Model time at two levels. `editRange/editDurationMs` describe the final film; `generationDurationMs/generationTiming` describe a Provider-compatible source clip; `sourceRange` deterministically maps the selected source interval into the edit. Short final shots therefore do not need to violate a Provider's 5-second minimum or be padded in the finished cut.
 - The Director resolves creative conflicts, asks users for material decisions, adopts artifacts, and records issue dispositions. It does not hand-author node IDs, edge batches, media numbering, mention HTML, or provider bindings.
 - Implement the “canvas specialist” as a deterministic TypeScript `ProductionPlanCompiler`, not another agent. It accepts only fresh artifacts and produces a hashable `CanvasMutationPlan` without calling a model, filesystem, network, database, or generation provider.
 - Only the root Director can call `canvas.commitProductionPlan`. Preview and commit bind plan hash, compile hash, base revision, lease, project lock, user, project, canvas, and idempotency key. The final graph is constructed and validated in memory, then stored atomically as one canvas revision with operation/commit audit records.
@@ -38,6 +39,7 @@ Multi-shot production also needs whole-program invariants that should not be ent
 - Strict specialist JSON may require one repair retry and can fail when a model cannot follow the schema.
 - Plans created under an older role profile or provider capability can become stale and require selective regeneration.
 - Atomic full-plan commits need explicit graph-size limits and can do more in-memory work than the legacy 12-operation tool path.
+- Provider-declared duration is not authoritative for the returned media file. Runtime editing and P1 media QC must probe the actual asset and apply `sourceRange`; a real 6-second request returned a 6.583-second file during validation.
 
 ### Neutral
 
