@@ -17,9 +17,9 @@ export interface ProductionIntentInput {
 const PROFILE_VERSION: Record<Exclude<ProductionRole, 'DIRECTOR'>, string> = {
   STORY_EDITOR: 'story-editor.v1',
   CONTINUITY_DESIGNER: 'continuity-designer.v1',
-  CINEMATOGRAPHER: 'cinematographer.v1',
+  CINEMATOGRAPHER: 'cinematographer.v2',
   EDITOR: 'editor-rhythm.v1',
-  PROMPT_AUTHOR: 'prompt-author.v1',
+  PROMPT_AUTHOR: 'prompt-author.v2',
   CRITIC: 'independent-critic.v1',
   MEDIA_QC: 'media-qc.v1',
 };

@@ -688,7 +688,7 @@ describe('AgentPanel', () => {
         { seq: 10, type: 'production.preview.ready', payload: {
           receipt: { schemaVersion: 'production-preview-receipt.v1', requestId: 'request-1', sessionId: 'session-1', planId: 'plan-1', planHash: hash, compileHash: hash, baseRevision: 0, expiresAt: now },
           gateResult: { valid: true, issues: [] },
-          summary: { createNodes: 5, updateNodes: 0, deleteNodes: 0, createGroups: 0, updateGroups: 0, deleteGroups: 0, connectEdges: 4, disconnectEdges: 0, totalDurationMs: 5_000, shotCount: 1, timeline: [{ shotId: 'shot-1', startMs: 0, endMs: 5_000, durationMs: 5_000 }], destructive: false },
+          summary: { createNodes: 5, updateNodes: 0, deleteNodes: 0, createGroups: 0, updateGroups: 0, deleteGroups: 0, connectEdges: 4, disconnectEdges: 0, totalDurationMs: 5_000, shotCount: 1, timeline: [{ shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000, generationDurationMs: 5_000, sourceStartMs: 0, sourceEndMs: 5_000 }], destructive: false },
           stableKeyMap: { 'production:shot': 'node-1' }, warnings: [], requiresApproval: false,
         }, createdAt: now },
         { seq: 11, type: 'production.commit.completed', payload: { resultRevision: 1 }, createdAt: now },

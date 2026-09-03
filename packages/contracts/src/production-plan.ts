@@ -313,14 +313,16 @@ export const shotPlanV1Schema = z.object({
   schemaVersion: z.literal('shot-plan.v1'),
   shotId: productionIdSchema,
   order: z.number().int().positive(),
-  range: productionTimeRangeSchema,
-  durationMs: z.number().int().min(5_000).max(15_000),
+  editRange: productionTimeRangeSchema,
+  editDurationMs: z.number().int().min(400).max(15_000),
+  generationDurationMs: z.number().int().min(5_000).max(15_000),
+  sourceRange: productionTimeRangeSchema,
   narrativePurpose: productionShortTextSchema,
   locationId: productionIdSchema,
   characterIds: z.array(productionIdSchema).max(48),
   continuityKeys: z.array(continuityKeySchema).min(1).max(48),
   firstFrameBlocking: productionShortTextSchema,
-  timing: z.array(z.object({
+  generationTiming: z.array(z.object({
     range: productionTimeRangeSchema,
     action: productionShortTextSchema,
   }).strict()).min(1).max(24),
@@ -339,11 +341,20 @@ export const shotPlanV1Schema = z.object({
   stableEndingMs: z.number().int().min(400).max(1_000),
   cameraPreview: z.object({ required: z.boolean(), reason: z.string().trim().max(1_000) }).strict(),
 }).strict().superRefine((shot, context) => {
-  if (shot.range.endMs - shot.range.startMs !== shot.durationMs) {
-    context.addIssue({ code: 'custom', message: 'durationMs 必须等于镜头时间范围', path: ['durationMs'] });
+  if (shot.editRange.endMs - shot.editRange.startMs !== shot.editDurationMs) {
+    context.addIssue({ code: 'custom', message: 'editDurationMs 必须等于成片镜头时间范围', path: ['editDurationMs'] });
   }
-  const relativeRanges = shot.timing.map((entry) => entry.range);
-  addCoverageIssues(relativeRanges, shot.durationMs, 'timing', context);
+  if (shot.sourceRange.endMs > shot.generationDurationMs) {
+    context.addIssue({ code: 'custom', message: 'sourceRange 不能超出生成母片时长', path: ['sourceRange', 'endMs'] });
+  }
+  if (shot.sourceRange.endMs - shot.sourceRange.startMs !== shot.editDurationMs) {
+    context.addIssue({ code: 'custom', message: 'sourceRange 取用长度必须等于成片镜头时长', path: ['sourceRange'] });
+  }
+  if (shot.stableEndingMs > shot.editDurationMs) {
+    context.addIssue({ code: 'custom', message: '稳定终态不能长于成片镜头', path: ['stableEndingMs'] });
+  }
+  const relativeRanges = shot.generationTiming.map((entry) => entry.range);
+  addCoverageIssues(relativeRanges, shot.generationDurationMs, 'generationTiming', context);
   if (shot.camera.mode === 'LOCKED' && !/固定|静止|locked|static/iu.test(shot.camera.primaryMove)) {
     context.addIssue({ code: 'custom', message: '固定机位的 primaryMove 必须明确无运镜', path: ['camera', 'primaryMove'] });
   }
@@ -401,7 +412,7 @@ export const videoPromptPackageV1Schema = z.object({
   modelId: z.string().trim().min(1).max(255),
   aspectRatio: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']),
   resolution: z.enum(['480p', '720p', '768p', '1080p']),
-  durationMs: z.number().int().min(5_000).max(15_000),
+  generationDurationMs: z.number().int().min(5_000).max(15_000),
   generationCount: z.number().int().min(1).max(10),
   references: z.array(promptReferenceSchema).min(1).max(48),
   sections: minimaxH3SectionsSchema,

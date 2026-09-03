@@ -78,17 +78,20 @@ describe('production plan contracts', () => {
     expect(editPlanV1Schema.safeParse({ ...edit, shots: [edit.shots[0], { ...edit.shots[1], range: { startMs: 16_000, endMs: 30_000 } }] }).success).toBe(false);
   });
 
-  it('requires each shot timing budget to cover its exact duration', () => {
+  it('separates a short final edit shot from its provider generation clip', () => {
     const state = { locationId: 'loc', characterStates: [], propStates: [], screenDirection: '向右' };
     const shot = {
-      schemaVersion: 'shot-plan.v1', shotId: 's1', order: 1, range: { startMs: 0, endMs: 8_000 }, durationMs: 8_000,
+      schemaVersion: 'shot-plan.v1', shotId: 's1', order: 1,
+      editRange: { startMs: 0, endMs: 3_500 }, editDurationMs: 3_500,
+      generationDurationMs: 5_000, sourceRange: { startMs: 0, endMs: 3_500 },
       narrativePurpose: '完成交接', locationId: 'loc', characterIds: [], continuityKeys: ['scene:loc'], firstFrameBlocking: '两人已经相对站定',
-      timing: [{ range: { startMs: 0, endMs: 4_000 }, action: '递出箱子' }, { range: { startMs: 4_000, endMs: 8_000 }, action: '对方接住' }],
+      generationTiming: [{ range: { startMs: 0, endMs: 3_000 }, action: '递出并接住箱子' }, { range: { startMs: 3_000, endMs: 5_000 }, action: '保持可剪辑终态' }],
       action: '完成一次交接', camera: { mode: 'LOCKED', primaryMove: '固定机位 static', framing: '中景', axisRule: '保持轴线' }, performance: '', dialogue: '', audio: '雨声',
       startState: state, endState: state, stableEndingMs: 500, cameraPreview: { required: false, reason: '' },
     } as const;
     expect(shotPlanV1Schema.safeParse(shot).success).toBe(true);
-    expect(shotPlanV1Schema.safeParse({ ...shot, timing: [{ range: { startMs: 0, endMs: 7_000 }, action: '交接' }] }).success).toBe(false);
+    expect(shotPlanV1Schema.safeParse({ ...shot, generationTiming: [{ range: { startMs: 0, endMs: 4_000 }, action: '交接' }] }).success).toBe(false);
+    expect(shotPlanV1Schema.safeParse({ ...shot, sourceRange: { startMs: 0, endMs: 4_000 } }).success).toBe(false);
   });
 
   it('keeps gate validity consistent with blocker issues', () => {

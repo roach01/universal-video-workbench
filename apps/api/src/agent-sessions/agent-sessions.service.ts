@@ -1101,9 +1101,7 @@ export class AgentSessionsService {
   ): Promise<unknown> {
     if (!this.production) throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
     const startedAt = Date.now();
-    const supportsLowEffort = selection.runtimeProfile.type === 'responses'
-      && selection.runtimeProfile.models.find((model) => model.id === selection.modelId)?.efforts.includes('low');
-    const workerEffort = supportsLowEffort ? 'low' : selection.reasoningEffort;
+    const workerEffort = selection.reasoningEffort;
     let workerThreadId = '';
     try {
       workerThreadId = await this.runtime.startThread({
@@ -2998,7 +2996,7 @@ export class AgentSessionsService {
         reasonCodes: assignment.reasonCodes,
         profileVersion: assignment.profileVersion,
       })),
-      instruction: '只执行这里列出的角色。每次委派前先调用 production.prepareAssignment，随后把返回的 taskPrompt 原样交给一个原生只读子 Agent。',
+      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → CONTINUITY_DESIGNER/EDITOR → CINEMATOGRAPHER → PROMPT_AUTHOR → CRITIC 的依赖顺序推进。每次调用 production.prepareAssignment 都会由应用层完成隔离专家运行和 Schema 校验；不得使用原生协作工具。',
     };
   }
 

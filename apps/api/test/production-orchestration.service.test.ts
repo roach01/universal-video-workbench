@@ -8,6 +8,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     findAssignmentByChildThread: vi.fn().mockResolvedValue({ id: 'assignment-1', role: 'STORY_EDITOR', status: 'RUNNING', childThreadId: 'child-1' }),
     ingestAssignmentOutput: vi.fn().mockResolvedValue({ artifacts: [{ id: 'artifact-1' }], reviews: [] }),
     completeAssignment: vi.fn().mockResolvedValue({ id: 'assignment-1', status: 'FAILED' }),
+    createAssignment: vi.fn(),
     ...overrides,
   };
   const serverConfig = { getFeatureFlags: () => ({ agentProductionPlanV1: 'on', agentProductionMediaQc: false }) };
@@ -36,6 +37,34 @@ const story = {
 const prompt = '[UVB_ASSIGNMENT:assignment-1]\n只输出 JSON';
 
 describe('ProductionOrchestrationService collaboration reconciliation', () => {
+  it('rejects a downstream specialist until every required input kind is accepted', async () => {
+    const { service, plans } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({
+        id: 'plan-1',
+        routing: {
+          assignments: [{
+            role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN',
+            profileVersion: 'cinematographer.v2', reasonCodes: ['SHOT_DESIGN_REQUIRED'],
+          }],
+        },
+      }),
+      getAcceptedArtifacts: vi.fn().mockResolvedValue([
+        { id: 'story-1', kind: 'STORY' },
+        { id: 'bible-1', kind: 'ASSET_BIBLE' },
+      ]),
+      createAssignment: vi.fn(),
+    });
+
+    await expect(service.prepareAssignment(
+      'user-1',
+      'session-1',
+      'plan-1',
+      { role: 'CINEMATOGRAPHER', inputArtifactIds: ['story-1', 'bible-1'] },
+      { focusedNodeIds: [], availableAssetFacts: [] },
+    )).rejects.toMatchObject({ code: 'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED' });
+    expect(plans.createAssignment).not.toHaveBeenCalled();
+  });
+
   it('binds the exact server-issued prompt to one native child thread', async () => {
     const { service, plans } = serviceWith();
     const result = await service.handleCollaborationEvent('user-1', 'session-1', {

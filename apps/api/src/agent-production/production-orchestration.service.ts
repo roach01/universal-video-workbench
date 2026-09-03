@@ -204,6 +204,17 @@ export class ProductionOrchestrationService {
     if (input.role === 'CRITIC' && !inputArtifacts.length) {
       throw new DomainError('PRODUCTION_REVIEW_TARGET_REQUIRED', 'Critic 任务必须明确指定至少一个已采纳 Artifact', HttpStatus.UNPROCESSABLE_ENTITY);
     }
+    if (input.role !== 'CRITIC') {
+      const availableKinds = new Set(inputArtifacts.map((artifact) => artifact.kind));
+      const missingKinds = profile.inputKinds.filter((kind) => !availableKinds.has(kind));
+      if (missingKinds.length) {
+        throw new DomainError(
+          'PRODUCTION_ASSIGNMENT_INPUT_REQUIRED',
+          `${input.role} 缺少已采纳的前置 Artifact：${missingKinds.join('、')}`,
+          HttpStatus.CONFLICT,
+        );
+      }
+    }
     const assignmentId = nanoid(24);
     const taskPrompt = this.roles.buildPrompt({
       assignmentId,
