@@ -71,6 +71,28 @@ describe('AgentSessionsService', () => {
     expect(messageChangesProductionPlan('新增屋顶钥匙这个道具锚点')).toBe(true);
   });
 
+  it('tells the typed-plan Director to follow server dependency order', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const directorInstructions = (service as unknown as {
+      directorInstructions: (...args: unknown[]) => string;
+    }).directorInstructions.bind(service);
+
+    const instructions = directorInstructions('codex', false, {
+      id: 'plan-1',
+      routing: {
+        profile: 'MULTI_SHOT',
+        assignments: [
+          { role: 'STORY_EDITOR' },
+          { role: 'EDITOR' },
+          { role: 'CONTINUITY_DESIGNER' },
+        ],
+      },
+    });
+
+    expect(instructions).toContain('routing.assignments 已按服务端依赖顺序排列');
+    expect(instructions).toContain('STORY_EDITOR、EDITOR、CONTINUITY_DESIGNER');
+  });
+
   it('stores model token usage with the matching Director turn', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const runtime = {
