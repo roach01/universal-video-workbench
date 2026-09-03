@@ -812,6 +812,88 @@ describe('RunExecutorService diagnostics', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('load-balances each draw across different tokens and uses matching token for progress polling in a single node multi-draw', async () => {
+    const graph = {
+      nodes: [
+        { id: 'ref-1', type: 'asset.reference', name: '参考图', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
+        {
+          id: 'video-node', type: 'generate.video', name: 'AutoDL 连续两抽', position: { x: 220, y: 0 },
+          config: {
+            provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:ref-1}} 人物向前走',
+            resolution: '768p', aspectRatio: '16:9', durationSeconds: 15, generationCount: 2,
+          },
+        },
+      ],
+      edges: [{ id: 'edge-1', source: 'ref-1', target: 'video-node' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-multi-draw', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { graph }, canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'ref-run', nodeId: 'ref-1', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'image-1', kind: 'IMAGE', size: BigInt(1024) },
+        ]),
+        findUnique: vi.fn()
+          .mockResolvedValueOnce({ id: 'video-asset-1', sourceRunId: 'run-multi-draw', kind: 'VIDEO', originalName: 'AutoDL 连续两抽-01.mp4', mimeType: 'video/mp4', metadata: {} })
+          .mockResolvedValueOnce({ id: 'video-asset-2', sourceRunId: 'run-multi-draw', kind: 'VIDEO', originalName: 'AutoDL 连续两抽-02.mp4', mimeType: 'video/mp4', metadata: {} }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const assets = {
+      createProviderReference: vi.fn().mockResolvedValue('data:image/png;base64,mock'),
+      storeGeneratedFile: vi.fn()
+        .mockResolvedValueOnce({ id: 'video-asset-1' })
+        .mockResolvedValueOnce({ id: 'video-asset-2' }),
+    };
+    const releaseA = vi.fn();
+    const releaseB = vi.fn();
+    const autoDlConfig = {
+      resolve: vi.fn()
+        .mockResolvedValueOnce({ apiToken: 'token-A', apiTokens: ['token-A', 'token-B'], release: releaseA })
+        .mockResolvedValueOnce({ apiToken: 'token-B', apiTokens: ['token-A', 'token-B'], release: releaseB }),
+    };
+    const autoDl = {
+      submit: vi.fn()
+        .mockResolvedValueOnce('task-A')
+        .mockResolvedValueOnce('task-B'),
+      waitForResult: vi.fn()
+        .mockResolvedValueOnce('https://1.1.1.1/video-1.mp4')
+        .mockResolvedValueOnce('https://1.1.1.1/video-2.mp4'),
+      downloadToFile: vi.fn()
+        .mockResolvedValueOnce({ mimeType: 'video/mp4', sizeBytes: 5000 })
+        .mockResolvedValueOnce({ mimeType: 'video/mp4', sizeBytes: 6000 }),
+    };
+    const service = new RunExecutorService(
+      prisma as never, {} as never, {} as never, assets as never,
+      { getOrThrow: (k: string) => k === 'WORKER_NODE_CONCURRENCY' ? 6 : 5_000 } as never,
+      {} as never, undefined,
+      autoDlConfig as never, autoDl as never,
+    );
+    await service.execute('run-multi-draw', 'worker-1');
+
+    // Verify Draw 1 used token-A to submit and query progress
+    expect(autoDl.submit).toHaveBeenNthCalledWith(1, 'token-A', expect.any(Object));
+    expect(autoDl.waitForResult).toHaveBeenNthCalledWith(1, 'token-A', 'task-A', expect.any(Function));
+    expect(releaseA).toHaveBeenCalledTimes(1);
+
+    // Verify Draw 2 used token-B to submit and query progress (load-balanced across draws, no token mixing!)
+    expect(autoDl.submit).toHaveBeenNthCalledWith(2, 'token-B', expect.any(Object));
+    expect(autoDl.waitForResult).toHaveBeenNthCalledWith(2, 'token-B', 'task-B', expect.any(Function));
+    expect(releaseB).toHaveBeenCalledTimes(1);
+  });
+
   it('replays one selected draw at high resolution with its frozen seed map', async () => {
     const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } }, '2': { class_type: 'SaveVideo', inputs: {} } };
     const seeds = [{ nodeId: '1', inputName: 'noise_seed', value: 987654321 }];

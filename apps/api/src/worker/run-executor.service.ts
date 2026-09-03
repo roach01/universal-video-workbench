@@ -708,34 +708,34 @@ export class RunExecutorService {
         ? `当前 AutoDL 模型最多支持 ${capability.maxAudio} 段参考音频`
         : '当前 AutoDL 模型不支持参考音频', HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    const connection = await this.autoDlConfig.resolve(run.userId);
-    try {
-      const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
-      const generationCount = node.config.generationCount ?? 1;
-      const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
-      await this.recordInput(state.id, {
-        prompt: content,
-        ...(providerPrompt !== content ? { providerPrompt } : {}),
-        provider: 'autodl',
-        model: autoDlModel,
-        durationSeconds: node.config.durationSeconds,
-        aspectRatio: node.config.aspectRatio,
-        resolution,
-        providerResolution,
-        generationCount,
-        dimensions: outputDimensions,
-        mediaAssetIds: groupedIds,
-      });
-      const progress = await this.recoverMediaProgress(state, 'VIDEO');
-      const assetIds = [...progress.assetIds];
-      let completedDraws = progress.completedDraws;
-      const output = () => ({
-        kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
-        dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
-      });
-      if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
-      let assetBaseName: string | undefined;
-      while (completedDraws < generationCount) {
+    const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
+    const generationCount = node.config.generationCount ?? 1;
+    const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
+    await this.recordInput(state.id, {
+      prompt: content,
+      ...(providerPrompt !== content ? { providerPrompt } : {}),
+      provider: 'autodl',
+      model: autoDlModel,
+      durationSeconds: node.config.durationSeconds,
+      aspectRatio: node.config.aspectRatio,
+      resolution,
+      providerResolution,
+      generationCount,
+      dimensions: outputDimensions,
+      mediaAssetIds: groupedIds,
+    });
+    const progress = await this.recoverMediaProgress(state, 'VIDEO');
+    const assetIds = [...progress.assetIds];
+    let completedDraws = progress.completedDraws;
+    const output = () => ({
+      kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+      dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
+    });
+    if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+    let assetBaseName: string | undefined;
+    while (completedDraws < generationCount) {
+      const connection = await this.autoDlConfig.resolve(run.userId);
+      try {
         let taskId = state.providerTaskId;
         let tokenToUse = connection.apiToken;
         if (!taskId) {
@@ -804,11 +804,11 @@ export class RunExecutorService {
         }
         completedDraws += 1;
         await this.checkpointMediaProgress(state, output(), completedDraws);
+      } finally {
+        connection.release?.();
       }
-      return output();
-    } finally {
-      connection.release?.();
     }
+    return output();
   }
 
   private async submitAutoDlWithFailover(
