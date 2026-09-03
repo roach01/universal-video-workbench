@@ -228,14 +228,14 @@ const profiles: Record<Exclude<ProductionRole, 'DIRECTOR'>, ProductionRoleProfil
     role: 'PROMPT_AUTHOR', visibleName: '生成提示词设计师', version: 'prompt-author.v2', outputKind: 'PROMPT_PACKAGE', inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN'], maxAttempts: 2,
     outputSchema: promptPackageOutputSchema,
     goal: '把已批准制片事实转成结构化图片或视频 PromptPackage；只填写 authored 字段和引用职责，不手工决定最终媒体槽位。',
-    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频严格包含六段', '视频 generationDurationMs 与 ShotPlan 生成母片精确一致，并覆盖完整 generationTiming；不把短成片时长误写成 Provider 时长', '每条参考只填写语义 sourceId、role、continuityKey 与 description', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、生成时长与数量明确'],
+    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频严格包含六段', '视频 generationDurationMs 与 ShotPlan 生成母片精确一致，并覆盖完整 generationTiming；retention_analysis 区分成片时间与 sourceRange 对应的母片时间，不得把取用偏移写反', 'references 只列真正会成为媒体输入的来源；逻辑连续性事实写入 authored 字段，不伪装成素材', '真实素材仅使用 sourceKind=ASSET 且 sourceId 必须来自 availableAssetFacts.id；计划内锚点/关键帧使用 sourceKind=CANVAS_NODE 与稳定键', '视频关键帧引用固定为 CANVAS_NODE + shot:<shotId>:keyframe；生成锚点仅在 AssetBible 要求建立时使用 asset:character|costume|location|prop:<continuityKey>', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、生成时长与数量明确'],
     forbidden: ['写画布或调用任何工具', '改变故事、资产或镜头事实', '填写 targetToken、{{node:...}} 或 <Subject/Picture/Video/Audio N>；这些绑定由编译器生成', '把静态图声明成模型保证的首帧或尾帧', '伪造 Provider 能力'],
   },
   CRITIC: {
     role: 'CRITIC', visibleName: '独立制片质检', version: 'independent-critic.v1', outputKind: null, inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN', 'PROMPT_PACKAGE'], maxAttempts: 2,
     outputSchema: criticOutputSchema,
     goal: '独立检查指定 Artifact 的故事、资产、节奏、镜头、提示词或最终预检质量，并把每个问题绑定到明确字段路径。',
-    checklist: ['只评审 assignment 指定的 Artifact', '问题分级准确', 'CHANGES_REQUIRED 至少含一个 Blocker 或 Major', 'PASS 不带问题', '建议可由作者角色直接执行'],
+    checklist: ['只评审 assignment 指定的 Artifact', '问题分级准确', 'AssetBible 的 costume/prop sceneIds 必须引用 locations[].sceneLocationId', 'Prompt references 必须是实际素材、现有/计划内节点或真实 Artifact，不能把 continuityKey 当作素材 ID', '视频 retention_analysis 必须正确表达 editRange 到 sourceRange 的时间偏移', 'CHANGES_REQUIRED 至少含一个 Blocker 或 Major', 'PASS 不带问题', '建议可由作者角色直接执行'],
     forbidden: ['写画布或调用任何工具', '修改或替代目标 Artifact', '评审自己创建的 Artifact', '用泛泛审美意见冒充结构问题'],
   },
   MEDIA_QC: {

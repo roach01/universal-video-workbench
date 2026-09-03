@@ -30,7 +30,7 @@ import {
 } from '@uvb/contracts';
 import { hashProductionValue } from '../production-hash.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v2';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v3';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -495,12 +495,9 @@ export class ProductionPlanCompiler {
     const imagePrompts = prompts.filter((artifact) => artifact.content.mediaType === 'IMAGE');
     const usedPromptIds = new Set<string>();
     const promptForAnchor = (anchor: AnchorDescriptor) => {
-      const semanticParts = anchor.semanticKey.split(':');
       const candidates = imagePrompts.filter((artifact) => !usedPromptIds.has(artifact.id) && (
         artifact.content.nodeStableKey === anchor.semanticKey
         || artifact.content.nodeStableKey === anchor.continuityKey
-        || semanticParts.includes(artifact.content.nodeStableKey)
-        || artifact.content.references.some((reference) => reference.continuityKey === anchor.continuityKey)
       ));
       const selectedPrompt = candidates[0];
       if (selectedPrompt) usedPromptIds.add(selectedPrompt.id);
