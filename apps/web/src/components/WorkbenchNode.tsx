@@ -153,20 +153,20 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         minHeight={minHeight}
         className="flow-node-resize-handle"
       />
-      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result generated-media-node' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
-      {!mediaOnlyResult && <header className="flow-node-title">
+      <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result generated-media-node' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
+      <header className={`flow-node-title ${mediaOnlyResult ? 'flow-media-node-title' : ''}`}>
         {isTextInput ? (
           <div className="flow-text-heading">
             <span className="flow-text-kicker"><Type size={10} />文本源</span>
             <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />
           </div>
         ) : <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />}
-        {((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
+        {!mediaOnlyResult && ((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
           {runControl}
         </div>}
-      </header>}
+      </header>
       {generatedMediaNode ? (
         imageArtifact ? <div className="flow-node-runtime flow-node-image-result">
           <div className="flow-node-output-media">
@@ -207,8 +207,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}
           {runControl}
         </div>}
-        {!targetOnly && <Handle type="source" position={Position.Right} />}
       </article>
+      {!targetOnly && <Handle type="source" position={Position.Right} />}
     </div>
   );
 }

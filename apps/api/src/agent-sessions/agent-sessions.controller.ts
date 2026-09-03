@@ -24,6 +24,26 @@ export function formatAgentSseEvent(event: AgentEventDto): string {
 export class AgentSessionsController {
   constructor(private readonly sessions: AgentSessionsService) {}
 
+  @Post('projects/:projectId/canvases/:canvasId/agent-sessions')
+  startForCanvas(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('projectId') projectId: string,
+    @Param('canvasId') canvasId: string,
+    @Body(new ZodValidationPipe(createAgentSessionInputSchema)) input: CreateAgentSessionInput,
+  ) {
+    return this.sessions.start(user.id, projectId, canvasId, input);
+  }
+
+  @Get('projects/:projectId/canvases/:canvasId/agent-sessions/active')
+  activeForCanvas(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string) {
+    return this.sessions.getActive(user.id, projectId, canvasId);
+  }
+
+  @Get('projects/:projectId/canvases/:canvasId/agent-sessions')
+  listForCanvas(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string) {
+    return this.sessions.list(user.id, projectId, canvasId);
+  }
+
   @Post('projects/:projectId/agent-sessions')
   start(
     @CurrentUser() user: AuthenticatedUser,
@@ -34,13 +54,13 @@ export class AgentSessionsController {
   }
 
   @Get('projects/:projectId/agent-sessions/active')
-  active(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string) {
-    return this.sessions.getActive(user.id, projectId);
+  active(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Query('canvasId') canvasId?: string) {
+    return this.sessions.getActive(user.id, projectId, canvasId);
   }
 
   @Get('projects/:projectId/agent-sessions')
-  list(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string) {
-    return this.sessions.list(user.id, projectId);
+  list(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Query('canvasId') canvasId?: string) {
+    return this.sessions.list(user.id, projectId, canvasId);
   }
 
   @Get('agent-sessions/:sessionId')

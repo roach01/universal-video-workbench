@@ -2,8 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import type { User } from '@prisma/client';
-import type { LoginInput, RegisterInput } from '@uvb/contracts';
+import { Prisma, type User } from '@prisma/client';
+import {
+  projectProductionContextSchema,
+  sceneProductionContextSchema,
+  type LoginInput,
+  type RegisterInput,
+} from '@uvb/contracts';
 import argon2 from 'argon2';
 import ms from 'ms';
 import { nanoid } from 'nanoid';
@@ -11,7 +16,7 @@ import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-const emptyGraph = { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+const emptyGraph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
 
 interface RefreshPayload {
   sub: string;
@@ -55,7 +60,20 @@ export class AuthService {
           displayName: input.displayName,
           passwordHash,
           role: userCount === 0 ? 'ADMIN' : 'USER',
-          projects: { create: { name: '默认项目', canvas: { create: { graph: emptyGraph } } } },
+          projects: {
+            create: {
+              name: '默认项目',
+              productionContext: projectProductionContextSchema.parse({}) as Prisma.InputJsonValue,
+              canvases: {
+                create: {
+                  name: '默认场景',
+                  sortOrder: 0,
+                  graph: emptyGraph,
+                  productionContext: sceneProductionContextSchema.parse({}) as Prisma.InputJsonValue,
+                },
+              },
+            },
+          },
           assetFolders: { create: [
             { kind: 'IMAGE', name: '图片' },
             { kind: 'AUDIO', name: '音频' },

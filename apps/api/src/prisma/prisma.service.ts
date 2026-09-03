@@ -70,6 +70,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get assetFolder(): PrismaClient['assetFolder'] { return this.requireClient().assetFolder; }
   get assetReference(): PrismaClient['assetReference'] { return this.requireClient().assetReference; }
   get comfyUiConfig(): PrismaClient['comfyUiConfig'] { return this.requireClient().comfyUiConfig; }
+  get autoDlConfig(): PrismaClient['autoDlConfig'] { return this.requireClient().autoDlConfig; }
   get textProviderConfig(): PrismaClient['textProviderConfig'] { return this.requireClient().textProviderConfig; }
   get run(): PrismaClient['run'] { return this.requireClient().run; }
   get nodeRun(): PrismaClient['nodeRun'] { return this.requireClient().nodeRun; }

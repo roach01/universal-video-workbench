@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:docker": "playwright test --config=playwright.docker.config.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.1",

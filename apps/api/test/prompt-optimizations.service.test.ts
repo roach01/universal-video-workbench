@@ -41,7 +41,7 @@ describe('PromptOptimizationsService', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
-      canvas: { findFirst: vi.fn().mockResolvedValue({ revision: 4, graph }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 4, graph }) },
       nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
     };
     const textProviders = { generate: vi.fn().mockResolvedValue({ text: '竖屏人物短片最终提示词', provider: 'deepseek', configName: 'DeepSeek' }) };
@@ -59,6 +59,9 @@ describe('PromptOptimizationsService', () => {
       systemPrompt: expect.stringMatching(new RegExp(`时长：15 秒[\\s\\S]*画幅：9:16[\\s\\S]*1080p，实际输出 ${dimensions.width} × ${dimensions.height}`)),
     }));
     expect(graph.nodes[1]?.config).toMatchObject({ provider: 'comfyui', comfyUiConfigId: 'production-comfy', durationSeconds: 15, aspectRatio: '9:16', resolution: '1080p' });
+    expect(prisma.nodeRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ run: { userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1' } }),
+    }));
   });
 
   it('compiles ComfyUI video references as untimed Ref2VA inputs', async () => {
@@ -74,7 +77,7 @@ describe('PromptOptimizationsService', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
-      canvas: { findFirst: vi.fn().mockResolvedValue({ revision: 2, graph }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph }) },
       nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
       asset: { findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE' }]) },
     };

@@ -15,6 +15,7 @@ Accepted
 - `AssetStorageService` 提供统一的签名上传、读取、HEAD、Range、生成产物写入和删除接口。
 - 本地模式使用 HMAC 短期令牌和受控根目录；R2 模式只通过 AWS S3 SDK 和预签名 URL 访问。
 - 外部生图请求引用本地素材时转为 Base64 Data URL；引用 R2 素材时使用短期预签名 HTTPS URL。
+- AutoDL 视频工作流同样复用 Provider 引用转换：本地图片和音频转为 Base64 Data URL，R2 素材使用短期预签名 HTTPS URL；内联素材原始大小合计不得超过 50 MB。
 - APIMart 使用独立的 `apimart-async` 协议：`/images/generations` 提交一次，保存 `task_id`，再安全轮询 `/tasks/{task_id}`。
 - OpenAI Images 兼容协议在无参考图时调用 `/images/generations`，有参考图时调用 `/images/edits` 并发送 `images[].image_url`。
 - 每个画布生图节点保存 Provider 配置 ID 和模型 ID；未显式选择时使用首个启用配置，并保留旧 `APIMART_*` 环境变量回退。
@@ -32,7 +33,7 @@ Accepted
 
 ### Negative
 
-- Base64 会增加本地参考图请求体和 Worker 内存占用；图片大小限制仍必须执行。
+- Base64 会增加本地参考图片和音频的请求体及 Worker 内存占用；素材大小限制仍必须执行。
 - “OpenAI Images 兼容”只保证已实现端点与字段，供应商若偏离标准仍需独立适配器。
 - R2 凭据和数据库连接仍位于权限受控的 `server.yml`；部署者必须备份并保护整个数据目录。
 

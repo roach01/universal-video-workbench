@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, createComfyUiConfigInputSchema, type ComfyUiConfigDto, type ComfyUiWorkflowTemplate } from '@uvb/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { apiJson, apiVoid } from '../lib/api';
@@ -11,6 +11,7 @@ import GenerationDefaultsSettings from './GenerationDefaultsSettings';
 import TextProviderSettings from './TextProviderSettings';
 import NetworkPolicySettings from './NetworkPolicySettings';
 import CodexAgentSettings from './CodexAgentSettings';
+import AutoDlSettings from './AutoDlSettings';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -61,10 +62,10 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
     }
   }, [workflowJson]);
 
-  useEffect(() => {
-    if (editing === undefined) return;
-    reset(editing ? { name: editing.name, serverUrl: editing.serverUrl, workflowJson: JSON.stringify(editing.workflow, null, 2) } : emptyForm);
-  }, [editing, reset]);
+  const openEditor = (config: ComfyUiConfigDto | null) => {
+    reset(config ? { name: config.name, serverUrl: config.serverUrl, workflowJson: JSON.stringify(config.workflow, null, 2) } : emptyForm);
+    setEditing(config);
+  };
 
   const save = useMutation({
     mutationFn: async (values: SettingsForm) => {
@@ -99,13 +100,14 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
       {isAdmin && <NetworkPolicySettings notify={notify} />}
       <TextProviderSettings notify={notify} />
       <ImageProviderSettings notify={notify} isAdmin={isAdmin} />
-      <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p><button className="button primary" onClick={() => setEditing(null)}><Plus size={16} />新增 ComfyUI</button></div>
+      <AutoDlSettings notify={notify} />
+      <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p><button className="button primary" onClick={() => openEditor(null)}><Plus size={16} />新增 ComfyUI</button></div>
       <div className="comfy-config-list">
         {(configs.data ?? []).map((config) => (
           <article className="comfy-config-card" key={config.id}>
             <span className="comfy-server-icon"><Server size={19} /></span>
             <div><h3>{config.name}</h3><code title={config.serverUrl}>{config.serverUrl}</code><TemplateSummary template={config.template} compact /></div>
-            <button className="icon-button quiet" aria-label={`编辑 ${config.name}`} onClick={() => setEditing(config)}><Pencil size={15} /></button>
+            <button className="icon-button quiet" aria-label={`编辑 ${config.name}`} onClick={() => openEditor(config)}><Pencil size={15} /></button>
             <button className="icon-button quiet danger" aria-label={`删除 ${config.name}`} onClick={() => setDeleting(config)}><Trash2 size={15} /></button>
           </article>
         ))}

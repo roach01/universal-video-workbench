@@ -69,6 +69,7 @@ export default function App() {
             <Route path="/skills" element={<ProtectedRoute><PortalPage view="skills" /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><PortalPage view="settings" /></ProtectedRoute>} />
             <Route path="/projects/:projectId/canvas" element={<ProtectedRoute><CanvasPage /></ProtectedRoute>} />
+            <Route path="/projects/:projectId/canvases/:canvasId" element={<ProtectedRoute><CanvasPage /></ProtectedRoute>} />
             <Route path="*" element={<Navigate to={token ? '/projects' : '/auth/login'} replace />} />
           </Routes>
         </Suspense>

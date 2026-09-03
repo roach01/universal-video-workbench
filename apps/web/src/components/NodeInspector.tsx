@@ -1,17 +1,29 @@
 import {
+  AUTO_DL_DEFAULT_MODEL,
+  AUTO_DL_MODEL_CAPABILITIES,
+  autoDlModelSchema,
+  autoDlVideoDimensions,
   VIDEO_RESOLUTION_MEGAPIXELS,
   normalizeComfyUiReferenceRole,
+  productionVariablesSchema,
   promptOptimizerTargetSchema,
+  resolveNodeProductionContext,
   richTextContentSchema,
+  sceneLocationsForContext,
   videoAspectRatioSchema,
   videoDimensions,
   videoResolutionSchema,
   type ComfyUiConfigDto,
+  type AutoDlConfigDto,
+  type CompiledNodeProductionContext,
   type ImageProviderConfigDto,
   type OptimizeVideoPromptInput,
   type OptimizeVideoPromptResult,
   type PromptReferenceRole,
+  type ProductionVariables,
+  type ProjectProductionContext,
   type RichTextContent,
+  type SceneProductionContext,
   type TextProviderConfigDto,
   type VideoAspectRatio,
   type VideoResolution,
@@ -23,6 +35,8 @@ import { referenceNamesForRun } from '../lib/node-references';
 import type { MediaAsset, SkillOption, WorkflowNode, WorkflowNodeData } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
 import MediaPreview from './MediaPreview';
+import NodeReferenceText from './NodeReferenceText';
+import ProductionVariablesEditor from './ProductionVariablesEditor';
 import RichTextEditor, { richTextContentFromTemplate } from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
 import { NodeReferenceButton } from './ui/NodeReference';
@@ -49,17 +63,6 @@ function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: 
   return <NodeReferenceButton name={node.data.name} source={referencePreviewForNode(node)} side="left" className="mention" onClick={() => onHighlight(node.id)} />;
 }
 
-function NodeNameField({ value, onCommit, readOnly = false }: { value: string; onCommit: (value: string) => void; readOnly?: boolean }) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  const commit = () => {
-    const next = draft.trim();
-    if (next && next !== value) onCommit(next);
-    else setDraft(value);
-  };
-  return <label className="field inspector-name-field"><span>节点名称</span><input aria-label="节点名称" value={draft} readOnly={readOnly} maxLength={80} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur(); } }} /></label>;
-}
-
 interface NodeInspectorProps {
   readOnly?: boolean;
   node: WorkflowNode | null;
@@ -79,11 +82,16 @@ interface NodeInspectorProps {
   onClearAssetImageAnalysis?: (assetId: string) => Promise<void>;
   skills?: SkillOption[];
   comfyUiConfigs?: ComfyUiConfigDto[];
+  autoDlConfig?: AutoDlConfigDto | null;
   textProviderConfigs?: TextProviderConfigDto[];
   imageProviderConfigs?: ImageProviderConfigDto[];
   referenceRoles?: Record<string, PromptReferenceRole>;
   onChangeReferenceRole?: (sourceNodeId: string, role: PromptReferenceRole) => void;
   onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
+  projectContext?: ProjectProductionContext;
+  sceneContext?: SceneProductionContext;
+  groupContext?: ProductionVariables;
+  compiledProduction?: CompiledNodeProductionContext;
 }
 
 function TextModelFields({ configs, providerConfigId, modelId, onChange, prefix = '' }: {
@@ -159,7 +167,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt, projectContext, sceneContext, groupContext, compiledProduction }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
@@ -185,10 +193,26 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     if (!optimizationModelAvailable) setOptimizationSettingsOverride(null);
   }, [optimizationModelAvailable]);
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
+  const productionContext = productionVariablesSchema.parse(node.data.productionContext ?? {});
+  const resolvedProduction = resolveNodeProductionContext({
+    ...(projectContext ? { project: projectContext } : {}),
+    ...(sceneContext ? { scene: sceneContext } : {}),
+    ...(groupContext ? { group: groupContext } : {}),
+    node: productionContext,
+  });
+  const inheritedProduction = resolveNodeProductionContext({
+    ...(projectContext ? { project: projectContext } : {}),
+    ...(sceneContext ? { scene: sceneContext } : {}),
+    ...(groupContext ? { group: groupContext } : {}),
+  });
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
+  const parsedAutoDlModel = autoDlModelSchema.safeParse(node.data.config.autoDlModel);
+  const autoDlModel = parsedAutoDlModel.success ? parsedAutoDlModel.data : AUTO_DL_DEFAULT_MODEL;
+  const autoDlCapability = AUTO_DL_MODEL_CAPABILITIES[autoDlModel];
+  const autoDlEnabled = Boolean(autoDlConfig?.enabled);
   const comfyUiMode = node.data.config.comfyUiMode === 'replay' ? 'replay' : 'draw';
   const replaySourceAssetId = typeof node.data.config.replaySourceAssetId === 'string' ? node.data.config.replaySourceAssetId : undefined;
   const isComfyUiOmniReference = node.data.nodeType === 'generate.video' && videoProvider === 'comfyui';
@@ -205,7 +229,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'
       : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行'
-        : node.data.nodeType === 'generate.video' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
+        : node.data.nodeType === 'generate.video' && videoProvider === 'autodl' && !autoDlEnabled ? '请先配置并启用 AutoDL'
+          : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
           : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && comfyUiMode === 'replay' && !replaySourceAssetId ? '请先从抽卡产物中选择一条视频'
           : '';
   const runButtonLabel = isRunning ? '运行中' : '运行此节点';
@@ -217,9 +242,15 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const videoDurationSeconds = Math.min(15, Math.max(5, Number(node.data.config.durationSeconds) || 5));
   const mediaGenerationCount = String(Math.min(10, Math.max(1, Number(node.data.config.generationCount) || 1)));
   const videoGenerationCount = comfyUiMode === 'replay' ? '1' : mediaGenerationCount;
-  const currentVideoDimensions = videoDimensions(videoAspectRatio, videoResolution);
-  const videoResolutionOptions = (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).map((resolution) => {
-    const dimensions = videoDimensions(videoAspectRatio, resolution);
+  const autoDlDimensionAspect = ['16:9', '9:16', '1:1'].includes(videoAspectRatio) ? videoAspectRatio as '16:9' | '9:16' | '1:1' : '16:9';
+  const currentVideoDimensions = videoProvider === 'autodl' && videoResolution !== '720p'
+    ? autoDlVideoDimensions(autoDlDimensionAspect, videoResolution)
+    : videoDimensions(videoAspectRatio, videoResolution);
+  const allowedVideoResolutions = videoProvider === 'autodl'
+    ? autoDlCapability.resolutions
+    : (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).filter((resolution) => resolution !== '768p');
+  const videoResolutionOptions = allowedVideoResolutions.map((resolution) => {
+    const dimensions = videoProvider === 'autodl' ? autoDlVideoDimensions(autoDlDimensionAspect, resolution) : videoDimensions(videoAspectRatio, resolution);
     return { value: resolution, label: `${dimensions.width} × ${dimensions.height}`, description: `${resolution} · ${VIDEO_RESOLUTION_MEGAPIXELS[resolution]} MP` };
   });
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
@@ -387,7 +418,20 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
       return group && count > group.capacity ? `${mediaLabels[kind]}引用 ${count} 个，当前工作流最多支持 ${group.capacity} 个` : '';
     }).find(Boolean) ?? ''
     : '';
-  const runDisabledReason = baseRunDisabledReason || comfyInputViolation;
+  const autoDlInputViolation = node.data.nodeType === 'generate.video' && videoProvider === 'autodl'
+    ? referencedMediaCounts.video > 0 ? 'AutoDL 这三个模型不支持视频参考输入'
+      : referencedMediaCounts.image > autoDlCapability.maxImages ? `图片引用 ${referencedMediaCounts.image} 个，当前模型最多支持 ${autoDlCapability.maxImages} 个`
+        : autoDlCapability.imageRequired && referencedMediaCounts.image === 0 ? '当前 AutoDL 模型至少需要 1 张参考图'
+          : referencedMediaCounts.audio > autoDlCapability.maxAudio ? autoDlCapability.maxAudio ? `音频引用 ${referencedMediaCounts.audio} 个，当前模型最多支持 ${autoDlCapability.maxAudio} 个` : '当前 AutoDL 模型不支持参考音频'
+            : !autoDlCapability.resolutions.includes(videoResolution as '480p' | '768p' | '1080p') ? `当前 AutoDL 模型不支持 ${videoResolution}`
+              : !autoDlCapability.aspectRatios.includes(videoAspectRatio as '16:9' | '9:16' | '1:1') ? `当前 AutoDL 模型不支持 ${videoAspectRatio} 画幅`
+                : videoDurationSeconds > autoDlCapability.maxDurationSeconds ? `当前 AutoDL 模型最长支持 ${autoDlCapability.maxDurationSeconds} 秒`
+                  : ''
+    : '';
+  const runDisabledReason = baseRunDisabledReason || comfyInputViolation || autoDlInputViolation;
+  const runtimeOutputText = node.data.runtime?.output && typeof node.data.runtime.output === 'object' && 'text' in node.data.runtime.output && typeof node.data.runtime.output.text === 'string'
+    ? node.data.runtime.output.text
+    : '';
   return (
     <aside className="node-inspector" data-od-id="node-inspector">
       <div className="panel-title">
@@ -396,8 +440,11 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           <button className="button primary inspector-run-button" aria-label={runDisabledReason && !isRunning ? `${runButtonLabel}：${runDisabledReason}` : runButtonLabel} onClick={onRun} disabled={Boolean(runDisabledReason)}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{runButtonLabel}</button>
         </span>}
       </div>
-      <fieldset className="inspector-scroll" disabled={readOnly} aria-label={readOnly ? '节点只读设置' : undefined}>
-        <NodeNameField value={node.data.name} readOnly={readOnly} onCommit={(name) => onChange({ name })} />
+      <div className="inspector-scroll" role="region" aria-label="节点设置滚动区" tabIndex={0}>
+      <fieldset className="inspector-fields" disabled={readOnly} aria-label={readOnly ? '节点只读设置' : undefined}>
+        <details className="inspector-section" open key={`${node.id}-base`}>
+          <summary><span>基础配置</span><small>内容、素材与引用</small><ChevronDown size={14} /></summary>
+          <div className="inspector-section-body">
         {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容
@@ -410,6 +457,35 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           <header><span><Sparkles size={13} />识图结果</span><button type="button" aria-label="删除识图结果" title="删除识图结果" disabled={clearingImageAnalysis} onClick={() => void clearImageAnalysis()}>{clearingImageAnalysis ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}</button></header>
           <p>{imageAnalysis.text}</p>
         </section>}
+        {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
+          </div>
+        </details>
+        <details className="inspector-section" open key={`${node.id}-production`}>
+          <summary><span>制作变量</span><small>{node.parentId ? '空值继承所属组与场景' : '空值继承当前场景'}</small><ChevronDown size={14} /></summary>
+          <div className="inspector-section-body node-production-context">
+          <ProductionVariablesEditor
+            scope="node"
+            value={productionContext}
+            onChange={(value) => onChange({ productionContext: value })}
+            characters={projectContext?.characters ?? []}
+            locations={sceneContext ? sceneLocationsForContext(sceneContext) : []}
+            inheritedLocationId={inheritedProduction.effective.variables.locationId}
+            inheritedCharacterIds={resolvedProduction.effective.variables.characterIds}
+            sources={compiledProduction?.sources ?? resolvedProduction.sources}
+            readOnly={readOnly}
+          />
+          </div>
+        </details>
+        <details className="inspector-section" open={Boolean(compiledProduction)} key={`${node.id}-compiled`}>
+          <summary><span>编译预览</span><small>运行时冻结的最终提示词</small><ChevronDown size={14} /></summary>
+          <div className="inspector-section-body compiled-production-preview">
+            {compiledProduction ? <><div className="production-source-map">{Object.entries(compiledProduction.sources).map(([field, source]) => <span key={field}><code>{field.replace(/^variables\./, '')}</code><small>{source === 'project' ? '项目' : source === 'scene' ? '场景' : source === 'group' ? '组' : '节点'}</small></span>)}</div>
+            <NodeReferenceText value={compiledProduction.prompt} mentionNames={node.data.mentionNames} mentionSources={node.data.mentionSources} preformatted /></> : <p className="inspector-section-empty">保存画布后显示完整编译结果和字段来源。</p>}
+          </div>
+        </details>
+        {isAigc && <details className="inspector-section" open key={`${node.id}-generation`}>
+          <summary><span>生成设置</span><small>模型、参数与优化</small><ChevronDown size={14} /></summary>
+          <div className="inspector-section-body inspector-generation-settings">
         {node.data.nodeType === 'generate.video' && <>
         <section className="video-prompt-optimizer">
           <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅改写提示词，不改变视频模型</small></header>
@@ -453,16 +529,18 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </div>}
           <header className="video-settings-section-header"><span>生成参数</span><small>控制实际视频生成</small></header>
           <div className="video-parameter-grid">
-            <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoAspectRatioOptions} /></div>
+            <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoProvider === 'autodl' ? videoAspectRatioOptions.filter((option) => autoDlCapability.aspectRatios.includes(option.value as '16:9' | '9:16' | '1:1')) : videoAspectRatioOptions} /></div>
             <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} disabled={videoProvider === 'comfyui'} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
             <div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={videoGenerationCount} disabled={videoProvider === 'comfyui' && comfyUiMode === 'replay'} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
           </div>
           <label className="field video-duration-field">
             <span className="video-duration-heading"><span>时长</span><output>{videoDurationSeconds} 秒</output></span>
-            <input aria-label="视频时长" type="range" min="5" max="15" step="1" value={videoDurationSeconds} onChange={(event) => updateConfig({ durationSeconds: Number(event.target.value) })} />
-            <span className="video-duration-scale" aria-hidden="true"><span>5</span><span>10</span><span>15 秒</span></span>
+            <input aria-label="视频时长" type="range" min="5" max={videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15} step="1" value={Math.min(videoDurationSeconds, videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15)} onChange={(event) => updateConfig({ durationSeconds: Number(event.target.value) })} />
+            <span className="video-duration-scale" aria-hidden="true"><span>5</span><span>{videoProvider === 'autodl' && autoDlCapability.maxDurationSeconds === 10 ? '7' : '10'}</span><span>{videoProvider === 'autodl' ? autoDlCapability.maxDurationSeconds : 15} 秒</span></span>
           </label>
-          <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig({ provider: value })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'libtv', label: 'LibTV' }]} /></div>
+          <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig(value === 'autodl'
+            ? { provider: value, autoDlModel: AUTO_DL_DEFAULT_MODEL, resolution: '768p', aspectRatio: '16:9', durationSeconds: Math.min(videoDurationSeconds, 15) }
+            : value === 'comfyui' ? { provider: value, resolution: '480p' } : { provider: value, resolution: videoResolution === '768p' ? '480p' : videoResolution })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'autodl', label: 'AutoDL' }, { value: 'libtv', label: 'LibTV' }]} /></div>
           {videoProvider === 'comfyui' ? <>
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
             {selectedComfyUiConfig && <><div className="comfy-input-capacity"><span>本次引用</span>{(['image', 'video', 'audio'] as const).map((kind) => {
@@ -470,11 +548,35 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
               return <small className={referencedMediaCounts[kind] > (group?.capacity ?? 0) ? 'over-limit' : ''} key={kind}>{mediaLabels[kind]} {referencedMediaCounts[kind]} / {group?.capacity ?? 0}</small>;
             })}</div>{comfyInputViolation && <div className="provider-note error" role="alert"><CircleAlert size={13} />无法运行：{comfyInputViolation}</div>}{(!selectedComfyUiConfig.template.video?.duration || !selectedComfyUiConfig.template.video?.aspectRatio || !selectedComfyUiConfig.template.video?.resolution) && <div className="provider-note muted">当前工作流未完整识别时长、画幅或分辨率插槽；未识别的参数会沿用工作流 JSON 默认值。</div>}</>}
             <div className="provider-note">系统以设置中的 JSON 为模板，运行时写入时长、画幅和分辨率，并按提示词引用与连线素材动态增删输入分支。{!comfyUiConfigs.length && <>尚无可用配置，<Link to="/settings">前往系统设置</Link>。</>}</div>
+          </> : videoProvider === 'autodl' ? <>
+            <div className="field"><span>AutoDL 模型</span><AppSelect ariaLabel="AutoDL 模型" value={autoDlModel} onValueChange={(value) => {
+              const nextModel = autoDlModelSchema.parse(value);
+              const next = AUTO_DL_MODEL_CAPABILITIES[nextModel];
+              updateConfig({
+                autoDlModel: nextModel,
+                resolution: next.resolutions.includes(videoResolution as '480p' | '768p' | '1080p') ? videoResolution : '768p',
+                aspectRatio: next.aspectRatios.includes(videoAspectRatio as '16:9' | '9:16' | '1:1') ? videoAspectRatio : '16:9',
+                durationSeconds: Math.min(videoDurationSeconds, next.maxDurationSeconds),
+              });
+            }} options={Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.maxImages} 图${capability.maxAudio ? ` + ${capability.maxAudio} 音频` : ''} · 最长 ${capability.maxDurationSeconds} 秒` }))} /></div>
+            <div className="comfy-input-capacity"><span>本次引用</span><small className={referencedMediaCounts.image > autoDlCapability.maxImages || (autoDlCapability.imageRequired && !referencedMediaCounts.image) ? 'over-limit' : ''}>图片 {referencedMediaCounts.image} / {autoDlCapability.maxImages}</small><small className={referencedMediaCounts.audio > autoDlCapability.maxAudio ? 'over-limit' : ''}>音频 {referencedMediaCounts.audio} / {autoDlCapability.maxAudio}</small></div>
+            {autoDlInputViolation && <div className="provider-note error" role="alert"><CircleAlert size={13} />无法运行：{autoDlInputViolation}</div>}
+            <div className={`provider-note${autoDlEnabled ? '' : ' muted'}`}>{autoDlEnabled ? `使用已保存 Token ${autoDlConfig?.apiTokenHint}；参考素材会通过对象存储临时 HTTPS 地址提交。` : <>尚未配置可用 Token，<Link to="/settings">前往系统设置</Link>。</>}</div>
           </> : <>
             <div className="field"><span>LibTV 模型</span><AppSelect ariaLabel="LibTV 模型" value={String(node.data.config.libtvModel ?? 'seedance-2.5')} onValueChange={(value) => updateConfig({ libtvModel: value })} options={[{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]} /></div>
             <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>
           </>}
         </div>}
+          </div>
+        </details>}
+        <details className="inspector-section" open={Boolean(node.data.runtime)} key={`${node.id}-runtime`}>
+          <summary><span>运行与产物</span><small>{node.data.runtime?.status ?? '尚未运行'}</small><ChevronDown size={14} /></summary>
+          <div className="inspector-section-body inspector-runtime-content">
+        {node.data.runtime && <section className="inspector-runtime-summary">
+          <header><span>运行状态</span><code>{node.data.runtime.status}</code></header>
+          {node.data.runtime.diagnostic && <div className="detail-diagnostic" role="alert"><header><CircleAlert size={15} /><strong>{node.data.runtime.diagnostic.reason}</strong><code>{node.data.runtime.errorCategory}</code></header><p>{node.data.runtime.diagnostic.suggestion}</p><small>{node.data.runtime.diagnostic.retryable ? '修复后可从最近运行中重试' : '请先人工确认，不要直接重新提交'}</small></div>}
+          {!node.data.runtime.diagnostic && <small>Provider：{node.data.runtime.provider || '未调用'}</small>}
+        </section>}
         {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} {...(node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' ? { replaySelection: {
           ...(replaySourceAssetId ? { selectedAssetId: replaySourceAssetId } : {}),
           onSelect: (artifact: { assetId: string | null }) => {
@@ -482,8 +584,12 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
             updateConfig({ comfyUiMode: 'replay', replaySourceAssetId: artifact.assetId, resolution: '1080p', generationCount: 1 });
           },
         } } : {})} compact /></section>}
-        {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
+        {!node.data.runtime?.artifacts.length && runtimeOutputText && <section className="inspector-artifacts"><span>本次文本产物</span><NodeReferenceText value={runtimeOutputText} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} preformatted /></section>}
+        {!node.data.runtime && <p className="inspector-section-empty">运行后在这里查看状态、失败诊断和本次产物。</p>}
+          </div>
+        </details>
       </fieldset>
+      </div>
       <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
     </aside>
   );

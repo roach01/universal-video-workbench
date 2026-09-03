@@ -30,20 +30,65 @@ export function normalizeComfyUiOmniReferencePrompt(value: string): string {
     .trim();
 }
 
-export const videoProviderSchema = z.enum(['comfyui', 'libtv']);
+export const videoProviderSchema = z.enum(['comfyui', 'autodl', 'libtv']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const comfyUiVideoModeSchema = z.enum(['draw', 'replay']);
 export type ComfyUiVideoMode = z.infer<typeof comfyUiVideoModeSchema>;
+export const autoDlModelSchema = z.enum([
+  'minimax_h3_image_audio_to_video_v2_15s',
+  'minimax_h3_lightx2v_v5_15s',
+  'minimax_h3_lightx2v_v5',
+]);
+export type AutoDlModel = z.infer<typeof autoDlModelSchema>;
+export const AUTO_DL_DEFAULT_MODEL: AutoDlModel = 'minimax_h3_lightx2v_v5_15s';
+export const AUTO_DL_MODEL_CAPABILITIES: Record<AutoDlModel, {
+  label: string;
+  maxImages: number;
+  maxAudio: number;
+  imageRequired: boolean;
+  maxDurationSeconds: 10 | 15;
+  resolutions: Array<'480p' | '768p' | '1080p'>;
+  aspectRatios: Array<'16:9' | '9:16' | '1:1'>;
+}> = {
+  minimax_h3_image_audio_to_video_v2_15s: {
+    label: 'H3 多图多音频生视频 15 秒', maxImages: 9, maxAudio: 3, imageRequired: false,
+    maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16'],
+  },
+  minimax_h3_lightx2v_v5_15s: {
+    label: 'H3 多图生视频 15 秒', maxImages: 9, maxAudio: 0, imageRequired: true,
+    maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16', '1:1'],
+  },
+  minimax_h3_lightx2v_v5: {
+    label: 'H3 多图参考生视频', maxImages: 9, maxAudio: 0, imageRequired: true,
+    maxDurationSeconds: 10, resolutions: ['480p', '768p', '1080p'], aspectRatios: ['16:9', '9:16', '1:1'],
+  },
+};
 export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
 export type LibTvModel = z.infer<typeof libTvModelSchema>;
 export const videoAspectRatioSchema = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']);
 export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;
-export const videoResolutionSchema = z.enum(['480p', '720p', '1080p']);
+export const videoResolutionSchema = z.enum(['480p', '720p', '768p', '1080p']);
 export type VideoResolution = z.infer<typeof videoResolutionSchema>;
 export const videoDurationSecondsSchema = z.number().int().min(5).max(15);
 export const mediaGenerationCountSchema = z.number().int().min(1).max(10);
 export type MediaGenerationCount = z.infer<typeof mediaGenerationCountSchema>;
-export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '1080p': 2.1 };
+export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '768p': 1.0, '1080p': 2.1 };
+export function autoDlResolutionLabel(aspectRatio: VideoAspectRatio, resolution: VideoResolution): string {
+  if (resolution === '720p') throw new Error('AutoDL 不支持 720p');
+  if (aspectRatio === '16:9') return `${resolution}横`;
+  if (aspectRatio === '9:16') return `${resolution}竖`;
+  if (aspectRatio === '1:1') return `${resolution}(1:1)`;
+  throw new Error(`AutoDL 不支持 ${aspectRatio} 画幅`);
+}
+export function autoDlVideoDimensions(aspectRatio: VideoAspectRatio, resolution: VideoResolution): { width: number; height: number } {
+  if (resolution === '720p') throw new Error('AutoDL 不支持 720p');
+  const shortEdge = Number.parseInt(resolution, 10);
+  if (aspectRatio === '1:1') return { width: shortEdge, height: shortEdge };
+  const longEdge = resolution === '480p' ? 864 : resolution === '768p' ? 1344 : 1920;
+  if (aspectRatio === '16:9') return { width: longEdge, height: shortEdge };
+  if (aspectRatio === '9:16') return { width: shortEdge, height: longEdge };
+  throw new Error(`AutoDL 不支持 ${aspectRatio} 画幅`);
+}
 export const VIDEO_ASPECT_RATIO_COMFYUI_VALUES: Record<VideoAspectRatio, string> = {
   '16:9': '16:9 (Widescreen)',
   '9:16': '9:16 (Portrait Widescreen)',
@@ -183,6 +228,165 @@ export const richTextContentSchema = z.object({
 });
 export type RichTextContent = z.infer<typeof richTextContentSchema>;
 
+const productionTextInput = z.string().trim().max(20_000);
+const productionText = productionTextInput.default('');
+
+export const productionCharacterProfileSchema = z.object({
+  id: idSchema,
+  name: z.string().trim().min(1).max(120),
+  visualDescription: productionText,
+  behaviorProfile: productionText,
+  voiceProfile: productionText,
+}).strict();
+export type ProductionCharacterProfile = z.infer<typeof productionCharacterProfileSchema>;
+
+const projectProductionContextObjectSchema = z.object({
+  visualStyle: productionText,
+  cameraLanguage: productionText,
+  audioBaseline: productionText,
+  qualityRules: productionText,
+  negativePrompt: productionText,
+  characters: z.array(productionCharacterProfileSchema).max(100).default([]),
+}).strict();
+export const projectProductionContextSchema = projectProductionContextObjectSchema.superRefine((context, refinement) => {
+  const ids = new Set<string>();
+  for (const [index, character] of context.characters.entries()) {
+    if (ids.has(character.id)) refinement.addIssue({ code: 'custom', path: ['characters', index, 'id'], message: '人物 ID 不能重复' });
+    ids.add(character.id);
+  }
+});
+export const projectProductionContextPatchSchema = z.object({
+  visualStyle: productionTextInput.optional(),
+  cameraLanguage: productionTextInput.optional(),
+  audioBaseline: productionTextInput.optional(),
+  qualityRules: productionTextInput.optional(),
+  negativePrompt: productionTextInput.optional(),
+  characters: z.array(productionCharacterProfileSchema).max(100).optional(),
+}).strict().superRefine((context, refinement) => {
+  const ids = new Set<string>();
+  for (const [index, character] of (context.characters ?? []).entries()) {
+    if (ids.has(character.id)) refinement.addIssue({ code: 'custom', path: ['characters', index, 'id'], message: '人物 ID 不能重复' });
+    ids.add(character.id);
+  }
+});
+export type ProjectProductionContext = z.infer<typeof projectProductionContextSchema>;
+
+export const sceneLocationContextSchema = z.object({
+  id: idSchema,
+  name: z.string().trim().min(1).max(120),
+  location: productionText,
+  geo: productionText,
+  lighting: productionText,
+  axis: productionText,
+  ambience: productionText,
+  characterIds: z.array(idSchema).max(100).default([]),
+}).strict();
+export type SceneLocationContext = z.infer<typeof sceneLocationContextSchema>;
+
+const sceneProductionContextObjectSchema = z.object({
+  location: productionText,
+  geo: productionText,
+  lighting: productionText,
+  axis: productionText,
+  ambience: productionText,
+  characterIds: z.array(idSchema).max(100).default([]),
+  locations: z.array(sceneLocationContextSchema).max(100).default([]),
+  defaultLocationId: idSchema.nullable().default(null),
+}).strict();
+export const sceneProductionContextSchema = sceneProductionContextObjectSchema.superRefine((context, refinement) => {
+  const ids = new Set<string>();
+  for (const [index, location] of context.locations.entries()) {
+    if (ids.has(location.id)) refinement.addIssue({ code: 'custom', path: ['locations', index, 'id'], message: '地点 ID 不能重复' });
+    ids.add(location.id);
+  }
+  if (context.defaultLocationId && !ids.has(context.defaultLocationId)) {
+    refinement.addIssue({ code: 'custom', path: ['defaultLocationId'], message: '默认地点必须引用已有地点' });
+  }
+});
+export const sceneProductionContextPatchSchema = z.object({
+  location: productionTextInput.optional(),
+  geo: productionTextInput.optional(),
+  lighting: productionTextInput.optional(),
+  axis: productionTextInput.optional(),
+  ambience: productionTextInput.optional(),
+  characterIds: z.array(idSchema).max(100).optional(),
+  locations: z.array(sceneLocationContextSchema).max(100).optional(),
+  defaultLocationId: idSchema.nullable().optional(),
+}).strict();
+export type SceneProductionContext = z.infer<typeof sceneProductionContextSchema>;
+
+export const LEGACY_SCENE_LOCATION_ID = 'legacy-default-location';
+
+function legacySceneLocationHasContent(scene: SceneProductionContext): boolean {
+  return [scene.location, scene.geo, scene.lighting, scene.axis, scene.ambience].some((value) => value.trim().length > 0)
+    || scene.characterIds.length > 0;
+}
+
+export function sceneLocationsForContext(input: SceneProductionContext): SceneLocationContext[] {
+  const scene = sceneProductionContextSchema.parse(input);
+  if (scene.locations.length) return scene.locations;
+  if (!legacySceneLocationHasContent(scene)) return [];
+  return [sceneLocationContextSchema.parse({
+    id: LEGACY_SCENE_LOCATION_ID,
+    name: '默认地点',
+    location: scene.location,
+    geo: scene.geo,
+    lighting: scene.lighting,
+    axis: scene.axis,
+    ambience: scene.ambience,
+    characterIds: scene.characterIds,
+  })];
+}
+
+export function normalizeSceneProductionContext(input: SceneProductionContext): SceneProductionContext {
+  const scene = sceneProductionContextSchema.parse(input);
+  const locations = sceneLocationsForContext(scene);
+  if (!locations.length) return { ...scene, defaultLocationId: null };
+  const defaultLocation = locations.find((location) => location.id === scene.defaultLocationId) ?? locations[0]!;
+  return sceneProductionContextSchema.parse({
+    ...scene,
+    location: defaultLocation.location,
+    geo: defaultLocation.geo,
+    lighting: defaultLocation.lighting,
+    axis: defaultLocation.axis,
+    ambience: defaultLocation.ambience,
+    characterIds: defaultLocation.characterIds,
+    locations,
+    defaultLocationId: defaultLocation.id,
+  });
+}
+
+export const productionVariablesSchema = z.object({
+  purpose: productionText,
+  locationId: idSchema.nullable().default(null),
+  characterIds: z.array(idSchema).max(100).default([]),
+  characterStates: productionText,
+  firstFrameBlocking: productionText,
+  timing: productionText,
+  action: productionText,
+  camera: productionText,
+  performance: productionText,
+  dialogue: productionText,
+  audio: productionText,
+}).strict();
+export const productionVariablesPatchSchema = z.object({
+  purpose: productionTextInput.optional(),
+  locationId: idSchema.nullable().optional(),
+  characterIds: z.array(idSchema).max(100).optional(),
+  characterStates: productionTextInput.optional(),
+  firstFrameBlocking: productionTextInput.optional(),
+  timing: productionTextInput.optional(),
+  action: productionTextInput.optional(),
+  camera: productionTextInput.optional(),
+  performance: productionTextInput.optional(),
+  dialogue: productionTextInput.optional(),
+  audio: productionTextInput.optional(),
+}).strict();
+export type ProductionVariables = z.infer<typeof productionVariablesSchema>;
+
+export const productionContextSourceSchema = z.enum(['project', 'scene', 'group', 'node']);
+export type ProductionContextSource = z.infer<typeof productionContextSourceSchema>;
+
 const baseNode = {
   id: z.string().min(1).max(128),
   name: z.string().min(1).max(120),
@@ -193,6 +397,7 @@ const baseNode = {
   height: z.number().min(96).optional(),
   groupId: idSchema.optional(),
   disabled: z.boolean().optional(),
+  productionContext: productionVariablesSchema.optional(),
 };
 
 const imageAnalysisSchema = z.object({
@@ -263,6 +468,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       comfyUiConfigId: idSchema.optional(),
       comfyUiMode: comfyUiVideoModeSchema.optional(),
       replaySourceAssetId: idSchema.optional(),
+      autoDlModel: autoDlModelSchema.optional(),
       libtvModel: libTvModelSchema.default('seedance-2.5'),
       aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
@@ -300,6 +506,7 @@ export const canvasGroupSchema = z.object({
   position: positionSchema,
   width: z.number().min(240).max(8_000),
   height: z.number().min(140).max(8_000),
+  productionContext: productionVariablesSchema.optional(),
 });
 export type CanvasGroup = z.infer<typeof canvasGroupSchema>;
 
@@ -324,6 +531,199 @@ export const canvasGraphSchema = z.object({
 });
 export type CanvasGraph = z.infer<typeof canvasGraphSchema>;
 
+const projectPromptFields = [
+  ['visualStyle', '视觉风格'],
+  ['cameraLanguage', '镜头语言'],
+  ['audioBaseline', '声音基线'],
+  ['qualityRules', '质量规则'],
+  ['negativePrompt', '禁用项'],
+] as const;
+const scenePromptFields = [
+  ['location', '地点'],
+  ['geo', 'GEO'],
+  ['lighting', '灯光'],
+  ['axis', '轴线'],
+  ['ambience', '环境声'],
+] as const;
+const variablePromptFields = [
+  ['purpose', '制作目的'],
+  ['characterStates', '人物状态'],
+  ['firstFrameBlocking', '首帧调度'],
+  ['timing', '时间与节拍'],
+  ['action', '动作'],
+  ['camera', '机位'],
+  ['performance', '表演'],
+  ['dialogue', '对白'],
+  ['audio', '声音'],
+] as const;
+
+export interface CompiledNodeProductionContext {
+  authoredPrompt: string;
+  prompt: string;
+  effective: {
+    project: ProjectProductionContext;
+    scene: SceneProductionContext;
+    location: SceneLocationContext | null;
+    variables: ProductionVariables;
+    characters: ProductionCharacterProfile[];
+  };
+  sources: Record<string, ProductionContextSource>;
+}
+
+export interface CompiledCanvasProductionContext {
+  graph: CanvasGraph;
+  nodes: Record<string, CompiledNodeProductionContext>;
+}
+
+function populated(value: string): boolean {
+  return value.trim().length > 0;
+}
+
+export function resolveNodeProductionContext(input: {
+  project?: ProjectProductionContext;
+  scene?: SceneProductionContext;
+  group?: ProductionVariables;
+  node?: ProductionVariables;
+}): Omit<CompiledNodeProductionContext, 'authoredPrompt' | 'prompt'> {
+  const project = projectProductionContextSchema.parse(input.project ?? {});
+  const scene = normalizeSceneProductionContext(sceneProductionContextSchema.parse(input.scene ?? {}));
+  const group = productionVariablesSchema.parse(input.group ?? {});
+  const node = productionVariablesSchema.parse(input.node ?? {});
+  const sources: Record<string, ProductionContextSource> = {};
+
+  for (const [field] of projectPromptFields) if (populated(project[field])) sources[`project.${field}`] = 'project';
+
+  const variables = productionVariablesSchema.parse({});
+  const locations = sceneLocationsForContext(scene);
+  let location = node.locationId ? locations.find((candidate) => candidate.id === node.locationId) : undefined;
+  if (location) {
+    variables.locationId = location.id;
+    sources['variables.locationId'] = 'node';
+  } else {
+    location = group.locationId ? locations.find((candidate) => candidate.id === group.locationId) : undefined;
+    if (location) {
+      variables.locationId = location.id;
+      sources['variables.locationId'] = 'group';
+    } else {
+      location = (scene.defaultLocationId ? locations.find((candidate) => candidate.id === scene.defaultLocationId) : undefined) ?? locations[0];
+      if (location) {
+        variables.locationId = location.id;
+        sources['variables.locationId'] = 'scene';
+      }
+    }
+  }
+  const effectiveScene = location ? sceneProductionContextSchema.parse({
+    ...scene,
+    location: location.location,
+    geo: location.geo,
+    lighting: location.lighting,
+    axis: location.axis,
+    ambience: location.ambience,
+    characterIds: location.characterIds,
+  }) : scene;
+  for (const [field] of scenePromptFields) if (populated(effectiveScene[field])) sources[`scene.${field}`] = 'scene';
+
+  for (const [field] of variablePromptFields) {
+    if (populated(node[field])) {
+      variables[field] = node[field];
+      sources[`variables.${field}`] = 'node';
+    } else if (populated(group[field])) {
+      variables[field] = group[field];
+      sources[`variables.${field}`] = 'group';
+    }
+  }
+  if (node.characterIds.length) {
+    variables.characterIds = node.characterIds;
+    sources['variables.characterIds'] = 'node';
+  } else if (group.characterIds.length) {
+    variables.characterIds = group.characterIds;
+    sources['variables.characterIds'] = 'group';
+  } else if (effectiveScene.characterIds.length) {
+    variables.characterIds = effectiveScene.characterIds;
+    sources['variables.characterIds'] = 'scene';
+  }
+
+  const profiles = new Map(project.characters.map((character) => [character.id, character]));
+  const characters = variables.characterIds.flatMap((id) => {
+    const character = profiles.get(id);
+    if (!character) return [];
+    sources[`characters.${id}`] = 'project';
+    return [character];
+  });
+  return { effective: { project, scene: effectiveScene, location: location ?? null, variables, characters }, sources };
+}
+
+function productionPromptLines(
+  node: Extract<CanvasNode, { type: 'generate.image' | 'generate.video' }>,
+  resolved: ReturnType<typeof resolveNodeProductionContext>,
+): string[] {
+  const neutralRole = node.type === 'generate.image' && ['character.turnaround', 'character-costume.turnaround', 'prop.turnaround'].includes(node.config.productionRole ?? '');
+  if (neutralRole) return [];
+  const sceneAnchor = node.type === 'generate.image' && node.config.productionRole === 'scene.anchor';
+  const lines: string[] = [];
+  for (const [field, label] of projectPromptFields) {
+    if (sceneAnchor && !['visualStyle', 'qualityRules', 'negativePrompt'].includes(field)) continue;
+    const value = resolved.effective.project[field];
+    if (populated(value)) lines.push(`${label}：${value}`);
+  }
+  if (resolved.effective.location && (resolved.effective.scene.locations.length > 1 || resolved.effective.location.name !== '默认地点')) {
+    lines.push(`地点条目：${resolved.effective.location.name}`);
+  }
+  for (const [field, label] of scenePromptFields) {
+    const value = resolved.effective.scene[field];
+    if (populated(value)) lines.push(`${label}：${value}`);
+  }
+  if (resolved.effective.characters.length) {
+    lines.push(`人物固定档案：\n${resolved.effective.characters.map((character) => [
+      `- ${character.name}`,
+      populated(character.visualDescription) ? `外观：${character.visualDescription}` : '',
+      populated(character.behaviorProfile) ? `行为：${character.behaviorProfile}` : '',
+      populated(character.voiceProfile) ? `声音：${character.voiceProfile}` : '',
+    ].filter(Boolean).join('｜')).join('\n')}`);
+  }
+  for (const [field, label] of variablePromptFields) {
+    const value = resolved.effective.variables[field];
+    if (populated(value)) lines.push(`${label}：${value}`);
+  }
+  return lines;
+}
+
+export function compileCanvasProductionContext(input: {
+  graph: CanvasGraph;
+  project?: ProjectProductionContext;
+  scene?: SceneProductionContext;
+}): CompiledCanvasProductionContext {
+  const graph = canvasGraphSchema.parse(input.graph);
+  const groups = new Map((graph.groups ?? []).map((group) => [group.id, group]));
+  const nodes: Record<string, CompiledNodeProductionContext> = {};
+  graph.nodes = graph.nodes.map((node) => {
+    if (node.type !== 'generate.image' && node.type !== 'generate.video') return node;
+    const group = node.groupId ? groups.get(node.groupId) : undefined;
+    const sceneAnchor = node.type === 'generate.image' && node.config.productionRole === 'scene.anchor';
+    const resolved = resolveNodeProductionContext({
+      ...(input.project ? { project: input.project } : {}),
+      ...(input.scene ? { scene: input.scene } : {}),
+      ...(!sceneAnchor && group?.productionContext ? { group: group.productionContext } : {}),
+      ...(node.productionContext ? { node: node.productionContext } : {}),
+    });
+    const authoredPrompt = node.config.content?.template ?? node.config.prompt;
+    const inherited = productionPromptLines(node, resolved);
+    const prompt = inherited.length
+      ? `${inherited.join('\n')}\n\n节点局部指令：\n${authoredPrompt}`.trim()
+      : authoredPrompt;
+    nodes[node.id] = { authoredPrompt, prompt, ...resolved };
+    return canvasNodeSchema.parse({
+      ...node,
+      config: {
+        ...node.config,
+        prompt,
+        ...(node.config.content ? { content: { ...node.config.content, template: prompt } } : {}),
+      },
+    });
+  });
+  return { graph, nodes };
+}
+
 const addCanvasNodeOperationSchema = z.object({
   type: z.literal('node.add'),
   node: canvasNodeSchema,
@@ -335,6 +735,11 @@ const connectCanvasEdgeOperationSchema = z.object({
 const updateCanvasNodeOperationSchema = z.object({
   type: z.literal('node.update'),
   node: canvasNodeSchema,
+}).strict();
+const updateCanvasNodeContextOperationSchema = z.object({
+  type: z.literal('node.context.update'),
+  nodeId: idSchema,
+  productionContext: productionVariablesPatchSchema,
 }).strict();
 const deleteCanvasNodeOperationSchema = z.object({
   type: z.literal('node.delete'),
@@ -353,6 +758,14 @@ const removeCanvasGroupOperationSchema = z.object({
   type: z.literal('group.remove'),
   groupId: idSchema,
 }).strict();
+const updateCanvasGroupOperationSchema = z.object({
+  type: z.literal('group.update'),
+  groupId: idSchema,
+  name: z.string().trim().min(1).max(120).optional(),
+  productionContext: productionVariablesPatchSchema.optional(),
+}).strict().refine((operation) => operation.name !== undefined || operation.productionContext !== undefined, {
+  message: '组更新至少包含名称或制作变量',
+});
 const canvasMoveOperationSchema = z.object({
   type: z.literal('canvas.move'),
   nodes: z.array(z.object({ nodeId: idSchema, position: positionSchema }).strict()).max(500).default([]),
@@ -369,10 +782,12 @@ const canvasLayoutOperationSchema = z.object({
 export const canvasOperationSchema = z.discriminatedUnion('type', [
   addCanvasNodeOperationSchema,
   updateCanvasNodeOperationSchema,
+  updateCanvasNodeContextOperationSchema,
   deleteCanvasNodeOperationSchema,
   connectCanvasEdgeOperationSchema,
   disconnectCanvasEdgeOperationSchema,
   createCanvasGroupOperationSchema,
+  updateCanvasGroupOperationSchema,
   removeCanvasGroupOperationSchema,
   canvasMoveOperationSchema,
   canvasLayoutOperationSchema,
@@ -381,10 +796,12 @@ export type CanvasOperation = z.infer<typeof canvasOperationSchema>;
 
 export const canvasMutationOperationSchema = z.discriminatedUnion('type', [
   updateCanvasNodeOperationSchema,
+  updateCanvasNodeContextOperationSchema,
   deleteCanvasNodeOperationSchema,
   connectCanvasEdgeOperationSchema,
   disconnectCanvasEdgeOperationSchema,
   createCanvasGroupOperationSchema,
+  updateCanvasGroupOperationSchema,
   removeCanvasGroupOperationSchema,
   canvasMoveOperationSchema,
   canvasLayoutOperationSchema,
@@ -504,6 +921,18 @@ function packCanvasOperationLayer(nodes: CanvasNode[], operation: CanvasLayoutOp
   return { positions, primaryExtent: primary + bands.at(-1)!.primarySize };
 }
 
+function rewriteProductionVariableReferences(
+  context: ProductionVariables | undefined,
+  resolveId: (id: string) => string,
+): ProductionVariables | undefined {
+  if (!context) return undefined;
+  const rewritten = { ...context };
+  for (const [field] of variablePromptFields) {
+    rewritten[field] = context[field].replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => `{{node:${resolveId(nodeId)}}}`);
+  }
+  return productionVariablesSchema.parse(rewritten);
+}
+
 function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<string, string>>): CanvasNode {
   const resolveId = (id: string) => idMap[id] ?? id;
   const rewriteTokens = (value: unknown) => typeof value === 'string'
@@ -529,7 +958,44 @@ function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<st
       Object.entries(config.referenceRoles as Record<string, unknown>).map(([nodeId, role]) => [resolveId(nodeId), role]),
     );
   }
-  return canvasNodeSchema.parse({ ...node, config });
+  return canvasNodeSchema.parse({
+    ...node,
+    config,
+    ...(node.productionContext ? { productionContext: rewriteProductionVariableReferences(node.productionContext, resolveId) } : {}),
+  });
+}
+
+export function duplicateCanvasGraph(
+  source: CanvasGraph,
+  createId: (kind: 'node' | 'edge' | 'group', sourceId: string) => string = () => globalThis.crypto.randomUUID(),
+): { graph: CanvasGraph; idMap: Record<string, string> } {
+  const graph = canvasGraphSchema.parse(source);
+  const idMap: Record<string, string> = {};
+  for (const group of graph.groups ?? []) idMap[group.id] = createId('group', group.id);
+  for (const node of graph.nodes) idMap[node.id] = createId('node', node.id);
+  for (const edge of graph.edges) idMap[edge.id] = createId('edge', edge.id);
+
+  const resolveId = (id: string) => idMap[id] ?? id;
+  const groups = (graph.groups ?? []).map((group) => ({
+    ...group,
+    id: idMap[group.id]!,
+    ...(group.productionContext ? { productionContext: rewriteProductionVariableReferences(group.productionContext, resolveId) } : {}),
+  }));
+  const nodes = graph.nodes.map((node) => {
+    const { resultSnapshot: _resultSnapshot, ...withoutSnapshot } = node;
+    return rewriteCanvasNodeReferences({
+      ...withoutSnapshot,
+      id: idMap[node.id]!,
+      ...(node.groupId ? { groupId: idMap[node.groupId] ?? node.groupId } : {}),
+    } as CanvasNode, idMap);
+  });
+  const edges = graph.edges.map((edge) => ({
+    ...edge,
+    id: idMap[edge.id]!,
+    source: idMap[edge.source] ?? edge.source,
+    target: idMap[edge.target] ?? edge.target,
+  }));
+  return { graph: canvasGraphSchema.parse({ nodes, edges, groups, viewport: graph.viewport }), idMap };
 }
 
 function normalizeComfyUiReferenceEdges(graph: CanvasGraph): void {
@@ -589,6 +1055,17 @@ export function applyCanvasOperationBatch(
         if (node.groupId) node.groupId = resolveId(node.groupId);
         graph.nodes[index] = node;
         operations.push({ type: 'node.update', node });
+        break;
+      }
+      case 'node.context.update': {
+        const nodeId = resolveId(operation.nodeId);
+        const index = graph.nodes.findIndex((node) => node.id === nodeId);
+        if (index < 0) throw new Error(`找不到要更新制作变量的节点：${nodeId}`);
+        graph.nodes[index] = canvasNodeSchema.parse({
+          ...graph.nodes[index],
+          productionContext: { ...(graph.nodes[index]!.productionContext ?? {}), ...operation.productionContext },
+        });
+        operations.push({ type: 'node.context.update', nodeId, productionContext: operation.productionContext });
         break;
       }
       case 'node.delete': {
@@ -652,6 +1129,27 @@ export function applyCanvasOperationBatch(
           return ungrouped;
         });
         operations.push({ type: 'group.remove', groupId });
+        break;
+      }
+      case 'group.update': {
+        const groupId = resolveId(operation.groupId);
+        const index = (graph.groups ?? []).findIndex((group) => group.id === groupId);
+        if (index < 0) throw new Error(`找不到要更新的分组：${groupId}`);
+        const current = graph.groups![index]!;
+        const group = canvasGroupSchema.parse({
+          ...current,
+          ...(operation.name !== undefined ? { name: operation.name } : {}),
+          ...(operation.productionContext !== undefined
+            ? { productionContext: { ...(current.productionContext ?? {}), ...operation.productionContext } }
+            : {}),
+        });
+        graph.groups![index] = group;
+        operations.push({
+          type: 'group.update',
+          groupId,
+          ...(operation.name !== undefined ? { name: operation.name } : {}),
+          ...(operation.productionContext !== undefined ? { productionContext: operation.productionContext } : {}),
+        });
         break;
       }
       case 'canvas.move': {
@@ -811,6 +1309,27 @@ export const createAgentSessionInputSchema = z.object({
 }).strict();
 export type CreateAgentSessionInput = z.infer<typeof createAgentSessionInputSchema>;
 
+export const productionInspectInputSchema = z.discriminatedUnion('scope', [
+  z.object({ scope: z.literal('project') }).strict(),
+  z.object({ scope: z.literal('scene') }).strict(),
+  z.object({ scope: z.literal('group'), targetId: idSchema }).strict(),
+  z.object({ scope: z.literal('node'), targetId: idSchema }).strict(),
+]);
+export type ProductionInspectInput = z.infer<typeof productionInspectInputSchema>;
+
+const productionUpdateBase = { requestId: idSchema };
+export const productionUpdateInputSchema = z.discriminatedUnion('scope', [
+  z.object({ ...productionUpdateBase, scope: z.literal('project'), name: z.string().trim().min(1).max(120).optional(), productionContext: projectProductionContextPatchSchema.optional() }).strict(),
+  z.object({ ...productionUpdateBase, scope: z.literal('scene'), name: z.string().trim().min(1).max(120).optional(), productionContext: sceneProductionContextPatchSchema.optional() }).strict(),
+  z.object({ ...productionUpdateBase, scope: z.literal('group'), targetId: idSchema, name: z.string().trim().min(1).max(120).optional(), productionContext: productionVariablesPatchSchema.optional() }).strict(),
+  z.object({ ...productionUpdateBase, scope: z.literal('node'), targetId: idSchema, name: z.string().trim().min(1).max(120).optional(), productionContext: productionVariablesPatchSchema.optional() }).strict(),
+]).superRefine((input, refinement) => {
+  if (input.name === undefined && input.productionContext === undefined) {
+    refinement.addIssue({ code: 'custom', message: '制作设置更新至少包含名称或上下文' });
+  }
+});
+export type ProductionUpdateInput = z.infer<typeof productionUpdateInputSchema>;
+
 export const agentSessionMessageInputSchema = z.object({
   message: z.string().trim().min(1).max(20_000),
   referencedNodeIds: agentReferencedNodeIdsSchema,
@@ -897,11 +1416,14 @@ export type AgentSessionAnswerInput = z.infer<typeof agentSessionAnswerInputSche
 export const agentSessionSchema = z.object({
   id: idSchema,
   projectId: idSchema,
+  canvasId: idSchema,
   title: z.string().trim().min(1).max(80),
   status: agentSessionStatusSchema,
   prompt: z.string(),
   startRevision: z.number().int().nonnegative(),
+  startSettingsRevision: z.number().int().nonnegative(),
   finalRevision: z.number().int().nonnegative().nullable(),
+  finalSettingsRevision: z.number().int().nonnegative().nullable(),
   lease: z.number().int().positive(),
   brainType: z.enum(['codex', 'text']),
   textProviderConfigId: idSchema.nullable(),
@@ -921,7 +1443,7 @@ export type AgentSessionDto = z.infer<typeof agentSessionSchema>;
 export const agentEventTypeSchema = z.enum([
   'session.status', 'session.title', 'agent.started', 'agent.completed', 'agent.failed', 'agent.progress', 'agent.text.delta', 'agent.message',
   'agent.question', 'agent.usage', 'user.answer',
-  'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'warning', 'error',
+  'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'production.updated', 'warning', 'error',
 ]);
 export type AgentEventType = z.infer<typeof agentEventTypeSchema>;
 export const agentEventSchema = z.object({
@@ -935,6 +1457,8 @@ export type AgentEventDto = z.infer<typeof agentEventSchema>;
 export const projectSchema = z.object({
   id: idSchema,
   name: z.string(),
+  settingsRevision: z.number().int().nonnegative(),
+  productionContext: projectProductionContextSchema,
   deletedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -942,17 +1466,51 @@ export const projectSchema = z.object({
 export type ProjectDto = z.infer<typeof projectSchema>;
 
 export const createProjectInputSchema = z.object({ name: z.string().trim().min(1).max(120) });
-export const renameProjectInputSchema = createProjectInputSchema;
 export type CreateProjectInput = z.infer<typeof createProjectInputSchema>;
+export const updateProjectSettingsInputSchema = z.object({
+  settingsRevision: z.number().int().nonnegative(),
+  name: z.string().trim().min(1).max(120).optional(),
+  productionContext: projectProductionContextSchema.optional(),
+}).strict().refine((input) => input.name !== undefined || input.productionContext !== undefined, {
+  message: '项目设置至少包含名称或制作常量',
+});
+export const renameProjectInputSchema = updateProjectSettingsInputSchema;
+export type UpdateProjectSettingsInput = z.infer<typeof updateProjectSettingsInputSchema>;
 
 export const canvasSchema = z.object({
   id: idSchema,
   projectId: idSchema,
+  name: z.string().trim().min(1).max(120),
+  sortOrder: z.number().int().nonnegative(),
   revision: z.number().int().nonnegative(),
+  productionContext: sceneProductionContextSchema,
+  deletedAt: z.string().nullable(),
   graph: canvasGraphSchema,
   updatedAt: z.string(),
 });
 export type CanvasDto = z.infer<typeof canvasSchema>;
+
+export const canvasSummarySchema = canvasSchema.omit({ graph: true });
+export type CanvasSummaryDto = z.infer<typeof canvasSummarySchema>;
+
+export const createCanvasInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).default('新场景'),
+}).strict().default({ name: '新场景' });
+export type CreateCanvasInput = z.infer<typeof createCanvasInputSchema>;
+
+export const updateCanvasSettingsInputSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  name: z.string().trim().min(1).max(120).optional(),
+  productionContext: sceneProductionContextSchema.optional(),
+}).strict().refine((input) => input.name !== undefined || input.productionContext !== undefined, {
+  message: '场景设置至少包含名称或制作常量',
+});
+export type UpdateCanvasSettingsInput = z.infer<typeof updateCanvasSettingsInputSchema>;
+
+export const duplicateCanvasInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+}).strict().default({});
+export type DuplicateCanvasInput = z.infer<typeof duplicateCanvasInputSchema>;
 
 export const saveCanvasInputSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -1083,6 +1641,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
 
 export const createRunInputSchema = z.object({
   projectId: idSchema,
+  canvasId: idSchema.optional(),
   mode: runModeSchema.default('ALL'),
   targetNodeId: idSchema.optional(),
   variables: z.record(z.string(), z.unknown()).optional(),
@@ -1092,6 +1651,7 @@ export type CreateRunInput = z.infer<typeof createRunInputSchema>;
 export const runSchema = z.object({
   id: idSchema,
   projectId: idSchema,
+  canvasId: idSchema,
   mode: runModeSchema,
   targetNodeId: idSchema.nullable(),
   status: runStatusSchema,
@@ -1726,6 +2286,7 @@ export type UpdateMediaNamingModelPreferenceInput = z.infer<typeof updateMediaNa
 
 export const optimizeVideoPromptInputSchema = z.object({
   projectId: idSchema,
+  canvasId: idSchema.optional(),
   nodeId: idSchema,
   canvasRevision: z.number().int().nonnegative(),
   content: richTextContentSchema,
@@ -1868,6 +2429,24 @@ export const imageProviderConfigSchema = z.object({
 });
 export type ImageProviderConfigDto = z.infer<typeof imageProviderConfigSchema>;
 
+export const autoDlApiTokenSchema = z.string().trim().min(1).max(2_000);
+export const updateAutoDlConfigInputSchema = z.object({
+  apiToken: autoDlApiTokenSchema.optional(),
+  enabled: z.boolean(),
+});
+export type UpdateAutoDlConfigInput = z.infer<typeof updateAutoDlConfigInputSchema>;
+export const testAutoDlConnectionInputSchema = z.object({ apiToken: autoDlApiTokenSchema.optional() });
+export type TestAutoDlConnectionInput = z.infer<typeof testAutoDlConnectionInputSchema>;
+export const autoDlConfigSchema = z.object({
+  id: idSchema,
+  apiTokenHint: z.string(),
+  enabled: z.boolean(),
+  models: z.array(autoDlModelSchema).length(3),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AutoDlConfigDto = z.infer<typeof autoDlConfigSchema>;
+
 export const generationDefaultsSchema = z.object({
   text: z.object({
     textProviderConfigId: idSchema,
@@ -1879,6 +2458,7 @@ export const generationDefaultsSchema = z.object({
   }).nullable(),
   video: z.discriminatedUnion('provider', [
     z.object({ provider: z.literal('comfyui'), comfyUiConfigId: idSchema }),
+    z.object({ provider: z.literal('autodl'), autoDlModel: autoDlModelSchema }),
     z.object({ provider: z.literal('libtv'), libtvModel: libTvModelSchema }),
   ]).nullable(),
 });
@@ -1890,6 +2470,7 @@ export const capabilitiesSchema = z.object({
   image: z.object({ model: z.string().nullable(), models: z.array(z.string()), maxReferenceImages: z.literal(16), enabled: z.boolean() }),
   video: z.object({
     comfyui: z.object({ enabled: z.boolean(), reason: z.string().nullable() }),
+    autodl: z.object({ enabled: z.boolean(), reason: z.string().nullable(), models: z.array(autoDlModelSchema) }),
     libtv: z.object({ enabled: z.literal(false), reason: z.string(), models: z.array(libTvModelSchema) }),
   }),
 });

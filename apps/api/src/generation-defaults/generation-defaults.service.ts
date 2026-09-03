@@ -32,6 +32,7 @@ export class GenerationDefaultsService {
       : null;
     let video = defaults.video;
     if (video?.provider === 'comfyui' && !(await this.hasComfyUiConfig(userId, video.comfyUiConfigId))) video = null;
+    if (video?.provider === 'autodl' && !(await this.hasAutoDlConfig(userId))) video = null;
     return { text, image, video };
   }
 
@@ -44,6 +45,9 @@ export class GenerationDefaultsService {
     }
     if (input.video?.provider === 'comfyui' && !(await this.hasComfyUiConfig(userId, input.video.comfyUiConfigId))) {
       throw new DomainError('DEFAULT_VIDEO_CONFIG_UNAVAILABLE', '默认 ComfyUI 配置不可用', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    if (input.video?.provider === 'autodl' && !(await this.hasAutoDlConfig(userId))) {
+      throw new DomainError('DEFAULT_VIDEO_CONFIG_UNAVAILABLE', 'AutoDL 尚未配置或已停用', HttpStatus.UNPROCESSABLE_ENTITY);
     }
     await this.prisma.user.update({
       where: { id: userId },
@@ -67,5 +71,9 @@ export class GenerationDefaultsService {
 
   private async hasComfyUiConfig(userId: string, configId: string): Promise<boolean> {
     return Boolean(await this.prisma.comfyUiConfig.findFirst({ where: { id: configId, userId }, select: { id: true } }));
+  }
+
+  private async hasAutoDlConfig(userId: string): Promise<boolean> {
+    return Boolean(await this.prisma.autoDlConfig.findFirst({ where: { userId, enabled: true }, select: { id: true } }));
   }
 }

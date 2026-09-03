@@ -6,7 +6,7 @@ import { CurrentUser, type AuthenticatedUser } from '../common/current-user.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
 import { RunsService } from './runs.service.js';
 
-const batchSchema = z.object({ projectId: z.string().min(1), variables: z.array(z.record(z.string(), z.unknown())).min(1).max(100) });
+const batchSchema = z.object({ projectId: z.string().min(1), canvasId: z.string().min(1).optional(), variables: z.array(z.record(z.string(), z.unknown())).min(1).max(100) });
 
 @Controller()
 @UseGuards(JwtAuthGuard)
@@ -19,8 +19,8 @@ export class RunsController {
   }
 
   @Get('runs')
-  list(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId?: string) {
-    return this.runs.list(user.id, projectId);
+  list(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId?: string, @Query('canvasId') canvasId?: string) {
+    return this.runs.list(user.id, projectId, canvasId);
   }
 
   @Post('runs/queue/pause')
@@ -66,8 +66,8 @@ export class RunsController {
   }
 
   @Get('batches')
-  listBatches(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId?: string) {
-    return this.runs.listBatches(user.id, projectId);
+  listBatches(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId?: string, @Query('canvasId') canvasId?: string) {
+    return this.runs.listBatches(user.id, projectId, canvasId);
   }
 
   @Post('batches/:batchId/pause')

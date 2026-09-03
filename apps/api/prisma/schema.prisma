@@ -110,6 +110,7 @@ model User {
   assetFolders    AssetFolder[]
   assets          Asset[]
   comfyUiConfigs  ComfyUiConfig[]
+  autoDlConfig    AutoDlConfig?
   textProviderConfigs TextProviderConfig[]
   skills          Skill[]
   runs            Run[]
@@ -133,6 +134,21 @@ model ComfyUiConfig {
 
   @@unique([userId, name])
   @@index([userId, updatedAt])
+}
+
+model AutoDlConfig {
+  id                 String   @id @default(cuid()) @db.VarChar(30)
+  userId             String   @unique @db.VarChar(30)
+  apiTokenCiphertext String   @db.Text
+  apiTokenIv         String   @db.VarChar(32)
+  apiTokenAuthTag    String   @db.VarChar(32)
+  apiTokenHint       String   @db.VarChar(16)
+  enabled            Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, enabled])
 }
 
 model TextProviderConfig {
@@ -173,11 +189,13 @@ model Project {
   id           String    @id @default(cuid()) @db.VarChar(30)
   userId       String    @db.VarChar(30)
   name         String    @db.VarChar(120)
+  settingsRevision Int   @default(0)
+  productionContext Json?
   deletedAt    DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  canvas       Canvas?
+  canvases     Canvas[]
   runs         Run[]
   batches      Batch[]
   sourceAssets Asset[]   @relation("AssetSourceProject")
@@ -190,14 +208,24 @@ model Project {
 
 model Canvas {
   id        String           @id @default(cuid()) @db.VarChar(30)
-  projectId String           @unique @db.VarChar(30)
+  projectId String           @db.VarChar(30)
+  name      String           @default("默认场景") @db.VarChar(120)
+  sortOrder Int              @default(0)
   revision  Int              @default(0)
+  productionContext Json?
   graph     Json
+  deletedAt DateTime?
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
   project   Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
   versions  CanvasVersion[]
   assetRefs AssetReference[]
+  runs      Run[]
+  batches   Batch[]
+  agentSessions AgentSession[]
+  agentOperations AgentOperation[]
+
+  @@index([projectId, deletedAt, sortOrder])
 }
 
 model CanvasVersion {
@@ -205,6 +233,7 @@ model CanvasVersion {
   canvasId  String           @db.VarChar(30)
   version   Int
   graph     Json
+  productionContext Json?
   createdAt DateTime         @default(now())
   canvas    Canvas           @relation(fields: [canvasId], references: [id], onDelete: Cascade)
   runs      Run[]
@@ -283,21 +312,24 @@ model Batch {
   id        String      @id @default(cuid()) @db.VarChar(30)
   userId    String      @db.VarChar(30)
   projectId String      @db.VarChar(30)
+  canvasId  String      @db.VarChar(30)
   status    BatchStatus @default(QUEUED)
   variables Json
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
   user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   project   Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvas    Canvas      @relation(fields: [canvasId], references: [id], onDelete: Cascade)
   runs      Run[]
 
-  @@index([userId, projectId, createdAt])
+  @@index([userId, projectId, canvasId, createdAt])
 }
 
 model Run {
   id                String           @id @default(cuid()) @db.VarChar(30)
   userId            String           @db.VarChar(30)
   projectId         String           @db.VarChar(30)
+  canvasId          String           @db.VarChar(30)
   canvasVersionId   String           @db.VarChar(30)
   batchId           String?          @db.VarChar(30)
   mode              RunMode          @default(ALL)
@@ -318,6 +350,7 @@ model Run {
   updatedAt         DateTime         @updatedAt
   user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   project           Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvas            Canvas           @relation(fields: [canvasId], references: [id], onDelete: Restrict)
   canvasVersion     CanvasVersion    @relation(fields: [canvasVersionId], references: [id], onDelete: Restrict)
   batch             Batch?           @relation(fields: [batchId], references: [id], onDelete: SetNull)
   nodeRuns          NodeRun[]
@@ -326,7 +359,7 @@ model Run {
   assetRefs         AssetReference[]
 
   @@index([status, createdAt])
-  @@index([userId, projectId, createdAt])
+  @@index([userId, projectId, canvasId, createdAt])
   @@index([heartbeatAt])
 }
 
@@ -423,12 +456,17 @@ model AgentSession {
   id                 String             @id @default(cuid()) @db.VarChar(30)
   userId             String             @db.VarChar(30)
   projectId          String             @db.VarChar(30)
+  canvasId           String             @db.VarChar(30)
   status             AgentSessionStatus @default(QUEUED)
   title              String             @default("历史对话") @db.VarChar(120)
   prompt             String             @db.LongText
   snapshotGraph      Json
+  snapshotProjectContext Json?
+  snapshotSceneContext Json?
   startRevision      Int
+  startSettingsRevision Int              @default(0)
   finalRevision      Int?
+  finalSettingsRevision Int?
   lease              Int                @default(1)
   nextEventSeq       Int                @default(1)
   brainType          String             @default("codex") @db.VarChar(16)
@@ -449,11 +487,12 @@ model AgentSession {
   updatedAt          DateTime           @updatedAt
   user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   project            Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvas             Canvas             @relation(fields: [canvasId], references: [id], onDelete: Cascade)
   lock               AgentProjectLock?
   operations         AgentOperation[]
   events             AgentEvent[]
 
-  @@index([userId, projectId, createdAt])
+  @@index([userId, projectId, canvasId, createdAt])
   @@index([status, updatedAt])
 }
 
@@ -476,6 +515,7 @@ model AgentOperation {
   sessionId      String       @db.VarChar(30)
   userId         String       @db.VarChar(30)
   projectId      String       @db.VarChar(30)
+  canvasId       String       @db.VarChar(30)
   requestId      String       @db.VarChar(128)
   lease          Int
   baseRevision   Int
@@ -486,9 +526,10 @@ model AgentOperation {
   session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   project        Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  canvas         Canvas       @relation(fields: [canvasId], references: [id], onDelete: Cascade)
 
   @@unique([sessionId, requestId])
-  @@unique([projectId, resultRevision])
+  @@unique([canvasId, resultRevision])
   @@index([sessionId, createdAt])
 }
 

@@ -1,5 +1,5 @@
 import type { Node } from '@xyflow/react';
-import type { CanvasNode, CanvasNodeNameMode, CanvasNodeResultSnapshot, NodeRunDto, RunArtifactDto } from '@uvb/contracts';
+import type { CanvasNode, CanvasNodeNameMode, CanvasNodeResultSnapshot, NodeRunDto, ProductionVariables, RunArtifactDto } from '@uvb/contracts';
 
 export type AssetKind = 'image' | 'audio' | 'video';
 
@@ -55,6 +55,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   runLocked?: boolean;
   agentUpdated?: boolean;
   disabled?: boolean;
+  productionContext?: ProductionVariables;
   status?: '就绪' | '运行中' | '完成' | '失败';
   runtime?: NodeRuntime;
   previewAsset?: MediaAsset;
@@ -73,6 +74,7 @@ export interface WorkflowGroupData extends Record<string, unknown> {
   childCount: number;
   interactionLocked?: boolean;
   agentUpdated?: boolean;
+  productionContext?: ProductionVariables;
   onRename?: (groupId: string, name: string) => void;
 }
 

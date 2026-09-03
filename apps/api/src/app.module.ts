@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module.js';
+import { AutoDlConfigModule } from './autodl-config/autodl-config.module.js';
 import { AgentProvidersModule } from './agent-providers/agent-providers.module.js';
 import { AgentSessionsModule } from './agent-sessions/agent-sessions.module.js';
 import { AssetsModule } from './assets/assets.module.js';
@@ -32,6 +33,7 @@ import { SystemSettingsModule } from './system-settings/system-settings.module.j
     PrismaModule,
     SetupModule,
     AuthModule,
+    AutoDlConfigModule,
     AgentProvidersModule,
     AgentSessionsModule,
     AssetsModule,

@@ -4,8 +4,16 @@ import {
   activeAgentSessionStatuses,
   applyCanvasOperationBatch,
   canvasGraphSchema,
+  canvasNodeSchema,
   canvasOperationBatchSchema,
   canvasOperationSchema,
+  compileCanvasProductionContext,
+  normalizeSceneProductionContext,
+  productionUpdateInputSchema,
+  productionVariablesSchema,
+  projectProductionContextSchema,
+  resolveNodeProductionContext,
+  sceneProductionContextSchema,
   type AgentEventType,
   type AgentEventDto,
   type AgentSessionDto,
@@ -13,6 +21,8 @@ import {
   type CanvasGraph,
   type CanvasOperation,
   type CanvasOperationBatch,
+  type ProductionInspectInput,
+  type ProductionUpdateInput,
 } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -41,7 +51,8 @@ export interface AppliedAgentCanvasOperations {
 
 export interface UndoAgentSessionResult {
   session: AgentSessionDto;
-  canvas: { revision: number; graph: CanvasGraph };
+  project: { settingsRevision: number; name: string; productionContext: ReturnType<typeof projectProductionContextSchema.parse> };
+  canvas: { revision: number; name: string; productionContext: ReturnType<typeof sceneProductionContextSchema.parse>; graph: CanvasGraph };
 }
 
 export type AgentThreadRole = 'director' | 'story' | 'architect' | 'reviewer';
@@ -69,27 +80,31 @@ function agentSessionTitle(prompt: string): string {
 export class AgentSessionStore {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(userId: string, projectId: string, input: CreateStoredAgentSession): Promise<AgentSessionDto> {
+  async create(userId: string, projectId: string, canvasId: string, input: CreateStoredAgentSession): Promise<AgentSessionDto> {
     try {
       const session = await this.prisma.$transaction(async (transaction) => {
-        const project = await transaction.project.findFirst({
-          where: { id: projectId, userId, deletedAt: null },
-          select: { id: true, canvas: { select: { revision: true, graph: true } } },
+        const canvas = await transaction.canvas.findFirst({
+          where: { id: canvasId, projectId, deletedAt: null, project: { userId, deletedAt: null } },
+          include: { project: true },
         });
-        if (!project?.canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
+        if (!canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或场景不存在', HttpStatus.NOT_FOUND);
 
         const created = await transaction.agentSession.create({
           data: {
             userId,
             projectId,
+            canvasId,
             title: agentSessionTitle(input.prompt),
             prompt: input.prompt,
             brainType: input.brainType,
             textProviderConfigId: input.textProviderConfigId,
             modelId: input.modelId,
             reasoningEffort: input.reasoningEffort,
-            snapshotGraph: project.canvas.graph as Prisma.InputJsonValue,
-            startRevision: project.canvas.revision,
+            snapshotGraph: canvas.graph as Prisma.InputJsonValue,
+            snapshotProjectContext: { name: canvas.project.name, productionContext: canvas.project.productionContext ?? {} },
+            snapshotSceneContext: { name: canvas.name, productionContext: canvas.productionContext ?? {} },
+            startRevision: canvas.revision,
+            startSettingsRevision: canvas.project.settingsRevision,
             lease: 1,
             nextEventSeq: 1,
             events: { create: { seq: 1, type: 'session.status', payload: { status: 'QUEUED' } } },
@@ -97,7 +112,7 @@ export class AgentSessionStore {
         });
         await transaction.agentProjectLock.create({ data: { projectId, userId, sessionId: created.id, lease: 1 } });
         await transaction.auditLog.create({
-          data: { userId, action: 'AGENT_SESSION_STARTED', entityType: 'AgentSession', entityId: created.id, data: { projectId } },
+          data: { userId, action: 'AGENT_SESSION_STARTED', entityType: 'AgentSession', entityId: created.id, data: { projectId, canvasId } },
         });
         return created;
       });
@@ -116,9 +131,9 @@ export class AgentSessionStore {
     return this.toDto(session);
   }
 
-  async list(userId: string, projectId: string): Promise<AgentSessionDto[]> {
+  async list(userId: string, projectId: string, canvasId?: string): Promise<AgentSessionDto[]> {
     const sessions = await this.prisma.agentSession.findMany({
-      where: { userId, projectId },
+      where: { userId, projectId, ...(canvasId ? { canvasId } : {}) },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -131,9 +146,9 @@ export class AgentSessionStore {
     return session;
   }
 
-  async getActive(userId: string, projectId: string): Promise<AgentSessionDto | null> {
+  async getActive(userId: string, projectId: string, canvasId?: string): Promise<AgentSessionDto | null> {
     const session = await this.prisma.agentSession.findFirst({
-      where: { userId, projectId, status: { in: [...activeAgentSessionStatuses] } },
+      where: { userId, projectId, ...(canvasId ? { canvasId } : {}), status: { in: [...activeAgentSessionStatuses] } },
       orderBy: { createdAt: 'desc' },
     });
     return session ? this.toDto(session) : null;
@@ -148,7 +163,7 @@ export class AgentSessionStore {
           throw new DomainError('AGENT_SESSION_NOT_RESUMABLE', '当前 Agent 会话不能继续', HttpStatus.CONFLICT);
         }
         if (current.undoneAt) throw new DomainError('AGENT_SESSION_ALREADY_UNDONE', '已撤销的 Agent 会话不能继续', HttpStatus.CONFLICT);
-        const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true, graph: true } });
+        const canvas = await transaction.canvas.findUnique({ where: { id: current.canvasId }, include: { project: true } });
         if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
         const nextLease = current.lease + 1;
         await transaction.agentProjectLock.create({
@@ -166,8 +181,12 @@ export class AgentSessionStore {
             status: 'QUEUED',
             startRevision: canvas.revision,
             snapshotGraph: canvas.graph as Prisma.InputJsonValue,
+            snapshotProjectContext: { name: canvas.project.name, productionContext: canvas.project.productionContext ?? {} },
+            snapshotSceneContext: { name: canvas.name, productionContext: canvas.productionContext ?? {} },
+            startSettingsRevision: canvas.project.settingsRevision,
             lease: nextLease,
             finalRevision: null,
+            finalSettingsRevision: null,
             warnings: Prisma.DbNull,
             errorCode: null,
             errorMessage: null,
@@ -207,11 +226,184 @@ export class AgentSessionStore {
   }
 
   async inspectCanvas(userId: string, sessionId: string): Promise<{ revision: number; graph: CanvasGraph }> {
-    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { projectId: true } });
+    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { canvasId: true } });
     if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
-    const canvas = await this.prisma.canvas.findUnique({ where: { projectId: session.projectId }, select: { revision: true, graph: true } });
+    const canvas = await this.prisma.canvas.findUnique({ where: { id: session.canvasId }, select: { revision: true, graph: true } });
     if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
     return { revision: canvas.revision, graph: canvasGraphSchema.parse(canvas.graph) };
+  }
+
+  async inspectProduction(binding: AgentToolBinding, input: ProductionInspectInput): Promise<Record<string, unknown>> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: binding.sessionId, userId: binding.userId } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    if (session.directorThreadId !== binding.threadId) throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有已登记的 Director 可以读取制作设置', HttpStatus.FORBIDDEN);
+    if (session.lease !== binding.lease || !['RUNNING', 'REVIEWING'].includes(session.status)) {
+      throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 工具租约已失效', HttpStatus.CONFLICT);
+    }
+    const canvas = await this.prisma.canvas.findUnique({ where: { id: session.canvasId }, include: { project: true } });
+    if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '场景不存在', HttpStatus.NOT_FOUND);
+    const graph = canvasGraphSchema.parse(canvas.graph);
+    const project = projectProductionContextSchema.parse(canvas.project.productionContext ?? {});
+    const scene = normalizeSceneProductionContext(sceneProductionContextSchema.parse(canvas.productionContext ?? {}));
+    const compiled = compileCanvasProductionContext({ graph, project, scene });
+    const sceneResolved = resolveNodeProductionContext({ project, scene });
+    const base = {
+      project: { id: canvas.project.id, name: canvas.project.name, settingsRevision: canvas.project.settingsRevision, raw: project },
+      scene: { id: canvas.id, name: canvas.name, revision: canvas.revision, raw: scene },
+    };
+    if (input.scope === 'project') {
+      return {
+        scope: 'project',
+        ...base.project,
+        effective: project,
+        sources: Object.fromEntries(Object.entries(sceneResolved.sources).filter(([field]) => field.startsWith('project.') || field.startsWith('characters.'))),
+      };
+    }
+    if (input.scope === 'scene') {
+      return { scope: 'scene', ...base, effective: sceneResolved.effective, sources: sceneResolved.sources };
+    }
+    if (input.scope === 'group') {
+      const group = (graph.groups ?? []).find((candidate) => candidate.id === input.targetId);
+      if (!group) throw new DomainError('GROUP_NOT_FOUND', '分组不存在', HttpStatus.NOT_FOUND);
+      const resolved = resolveNodeProductionContext({ project, scene, ...(group.productionContext ? { group: group.productionContext } : {}) });
+      return {
+        scope: 'group',
+        ...base,
+        target: { id: group.id, name: group.name, raw: group.productionContext ?? productionVariablesSchema.parse({}), ...resolved },
+      };
+    }
+    const node = graph.nodes.find((candidate) => candidate.id === input.targetId);
+    if (!node) throw new DomainError('NODE_NOT_FOUND', '节点不存在', HttpStatus.NOT_FOUND);
+    const group = node.groupId ? (graph.groups ?? []).find((candidate) => candidate.id === node.groupId) : undefined;
+    const resolved = resolveNodeProductionContext({
+      project,
+      scene,
+      ...(group?.productionContext ? { group: group.productionContext } : {}),
+      ...(node.productionContext ? { node: node.productionContext } : {}),
+    });
+    return {
+      scope: 'node',
+      ...base,
+      target: {
+        id: node.id,
+        name: node.name,
+        groupId: node.groupId ?? null,
+        raw: node.productionContext ?? productionVariablesSchema.parse({}),
+        ...resolved,
+        compilation: compiled.nodes[node.id] ?? null,
+      },
+    };
+  }
+
+  async updateProduction(binding: AgentToolBinding, input: ProductionUpdateInput): Promise<Record<string, unknown>> {
+    return this.prisma.$transaction(async (transaction) => {
+      const session = await transaction.agentSession.findFirst({ where: { id: binding.sessionId, userId: binding.userId } });
+      if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+      if (session.directorThreadId !== binding.threadId) throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有已登记的 Director 可以修改制作设置', HttpStatus.FORBIDDEN);
+      if (session.status !== 'RUNNING' || session.lease !== binding.lease) throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 写入租约已失效', HttpStatus.CONFLICT);
+      const lock = await transaction.agentProjectLock.updateMany({
+        where: { projectId: session.projectId, sessionId: session.id, lease: binding.lease },
+        data: { updatedAt: new Date() },
+      });
+      if (lock.count !== 1) throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 写入租约已失效', HttpStatus.CONFLICT);
+
+      const previous = await transaction.agentOperation.findUnique({ where: { sessionId_requestId: { sessionId: session.id, requestId: input.requestId } } });
+      if (previous) {
+        const storedInput = Array.isArray(previous.operations) && previous.operations.length === 1
+          ? productionUpdateInputSchema.safeParse(previous.operations[0])
+          : null;
+        if (!storedInput?.success) {
+          throw new DomainError('AGENT_REQUEST_ID_CONFLICT', 'requestId 已被其他类型的 Agent 操作使用', HttpStatus.CONFLICT);
+        }
+        return { ...this.jsonRecord(previous.idMap), applied: false };
+      }
+
+      const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId }, include: { project: true } });
+      if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '场景不存在', HttpStatus.NOT_FOUND);
+      let graph = canvasGraphSchema.parse(canvas.graph);
+      let projectName = canvas.project.name;
+      let sceneName = canvas.name;
+      let projectContext = projectProductionContextSchema.parse(canvas.project.productionContext ?? {});
+      let sceneContext = normalizeSceneProductionContext(sceneProductionContextSchema.parse(canvas.productionContext ?? {}));
+      let settingsRevision = canvas.project.settingsRevision;
+
+      if (input.scope === 'project') {
+        if (input.name !== undefined) projectName = input.name;
+        if (input.productionContext !== undefined) projectContext = projectProductionContextSchema.parse({ ...projectContext, ...input.productionContext });
+        const claimed = await transaction.project.updateMany({
+          where: { id: canvas.projectId, settingsRevision: canvas.project.settingsRevision },
+          data: { name: projectName, productionContext: projectContext as Prisma.InputJsonValue, settingsRevision: { increment: 1 } },
+        });
+        if (claimed.count !== 1) throw new DomainError('PROJECT_SETTINGS_REVISION_CONFLICT', '项目设置已被其他修改更新', HttpStatus.CONFLICT);
+        settingsRevision += 1;
+      } else if (input.scope === 'scene') {
+        if (input.name !== undefined) sceneName = input.name;
+        if (input.productionContext !== undefined) sceneContext = normalizeSceneProductionContext(sceneProductionContextSchema.parse({ ...sceneContext, ...input.productionContext }));
+      } else if (input.scope === 'group') {
+        const index = (graph.groups ?? []).findIndex((group) => group.id === input.targetId);
+        if (index < 0) throw new DomainError('GROUP_NOT_FOUND', '分组不存在', HttpStatus.NOT_FOUND);
+        const current = graph.groups![index]!;
+        graph.groups![index] = {
+          ...current,
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.productionContext !== undefined
+            ? { productionContext: productionVariablesSchema.parse({ ...(current.productionContext ?? {}), ...input.productionContext }) }
+            : {}),
+        };
+      } else {
+        const index = graph.nodes.findIndex((node) => node.id === input.targetId);
+        if (index < 0) throw new DomainError('NODE_NOT_FOUND', '节点不存在', HttpStatus.NOT_FOUND);
+        const current = graph.nodes[index]!;
+        graph.nodes[index] = canvasNodeSchema.parse({
+          ...current,
+          ...(input.name !== undefined ? { name: input.name, nameMode: 'manual' } : {}),
+          ...(input.productionContext !== undefined
+            ? { productionContext: productionVariablesSchema.parse({ ...(current.productionContext ?? {}), ...input.productionContext }) }
+            : {}),
+        });
+      }
+
+      const claimedCanvas = await transaction.canvas.updateMany({
+        where: { id: canvas.id, revision: canvas.revision },
+        data: {
+          graph: graph as Prisma.InputJsonValue,
+          name: sceneName,
+          productionContext: sceneContext as Prisma.InputJsonValue,
+          revision: { increment: 1 },
+        },
+      });
+      if (claimedCanvas.count !== 1) throw new DomainError('CANVAS_REVISION_CONFLICT', '场景已被其他修改更新', HttpStatus.CONFLICT);
+      const revision = canvas.revision + 1;
+      const result = {
+        applied: true,
+        scope: input.scope,
+        targetId: 'targetId' in input ? input.targetId : input.scope === 'scene' ? canvas.id : canvas.projectId,
+        revision,
+        settingsRevision,
+        project: { name: projectName, productionContext: projectContext },
+        scene: { name: sceneName, productionContext: sceneContext },
+        graph,
+      };
+      await transaction.agentOperation.create({
+        data: {
+          sessionId: session.id,
+          userId: binding.userId,
+          projectId: session.projectId,
+          canvasId: session.canvasId,
+          requestId: input.requestId,
+          lease: binding.lease,
+          baseRevision: canvas.revision,
+          resultRevision: revision,
+          operations: [input] as Prisma.InputJsonValue,
+          idMap: result as Prisma.InputJsonValue,
+        },
+      });
+      await transaction.auditLog.create({
+        data: { userId: binding.userId, action: 'AGENT_PRODUCTION_UPDATED', entityType: input.scope, entityId: result.targetId, data: { sessionId: session.id, canvasId: canvas.id, requestId: input.requestId, revision, settingsRevision } },
+      });
+      await this.appendEvent(transaction, session.id, 'production.updated', result as Prisma.InputJsonValue);
+      return result;
+    });
   }
 
   async transition(
@@ -280,16 +472,16 @@ export class AgentSessionStore {
       if (!current || !['RUNNING', 'REVIEWING'].includes(current.status)) {
         throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 工作流租约已失效', HttpStatus.CONFLICT);
       }
-      const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true } });
+      const canvas = await transaction.canvas.findUnique({ where: { id: current.canvasId }, include: { project: true } });
       if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
       const claimed = await transaction.agentSession.updateMany({
         where: { id: sessionId, userId, lease, status: { in: ['RUNNING', 'REVIEWING'] } },
-        data: { status: 'SUCCEEDED', finalRevision: canvas.revision, warnings, finishedAt: new Date() },
+        data: { status: 'SUCCEEDED', finalRevision: canvas.revision, finalSettingsRevision: canvas.project.settingsRevision, warnings, finishedAt: new Date() },
       });
       if (claimed.count !== 1) throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 工作流租约已失效', HttpStatus.CONFLICT);
       const finished = await transaction.agentSession.findUniqueOrThrow({ where: { id: sessionId } });
       await transaction.agentProjectLock.deleteMany({ where: { sessionId, lease } });
-      await this.appendEvent(transaction, sessionId, 'session.status', { status: 'SUCCEEDED', finalRevision: canvas.revision, warnings });
+      await this.appendEvent(transaction, sessionId, 'session.status', { status: 'SUCCEEDED', finalRevision: canvas.revision, finalSettingsRevision: canvas.project.settingsRevision, warnings });
       await transaction.auditLog.create({
         data: { userId, action: 'AGENT_SESSION_SUCCEEDED', entityType: 'AgentSession', entityId: sessionId, data: { projectId: current.projectId, finalRevision: canvas.revision, warningCount: warnings.length } },
       });
@@ -302,11 +494,12 @@ export class AgentSessionStore {
       const current = await transaction.agentSession.findFirst({ where: { id: sessionId, userId } });
       if (!current) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
       if (!['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING'].includes(current.status) || current.lease !== lease) return this.toDto(current);
-      const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true } });
+      const canvas = await transaction.canvas.findUnique({ where: { id: current.canvasId }, include: { project: true } });
       const claimed = await transaction.agentSession.updateMany({
         where: { id: sessionId, userId, lease, status: { in: ['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING'] } },
         data: {
           status: 'FAILED', lease: { increment: 1 }, finalRevision: canvas?.revision ?? current.startRevision,
+          finalSettingsRevision: canvas?.project.settingsRevision ?? current.startSettingsRevision,
           errorCode: errorCode.slice(0, 100), errorMessage: errorMessage.slice(0, 2_000), finishedAt: new Date(),
         },
       });
@@ -318,7 +511,7 @@ export class AgentSessionStore {
       const failed = await transaction.agentSession.findUniqueOrThrow({ where: { id: sessionId } });
       await transaction.agentProjectLock.deleteMany({ where: { sessionId } });
       await this.appendEvent(transaction, sessionId, 'error', { code: errorCode.slice(0, 100), message: errorMessage.slice(0, 2_000) });
-      await this.appendEvent(transaction, sessionId, 'session.status', { status: 'FAILED', finalRevision: failed.finalRevision });
+      await this.appendEvent(transaction, sessionId, 'session.status', { status: 'FAILED', finalRevision: failed.finalRevision, finalSettingsRevision: failed.finalSettingsRevision });
       await transaction.auditLog.create({
         data: { userId, action: 'AGENT_SESSION_FAILED', entityType: 'AgentSession', entityId: sessionId, data: { projectId: current.projectId, errorCode: errorCode.slice(0, 100) } },
       });
@@ -330,17 +523,18 @@ export class AgentSessionStore {
     const sessions = await this.prisma.agentSession.findMany({ where: { status: { in: [...activeAgentSessionStatuses] } } });
     for (const session of sessions) {
       await this.prisma.$transaction(async (transaction) => {
-        const canvas = await transaction.canvas.findUnique({ where: { projectId: session.projectId }, select: { revision: true } });
+        const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId }, include: { project: true } });
         await transaction.agentSession.update({
           where: { id: session.id },
           data: {
             status: 'FAILED', lease: { increment: 1 }, finalRevision: canvas?.revision ?? session.startRevision,
+            finalSettingsRevision: canvas?.project.settingsRevision ?? session.startSettingsRevision,
             errorCode: 'API_RESTARTED', errorMessage: 'API 重启，活动 Agent Session 已结束', finishedAt: new Date(),
           },
         });
         await transaction.agentProjectLock.deleteMany({ where: { sessionId: session.id } });
         await this.appendEvent(transaction, session.id, 'error', { code: 'API_RESTARTED', message: 'API 重启，活动 Agent Session 已结束' });
-        await this.appendEvent(transaction, session.id, 'session.status', { status: 'FAILED', finalRevision: canvas?.revision ?? session.startRevision });
+        await this.appendEvent(transaction, session.id, 'session.status', { status: 'FAILED', finalRevision: canvas?.revision ?? session.startRevision, finalSettingsRevision: canvas?.project.settingsRevision ?? session.startSettingsRevision });
         await transaction.auditLog.create({
           data: { userId: session.userId, action: 'AGENT_SESSION_FAILED', entityType: 'AgentSession', entityId: session.id, data: { projectId: session.projectId, errorCode: 'API_RESTARTED' } },
         });
@@ -382,11 +576,11 @@ export class AgentSessionStore {
       const current = await transaction.agentSession.findFirst({ where: { id: sessionId, userId } });
       if (!current) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
       if (current.status !== 'STOPPING') return this.toDto(current);
-      const canvas = await transaction.canvas.findUnique({ where: { projectId: current.projectId }, select: { revision: true } });
+      const canvas = await transaction.canvas.findUnique({ where: { id: current.canvasId }, include: { project: true } });
       if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
       const claimed = await transaction.agentSession.updateMany({
         where: { id: sessionId, userId, status: 'STOPPING', lease: current.lease },
-        data: { status: 'STOPPED', finalRevision: canvas.revision, finishedAt: new Date() },
+        data: { status: 'STOPPED', finalRevision: canvas.revision, finalSettingsRevision: canvas.project.settingsRevision, finishedAt: new Date() },
       });
       if (claimed.count !== 1) {
         const latest = await transaction.agentSession.findFirst({ where: { id: sessionId, userId } });
@@ -395,7 +589,7 @@ export class AgentSessionStore {
       }
       const stopped = await transaction.agentSession.findUniqueOrThrow({ where: { id: sessionId } });
       await transaction.agentProjectLock.deleteMany({ where: { sessionId, lease: current.lease } });
-      await this.appendEvent(transaction, sessionId, 'session.status', { status: 'STOPPED', finalRevision: canvas.revision });
+      await this.appendEvent(transaction, sessionId, 'session.status', { status: 'STOPPED', finalRevision: canvas.revision, finalSettingsRevision: canvas.project.settingsRevision });
       await transaction.auditLog.create({
         data: { userId, action: 'AGENT_SESSION_STOPPED', entityType: 'AgentSession', entityId: sessionId, data: { projectId: current.projectId, finalRevision: canvas.revision } },
       });
@@ -426,15 +620,19 @@ export class AgentSessionStore {
         where: { sessionId_requestId: { sessionId: session.id, requestId: batch.requestId } },
       });
       if (previous) {
+        const previousOperations = canvasOperationSchema.array().safeParse(previous.operations);
+        if (!previousOperations.success) {
+          throw new DomainError('AGENT_REQUEST_ID_CONFLICT', 'requestId 已被其他类型的 Agent 操作使用', HttpStatus.CONFLICT);
+        }
         return {
           applied: false,
           revision: previous.resultRevision,
-          operations: canvasOperationSchema.array().parse(previous.operations),
+          operations: previousOperations.data,
           idMap: this.stringRecord(previous.idMap),
         };
       }
 
-      const canvas = await transaction.canvas.findUnique({ where: { projectId: session.projectId } });
+      const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId } });
       if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
       const graph = canvasGraphSchema.parse(canvas.graph);
       const reduced = applyCanvasOperationBatch(graph, batch, { createId: () => globalThis.crypto.randomUUID() });
@@ -469,6 +667,7 @@ export class AgentSessionStore {
           sessionId: session.id,
           userId: binding.userId,
           projectId: session.projectId,
+          canvasId: session.canvasId,
           requestId: batch.requestId,
           lease: binding.lease,
           baseRevision: canvas.revision,
@@ -496,7 +695,7 @@ export class AgentSessionStore {
       }
       if (session.undoneAt) throw new DomainError('AGENT_SESSION_ALREADY_UNDONE', '本次 Agent 修改已经撤销', HttpStatus.CONFLICT);
 
-      const canvas = await transaction.canvas.findUnique({ where: { projectId: session.projectId } });
+      const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId }, include: { project: true } });
       if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
       if (canvas.revision !== session.finalRevision) {
         throw new DomainError('AGENT_UNDO_REVISION_CONFLICT', '画布在本轮 Agent 结束后已被修改，无法撤销本轮修改', HttpStatus.CONFLICT, {
@@ -504,7 +703,20 @@ export class AgentSessionStore {
           currentRevision: canvas.revision,
         });
       }
+      const finalSettingsRevision = session.finalSettingsRevision ?? session.startSettingsRevision;
+      if (canvas.project.settingsRevision !== finalSettingsRevision) {
+        throw new DomainError('AGENT_UNDO_SETTINGS_REVISION_CONFLICT', '项目设置在本轮 Agent 结束后已被修改，无法撤销本轮修改', HttpStatus.CONFLICT, {
+          expectedRevision: finalSettingsRevision,
+          currentRevision: canvas.project.settingsRevision,
+        });
+      }
       const graph = canvasGraphSchema.parse(session.snapshotGraph);
+      const projectSnapshot = this.jsonRecord(session.snapshotProjectContext);
+      const sceneSnapshot = this.jsonRecord(session.snapshotSceneContext);
+      const projectName = typeof projectSnapshot.name === 'string' ? projectSnapshot.name : canvas.project.name;
+      const sceneName = typeof sceneSnapshot.name === 'string' ? sceneSnapshot.name : canvas.name;
+      const projectContext = projectProductionContextSchema.parse(projectSnapshot.productionContext ?? {});
+      const sceneContext = sceneProductionContextSchema.parse(sceneSnapshot.productionContext ?? {});
       const references = this.assetReferences(graph);
       const assetIds = [...new Set(references.map((reference) => reference.assetId))];
       if (assetIds.length) {
@@ -516,34 +728,56 @@ export class AgentSessionStore {
       }
       const claimed = await transaction.canvas.updateMany({
         where: { id: canvas.id, revision: session.finalRevision },
-        data: { graph: graph as Prisma.InputJsonValue, revision: { increment: 1 } },
+        data: {
+          graph: graph as Prisma.InputJsonValue,
+          name: sceneName,
+          productionContext: sceneContext as Prisma.InputJsonValue,
+          revision: { increment: 1 },
+        },
       });
       if (claimed.count !== 1) throw new DomainError('AGENT_UNDO_REVISION_CONFLICT', '画布已被其他修改更新，无法撤销本轮修改', HttpStatus.CONFLICT);
+      const claimedProject = await transaction.project.updateMany({
+        where: { id: session.projectId, settingsRevision: finalSettingsRevision },
+        data: {
+          name: projectName,
+          productionContext: projectContext as Prisma.InputJsonValue,
+          settingsRevision: { increment: 1 },
+        },
+      });
+      if (claimedProject.count !== 1) throw new DomainError('AGENT_UNDO_SETTINGS_REVISION_CONFLICT', '项目设置已变化，无法撤销本轮修改', HttpStatus.CONFLICT);
       await transaction.assetReference.deleteMany({ where: { canvasId: canvas.id } });
       if (references.length) {
         await transaction.assetReference.createMany({ data: references.map((reference) => ({ ...reference, canvasId: canvas.id })) });
       }
       const updated = await transaction.agentSession.update({ where: { id: session.id }, data: { undoneAt: new Date() } });
       const revision = canvas.revision + 1;
-      await this.appendEvent(transaction, session.id, 'session.status', { status: session.status, undone: true, revision });
+      const settingsRevision = finalSettingsRevision + 1;
+      await this.appendEvent(transaction, session.id, 'session.status', { status: session.status, undone: true, revision, settingsRevision });
       await transaction.auditLog.create({
         data: { userId, action: 'AGENT_SESSION_UNDONE', entityType: 'AgentSession', entityId: session.id, data: { projectId: session.projectId, revision } },
       });
-      return { session: this.toDto(updated), canvas: { revision, graph } };
+      return {
+        session: this.toDto(updated),
+        project: { settingsRevision, name: projectName, productionContext: projectContext },
+        canvas: { revision, name: sceneName, productionContext: sceneContext, graph },
+      };
     });
   }
 
   toDto(session: Pick<AgentSession,
-    'id' | 'projectId' | 'title' | 'status' | 'prompt' | 'startRevision' | 'finalRevision' | 'lease' | 'brainType' | 'textProviderConfigId' | 'modelId' | 'reasoningEffort'
+    'id' | 'projectId' | 'canvasId' | 'title' | 'status' | 'prompt' | 'startRevision' | 'startSettingsRevision' | 'finalRevision' | 'finalSettingsRevision' | 'lease' | 'brainType' | 'textProviderConfigId' | 'modelId' | 'reasoningEffort'
     | 'warnings' | 'errorCode' | 'errorMessage' | 'startedAt' | 'finishedAt' | 'undoneAt' | 'createdAt' | 'updatedAt'>): AgentSessionDto {
     return {
       id: session.id,
       projectId: session.projectId,
+      canvasId: session.canvasId,
       title: session.title,
       status: session.status,
       prompt: session.prompt,
       startRevision: session.startRevision,
+      startSettingsRevision: session.startSettingsRevision,
       finalRevision: session.finalRevision,
+      finalSettingsRevision: session.finalSettingsRevision,
       lease: session.lease,
       brainType: session.brainType === 'text' ? 'text' : 'codex',
       textProviderConfigId: session.textProviderConfigId,
@@ -578,6 +812,11 @@ export class AgentSessionStore {
   private stringRecord(value: Prisma.JsonValue): Record<string, string> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
     return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  }
+
+  private jsonRecord(value: Prisma.JsonValue | null): Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return value as Record<string, unknown>;
   }
 
   private async appendEvent(transaction: Prisma.TransactionClient, sessionId: string, type: AgentEventType, payload: Prisma.InputJsonValue): Promise<void> {

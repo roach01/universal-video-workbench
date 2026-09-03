@@ -1,5 +1,18 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { createProjectInputSchema, renameProjectInputSchema, saveCanvasInputSchema, type CreateProjectInput, type SaveCanvasInput } from '@uvb/contracts';
+import {
+  createCanvasInputSchema,
+  createProjectInputSchema,
+  duplicateCanvasInputSchema,
+  saveCanvasInputSchema,
+  updateCanvasSettingsInputSchema,
+  updateProjectSettingsInputSchema,
+  type CreateCanvasInput,
+  type CreateProjectInput,
+  type DuplicateCanvasInput,
+  type SaveCanvasInput,
+  type UpdateCanvasSettingsInput,
+  type UpdateProjectSettingsInput,
+} from '@uvb/contracts';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
@@ -22,8 +35,8 @@ export class ProjectsController {
   }
 
   @Patch(':projectId')
-  rename(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Body(new ZodValidationPipe(renameProjectInputSchema)) input: CreateProjectInput) {
-    return this.projects.rename(user.id, projectId, input);
+  updateSettings(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Body(new ZodValidationPipe(updateProjectSettingsInputSchema)) input: UpdateProjectSettingsInput) {
+    return this.projects.updateSettings(user.id, projectId, input);
   }
 
   @Delete(':projectId')
@@ -44,6 +57,42 @@ export class ProjectsController {
 
   @Put(':projectId/canvas')
   saveCanvas(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Body(new ZodValidationPipe(saveCanvasInputSchema)) input: SaveCanvasInput) {
-    return this.canvas.save(user.id, projectId, input);
+    return this.canvas.saveDefault(user.id, projectId, input);
+  }
+
+  @Get(':projectId/canvases')
+  listCanvases(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string) {
+    return this.canvas.list(user.id, projectId);
+  }
+
+  @Post(':projectId/canvases')
+  createCanvas(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Body(new ZodValidationPipe(createCanvasInputSchema)) input: CreateCanvasInput) {
+    return this.canvas.create(user.id, projectId, input);
+  }
+
+  @Get(':projectId/canvases/:canvasId')
+  getCanvasById(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string) {
+    return this.canvas.getById(user.id, projectId, canvasId);
+  }
+
+  @Put(':projectId/canvases/:canvasId')
+  saveCanvasById(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Body(new ZodValidationPipe(saveCanvasInputSchema)) input: SaveCanvasInput) {
+    return this.canvas.save(user.id, projectId, canvasId, input);
+  }
+
+  @Patch(':projectId/canvases/:canvasId/settings')
+  updateCanvasSettings(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Body(new ZodValidationPipe(updateCanvasSettingsInputSchema)) input: UpdateCanvasSettingsInput) {
+    return this.canvas.updateSettings(user.id, projectId, canvasId, input);
+  }
+
+  @Post(':projectId/canvases/:canvasId/duplicate')
+  duplicateCanvas(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Body(new ZodValidationPipe(duplicateCanvasInputSchema)) input: DuplicateCanvasInput) {
+    return this.canvas.duplicate(user.id, projectId, canvasId, input);
+  }
+
+  @Delete(':projectId/canvases/:canvasId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  deleteCanvas(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string) {
+    return this.canvas.softDelete(user.id, projectId, canvasId);
   }
 }

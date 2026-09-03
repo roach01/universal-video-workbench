@@ -5,6 +5,10 @@ import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import {
+  AUTO_DL_MODEL_CAPABILITIES,
+  AUTO_DL_DEFAULT_MODEL,
+  autoDlResolutionLabel,
+  autoDlVideoDimensions,
   canvasGraphSchema,
   comfyUiSeedValuesSchema,
   comfyUiVideoAssetMetadataSchema,
@@ -31,12 +35,14 @@ import Mustache from 'mustache';
 import pLimit, { type LimitFunction } from 'p-limit';
 import sanitizeFilename from 'sanitize-filename';
 import { AssetsService } from '../assets/assets.service.js';
+import { AutoDlConfigService } from '../autodl-config/autodl-config.service.js';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PromptOptimizationsService } from '../prompt-optimizations/prompt-optimizations.service.js';
 import { ImageProviderService } from '../providers/image-provider.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
+import { AutoDlService } from '../providers/autodl.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
 import { selectVideoInputNodeIds } from '../runs/run-selection.js';
 import { TextProviderService } from '../providers/text-provider.service.js';
@@ -118,6 +124,22 @@ export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string
     }));
 }
 
+export const AUTO_DL_INLINE_REFERENCE_MAX_BYTES = 50 * 1024 * 1024;
+
+export function assertAutoDlInlineReferenceLimit(references: Array<{ value: string; sizeBytes: number }>): void {
+  const inlineBytes = references.reduce((total, reference) => (
+    reference.value.startsWith('data:') ? total + reference.sizeBytes : total
+  ), 0);
+  if (inlineBytes > AUTO_DL_INLINE_REFERENCE_MAX_BYTES) {
+    throw new DomainError(
+      'AUTODL_INLINE_REFERENCE_TOO_LARGE',
+      'AutoDL 本地参考素材合计不能超过 50 MB，请减少素材或改用 R2 / S3 存储',
+      HttpStatus.PAYLOAD_TOO_LARGE,
+      { limitBytes: AUTO_DL_INLINE_REFERENCE_MAX_BYTES, actualBytes: inlineBytes },
+    );
+  }
+}
+
 const terminalNodeStatuses = new Set(['SUCCEEDED', 'FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW']);
 const failedDependencyStatuses = new Set(['FAILED', 'BLOCKED', 'CANCELLED', 'NEEDS_REVIEW']);
 
@@ -133,6 +155,8 @@ export class RunExecutorService {
     private readonly config: ConfigService<Environment, true>,
     private readonly comfyUi: ComfyUiService,
     @Optional() private readonly promptOptimizations?: PromptOptimizationsService,
+    @Optional() private readonly autoDlConfig?: AutoDlConfigService,
+    @Optional() private readonly autoDl?: AutoDlService,
   ) {
     const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 6;
     this.nodeLimit = pLimit(concurrency);
@@ -144,7 +168,10 @@ export class RunExecutorService {
       include: { canvasVersion: true, nodeRuns: true },
     });
     if (!completeRun) return;
-    const parsed = canvasGraphSchema.safeParse(completeRun.canvasVersion.graph);
+    const snapshot = completeRun.inputSnapshot && typeof completeRun.inputSnapshot === 'object' && !Array.isArray(completeRun.inputSnapshot)
+      ? (completeRun.inputSnapshot as Record<string, unknown>).graph
+      : undefined;
+    const parsed = canvasGraphSchema.safeParse(snapshot ?? completeRun.canvasVersion.graph);
     if (!parsed.success) {
       await this.failRun(runId, workerId, 'INVALID_CANVAS_VERSION', '冻结画布版本不合法');
       if (completeRun.batchId) await this.syncBatch(completeRun.batchId);
@@ -311,6 +338,7 @@ export class RunExecutorService {
     }
     if (node.type === 'generate.video') {
       if (node.config.provider === 'libtv') throw new DomainError('LIBTV_PROVIDER_DISABLED', 'LibTV 暂未开放运行；当前配置已保留');
+      if (node.config.provider === 'autodl') return this.executeAutoDlVideo(run, node, state, upstream, graph, workerId, content);
       const configId = node.config.comfyUiConfigId;
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
@@ -634,6 +662,141 @@ export class RunExecutorService {
       return output();
     }
     throw new Error(`不支持的节点类型：${(node as CanvasNode).type}`);
+  }
+
+  private async executeAutoDlVideo(
+    run: { id: string; userId: string; projectId: string; inputSnapshot: unknown },
+    node: Extract<CanvasNode, { type: 'generate.video' }>,
+    state: ExecutionNodeState,
+    upstream: ExecutionNodeState[],
+    graph: CanvasGraph,
+    workerId: string,
+    content: string,
+  ): Promise<Record<string, unknown>> {
+    if (!this.autoDlConfig || !this.autoDl) throw new DomainError('AUTODL_PROVIDER_UNAVAILABLE', 'Worker 尚未加载 AutoDL Provider', HttpStatus.SERVICE_UNAVAILABLE);
+    const autoDlModel = node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL;
+    const capability = AUTO_DL_MODEL_CAPABILITIES[autoDlModel];
+    const resolution = node.config.resolution;
+    if (!capability.resolutions.includes(resolution as '480p' | '768p' | '1080p')) {
+      throw new DomainError('AUTODL_RESOLUTION_UNSUPPORTED', `当前 AutoDL 模型不支持 ${resolution}`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    if (!capability.aspectRatios.includes(node.config.aspectRatio as '16:9' | '9:16' | '1:1')) {
+      throw new DomainError('AUTODL_ASPECT_RATIO_UNSUPPORTED', `当前 AutoDL 模型不支持 ${node.config.aspectRatio} 画幅`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    if (node.config.durationSeconds > capability.maxDurationSeconds) {
+      throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `当前 AutoDL 模型最长支持 ${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
+    const providerPrompt = this.renderVideoProviderContent(node, upstream, graph);
+    if (!providerPrompt.trim()) throw new DomainError('AUTODL_PROMPT_REQUIRED', 'AutoDL 视频节点必须填写提示词', HttpStatus.UNPROCESSABLE_ENTITY);
+    const upstreamAssetIds = resolveVideoInputAssetIds(node.id, referencePrompt, graph, upstream);
+    const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
+      where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
+      select: { id: true, kind: true, size: true },
+    }) : [];
+    const byId = new Map(records.map((asset) => [asset.id, asset]));
+    const missing = [...new Set(upstreamAssetIds)].filter((id) => !byId.has(id));
+    if (missing.length) throw new DomainError('ASSET_NOT_FOUND', '连接到 AutoDL 节点的素材不存在或尚未就绪', HttpStatus.NOT_FOUND, { assetIds: missing });
+    const groupedIds = { image: [] as string[], audio: [] as string[], video: [] as string[] };
+    const kinds = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const;
+    for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
+    if (groupedIds.video.length) throw new DomainError('AUTODL_VIDEO_REFERENCE_UNSUPPORTED', '这三个 AutoDL 工作流不支持视频参考输入', HttpStatus.UNPROCESSABLE_ENTITY);
+    if (groupedIds.image.length > capability.maxImages) throw new DomainError('AUTODL_IMAGE_INPUT_LIMIT_EXCEEDED', `当前 AutoDL 模型最多支持 ${capability.maxImages} 张参考图`, HttpStatus.UNPROCESSABLE_ENTITY);
+    if (capability.imageRequired && !groupedIds.image.length) throw new DomainError('AUTODL_IMAGE_REQUIRED', '当前 AutoDL 模型至少需要 1 张参考图', HttpStatus.UNPROCESSABLE_ENTITY);
+    if (groupedIds.audio.length > capability.maxAudio) {
+      throw new DomainError('AUTODL_AUDIO_INPUT_LIMIT_EXCEEDED', capability.maxAudio
+        ? `当前 AutoDL 模型最多支持 ${capability.maxAudio} 段参考音频`
+        : '当前 AutoDL 模型不支持参考音频', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    const connection = await this.autoDlConfig.resolve(run.userId);
+    const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
+    const generationCount = node.config.generationCount ?? 1;
+    const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
+    await this.recordInput(state.id, {
+      prompt: content,
+      ...(providerPrompt !== content ? { providerPrompt } : {}),
+      provider: 'autodl',
+      model: autoDlModel,
+      durationSeconds: node.config.durationSeconds,
+      aspectRatio: node.config.aspectRatio,
+      resolution,
+      providerResolution,
+      generationCount,
+      dimensions: outputDimensions,
+      mediaAssetIds: groupedIds,
+    });
+    const progress = await this.recoverMediaProgress(state, 'VIDEO');
+    const assetIds = [...progress.assetIds];
+    let completedDraws = progress.completedDraws;
+    const output = () => ({
+      kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+      dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
+    });
+    if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+    let assetBaseName: string | undefined;
+    while (completedDraws < generationCount) {
+      let taskId = state.providerTaskId;
+      if (!taskId) {
+        const providerReferences = async (assetIds: string[]) => Promise.all(assetIds.map(async (assetId) => ({
+          value: await this.assets.createProviderReference(run.userId, assetId),
+          sizeBytes: Number(byId.get(assetId)!.size),
+        })));
+        const [imageReferences, audioReferences] = await Promise.all([
+          providerReferences(groupedIds.image),
+          providerReferences(groupedIds.audio),
+        ]);
+        assertAutoDlInlineReferenceLimit([...imageReferences, ...audioReferences]);
+        await this.markSubmitting(state.id, 'autodl');
+        taskId = await this.autoDl.submit(connection.apiToken, {
+          model: autoDlModel,
+          prompt: providerPrompt,
+          durationSeconds: node.config.durationSeconds,
+          resolution: providerResolution,
+          imageUrls: imageReferences.map((reference) => reference.value),
+          audioUrls: audioReferences.map((reference) => reference.value),
+        });
+        const pendingOutput = { ...output(), _completedDraws: completedDraws };
+        await this.prisma.nodeRun.update({
+          where: { id: state.id },
+          data: { status: 'RUNNING', output: pendingOutput as unknown as Prisma.InputJsonValue, providerTaskId: taskId, heartbeatAt: new Date() },
+        });
+        state.providerTaskId = taskId;
+        state.output = pendingOutput;
+      }
+      const resultUrl = await this.autoDl.waitForResult(connection.apiToken, taskId, () => this.controlState(run.id, workerId));
+      assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
+      const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-autodl-output-'));
+      const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+      try {
+        const filePath = path.join(temporaryDirectory, 'result.mp4');
+        const downloaded = await this.autoDl.downloadToFile(resultUrl, filePath);
+        const extension = extensionForMime(downloaded.mimeType) || 'mp4';
+        const sequence = assetIds.length + 1;
+        const asset = await this.assets.storeGeneratedFile({
+          userId: run.userId,
+          projectId: run.projectId,
+          runId: run.id,
+          nodeRunId: state.id,
+          name: generationCount === 1 ? `${assetBaseName}.${extension}` : `${assetBaseName}-${String(sequence).padStart(2, '0')}.${extension}`,
+          mimeType: downloaded.mimeType,
+          filePath,
+          metadata: {
+            aspectRatio: node.config.aspectRatio,
+            resolution,
+            dimensions: outputDimensions,
+            durationSeconds: node.config.durationSeconds,
+            autoDlGeneration: { provider: 'autodl', model: autoDlModel, taskId },
+          },
+        });
+        assetIds.push(asset.id);
+      } finally {
+        const checked = path.resolve(temporaryDirectory);
+        if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) await fsPromises.rm(checked, { recursive: true, force: true });
+      }
+      completedDraws += 1;
+      await this.checkpointMediaProgress(state, output(), completedDraws);
+    }
+    return output();
   }
 
   private async generatedAssetBaseName(
