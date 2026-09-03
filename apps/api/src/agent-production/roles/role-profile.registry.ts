@@ -18,6 +18,19 @@ import { DomainError } from '../../common/domain-error.js';
 
 const artifactKeySchema = z.string().trim().min(1).max(128);
 
+const normalizeProviderJsonSchema = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(normalizeProviderJsonSchema);
+  if (!value || typeof value !== 'object') return value;
+  const normalized = Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => key !== 'oneOf')
+      .map(([key, child]) => [key, normalizeProviderJsonSchema(child)]),
+  );
+  const oneOf = (value as Record<string, unknown>).oneOf;
+  if (Array.isArray(oneOf)) normalized.anyOf = oneOf.map(normalizeProviderJsonSchema);
+  return normalized;
+};
+
 const storyOutputSchema = z.object({
   artifacts: z.array(z.object({ artifactKey: artifactKeySchema, content: storyPlanV1Schema }).strict()).length(1),
 }).strict();
@@ -171,9 +184,13 @@ export class ProductionRoleProfileRegistry {
     return parsed.data;
   }
 
+  outputJsonSchema(role: Exclude<ProductionRole, 'DIRECTOR'>): Record<string, unknown> {
+    return normalizeProviderJsonSchema(z.toJSONSchema(this.get(role).outputSchema)) as Record<string, unknown>;
+  }
+
   buildPrompt(context: RolePromptContext): string {
     const profile = this.get(context.role);
-    const outputSchema = z.toJSONSchema(profile.outputSchema);
+    const outputSchema = this.outputJsonSchema(context.role);
     const scopedContext = {
       userRequest: context.plan.request.originalPrompt,
       plan: {
