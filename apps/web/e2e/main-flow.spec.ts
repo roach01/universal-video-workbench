@@ -4,6 +4,17 @@ import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
 const flowNode = (card: Locator) => card.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " react-flow__node ")][1]');
 const flowNodeId = (card: Locator) => flowNode(card).getAttribute('data-id');
 const flowHandle = (card: Locator, type: 'source' | 'target') => flowNode(card).locator(`.react-flow__handle.${type}`);
+const waitForBoundsToSettle = async (...locators: Locator[]) => {
+  let previousBounds = '';
+  let stableSamples = 0;
+  await expect.poll(async () => {
+    const boxes = await Promise.all(locators.map((locator) => locator.boundingBox()));
+    const bounds = JSON.stringify(boxes.map((box) => box && [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10)));
+    stableSamples = bounds === previousBounds ? stableSamples + 1 : 0;
+    previousBounds = bounds;
+    return boxes.every(Boolean) && stableSamples >= 2;
+  }, { intervals: [60, 80, 100], timeout: 5_000 }).toBe(true);
+};
 const connectFlowNodes = async (page: Page, sourceCard: Locator, targetCard: Locator) => {
   const sourceHandle = flowHandle(sourceCard, 'source');
   const targetHandle = flowHandle(targetCard, 'target');
@@ -12,6 +23,7 @@ const connectFlowNodes = async (page: Page, sourceCard: Locator, targetCard: Loc
     return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === element;
   });
   await expect.poll(async () => [await isTopHitTarget(sourceHandle), await isTopHitTarget(targetHandle)]).toEqual([true, true]);
+  await waitForBoundsToSettle(sourceHandle, targetHandle);
   const source = await sourceHandle.boundingBox();
   const target = await targetHandle.boundingBox();
   if (!source || !target) throw new Error('连接手柄不可见');
@@ -368,7 +380,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const skillMenuBox = await page.locator('.mention-suggestions').boundingBox();
   expect(skillMenuBox?.width).toBeLessThanOrEqual(280);
   expect(await skillSuggestion.locator('small').evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
-  await skillSuggestion.click();
+  await editor.press('Enter');
   await expect(editor.locator('.rich-skill-mention')).toHaveText('/分镜润色');
   await expect(editor.locator('.rich-skill-mention')).toHaveCSS('vertical-align', 'middle');
   await expect.poll(() => {
@@ -441,8 +453,14 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return graph?.edges?.some((edge) => edge.source === referenceFlowNodeId && edge.target === imageFlowNodeId) ?? false;
   }).toBe(true);
   await imageCard.click();
+  await flowNode(imageCard).focus();
   await page.keyboard.press('Control+c');
-  await page.keyboard.press('Control+v');
+  await expect(page.getByText('已复制 1 个节点', { exact: true })).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new ClipboardEvent('paste', {
+    bubbles: true,
+    clipboardData: new DataTransfer(),
+  })));
+  await expect(page.getByText('已粘贴 1 个节点', { exact: true })).toBeVisible();
   let duplicateImageNodeId = '';
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; type: string }> } | undefined;
@@ -631,7 +649,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   const group = page.locator('.flow-group');
   await expect(group).toBeVisible();
   await page.getByRole('button', { name: '适应画布', exact: true }).click();
-  await page.waitForTimeout(300);
+  await waitForBoundsToSettle(group);
   const groupBeforeEdit = await group.boundingBox();
   await group.hover();
   await group.getByRole('button', { name: '修改分组名称' }).click();
