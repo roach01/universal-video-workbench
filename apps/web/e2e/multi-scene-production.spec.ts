@@ -164,7 +164,13 @@ test('creates a scene, compiles optional group inheritance, runs both node modes
       node.name = 'Agent 追逐镜头';
       node.productionContext = { ...(node.productionContext ?? {}), action: '沿天台边缘急跑' };
       current.name = 'Agent 雨夜天台';
-      current.productionContext = { ...current.productionContext, location: '雨夜天台' };
+      current.productionContext = {
+        ...current.productionContext,
+        location: '雨夜天台',
+        locations: current.productionContext.locations.map((location) => (
+          location.id === current.productionContext.defaultLocationId ? { ...location, location: '雨夜天台' } : location
+        )),
+      };
       current.revision += 3;
       updateScene(current);
       agentFinalRevision = current.revision;
@@ -236,7 +242,7 @@ test('creates a scene, compiles optional group inheritance, runs both node modes
   await page.getByRole('button', { name: '保存项目设置' }).click();
   await page.getByRole('button', { name: '制作设置', exact: true }).click();
   await page.getByRole('button', { name: '画布设置' }).click();
-  await settingsDialog.getByRole('button', { name: '添加地点' }).click();
+  await settingsDialog.getByLabel('添加地点', { exact: true }).click();
   await settingsDialog.getByRole('textbox', { name: '地点描述', exact: true }).fill('城市天台');
   await page.getByRole('button', { name: '保存画布设置' }).click();
 
