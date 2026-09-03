@@ -86,6 +86,7 @@ export interface BeginProductionPlanInput {
   settingsRevision: number;
   graph: CanvasGraph;
   invalidateExistingArtifacts?: boolean;
+  renewExistingPlan?: boolean;
 }
 
 export interface ProductionScopedContext {
@@ -183,6 +184,18 @@ export class ProductionOrchestrationService {
       && existing.baseline.graphHash === baseline.graphHash
       && existing.baseline.capabilityRevision === baseline.capabilityRevision) {
       return existing;
+    }
+    if (existing && !input.invalidateExistingArtifacts && input.renewExistingPlan) {
+      return this.plans.createPlanRevision(input.userId, input.sessionId, {
+        state: 'ANALYZING',
+        request: existing.request,
+        baseline,
+        routing: existing.routing,
+        artifacts: existing.artifacts,
+        approvalIds: existing.approvalIds,
+        reviewIds: existing.reviewIds,
+        issueDispositions: existing.issueDispositions,
+      });
     }
     if (existing && !input.invalidateExistingArtifacts) return existing;
     if (existing && input.invalidateExistingArtifacts) {

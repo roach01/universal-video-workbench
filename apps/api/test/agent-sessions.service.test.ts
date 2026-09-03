@@ -66,9 +66,17 @@ describe('AgentSessionsService', () => {
 
     expect(messageChangesProductionPlan('继续生成剩下的镜头')).toBe(false);
     expect(messageChangesProductionPlan('继续完成当前计划，不修改原始需求。请根据最新 Review 和 GateIssue 修正问题并完成预览与提交，不要从头新建计划。')).toBe(false);
+    expect(messageChangesProductionPlan('继续当前已保存的 ProductionPlan，不改变也不重做原始需求。必须修复 Critic 指出的 sceneIds 与 sourceRange 问题。')).toBe(false);
     expect(messageChangesProductionPlan('继续当前计划，但把第 2 镜头的运镜改成固定机位')).toBe(true);
     expect(messageChangesProductionPlan('把第 3 镜头的运镜改成固定机位')).toBe(true);
     expect(messageChangesProductionPlan('新增屋顶钥匙这个道具锚点')).toBe(true);
+
+    const messageRequestsProductionRetry = (service as unknown as {
+      messageRequestsProductionRetry: (message: string) => boolean;
+    }).messageRequestsProductionRetry.bind(service);
+    expect(messageRequestsProductionRetry('继续当前已保存的 ProductionPlan，不改变原始需求。修复 Critic 指出的问题。')).toBe(true);
+    expect(messageRequestsProductionRetry('继续生成剩下的镜头')).toBe(false);
+    expect(messageRequestsProductionRetry('把第 2 镜头改成固定机位')).toBe(false);
   });
 
   it('tells the typed-plan Director to follow server dependency order', () => {
