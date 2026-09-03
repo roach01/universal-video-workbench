@@ -415,8 +415,8 @@ export const videoPromptPackageV1Schema = z.object({
   generationDurationMs: z.number().int().min(5_000).max(15_000),
   generationCount: z.number().int().min(1).max(10),
   references: z.array(promptReferenceSchema).min(1).max(48),
-  sections: minimaxH3SectionsSchema,
   authoredPrompt: productionTextSchema,
+  sections: minimaxH3SectionsSchema,
 }).strict();
 export type VideoPromptPackageV1 = z.infer<typeof videoPromptPackageV1Schema>;
 

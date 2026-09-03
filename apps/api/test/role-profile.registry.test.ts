@@ -50,6 +50,32 @@ const imagePrompt = {
   generationCount: 1, authoredPrompt: '雨夜街道中女孩俯身拾起纸船。',
 };
 
+const videoPrompt = {
+  schemaVersion: 'prompt-package.video.v1' as const,
+  mediaType: 'VIDEO' as const,
+  shotId: 'shot-1',
+  nodeStableKey: 'shot:shot-1:video',
+  provider: 'autodl' as const,
+  modelId: 'minimax_h3_lightx2v_v5_15s',
+  aspectRatio: '16:9' as const,
+  resolution: '768p' as const,
+  generationDurationMs: 5_000,
+  generationCount: 1,
+  references: [{
+    sourceKind: 'CANVAS_NODE' as const, sourceId: 'shot:shot-1:keyframe', role: 'keyframe' as const,
+    continuityKey: null, description: '本镜头关键帧',
+  }],
+  authoredPrompt: '雨夜拾船的完整 H3 语义，不含编译器绑定。',
+  sections: {
+    subject_definitions: '女孩、纸船与便利店街角身份稳定。',
+    summary: '女孩在雨夜拾起纸船。',
+    retention_analysis: '保留人物身份、纸船结构与空间方向。',
+    detailed_description: '0-3 秒俯身伸手，3-5 秒托起纸船并稳定。',
+    overall_soundscape: '雨声与衣料摩擦声。',
+    non_diegetic_music: '无，后期另行添加母版音乐。',
+  },
+};
+
 describe('ProductionRoleProfileRegistry', () => {
   it('parses a strict specialist artifact batch', () => {
     const output = registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: story }] }));
@@ -142,5 +168,20 @@ describe('ProductionRoleProfileRegistry', () => {
     expect(registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
       artifacts: [{ content: imagePrompt }],
     }), generationTargets)).toHaveProperty('artifacts');
+  });
+
+  it('losslessly lifts a misplaced video authoredPrompt out of H3 sections', () => {
+    const { authoredPrompt, ...videoWithoutAuthoredPrompt } = videoPrompt;
+    const output = registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
+      artifacts: [{
+        content: {
+          ...videoWithoutAuthoredPrompt,
+          sections: { authoredPrompt, ...videoPrompt.sections },
+        },
+      }],
+    }), generationTargets) as { artifacts: Array<{ content: typeof videoPrompt }> };
+
+    expect(output.artifacts[0]!.content.authoredPrompt).toBe(authoredPrompt);
+    expect(output.artifacts[0]!.content.sections).toEqual(videoPrompt.sections);
   });
 });
