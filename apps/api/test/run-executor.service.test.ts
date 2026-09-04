@@ -1,6 +1,7 @@
 import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
+import { ProviderSubmissionUncertainError } from '../src/providers/provider-errors.js';
 import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import {
   assertAutoDlInlineReferenceLimit,
@@ -816,6 +817,94 @@ describe('RunExecutorService diagnostics', () => {
     }));
     const output = prisma.nodeRun.update.mock.calls.find(([input]) => input.where.id === 'video-run' && input.data.status === 'SUCCEEDED')?.[0].data.output;
     expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset'], resolution: '768p' }));
+  });
+
+  it('finishes already submitted siblings before moving an ambiguous AutoDL run to manual review', async () => {
+    const videoConfig = {
+      provider: 'autodl' as const,
+      autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' as const,
+      durationSeconds: 5,
+      aspectRatio: '16:9' as const,
+      resolution: '480p' as const,
+      generationCount: 1,
+    };
+    const graph = {
+      nodes: [
+        { id: 'video-ambiguous', type: 'generate.video', name: '提交超时', nameMode: 'manual', position: { x: 0, y: 0 }, config: { ...videoConfig, prompt: '雨夜站台上的人物' } },
+        { id: 'video-submitted', type: 'generate.video', name: '已经提交', nameMode: 'manual', position: { x: 0, y: 120 }, config: { ...videoConfig, prompt: '人物缓慢抬头看钟' } },
+      ],
+      edges: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    let runStatus = 'RUNNING';
+    let runWorkerId: string | null = 'worker-1';
+    let resolveReviewRecorded!: () => void;
+    const reviewRecorded = new Promise<void>((resolve) => { resolveReviewRecorded = resolve; });
+    const nodeRunUpdate = vi.fn(async (input: { where: { id: string }; data: { status?: string } }) => {
+      if (input.where.id === 'node-ambiguous' && input.data.status === 'NEEDS_REVIEW') resolveReviewRecorded();
+      return {};
+    });
+    const runUpdate = vi.fn(async (input: { data: { status?: string; workerId?: string | null } }) => {
+      if (input.data.status) runStatus = input.data.status;
+      if ('workerId' in input.data) runWorkerId = input.data.workerId ?? null;
+      return {};
+    });
+    const runUpdateMany = vi.fn(async (input: { data: { status?: string; workerId?: string | null } }) => {
+      if (input.data.status) runStatus = input.data.status;
+      if ('workerId' in input.data) runWorkerId = input.data.workerId ?? null;
+      return { count: 1 };
+    });
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-ambiguous', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { graph }, canvasVersion: { graph },
+          nodeRuns: [
+            { id: 'node-ambiguous', nodeId: 'video-ambiguous', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
+          ],
+        }),
+        findUnique: vi.fn(async () => ({ status: runStatus, workerId: runWorkerId, cancelRequestedAt: null })),
+        update: runUpdate,
+        updateMany: runUpdateMany,
+      },
+      nodeRun: { update: nodeRunUpdate },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'video-asset', sourceRunId: 'run-ambiguous', kind: 'VIDEO', originalName: '已经提交.mp4', mimeType: 'video/mp4', metadata: null,
+        }),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn(async (operations: unknown[]) => Promise.all(operations)),
+    };
+    const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }) };
+    const autoDlConfig = { resolve: vi.fn().mockResolvedValue({ apiToken: 'token-1' }) };
+    const autoDl = {
+      submit: vi.fn().mockRejectedValue(new ProviderSubmissionUncertainError('AutoDL')),
+      waitForResult: vi.fn(async (_token: string, _taskId: string, control: () => Promise<string>) => {
+        await reviewRecorded;
+        if (await control() !== 'run') throw new Error('RUN_INTERRUPTED');
+        return 'https://cdn.example.com/result.mp4';
+      }),
+      downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 42 }),
+    };
+    const service = new RunExecutorService(
+      prisma as never, {} as never, {} as never, assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 2 : 10_000 } as never,
+      {} as never, undefined, autoDlConfig as never, autoDl as never,
+    );
+
+    await service.execute('run-ambiguous', 'worker-1');
+
+    expect(autoDl.submit).toHaveBeenCalledOnce();
+    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'task-submitted', expect.any(Function));
+    expect(assets.storeGeneratedFile).toHaveBeenCalledOnce();
+    expect(nodeRunUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'node-submitted' }, data: expect.objectContaining({ status: 'SUCCEEDED' }),
+    }));
+    expect(runStatus).toBe('NEEDS_REVIEW');
+    expect(runWorkerId).toBeNull();
   });
 
   it('fails over to secondary token when primary AutoDL token is rate-limited and releases lease', async () => {

@@ -135,7 +135,7 @@ describe('RunWorkerService', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('marks an abandoned ambiguous paid submission for manual review', async () => {
+  it('quarantines an abandoned ambiguous submission and requeues its safe siblings', async () => {
     const updateRun = vi.fn();
     const updateNode = vi.fn();
     const prisma = {
@@ -156,7 +156,9 @@ describe('RunWorkerService', () => {
 
     await worker.recoverStaleRuns();
 
-    expect(updateRun).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'NEEDS_REVIEW' }) }));
+    expect(updateRun).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'QUEUED', workerId: null, heartbeatAt: null, startedAt: null, finishedAt: null }),
+    }));
     expect(updateNode).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'NEEDS_REVIEW' }) }));
   });
 
