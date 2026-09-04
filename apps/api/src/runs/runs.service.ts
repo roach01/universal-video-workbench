@@ -433,7 +433,14 @@ export class RunsService {
       }),
     ]);
     const latestByNode = new Map(terminal.map((nodeRun) => [nodeRun.nodeId, nodeRun]));
-    for (const nodeRun of active) latestByNode.set(nodeRun.nodeId, nodeRun);
+    for (const nodeRun of active) {
+      const latest = latestByNode.get(nodeRun.nodeId);
+      if (!latest
+        || nodeRun.createdAt.getTime() > latest.createdAt.getTime()
+        || (nodeRun.createdAt.getTime() === latest.createdAt.getTime() && nodeRun.updatedAt.getTime() > latest.updatedAt.getTime())) {
+        latestByNode.set(nodeRun.nodeId, nodeRun);
+      }
+    }
     return Promise.all([...latestByNode.values()]
       .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())
       .map(async (nodeRun) => ({

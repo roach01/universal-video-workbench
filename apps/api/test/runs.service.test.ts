@@ -656,4 +656,28 @@ describe('RunsService detail', () => {
       artifacts: [expect.objectContaining({ id: 'artifact-old', assetId: 'asset-old', name: '已生成图片.png' })],
     })]);
   });
+
+  it('does not let an older active runtime hide a newer successful result', async () => {
+    const oldCreatedAt = new Date('2026-09-04T03:03:27.000Z');
+    const newCreatedAt = new Date('2026-09-04T03:41:07.000Z');
+    const stale = {
+      id: 'node-run-stale', nodeId: 'video-node', nodeType: 'generate.video', status: 'RUNNING', attempt: 1, provider: 'autodl',
+      input: null, output: null, errorCategory: null, errorMessage: null,
+      startedAt: oldCreatedAt, finishedAt: null, updatedAt: oldCreatedAt, createdAt: oldCreatedAt,
+      artifacts: [],
+    };
+    const successful = {
+      ...stale,
+      id: 'node-run-success', status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['video-new'] },
+      startedAt: newCreatedAt, finishedAt: newCreatedAt, updatedAt: newCreatedAt, createdAt: newCreatedAt,
+    };
+    const prisma = { nodeRun: { findMany: vi.fn().mockResolvedValueOnce([stale]).mockResolvedValueOnce([successful]) } };
+    const service = new RunsService(prisma as never, {} as never);
+
+    const runtimes = await service.listNodeRuntimes('user-1', 'canvas-1');
+
+    expect(runtimes).toEqual([expect.objectContaining({
+      id: 'node-run-success', nodeId: 'video-node', status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['video-new'] },
+    })]);
+  });
 });

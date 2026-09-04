@@ -270,11 +270,10 @@ export class RunExecutorService {
             } catch (error) {
               if (error instanceof Error && error.message === 'RUN_INTERRUPTED') return 'interrupted';
               if (error instanceof ProviderSubmissionUncertainError) {
-                await this.prisma.$transaction([
-                  this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, finishedAt: new Date() } }),
-                  this.prisma.run.update({ where: { id: runId }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, workerId: null, heartbeatAt: null, finishedAt: new Date() } }),
-                ]);
+                await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, finishedAt: new Date() } });
                 state.status = 'NEEDS_REVIEW';
+                state.errorCategory = 'AMBIGUOUS_SUBMISSION';
+                state.errorMessage = error.message;
                 return 'needs-review';
               }
               const category = error instanceof DomainError ? error.code : 'NODE_EXECUTION_FAILED';
@@ -302,7 +301,21 @@ export class RunExecutorService {
       if (initialControl === 'pause' || initialControl === 'lost') return;
 
       const outcomes = await Promise.all(validation.order.filter((nodeId) => states.has(nodeId)).map(scheduleNode));
-      if (outcomes.includes('needs-review')) return;
+      const firstReview = [...states.values()].find((state) => state.status === 'NEEDS_REVIEW');
+      if (firstReview) {
+        await this.prisma.run.updateMany({
+          where: { id: runId, workerId, status: 'RUNNING' },
+          data: {
+            status: 'NEEDS_REVIEW',
+            errorCategory: firstReview.errorCategory ?? 'AMBIGUOUS_SUBMISSION',
+            errorMessage: firstReview.errorMessage ?? 'Provider 提交结果不确定，需人工确认',
+            workerId: null,
+            heartbeatAt: null,
+            finishedAt: new Date(),
+          },
+        });
+        return;
+      }
       if (outcomes.includes('interrupted')) {
         const latest = await this.controlState(runId, workerId);
         if (latest === 'cancel') await this.cancelRun(runId, completeRun.attempt);

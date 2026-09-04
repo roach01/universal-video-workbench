@@ -109,7 +109,15 @@ export class RunWorkerService {
         await this.prisma.$transaction([
           this.prisma.run.update({
             where: { id: run.id },
-            data: { status: 'NEEDS_REVIEW', workerId: null, heartbeatAt: null, finishedAt: new Date(), errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: 'Provider 提交结果不确定，禁止自动重提' },
+            data: {
+              status: 'QUEUED',
+              workerId: null,
+              heartbeatAt: null,
+              startedAt: null,
+              finishedAt: null,
+              errorCategory: null,
+              errorMessage: null,
+            },
           }),
           this.prisma.nodeRun.update({
             where: { id: ambiguous.id },
