@@ -101,7 +101,10 @@ export class AutoDlService {
           item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
           && (!('type' in item) || (item as { type?: unknown }).type === 'video'),
         ));
-        if (!video) throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务成功，但没有返回视频地址', HttpStatus.BAD_GATEWAY);
+        if (!video) {
+          await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
+          continue;
+        }
         await this.assertSafeResultUrl(video.url);
         return video.url;
       }
