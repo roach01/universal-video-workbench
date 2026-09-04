@@ -694,6 +694,39 @@ describe('CodexAgentRuntime', () => {
     }
   });
 
+  it('keeps an active turn running when the total deadline is disabled', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeClient({ neverCompletes: true });
+      const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
+      const runtime = new CodexAgentRuntime(manager as never);
+      const threadId = await runtime.startThread({
+        userId: 'user-1', modelId: 'deepseek-v4-flash', reasoningEffort: 'high', baseInstructions: 'Director.',
+      });
+
+      const pending = runtime.runTurn({
+        userId: 'user-1', threadId, message: 'Start.', firstActivityTimeoutMs: 50, timeoutMs: null,
+      });
+      let settled = false;
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+      await Promise.resolve();
+      client.emit('item/agentMessage/delta', {
+        threadId, turnId: 'turn-1', itemId: 'item-1', delta: '仍在执行。',
+      });
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1);
+
+      expect(settled).toBe(false);
+      expect(client.request).not.toHaveBeenCalledWith('turn/interrupt', { threadId, turnId: 'turn-1' });
+      client.emit('turn/completed', {
+        threadId, turn: { id: 'turn-1', status: 'completed', error: null },
+      });
+      await expect(pending).resolves.toMatchObject({ status: 'completed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('interrupts the Director and every active native child while keeping canvas tools root-only', async () => {
     const client = fakeClient({ neverCompletes: true });
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };

@@ -251,7 +251,7 @@ describe('AgentSessionsService', () => {
     });
   });
 
-  it('gives multi-role production turns enough time to finish sequential specialists', async () => {
+  it('does not impose an absolute deadline on standard or production Director turns', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const runtime = {
       runTurn: vi.fn().mockResolvedValue({ turnId: 'turn-production-1', status: 'completed', text: '', error: null }),
@@ -261,12 +261,14 @@ describe('AgentSessionsService', () => {
       runAgentTurn: (...args: unknown[]) => Promise<unknown>;
     }).runAgentTurn.bind(service);
 
-    await runAgentTurn('user-1', 'session-1', 2, 'director', 'thread-1', '开始', {
+    await runAgentTurn('user-1', 'session-1', 2, 'director', 'thread-1', '普通任务');
+    await runAgentTurn('user-1', 'session-2', 3, 'director', 'thread-2', '制片任务', {
       productionPlanMode: 'on',
       productionPlan: { routing: { profile: 'MULTI_SHOT' } },
     });
 
-    expect(runtime.runTurn).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 45 * 60_000 }));
+    expect(runtime.runTurn).toHaveBeenNthCalledWith(1, expect.objectContaining({ timeoutMs: null }));
+    expect(runtime.runTurn).toHaveBeenNthCalledWith(2, expect.objectContaining({ timeoutMs: null }));
   });
 
   it('compacts production Directors at an absolute token cap even with a very large model window', () => {

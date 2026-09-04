@@ -66,8 +66,6 @@ import { lookupTimedLyrics, lyricsLookupInputSchema } from './lyrics-lookup.js';
 const emptyToolInputSchema = z.object({}).strict();
 const NATIVE_COMPACTION_THRESHOLD = 0.75;
 const PRODUCTION_DIRECTOR_COMPACTION_TOKEN_CAP = 100_000;
-const DEFAULT_DIRECTOR_TURN_TIMEOUT_MS = 15 * 60_000;
-const PRODUCTION_DIRECTOR_TURN_TIMEOUT_MS = 45 * 60_000;
 const assetSearchInputSchema = z.object({
   query: z.string().trim().max(200).optional(),
   kind: z.enum(['image', 'audio', 'video']).optional(),
@@ -884,10 +882,7 @@ export class AgentSessionsService {
         threadId,
         message,
         firstActivityTimeoutMs: 90_000,
-        timeoutMs: control?.productionPlanMode === 'on'
-          && control.productionPlan?.routing.profile !== 'DIRECT_EDIT'
-          ? PRODUCTION_DIRECTOR_TURN_TIMEOUT_MS
-          : DEFAULT_DIRECTOR_TURN_TIMEOUT_MS,
+        timeoutMs: null,
         onDelta: (delta, channel, context) => {
           if (control?.waitingForAnswer) return;
           const firstDelta = !receivedFirstDelta;

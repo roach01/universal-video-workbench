@@ -99,7 +99,7 @@ export interface RunCodexAgentTurn {
   onDelta?: (delta: string, channel: CodexVisibleDeltaChannel, context: { turnId: string }) => unknown | Promise<unknown>;
   onUsage?: (usage: CodexTurnTokenUsage) => unknown | Promise<unknown>;
   firstActivityTimeoutMs?: number;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }
 
 export interface CodexTurnTokenUsage {
@@ -134,7 +134,7 @@ interface CompletionWaiter {
   resolve: (notification: TurnCompletedNotification) => void;
   reject: (error: Error) => void;
   firstActivityTimer: NodeJS.Timeout | null;
-  totalTimer: NodeJS.Timeout;
+  totalTimer: NodeJS.Timeout | null;
   threadId: string;
   turnId: string;
 }
@@ -268,7 +268,7 @@ export class CodexAgentRuntime {
           input.threadId,
           response.turn.id,
           input.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
-          input.timeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+          input.timeoutMs === undefined ? DEFAULT_TURN_TIMEOUT_MS : input.timeoutMs,
         );
         const rootThreadId = state.threadRoots.get(input.threadId) ?? input.threadId;
         await state.eventQueues.get(rootThreadId);
@@ -1070,7 +1070,7 @@ export class CodexAgentRuntime {
     threadId: string,
     turnId: string,
     firstActivityTimeoutMs: number,
-    timeoutMs: number,
+    timeoutMs: number | null,
   ): Promise<TurnCompletedNotification> {
     const completed = state.completed.get(key);
     if (completed) {
@@ -1092,9 +1092,11 @@ export class CodexAgentRuntime {
         () => rejectForTimeout('firstActivity'),
         Math.max(1, firstActivityTimeoutMs),
       );
-      const totalTimer = setTimeout(() => rejectForTimeout('total'), Math.max(1, timeoutMs));
+      const totalTimer = timeoutMs === null
+        ? null
+        : setTimeout(() => rejectForTimeout('total'), Math.max(1, timeoutMs));
       firstActivityTimer?.unref();
-      totalTimer.unref();
+      totalTimer?.unref();
       state.waiters.set(key, { resolve, reject, firstActivityTimer, totalTimer, threadId, turnId });
     });
   }
@@ -1112,7 +1114,7 @@ export class CodexAgentRuntime {
 
   private clearWaiter(waiter: CompletionWaiter): void {
     if (waiter.firstActivityTimer) clearTimeout(waiter.firstActivityTimer);
-    clearTimeout(waiter.totalTimer);
+    if (waiter.totalTimer) clearTimeout(waiter.totalTimer);
   }
 
   private completeCompaction(state: ClientState, threadId: string): void {
