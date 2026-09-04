@@ -1639,7 +1639,7 @@ const agentQuestionOptionContentSchema = z.object({
   action: z.enum(['answer', 'approve', 'revise']).optional(),
 }).strict();
 
-export const agentQuestionPurposeSchema = z.enum(['clarification', 'story-approval', 'destructive-approval']);
+export const agentQuestionPurposeSchema = z.enum(['clarification', 'story-approval', 'destructive-approval', 'lyrics-lookup']);
 export type AgentQuestionPurpose = z.infer<typeof agentQuestionPurposeSchema>;
 
 export const agentStoryProposalSchema = z.object({
@@ -1673,6 +1673,15 @@ const validateStoryApprovalQuestion = (
   },
   context: z.RefinementCtx,
 ): void => {
+  if (value.purpose === 'lyrics-lookup') {
+    if (!value.options.some((option) => option.action === 'approve')) {
+      context.addIssue({ code: 'custom', path: ['options'], message: '联网歌词检索确认必须提供同意检索选项' });
+    }
+    if (!value.options.some((option) => option.action === 'revise')) {
+      context.addIssue({ code: 'custom', path: ['options'], message: '联网歌词检索确认必须提供不检索选项' });
+    }
+    return;
+  }
   if (value.purpose === 'destructive-approval') {
     if (!value.options.some((option) => option.action === 'approve')) {
       context.addIssue({ code: 'custom', path: ['options'], message: '破坏性预览确认必须提供继续提交选项' });

@@ -94,15 +94,29 @@ const roleLabels: Record<string, string> = {
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
+interface ChildAgentInvocation {
+  kind: 'agent';
+  id: string;
+  agentId: string;
+  seq: number;
+  spawn: AgentEventDto | undefined;
+  spawnFinished: AgentEventDto | undefined;
+  started: AgentEventDto | undefined;
+  lifecycle: AgentEventDto | undefined;
+  latestActivity: AgentEventDto | undefined;
+  activityCount: number;
+  events: AgentEventDto[];
+}
+
 type TimelineItem =
   | { kind: 'message'; role: string; agentId: string | null; name: string | null; turnId: string | null; channel: AgentTextChannel; text: string; seq: number; lastSeq: number; delta: boolean; createdAt: string; usage?: TimelineTokenUsage }
   | { kind: 'tool'; id: string; seq: number; started: AgentEventDto | undefined; finished: AgentEventDto | undefined }
+  | ChildAgentInvocation
   | { kind: 'event'; event: AgentEventDto; answer?: AgentEventDto };
 
 type AgentTextChannel = 'message' | 'plan' | 'reasoning';
 interface TimelineTokenUsage { totalTokens: number; inputTokens: number; outputTokens: number }
 const childRoles = new Set(['subagent', 'story', 'architect', 'reviewer']);
-const lifecycleEvents = new Set(['agent.started', 'agent.completed', 'agent.failed']);
 const hiddenMainTools = new Set(['agent.spawn', 'agent.wait', 'agent.list', 'user.ask']);
 
 function textChannel(payload: Record<string, unknown>): AgentTextChannel {
@@ -119,26 +133,138 @@ function childAgentKey(payload: Record<string, unknown>): string | null {
   return typeof payload.role === 'string' ? payload.role : null;
 }
 
+function newChildInvocation(event: AgentEventDto, agentId: string): ChildAgentInvocation {
+  return {
+    kind: 'agent', id: `child-call:${event.seq}:${encodeURIComponent(agentId)}`, agentId,
+    seq: event.seq, spawn: undefined, spawnFinished: undefined, started: undefined,
+    lifecycle: undefined, latestActivity: undefined, activityCount: 0, events: [],
+  };
+}
+
+function isFinishedInvocation(invocation: ChildAgentInvocation): boolean {
+  return Boolean(invocation.lifecycle || invocation.spawnFinished?.type === 'tool.failed');
+}
+
+function invocationTaskPrompt(invocation: ChildAgentInvocation): string | null {
+  const payload = record((invocation.spawn ?? invocation.spawnFinished)?.payload);
+  const input = record(payload.input);
+  return typeof input.taskPrompt === 'string' ? input.taskPrompt : null;
+}
+
+function childTaskPrompt(payload: Record<string, unknown>): string | null {
+  if (typeof payload.task === 'string') return payload.task;
+  const input = record(payload.input);
+  return typeof input.taskPrompt === 'string' ? input.taskPrompt : null;
+}
+
+function buildChildAgentInvocations(events: AgentEventDto[]): ChildAgentInvocation[] {
+  const invocations: ChildAgentInvocation[] = [];
+  const currentByAgent = new Map<string, ChildAgentInvocation>();
+  const spawnByCallId = new Map<string, ChildAgentInvocation>();
+  const bindAgent = (invocation: ChildAgentInvocation, agentId: string) => {
+    invocation.agentId = agentId;
+    currentByAgent.set(agentId, invocation);
+  };
+  const mergeIntoSpawn = (spawn: ChildAgentInvocation, child: ChildAgentInvocation) => {
+    spawn.seq = Math.min(spawn.seq, child.seq);
+    spawn.events.push(...child.events);
+    spawn.events.sort((left, right) => left.seq - right.seq);
+    spawn.started = child.started;
+    spawn.lifecycle = child.lifecycle;
+    spawn.latestActivity = child.latestActivity;
+    spawn.activityCount += child.activityCount;
+    const index = invocations.indexOf(child);
+    if (index >= 0) invocations.splice(index, 1);
+  };
+  for (const event of [...events].sort((left, right) => left.seq - right.seq)) {
+    const payload = record(event.payload);
+    const name = String(payload.name ?? '');
+    const callId = typeof payload.callId === 'string' ? payload.callId : null;
+    const spawnEvent = event.type.startsWith('tool.') && name === 'agent.spawn' && !isChildAgentEvent(payload);
+    if (spawnEvent && callId) {
+      let invocation = spawnByCallId.get(callId);
+      if (!invocation) {
+        invocation = newChildInvocation(event, `spawn:${callId}`);
+        invocation.spawn = event;
+        invocations.push(invocation);
+        spawnByCallId.set(callId, invocation);
+      }
+      invocation.events.push(event);
+      if (event.type === 'tool.started') invocation.spawn = event;
+      else invocation.spawnFinished = event;
+      const receiverIds = Array.isArray(payload.receiverAgentIds)
+        ? payload.receiverAgentIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      const receiverId = receiverIds[0];
+      if (receiverId) {
+        const existing = currentByAgent.get(receiverId);
+        if (existing && existing !== invocation) mergeIntoSpawn(invocation, existing);
+        bindAgent(invocation, receiverId);
+      }
+      continue;
+    }
+    const agentId = childAgentKey(payload);
+    if (!agentId) continue;
+    let invocation = currentByAgent.get(agentId);
+    const pendingSpawns = [...spawnByCallId.values()].filter((candidate) => (
+      candidate.agentId.startsWith('spawn:') && !isFinishedInvocation(candidate)
+    ));
+    const taskPrompt = childTaskPrompt(payload);
+    const promptMatches = taskPrompt
+      ? pendingSpawns.filter((candidate) => invocationTaskPrompt(candidate) === taskPrompt)
+      : [];
+    const pendingSpawn = promptMatches.length === 1
+      ? promptMatches[0]
+      : pendingSpawns.length === 1 ? pendingSpawns[0] : undefined;
+    if ((!invocation || isFinishedInvocation(invocation)) && pendingSpawn) {
+      invocation = pendingSpawn;
+      bindAgent(invocation, agentId);
+    } else if (!invocation || isFinishedInvocation(invocation) || (event.type === 'agent.started' && invocation.started)) {
+      invocation = newChildInvocation(event, agentId);
+      invocations.push(invocation);
+      currentByAgent.set(agentId, invocation);
+    }
+    invocation.events.push(event);
+    if (event.type === 'agent.started') invocation.started = event;
+    if (event.type === 'agent.completed' || event.type === 'agent.failed') invocation.lifecycle = event;
+    if (event.type === 'agent.progress' || event.type === 'agent.text.delta' || event.type.startsWith('tool.')) {
+      invocation.latestActivity = event;
+      if (event.type === 'agent.progress' || event.type.startsWith('tool.')) invocation.activityCount += 1;
+    }
+  }
+  return invocations;
+}
+
 function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const openTools = new Map<string, Extract<TimelineItem, { kind: 'tool' }>>();
+  const childInvocationBySeq = new Map<number, ChildAgentInvocation>();
+  const visibleSkillLoads = new Set<string>();
   const sorted = [...events].sort((left, right) => left.seq - right.seq);
+  for (const invocation of buildChildAgentInvocations(sorted)) {
+    for (const event of invocation.events) childInvocationBySeq.set(event.seq, invocation);
+  }
   const answersByQuestionId = new Map<string, AgentEventDto>();
-  const latestChildLifecycle = new Map<string, number>();
   for (const event of sorted) {
     const payload = record(event.payload);
     if (event.type === 'user.answer' && typeof payload.questionId === 'string') {
       answersByQuestionId.set(payload.questionId, event);
     }
-    const key = lifecycleEvents.has(event.type) ? childAgentKey(payload) : null;
-    if (key) latestChildLifecycle.set(key, event.seq);
   }
   for (const event of sorted) {
     const payload = record(event.payload);
-    const childKey = childAgentKey(payload);
-    if (childKey) {
-      if (lifecycleEvents.has(event.type) && latestChildLifecycle.get(childKey) === event.seq) {
-        items.push({ kind: 'event', event });
+    const childInvocation = childInvocationBySeq.get(event.seq);
+    if (childInvocation) {
+      if (childInvocation.seq === event.seq) items.push(childInvocation);
+      continue;
+    }
+    if (event.type === 'agent.progress') {
+      if (payload.state === 'skill_loaded') {
+        const key = `${String(payload.skillName ?? '')}:${String(payload.skillVersion ?? '')}`;
+        if (!visibleSkillLoads.has(key)) {
+          visibleSkillLoads.add(key);
+          items.push({ kind: 'event', event });
+        }
       }
       continue;
     }
@@ -180,7 +306,7 @@ function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
       }
       continue;
     }
-    if (event.type === 'session.status' || event.type === 'session.title' || event.type === 'agent.progress' || event.type === 'agent.usage' || event.type === 'user.answer') continue;
+    if (event.type === 'session.status' || event.type === 'session.title' || event.type === 'agent.usage' || event.type === 'user.answer') continue;
     if ((event.type === 'agent.started' || event.type === 'agent.completed')
       && (payload.role === 'director' || payload.role === 'orchestrator')) continue;
     if (event.type === 'agent.question' || event.type === 'warning' || event.type === 'error' || event.type === 'agent.failed') {
@@ -217,6 +343,7 @@ interface AgentTrace {
   role: string;
   name: string;
   events: AgentEventDto[];
+  spawn: AgentEventDto | undefined;
   started: AgentEventDto | undefined;
   completed: AgentEventDto | undefined;
   failed: AgentEventDto | undefined;
@@ -231,23 +358,30 @@ function traceId(payload: Record<string, unknown>): AgentTraceId | null {
 }
 
 function buildAgentTrace(events: AgentEventDto[], id: AgentTraceId): AgentTrace {
-  const related = [...events].sort((left, right) => left.seq - right.seq).filter((event) => {
+  const invocation = buildChildAgentInvocations(events).find((item) => item.id === id);
+  const related = invocation?.events ?? [...events].sort((left, right) => left.seq - right.seq).filter((event) => {
     const payload = record(event.payload);
     if (payload.agentId === id) return true;
     if (payload.agentId === undefined && payload.role === id) return true;
     return id === 'director' && (event.type.startsWith('tool.') || event.type === 'canvas.operations' || event.type === 'agent.question' || event.type === 'user.answer');
   });
   const started = related.find((event) => event.type === 'agent.started');
-  const startedPayload = record(started?.payload);
-  const role = typeof startedPayload.role === 'string' ? startedPayload.role : id;
+  const firstChildEvent = related.find((event) => isChildAgentEvent(record(event.payload)));
+  const identity = record(started?.payload ?? firstChildEvent?.payload ?? invocation?.spawn?.payload ?? related[0]?.payload);
+  const role = invocation && !firstChildEvent ? 'subagent' : typeof identity.role === 'string' ? identity.role : id;
+  const identityName = firstChildEvent?.type.startsWith('tool.') && typeof identity.agentName === 'string'
+    ? identity.agentName
+    : typeof identity.name === 'string' ? identity.name : null;
   return {
     id,
     role,
-    name: typeof startedPayload.name === 'string' ? startedPayload.name : roleLabels[role] ?? role,
+    name: invocation && !firstChildEvent ? '子 Agent' : identityName ?? roleLabels[role] ?? role,
     events: related,
+    spawn: invocation?.spawn ?? invocation?.spawnFinished,
     started,
     completed: [...related].reverse().find((event) => event.type === 'agent.completed'),
-    failed: [...related].reverse().find((event) => event.type === 'agent.failed'),
+    failed: [...related].reverse().find((event) => event.type === 'agent.failed')
+      ?? (invocation?.spawnFinished?.type === 'tool.failed' ? invocation.spawnFinished : undefined),
     streamedText: related.filter((event) => event.type === 'agent.text.delta').reduce((text, event, index, deltas) => {
       const payload = record(event.payload);
       const previous = index > 0 ? record(deltas[index - 1]?.payload) : null;
@@ -310,6 +444,46 @@ function outputSummary(output: unknown): string | null {
   if (Array.isArray(value.nodes)) return `${value.nodes.length} 个节点建议`;
   if (typeof value.approved === 'boolean') return value.approved ? '复核通过' : '需要修正';
   return null;
+}
+
+function childActivitySummary(event: AgentEventDto | undefined): string {
+  if (!event) return '已开始处理';
+  const payload = record(event.payload);
+  if (event.type === 'agent.progress' && typeof payload.message === 'string') return payload.message;
+  if (event.type === 'agent.text.delta') return '正在输出';
+  if (event.type === 'tool.started') return `正在调用 ${String(payload.name ?? '工具')}`;
+  if (event.type === 'tool.completed') return `${String(payload.name ?? '工具')} 已返回，继续处理`;
+  if (event.type === 'tool.failed') return `${String(payload.name ?? '工具')} 调用失败`;
+  return '正在处理';
+}
+
+function TimelineAgentCall({ item, onOpenAgent }: { item: Extract<TimelineItem, { kind: 'agent' }>; onOpenAgent: (id: AgentTraceId) => void }) {
+  const spawn = record((item.spawn ?? item.spawnFinished)?.payload);
+  const started = record(item.started?.payload);
+  const lifecycle = record(item.lifecycle?.payload);
+  const activity = record(item.latestActivity?.payload);
+  const role = String(started.role ?? lifecycle.role ?? activity.role ?? 'subagent');
+  const activityName = item.latestActivity?.type.startsWith('tool.') ? activity.agentName : activity.name;
+  const label = String(started.name ?? lifecycle.name ?? activityName ?? roleLabels[role] ?? role);
+  const completed = item.lifecycle?.type === 'agent.completed';
+  const failed = item.lifecycle?.type === 'agent.failed' || item.spawnFinished?.type === 'tool.failed';
+  const summary = failed
+    ? '执行失败'
+    : completed ? outputSummary(lifecycle.output) ?? '已返回结果'
+      : item.latestActivity ? childActivitySummary(item.latestActivity) : item.spawnFinished ? '已委派，等待 Agent 返回进度' : '正在启动';
+  const accessibleLabel = failed ? `查看 ${label} 错误详情`
+    : completed ? `查看 ${label} 事实输出` : `查看 ${label} 实时过程`;
+  const stamp = completed || item.lifecycle?.type === 'agent.failed' ? item.lifecycle : item.latestActivity ?? item.started ?? item.spawnFinished ?? item.spawn;
+  const spawnInput = record(spawn.input);
+  const task = typeof started.task === 'string' ? started.task
+    : typeof lifecycle.task === 'string' ? lifecycle.task
+      : typeof spawnInput.taskPrompt === 'string' ? spawnInput.taskPrompt : null;
+  return <button type="button" className={`agent-timeline-event agent-timeline-agent ${failed ? 'agent-failed' : completed ? 'agent-completed' : 'running'}`} aria-label={accessibleLabel} onClick={() => onOpenAgent(item.id)}>
+    <span className="agent-event-icon">{completed || failed ? <Bot size={12} /> : <LoaderCircle className="spin" size={12} />}</span>
+    <span className="agent-event-copy"><small>{summary}</small><strong>{label}</strong>{task && <em>{task}</em>}</span>
+    {item.activityCount > 0 && <small>{item.activityCount} 条过程</small>}
+    {stamp && <EventStamp event={stamp} />}<ChevronRight className="agent-event-chevron" size={13} />
+  </button>;
 }
 
 function StoryProposalCard({ proposal, label }: { proposal: AgentStoryProposal; label: string }) {
@@ -423,9 +597,15 @@ function TimelineToolCall({ item, agentActive }: { item: Extract<TimelineItem, {
 }
 
 function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => void }) {
+  const spawn = record(trace.spawn?.payload);
   const started = record(trace.started?.payload);
   const completed = record(trace.completed?.payload);
   const failed = record(trace.failed?.payload);
+  const spawnInput = record(spawn.input);
+  const task = typeof started.task === 'string' ? started.task
+    : typeof spawnInput.taskPrompt === 'string' ? spawnInput.taskPrompt : '历史事件未保存任务说明';
+  const input = Object.keys(record(started.input)).length ? started.input
+    : Object.keys(spawnInput).length ? spawnInput : { request: '历史事件未保存调用输入' };
   const output = completed.output;
   const label = trace.name;
   const state = trace.failed ? '失败' : trace.completed ? '已完成' : trace.streamedText ? '正在输出' : '等待模型';
@@ -437,13 +617,13 @@ function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => 
     <button type="button" className="agent-trace-back" aria-label="返回执行轨迹" onClick={onBack}><ArrowLeft size={14} />执行轨迹</button>
     <header className="agent-trace-hero">
       <span className={`agent-trace-avatar ${trace.completed ? 'done' : trace.failed ? 'failed' : 'active'}`}><Bot size={17} /></span>
-      <div><span>子 Agent</span><h3>{label}</h3><p>{typeof started.task === 'string' ? started.task : '历史事件未保存任务说明'}</p></div>
+      <div><span>子 Agent</span><h3>{label}</h3><p>{task}</p></div>
       <strong>{state}</strong>
     </header>
     <div className="agent-trace-metadata">
-      <span>模型 <b>{String(started.modelId ?? '—')}</b></span><span>推理 <b>{String(started.reasoningEffort ?? '—')}</b></span><span>耗时 <b>{durationLabel}</b></span>
+      <span>模型 <b>{String(started.modelId ?? spawn.modelId ?? '—')}</b></span><span>推理 <b>{String(started.reasoningEffort ?? spawn.reasoningEffort ?? '—')}</b></span><span>耗时 <b>{durationLabel}</b></span>
     </div>
-    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用输入</span><small>传给该 Agent 的可见上下文</small></div><div className="agent-trace-facts"><FactValue value={started.input ?? { request: '历史事件未保存调用输入' }} /></div></section>
+    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用输入</span><small>传给该 Agent 的可见上下文</small></div><div className="agent-trace-facts"><FactValue value={input} /></div></section>
     <section className="agent-trace-section"><div className="agent-trace-section-title"><span>实时输出</span><small>SSE 文本分片按顺序合并</small></div>{trace.streamedText
       ? <div className="agent-trace-stream agent-markdown"><ReactMarkdown>{trace.streamedText}</ReactMarkdown></div>
       : trace.completed || trace.failed
@@ -485,10 +665,11 @@ type AgentLivePhase = '准备中' | '思考中' | '输出中' | '调用工具' |
 function activityFromEvent(event: AgentEventDto | undefined, status: AgentSessionDto['status']): { actor: string | null; phase: AgentLivePhase; message: string; at: number } {
   if (!event) return { actor: null, phase: '准备中', message: statusLabels[status], at: Date.now() };
   const payload = record(event.payload);
-  const role = typeof payload.name === 'string'
-    ? payload.name
-    : typeof payload.role === 'string' ? roleLabels[payload.role] ?? payload.role : '编排器';
-  const actor = isChildAgentEvent(payload) ? role : null;
+  const role = typeof payload.role === 'string' ? roleLabels[payload.role] ?? payload.role : '编排器';
+  const childName = event.type.startsWith('tool.') && typeof payload.agentName === 'string'
+    ? payload.agentName
+    : typeof payload.name === 'string' ? payload.name : role;
+  const actor = isChildAgentEvent(payload) ? childName : null;
   let phase: AgentLivePhase = '思考中';
   let message = statusLabels[status];
   if (event.type === 'agent.progress' && typeof payload.message === 'string') {
@@ -501,8 +682,8 @@ function activityFromEvent(event: AgentEventDto | undefined, status: AgentSessio
     phase = '输出中';
     message = '正在输出内容';
   }
-  else if (event.type === 'agent.started') message = `${role} 已开始工作`;
-  else if (event.type === 'agent.completed') message = `${role} 已完成本轮`;
+  else if (event.type === 'agent.started') message = actor ? '已开始处理委派任务' : `${role} 已开始工作`;
+  else if (event.type === 'agent.completed') message = actor ? '已完成，主 Agent 正在继续' : `${role} 已完成本轮`;
   else if (event.type === 'tool.started') {
     phase = '调用工具';
     message = `正在调用 ${String(payload.name ?? '工具')}`;
@@ -649,13 +830,13 @@ export default function AgentPanel({
   const selectedTrace = useMemo(() => selectedAgentId ? buildAgentTrace(events, selectedAgentId) : null, [events, selectedAgentId]);
   const pendingQuestion = useMemo(() => findPendingQuestion(events), [events]);
   const latestEvent = events.reduce<AgentEventDto | undefined>((latest, event) => {
-    const payload = record(event.payload);
-    if (isChildAgentEvent(payload) && !lifecycleEvents.has(event.type)) return latest;
     return !latest || event.seq > latest.seq ? event : latest;
   }, undefined);
   const activity = session ? activityFromEvent(latestEvent, session.status) : null;
   const livePhase: AgentLivePhase = session?.status === 'STOPPING' ? '停止中' : pendingQuestion ? '等待你' : activity?.phase ?? '准备中';
-  const liveStatusText = livePhase === '调用工具' ? activity?.message ?? livePhase : livePhase;
+  const liveStatusText = activity?.actor
+    ? `${activity.actor} · ${livePhase} · ${activity.message}`
+    : livePhase === '调用工具' ? activity?.message ?? livePhase : livePhase;
   const warningEvents = events.filter((event) => event.type === 'warning').flatMap((event) => {
     const payload = record(event.payload);
     return typeof payload.message === 'string' ? [payload.message] : [];
@@ -795,7 +976,8 @@ export default function AgentPanel({
           <div className="agent-timeline agent-transcript" aria-label="Agent 主对话">{timeline.map((item) => item.kind === 'message'
             ? <article key={`message-${item.seq}`} className={`agent-message role-${item.role}`}><div className="agent-message-heading">{item.role === 'user' && <strong>你</strong>}<MessageStamp createdAt={item.createdAt} {...(item.usage ? { usage: item.usage } : {})} /></div><div className="agent-markdown"><ReactMarkdown>{item.text}</ReactMarkdown></div></article>
             : item.kind === 'tool' ? <TimelineToolCall key={`tool-${item.id}-${item.seq}`} item={item} agentActive={active} />
-              : <TimelineEvent key={`event-${item.event.seq}`} event={item.event} {...(item.answer ? { answer: item.answer } : {})} onOpenAgent={setSelectedAgentId} />)}</div>
+              : item.kind === 'agent' ? <TimelineAgentCall key={`agent-${item.id}-${item.seq}`} item={item} onOpenAgent={setSelectedAgentId} />
+                : <TimelineEvent key={`event-${item.event.seq}`} event={item.event} {...(item.answer ? { answer: item.answer } : {})} onOpenAgent={setSelectedAgentId} />)}</div>
         </div>}
         {timeline.length === 0 && <div className="agent-transcript-empty"><Bot size={14} /><span><strong>尚未发出可见内容</strong><small>模型文本或工具调用到达后，会按发生顺序显示在这里。</small></span></div>}
         {(warnings.length > 0 || session.errorMessage) && <div className="agent-warnings"><span>提醒</span>{session.errorMessage && <p><CircleAlert size={12} />{session.errorMessage}</p>}{warnings.map((warning) => <p key={warning}><CircleAlert size={12} />{warning}</p>)}</div>}

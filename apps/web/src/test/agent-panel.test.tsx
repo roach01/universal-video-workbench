@@ -136,6 +136,31 @@ describe('AgentPanel', () => {
     expect(onStop).toHaveBeenCalledOnce();
   });
 
+  it('keeps the loaded MV Skill visible in the main timeline without repeating the same version', () => {
+    const now = '2026-09-04T00:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-mv', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.progress', payload: {
+          role: 'orchestrator', name: 'MV Skill', state: 'skill_loaded', skillName: 'mv-production-directing', skillVersion: '1.1.0',
+          message: '已加载 MV Skill · mv-production-directing v1.1.0',
+        }, createdAt: now },
+        { seq: 2, type: 'agent.progress', payload: {
+          role: 'orchestrator', name: 'MV Skill', state: 'skill_loaded', skillName: 'mv-production-directing', skillVersion: '1.1.0',
+          message: '已加载 MV Skill · mv-production-directing v1.1.0',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    expect(screen.getByText('MV Skill', { selector: 'strong' })).toBeVisible();
+    expect(screen.getAllByText('已加载 MV Skill · mv-production-directing v1.1.0')).toHaveLength(1);
+  });
+
   it('opens a child Agent detail page with its invocation input and factual output', () => {
     const now = '2026-08-28T00:00:00.000Z';
     render(<AgentPanel
@@ -203,6 +228,213 @@ describe('AgentPanel', () => {
     expect(screen.getByRole('heading', { name: '素材核查' })).toBeInTheDocument();
     expect(screen.getByText('检查现有素材能否支撑三幕结构，并列出缺口。')).toBeInTheDocument();
     expect(screen.getByText(/缺少环境音/)).toBeInTheDocument();
+  });
+
+  it('keeps a child Agent call at its original position instead of merging the surrounding Director text', () => {
+    const now = '2026-09-04T00:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.text.delta', payload: { role: 'director', turnId: 'turn-1', channel: 'message', delta: '现在交给独立 Agent 复核。' }, createdAt: now },
+        { seq: 2, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', parentRole: 'director',
+          task: '逐镜核查 H3 时序', input: { taskPrompt: '逐镜核查 H3 时序并返回修正项。' },
+        }, createdAt: now },
+        { seq: 3, type: 'agent.text.delta', payload: { role: 'director', turnId: 'turn-1', channel: 'message', delta: '复核完成后再决定是否修正。' }, createdAt: now },
+        { seq: 4, type: 'agent.progress', payload: { role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', message: '正在逐镜检查时序' }, createdAt: now },
+        { seq: 5, type: 'agent.completed', payload: { role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', output: '全部通过。' }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const transcript = screen.getByLabelText('Agent 主对话');
+    const messages = transcript.querySelectorAll('.agent-message');
+    const call = screen.getByRole('button', { name: '查看 H3 最终验收 事实输出' });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]!.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(call.compareDocumentPosition(messages[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows a delegated Agent immediately before its child thread id is known', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[{
+        seq: 1, type: 'tool.started', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-review', input: { taskPrompt: '逐镜核查 H3 时序' },
+        }, createdAt: now,
+      }]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const call = screen.getByRole('button', { name: '查看 子 Agent 实时过程' });
+    expect(call).toHaveTextContent('正在启动');
+    expect(screen.getByText('逐镜核查 H3 时序')).toBeInTheDocument();
+    fireEvent.click(call);
+    expect(screen.getByRole('heading', { name: '子 Agent' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'agent.spawn' })).not.toBeInTheDocument();
+  });
+
+  it('keeps a recovered child result at the original delegation position', () => {
+    const now = '2026-09-04T00:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.text.delta', payload: { role: 'director', turnId: 'turn-1', delta: '现在开始独立验收。' }, createdAt: now },
+        { seq: 2, type: 'tool.started', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-review', input: { taskPrompt: '逐镜核查 H3 时序' },
+        }, createdAt: now },
+        { seq: 3, type: 'agent.text.delta', payload: { role: 'director', turnId: 'turn-1', delta: '验收后再继续。' }, createdAt: now },
+        { seq: 4, type: 'tool.completed', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-review', receiverAgentIds: ['child-review'], input: { taskPrompt: '逐镜核查 H3 时序' },
+        }, createdAt: now },
+        { seq: 5, type: 'agent.started', payload: { role: 'subagent', agentId: 'child-review', name: 'H3 最终验收' }, createdAt: now },
+        { seq: 6, type: 'agent.progress', payload: { role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', message: '正在检查时序' }, createdAt: now },
+        { seq: 7, type: 'agent.completed', payload: { role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', output: '验收通过。' }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const transcript = screen.getByLabelText('Agent 主对话');
+    const messages = transcript.querySelectorAll('.agent-message');
+    const call = screen.getByRole('button', { name: '查看 H3 最终验收 事实输出' });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]!.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(call.compareDocumentPosition(messages[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(call);
+    expect(screen.getAllByText('逐镜核查 H3 时序').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('验收通过。')).toBeInTheDocument();
+  });
+
+  it('keeps repeated calls to the same child Agent as separate timeline entries and traces', () => {
+    const now = '2026-09-04T00:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', task: '检查前半段', input: { taskPrompt: '检查前半段' },
+        }, createdAt: now },
+        { seq: 2, type: 'agent.completed', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', output: '前半段通过。',
+        }, createdAt: now },
+        { seq: 3, type: 'agent.text.delta', payload: { role: 'director', turnId: 'turn-1', delta: '继续补齐后半段。' }, createdAt: now },
+        { seq: 4, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', task: '检查后半段', input: { taskPrompt: '检查后半段' },
+        }, createdAt: now },
+        { seq: 5, type: 'agent.completed', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', output: '后半段通过。',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const calls = screen.getAllByRole('button', { name: '查看 H3 最终验收 事实输出' });
+    expect(calls).toHaveLength(2);
+    const message = screen.getByText('继续补齐后半段。').closest('.agent-message')!;
+    expect(calls[0]!.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(message.compareDocumentPosition(calls[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(calls[0]!);
+    expect(screen.getAllByText('检查前半段')).toHaveLength(2);
+    expect(screen.getByText('前半段通过。')).toBeInTheDocument();
+    expect(screen.queryByText('后半段通过。')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '返回执行轨迹' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '查看 H3 最终验收 事实输出' })[1]!);
+    expect(screen.getAllByText('检查后半段')).toHaveLength(2);
+    expect(screen.getByText('后半段通过。')).toBeInTheDocument();
+    expect(screen.queryByText('前半段通过。')).not.toBeInTheDocument();
+  });
+
+  it('keeps overlapping Agent spawns paired when child callbacks arrive out of order', () => {
+    const now = '2026-09-04T00:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '并发复核', status: 'RUNNING', prompt: '并发复核', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'tool.started', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-a', input: { taskPrompt: '检查画面连续性' },
+        }, createdAt: now },
+        { seq: 2, type: 'tool.started', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-b', input: { taskPrompt: '检查音乐卡点' },
+        }, createdAt: now },
+        { seq: 3, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-b', name: '音乐复核', task: '检查音乐卡点',
+        }, createdAt: now },
+        { seq: 4, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-a', name: '画面复核', task: '检查画面连续性',
+        }, createdAt: now },
+        { seq: 5, type: 'tool.completed', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-b', receiverAgentIds: ['child-b'], input: { taskPrompt: '检查音乐卡点' },
+        }, createdAt: now },
+        { seq: 6, type: 'tool.completed', payload: {
+          role: 'director', name: 'agent.spawn', callId: 'spawn-a', receiverAgentIds: ['child-a'], input: { taskPrompt: '检查画面连续性' },
+        }, createdAt: now },
+        { seq: 7, type: 'agent.completed', payload: {
+          role: 'subagent', agentId: 'child-a', name: '画面复核', output: '画面连续性通过。',
+        }, createdAt: now },
+        { seq: 8, type: 'agent.completed', payload: {
+          role: 'subagent', agentId: 'child-b', name: '音乐复核', output: '音乐卡点通过。',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    fireEvent.click(screen.getByRole('button', { name: '查看 画面复核 事实输出' }));
+    expect(screen.getByText('画面连续性通过。')).toBeInTheDocument();
+    expect(screen.queryByText('音乐卡点通过。')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '返回执行轨迹' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看 音乐复核 事实输出' }));
+    expect(screen.getByText('音乐卡点通过。')).toBeInTheDocument();
+    expect(screen.queryByText('画面连续性通过。')).not.toBeInTheDocument();
+  });
+
+  it('shows the active child Agent and its latest progress in the live loader', () => {
+    const now = new Date().toISOString();
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: 'MV 编排', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 1, modelId: 'gpt-5.6-sol', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null,
+        createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'agent.started', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', parentRole: 'director', task: '逐镜核查 H3 时序',
+        }, createdAt: now },
+        { seq: 2, type: 'agent.progress', payload: {
+          role: 'subagent', agentId: 'child-review', name: 'H3 最终验收', message: '正在逐镜检查时序',
+        }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+
+    const loader = screen.getByLabelText('Agent 进行中');
+    expect(loader).toHaveTextContent('H3 最终验收');
+    expect(loader).toHaveTextContent('正在逐镜检查时序');
   });
 
   it('does not describe a completed subagent without SSE deltas as still waiting', () => {
@@ -387,10 +619,11 @@ describe('AgentPanel', () => {
       onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
     />);
 
-    const transcript = screen.getByText('尚未发出可见内容').closest('.agent-transcript-empty')!;
+    const child = screen.getByRole('button', { name: '查看 Story Planner 实时过程' });
     const loader = screen.getByLabelText('Agent 进行中');
     expect(loader).toHaveTextContent('思考中');
-    expect(transcript.compareDocumentPosition(loader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(loader).toHaveTextContent('正在提炼叙事节拍与素材需求');
+    expect(child.compareDocumentPosition(loader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByLabelText('Agent 运行状态')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Agent 实时进度')).not.toBeInTheDocument();
   });

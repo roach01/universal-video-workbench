@@ -109,6 +109,22 @@ describe('Agent session inputs', () => {
     expect(agentQuestionSchema.safeParse({ ...approvalQuestion, proposal: undefined }).success).toBe(false);
   });
 
+  it('requires explicit approve and decline choices for third-party lyrics lookup', () => {
+    const question = {
+      id: 'question-lyrics-1',
+      purpose: 'lyrics-lookup',
+      header: '检索歌词时间轴',
+      question: '是否把曲名、歌手、专辑和时长发送给 LRCLIB 检索同步歌词？',
+      options: [
+        { id: 'approve', label: '同意检索', description: '联网查找候选 LRC/SRT', action: 'approve' },
+        { id: 'decline', label: '暂不检索', description: '按待音频落位的预案继续', action: 'revise' },
+      ],
+    };
+
+    expect(agentQuestionSchema.parse(question)).toEqual(question);
+    expect(agentQuestionSchema.safeParse({ ...question, options: question.options.slice(0, 1) }).success).toBe(false);
+  });
+
   it('carries an AI-authored conversation title and its live rename event', () => {
     const now = '2026-08-28T00:00:00.000Z';
     expect(agentSessionSchema.parse({

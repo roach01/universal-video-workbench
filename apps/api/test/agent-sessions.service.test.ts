@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyCanvasOperationBatch, type CanvasGraph } from '@uvb/contracts';
 import { productionCommitToolInputSchema } from '../src/agent-production/production-orchestration.service.js';
 import { AgentSessionsService, canvasWorkflowKind } from '../src/agent-sessions/agent-sessions.service.js';
@@ -25,6 +25,10 @@ const visualStyleBaseline = '真人实拍写实短剧；真实皮肤与布料纹
 const cameraLanguageBaseline = '9:16 竖屏；遵守 180 度轴线，固定人物屏幕方向、空间关系与右前方主光；使用稳定机位和克制的单一主运镜';
 const visualStyleLine = `视觉风格基线：${visualStyleBaseline}`;
 const cameraLanguageLine = `镜头语言基线：${cameraLanguageBaseline}`;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('AgentSessionsService', () => {
   it('classifies MV requests as production-video workflows without enabling story approval', () => {
@@ -53,10 +57,66 @@ describe('AgentSessionsService', () => {
     const mv = JSON.parse(directorPrompt('制作一支剧情与演唱交错的 MV', context, [], 'codex', 'music-video', false, true, undefined));
     const general = JSON.parse(directorPrompt('整理画布', context, [], 'codex', 'general', false, true, undefined));
 
-    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '1.0.0' });
+    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '1.1.0' });
     expect(mv.productionSkill.instructions).toContain('编辑镜头');
     expect(mv.productionSkill.instructions).toContain('剧情 × 表演穿插型');
+    expect(mv.productionSkill.instructions).toContain('purpose=lyrics-lookup');
+    expect(mv.productionSkill.instructions).toContain('逐行歌词起唱点');
     expect(general.productionSkill).toBeUndefined();
+  });
+
+  it('exposes lyrics lookup only to MV Directors and requires an explicit lookup request or approval', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const directorTools = (service as unknown as {
+      directorTools: (...args: unknown[]) => Array<{ type: string; name: string; tools?: Array<{ name: string }> }>;
+    }).directorTools.bind(service);
+    const directorInstructions = (service as unknown as {
+      directorInstructions: (...args: unknown[]) => string;
+    }).directorInstructions.bind(service);
+    const userRequestedLyricsLookup = (service as unknown as {
+      userRequestedLyricsLookup: (message: string) => boolean;
+    }).userRequestedLyricsLookup.bind(service);
+
+    expect(directorTools('responses', false, undefined, 'general').map((tool) => tool.name)).not.toContain('lyrics_lookup');
+    expect(directorTools('responses', false, undefined, 'music-video').map((tool) => tool.name)).toContain('lyrics_lookup');
+    expect(directorTools('codex', false, undefined, 'music-video').find((tool) => tool.name === 'lyrics')?.tools).toEqual([
+      expect.objectContaining({ name: 'lookup' }),
+    ]);
+    expect(directorInstructions('codex', false, undefined, 'music-video')).toContain('purpose=lyrics-lookup');
+    expect(directorInstructions('codex', false, undefined, 'music-video')).toContain('lyrics.lookup');
+    expect(userRequestedLyricsLookup('请帮我搜索这首歌的同步歌词')).toBe(true);
+    expect(userRequestedLyricsLookup('没有歌词时，是否要去搜索歌词？')).toBe(false);
+    expect(userRequestedLyricsLookup('不要联网搜索歌词，先做预案')).toBe(false);
+  });
+
+  it('enforces lyrics lookup approval server-side and only persists a metadata summary', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const handleDirectorTool = (service as unknown as {
+      handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
+    }).handleDirectorTool.bind(service);
+    const binding = { userId: 'user-1', sessionId: 'session-1', threadId: 'director-1', lease: 1 };
+    const toolContext = { threadId: 'director-1', turnId: 'turn-1', callId: 'lyrics-1' };
+    const control = {
+      finishRequested: false, warnings: [], focusMode: false, focusNodeIds: new Set(), workflowKind: 'music-video',
+      lyricsLookupApproved: false, productionPlanMode: 'off', activeProductionWorkerThreadIds: new Set(),
+    };
+
+    await expect(handleDirectorTool(binding, 'lyrics.lookup', { trackName: '测试歌' }, toolContext, control)).rejects.toMatchObject({
+      code: 'AGENT_LYRICS_LOOKUP_APPROVAL_REQUIRED',
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([{
+      id: 1, trackName: '测试歌', artistName: '测试歌手', albumName: '测试专辑', duration: 10,
+      instrumental: false, plainLyrics: '第一句', syncedLyrics: '[00:01.00]第一句',
+    }]), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+    control.lyricsLookupApproved = true;
+    const result = await handleDirectorTool(binding, 'lyrics.lookup', { trackName: '测试歌' }, { ...toolContext, callId: 'lyrics-2' }, control) as { status: string; lrc?: string };
+
+    expect(result).toMatchObject({ status: 'found', lrc: '[00:01.00]第一句' });
+    const completed = store.appendSessionEvent.mock.calls.find((call) => call[3] === 'tool.completed' && call[4]?.callId === 'lyrics-2')?.[4];
+    expect(completed).toMatchObject({ result: { status: 'found', cueCount: 1 } });
+    expect(JSON.stringify(completed)).not.toContain('第一句');
   });
 
   it('keeps MV review evidence for continuation-only messages and clears it for plan changes', () => {
@@ -2577,7 +2637,7 @@ describe('AgentSessionsService', () => {
     expect(store.complete).not.toHaveBeenCalled();
   });
 
-  it('starts Director first and lets Director create the subagent task prompt', async () => {
+  it('starts Director first and completes immediately after canvas.finish succeeds', async () => {
     const graph: CanvasGraph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     let currentGraph = graph;
     let revision = 7;
@@ -2646,9 +2706,10 @@ describe('AgentSessionsService', () => {
           nodes: [{ id: 'tmp-node', type: 'input.text', name: '故事需求', position: { x: 80, y: 80 }, config: { text: '三幕故事' } }],
         }, { threadId, turnId: 'director-turn', callId: 'create-1' });
         await director.input.toolHandler?.('canvas_finish', {}, { threadId, turnId: 'director-turn', callId: 'finish-1' });
-        return { turnId: 'director-turn', status: 'completed', text: message, error: null };
+        return { turnId: 'director-turn', status: 'interrupted', text: message, error: null };
       }),
       flushCollaborationEvents: vi.fn().mockResolvedValue(undefined),
+      interrupt: vi.fn().mockResolvedValue(true),
       detachThreadTree: vi.fn().mockResolvedValue(undefined),
       forgetThread: vi.fn().mockResolvedValue(undefined),
     };
@@ -2691,6 +2752,7 @@ describe('AgentSessionsService', () => {
     expect(session).toBe(queued);
     await expect(settled).resolves.toBe('completed');
     expect(store.fail).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'director-thread'));
     expect(store.applyOperations).toHaveBeenCalledOnce();
     expect(currentGraph.nodes).toHaveLength(1);
     expect(currentGraph.nodes[0]?.id).toBe('node-1');
