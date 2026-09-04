@@ -22,6 +22,11 @@ export interface AutoDlVideoInput {
   audioUrls: string[];
 }
 
+export interface AutoDlWaitOptions {
+  completedWithoutResultAt?: Date;
+  onCompletedWithoutResult?: (completedAt: Date) => Promise<void>;
+}
+
 type AutoDlEnvelope = {
   code?: unknown;
   msg?: unknown;
@@ -77,10 +82,23 @@ export class AutoDlService {
     return taskId;
   }
 
-  async waitForResult(apiToken: string, taskId: string, control: () => Promise<'run' | 'pause' | 'cancel' | 'lost'>): Promise<string> {
-    const deadline = Date.now() + this.config.getOrThrow('AUTODL_JOB_TIMEOUT_MS');
-    while (Date.now() < deadline) {
+  async waitForResult(
+    apiToken: string,
+    taskId: string,
+    control: () => Promise<'run' | 'pause' | 'cancel' | 'lost'>,
+    options: AutoDlWaitOptions = {},
+  ): Promise<string> {
+    const timeout = this.config.getOrThrow('AUTODL_JOB_TIMEOUT_MS');
+    const taskDeadline = Date.now() + timeout;
+    const recordedCompletion = options.completedWithoutResultAt;
+    let completedWithoutResultAt = recordedCompletion && Number.isFinite(recordedCompletion.getTime())
+      ? new Date(recordedCompletion)
+      : undefined;
+    let queried = false;
+    const deadline = () => completedWithoutResultAt ? completedWithoutResultAt.getTime() + timeout : taskDeadline;
+    while (!queried || Date.now() < deadline()) {
       if (await control() !== 'run') throw new Error('RUN_INTERRUPTED');
+      queried = true;
       let response: Response;
       try {
         response = await this.request(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`, {
@@ -88,6 +106,7 @@ export class AutoDlService {
         }, '查询视频任务');
       } catch (error) {
         if (!(error instanceof DomainError) || error.code !== 'AUTODL_UNREACHABLE') throw error;
+        if (Date.now() >= deadline()) break;
         await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
         continue;
       }
@@ -102,6 +121,11 @@ export class AutoDlService {
           && (!('type' in item) || (item as { type?: unknown }).type === 'video'),
         ));
         if (!video) {
+          if (!completedWithoutResultAt) {
+            completedWithoutResultAt = new Date();
+            await options.onCompletedWithoutResult?.(completedWithoutResultAt);
+          }
+          if (Date.now() >= deadline()) break;
           await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
           continue;
         }
@@ -115,7 +139,11 @@ export class AutoDlService {
       if (status !== 'QUEUED' && status !== 'RUNNING') {
         throw new DomainError('AUTODL_STATUS_UNKNOWN', `AutoDL 返回了未知任务状态：${status || '空'}`, HttpStatus.BAD_GATEWAY);
       }
+      if (Date.now() >= deadline()) break;
       await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
+    }
+    if (completedWithoutResultAt) {
+      throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务完成超过等待时限，仍未返回视频地址', HttpStatus.GATEWAY_TIMEOUT);
     }
     throw new DomainError('AUTODL_TASK_TIMEOUT', 'AutoDL 视频任务等待超时', HttpStatus.GATEWAY_TIMEOUT);
   }

@@ -85,6 +85,14 @@ function completedMediaDrawsFromOutput(output: unknown, fallback: number): numbe
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : fallback;
 }
 
+function autoDlCompletedAtFromOutput(output: unknown): Date | undefined {
+  if (!output || typeof output !== 'object' || Array.isArray(output) || !('_autoDlCompletedAt' in output)) return undefined;
+  const value = output._autoDlCompletedAt;
+  if (typeof value !== 'string') return undefined;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp) : undefined;
+}
+
 interface ComfyUiDrawSeedRecord {
   drawIndex: number;
   seeds: ComfyUiSeedValue[];
@@ -848,7 +856,22 @@ export class RunExecutorService {
             : undefined;
           if (recorded) tokenToUse = recorded;
         }
-        const resultUrl = await this.autoDl.waitForResult(tokenToUse, taskId, () => this.controlState(run.id, workerId));
+        const completedWithoutResultAt = autoDlCompletedAtFromOutput(state.output);
+        const resultUrl = await this.autoDl.waitForResult(tokenToUse, taskId, () => this.controlState(run.id, workerId), {
+          ...(completedWithoutResultAt ? { completedWithoutResultAt } : {}),
+          onCompletedWithoutResult: async (completedAt) => {
+            if (autoDlCompletedAtFromOutput(state.output)) return;
+            const currentOutput = state.output && typeof state.output === 'object' && !Array.isArray(state.output)
+              ? state.output as Record<string, unknown>
+              : {};
+            const pendingOutput = { ...currentOutput, _autoDlCompletedAt: completedAt.toISOString() };
+            await this.prisma.nodeRun.update({
+              where: { id: state.id },
+              data: { output: pendingOutput as Prisma.InputJsonValue, heartbeatAt: new Date() },
+            });
+            state.output = pendingOutput;
+          },
+        });
         assetBaseName ??= await this.generatedAssetBaseName(run.userId, node, providerPrompt);
         const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-autodl-output-'));
         const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);

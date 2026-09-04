@@ -51,6 +51,43 @@ describe('AutoDlService', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('records when a completed task first has no video result', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [] } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://1.1.1.1/video.mp4' }] } }), { status: 200 }));
+    const onCompletedWithoutResult = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('fetch', fetch);
+    const service = new AutoDlService(config() as never);
+
+    await expect(service.waitForResult('token', 'task-1', async () => 'run', { onCompletedWithoutResult })).resolves.toBe('https://1.1.1.1/video.mp4');
+    expect(onCompletedWithoutResult).toHaveBeenCalledOnce();
+    expect(onCompletedWithoutResult).toHaveBeenCalledWith(expect.any(Date));
+  });
+
+  it('queries an expired completed task once before marking its missing video as failed', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [] } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const service = new AutoDlService(config({ AUTODL_JOB_TIMEOUT_MS: 5 }) as never);
+
+    await expect(service.waitForResult('token', 'task-1', async () => 'run', {
+      completedWithoutResultAt: new Date(Date.now() - 10_000),
+    })).rejects.toMatchObject({ code: 'AUTODL_VIDEO_OUTPUT_MISSING' });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('accepts a late video returned by the one startup query after the deadline', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://1.1.1.1/video.mp4' }] },
+    }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const service = new AutoDlService(config({ AUTODL_JOB_TIMEOUT_MS: 5 }) as never);
+
+    await expect(service.waitForResult('token', 'task-1', async () => 'run', {
+      completedWithoutResultAt: new Date(Date.now() - 10_000),
+    })).resolves.toBe('https://1.1.1.1/video.mp4');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('retries a transient status-query network failure without losing the submitted task', async () => {
     const fetch = vi.fn()
       .mockRejectedValueOnce(new TypeError('fetch failed'))

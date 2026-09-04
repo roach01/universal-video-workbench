@@ -835,9 +835,18 @@ describe('RunExecutorService diagnostics', () => {
       storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
     };
     const autoDlConfig = { resolve: vi.fn().mockResolvedValue({ apiToken: 'token-1' }) };
+    const outputPendingSince = new Date('2026-09-04T09:25:25.668Z');
     const autoDl = {
       submit: vi.fn().mockResolvedValue('autodl-task-1'),
-      waitForResult: vi.fn().mockResolvedValue('https://cdn.example.com/result.mp4'),
+      waitForResult: vi.fn(async (
+        _token: string,
+        _taskId: string,
+        _control: () => Promise<string>,
+        options: { onCompletedWithoutResult: (completedAt: Date) => Promise<void> },
+      ) => {
+        await options.onCompletedWithoutResult(outputPendingSince);
+        return 'https://cdn.example.com/result.mp4';
+      }),
       downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 42 }),
     };
     const service = new RunExecutorService(
@@ -862,7 +871,15 @@ describe('RunExecutorService diagnostics', () => {
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
     expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', 'image-1');
-    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function));
+    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function), expect.objectContaining({
+      onCompletedWithoutResult: expect.any(Function),
+    }));
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'video-run' },
+      data: expect.objectContaining({
+        output: expect.objectContaining({ _autoDlToken: 'token-1', _autoDlCompletedAt: outputPendingSince.toISOString() }),
+      }),
+    }));
     expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({
       name: 'AutoDL 成片.mp4',
       metadata: expect.objectContaining({ autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'autodl-task-1' } }),
@@ -913,7 +930,7 @@ describe('RunExecutorService diagnostics', () => {
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
             { id: 'node-ambiguous', nodeId: 'video-ambiguous', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
-            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
+            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1', _autoDlCompletedAt: '2026-09-04T09:25:25.668Z' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
           ],
         }),
         findUnique: vi.fn(async () => ({ status: runStatus, workerId: runWorkerId, cancelRequestedAt: null })),
@@ -950,7 +967,9 @@ describe('RunExecutorService diagnostics', () => {
     await service.execute('run-ambiguous', 'worker-1');
 
     expect(autoDl.submit).toHaveBeenCalledOnce();
-    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'task-submitted', expect.any(Function));
+    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'task-submitted', expect.any(Function), expect.objectContaining({
+      completedWithoutResultAt: new Date('2026-09-04T09:25:25.668Z'),
+    }));
     expect(assets.storeGeneratedFile).toHaveBeenCalledOnce();
     expect(nodeRunUpdate).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'node-submitted' }, data: expect.objectContaining({ status: 'SUCCEEDED' }),
@@ -1028,7 +1047,7 @@ describe('RunExecutorService diagnostics', () => {
 
     expect(autoDl.submit).toHaveBeenCalledWith('token-rate-limited', expect.any(Object));
     expect(autoDl.submit).toHaveBeenCalledWith('token-backup', expect.any(Object));
-    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-backup', 'task-tok2', expect.any(Function));
+    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-backup', 'task-tok2', expect.any(Function), expect.any(Object));
     expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -1105,12 +1124,12 @@ describe('RunExecutorService diagnostics', () => {
 
     // Verify Draw 1 used token-A to submit and query progress
     expect(autoDl.submit).toHaveBeenNthCalledWith(1, 'token-A', expect.any(Object));
-    expect(autoDl.waitForResult).toHaveBeenNthCalledWith(1, 'token-A', 'task-A', expect.any(Function));
+    expect(autoDl.waitForResult).toHaveBeenNthCalledWith(1, 'token-A', 'task-A', expect.any(Function), expect.any(Object));
     expect(releaseA).toHaveBeenCalledTimes(1);
 
     // Verify Draw 2 used token-B to submit and query progress (load-balanced across draws, no token mixing!)
     expect(autoDl.submit).toHaveBeenNthCalledWith(2, 'token-B', expect.any(Object));
-    expect(autoDl.waitForResult).toHaveBeenNthCalledWith(2, 'token-B', 'task-B', expect.any(Function));
+    expect(autoDl.waitForResult).toHaveBeenNthCalledWith(2, 'token-B', 'task-B', expect.any(Function), expect.any(Object));
     expect(releaseB).toHaveBeenCalledTimes(1);
   });
 
