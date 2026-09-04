@@ -1,20 +1,28 @@
 import { hostname } from 'node:os';
 import '../config/environment.js';
-import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Interval } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import pLimit, { type LimitFunction } from 'p-limit';
 import { nanoid } from 'nanoid';
+import { AutoDlConfigService } from '../autodl-config/autodl-config.service.js';
+import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AutoDlService } from '../providers/autodl.service.js';
 import { readUpstreamRunDependencies, type UpstreamRunDependency } from '../runs/run-dependencies.js';
 import { RunExecutorService } from './run-executor.service.js';
 
 const scanInterval = Number(process.env.WORKER_SCAN_INTERVAL_MS || 1_000);
 const staleScanInterval = Math.max(Number(process.env.WORKER_HEARTBEAT_MS || 10_000), 5_000);
+const autoDlReconcileInterval = Math.max(Number(process.env.AUTODL_POLL_INTERVAL_MS || 5_000), 1_000);
 const activeNodeStatuses = new Set(['WAITING', 'SUBMITTING', 'RUNNING']);
 const activeRunStatuses = new Set(['QUEUED', 'RUNNING', 'PAUSED']);
+const autoDlOutputMissingCode = 'AUTODL_VIDEO_OUTPUT_MISSING';
+const autoDlOutputMissingMessage = 'AutoDL 任务成功，但没有返回视频地址';
+const autoDlOutputExpiredMessage = 'AutoDL 任务完成超过等待时限，仍未返回视频地址';
+const autoDlAttachmentRace = 'AUTODL_ATTACHMENT_RACE';
 
 type DependencyReadiness =
   | { state: 'ready'; dependencies: UpstreamRunDependency[] }
@@ -26,51 +34,211 @@ export class RunWorkerService implements OnApplicationBootstrap {
   private readonly workerId = `${hostname()}-${process.pid}-${nanoid(8)}`;
   private readonly limit: LimitFunction;
   private readonly inFlight = new Set<Promise<void>>();
+  private readonly expiredAutoDlChecks = new Set<string>();
   private scanning = false;
+  private reconcilingAutoDl = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly executor: RunExecutorService,
     private readonly config: ConfigService<Environment, true>,
+    @Optional() private readonly autoDlConfig?: AutoDlConfigService,
+    @Optional() private readonly autoDl?: AutoDlService,
   ) {
     this.limit = pLimit(config.getOrThrow('WORKER_CONCURRENCY'));
   }
 
   async onApplicationBootstrap(): Promise<void> {
-    await this.recoverAutoDlOutputMissingRuns();
+    await this.restoreRequeuedAutoDlOutputMissingRuns();
+    void this.reconcileAutoDlOutputMissingRuns().catch(() => undefined);
     await this.recoverStaleRuns();
   }
 
-  async recoverAutoDlOutputMissingRuns(): Promise<void> {
+  @Interval('autodl-output-reconciliation', autoDlReconcileInterval)
+  async reconcileAutoDlOutputMissingRuns(): Promise<void> {
+    if (this.reconcilingAutoDl || !this.autoDl || !this.autoDlConfig) return;
+    this.reconcilingAutoDl = true;
+    try {
+      if (!(await this.prisma.refresh())) return;
+      const candidates = await this.prisma.nodeRun.findMany({
+        where: {
+          provider: 'autodl',
+          status: 'FAILED',
+          errorCategory: autoDlOutputMissingCode,
+          providerTaskId: { not: null },
+          run: { status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
+        },
+        select: {
+          id: true,
+          runId: true,
+          attempt: true,
+          providerTaskId: true,
+          output: true,
+          finishedAt: true,
+          updatedAt: true,
+          run: { select: { status: true, attempt: true, userId: true } },
+        },
+      });
+      for (const candidate of candidates) {
+        const providerTaskId = candidate.providerTaskId;
+        if (!providerTaskId || candidate.attempt !== candidate.run.attempt) continue;
+        let output = candidate.output && typeof candidate.output === 'object' && !Array.isArray(candidate.output)
+          ? candidate.output as Record<string, unknown>
+          : {};
+        const recorded = typeof output._autoDlCompletedAt === 'string' ? Date.parse(output._autoDlCompletedAt) : Number.NaN;
+        const completedAt = Number.isFinite(recorded) ? new Date(recorded) : candidate.finishedAt ?? candidate.updatedAt;
+        if (!Number.isFinite(recorded)) {
+          output = { ...output, _autoDlCompletedAt: completedAt.toISOString() };
+          const marked = await this.prisma.nodeRun.updateMany({
+            where: { id: candidate.id, status: 'FAILED', errorCategory: autoDlOutputMissingCode },
+            data: { output: output as Prisma.InputJsonValue },
+          });
+          if (marked.count !== 1) continue;
+        }
+        const expired = Date.now() >= completedAt.getTime() + this.config.getOrThrow('AUTODL_JOB_TIMEOUT_MS');
+        if (expired && this.expiredAutoDlChecks.has(candidate.id)) continue;
+
+        const savedToken = typeof output._autoDlToken === 'string' && output._autoDlToken.trim() ? output._autoDlToken : undefined;
+        let release: (() => void) | undefined;
+        try {
+          let apiToken = savedToken;
+          if (!apiToken) {
+            const connection = await this.autoDlConfig.resolve(candidate.run.userId);
+            apiToken = connection.apiToken;
+            release = connection.release;
+          }
+          const result = await this.autoDl.queryResult(apiToken, providerTaskId);
+          if (result.state === 'ready') {
+            await this.queueAutoDlResultAttachment({
+              id: candidate.id,
+              runId: candidate.runId,
+              attempt: candidate.attempt,
+              providerTaskId,
+            }, output, result.url);
+            this.expiredAutoDlChecks.delete(candidate.id);
+          } else if (expired) {
+            await this.markAutoDlOutputExpired(candidate.id);
+          }
+        } catch (error) {
+          if (error instanceof DomainError && error.code === 'AUTODL_TASK_FAILED') {
+            await this.prisma.nodeRun.updateMany({
+              where: { id: candidate.id, status: 'FAILED', errorCategory: autoDlOutputMissingCode },
+              data: { errorCategory: error.code, errorMessage: error.message },
+            });
+          } else if (expired) {
+            await this.markAutoDlOutputExpired(candidate.id);
+          }
+        } finally {
+          release?.();
+        }
+      }
+    } finally {
+      this.reconcilingAutoDl = false;
+    }
+  }
+
+  async restoreRequeuedAutoDlOutputMissingRuns(): Promise<void> {
     if (!(await this.prisma.refresh())) return;
     const candidates = await this.prisma.nodeRun.findMany({
       where: {
         provider: 'autodl',
-        status: 'FAILED',
-        errorCategory: 'AUTODL_VIDEO_OUTPUT_MISSING',
+        status: 'RUNNING',
         providerTaskId: { not: null },
-        run: { status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
+        run: { status: { in: ['QUEUED', 'RUNNING'] } },
       },
       select: {
         id: true,
         runId: true,
         attempt: true,
         output: true,
-        finishedAt: true,
-        updatedAt: true,
-        run: { select: { status: true, attempt: true } },
+        run: {
+          select: {
+            attempt: true,
+            nodeRuns: {
+              select: { id: true, attempt: true, status: true, errorCategory: true, errorMessage: true },
+            },
+          },
+        },
       },
     });
     const grouped = new Map<string, typeof candidates>();
     for (const candidate of candidates) {
       if (candidate.attempt !== candidate.run.attempt) continue;
-      grouped.set(candidate.runId, [...(grouped.get(candidate.runId) ?? []), candidate]);
+      const output = candidate.output && typeof candidate.output === 'object' && !Array.isArray(candidate.output)
+        ? candidate.output as Record<string, unknown>
+        : {};
+      const completedAt = typeof output._autoDlCompletedAt === 'string' ? Date.parse(output._autoDlCompletedAt) : Number.NaN;
+      if (!Number.isFinite(completedAt)) continue;
+      const group = grouped.get(candidate.runId);
+      if (group) group.push(candidate);
+      else grouped.set(candidate.runId, [candidate]);
     }
     for (const [runId, nodes] of grouped) {
-      const attempt = nodes[0]!.attempt;
       await this.prisma.$transaction(async (transaction) => {
-        const claim = await transaction.run.updateMany({
-          where: { id: runId, attempt, status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
+        const restoredIds = new Set<string>();
+        for (const node of nodes) {
+          const output = node.output as Record<string, unknown>;
+          const finishedAt = new Date(Date.parse(output._autoDlCompletedAt as string));
+          const restored = await transaction.nodeRun.updateMany({
+            where: { id: node.id, status: 'RUNNING', provider: 'autodl', providerTaskId: { not: null } },
+            data: {
+              status: 'FAILED',
+              errorCategory: autoDlOutputMissingCode,
+              errorMessage: autoDlOutputMissingMessage,
+              startedAt: null,
+              finishedAt,
+              heartbeatAt: null,
+            },
+          });
+          if (restored.count === 1) restoredIds.add(node.id);
+        }
+        if (!restoredIds.size) return;
+        const attemptNodes = nodes[0]!.run.nodeRuns.filter((node) => node.attempt === nodes[0]!.attempt);
+        if (attemptNodes.some((node) => !restoredIds.has(node.id) && activeNodeStatuses.has(node.status))) return;
+        const firstReview = attemptNodes.find((node) => node.status === 'NEEDS_REVIEW');
+        const firstFailure = attemptNodes.find((node) => !restoredIds.has(node.id) && node.status === 'FAILED');
+        await transaction.run.updateMany({
+          where: { id: runId, attempt: nodes[0]!.attempt, status: { in: ['QUEUED', 'RUNNING'] } },
+          data: {
+            status: firstReview ? 'NEEDS_REVIEW' : 'FAILED',
+            progress: 100,
+            workerId: null,
+            heartbeatAt: null,
+            finishedAt: new Date(),
+            errorCategory: firstReview?.errorCategory ?? firstFailure?.errorCategory ?? autoDlOutputMissingCode,
+            errorMessage: firstReview?.errorMessage ?? firstFailure?.errorMessage ?? autoDlOutputMissingMessage,
+          },
+        });
+      });
+    }
+  }
+
+  private async queueAutoDlResultAttachment(
+    candidate: { id: string; runId: string; attempt: number; providerTaskId: string },
+    output: Record<string, unknown>,
+    resultUrl: string,
+  ): Promise<void> {
+    try {
+      await this.prisma.$transaction(async (transaction) => {
+        const nodeClaim = await transaction.nodeRun.updateMany({
+          where: {
+            id: candidate.id,
+            status: 'FAILED',
+            errorCategory: autoDlOutputMissingCode,
+            providerTaskId: candidate.providerTaskId,
+          },
+          data: {
+            status: 'WAITING',
+            output: { ...output, _autoDlResultUrl: resultUrl } as Prisma.InputJsonValue,
+            errorCategory: null,
+            errorMessage: null,
+            finishedAt: null,
+            heartbeatAt: null,
+          },
+        });
+        if (nodeClaim.count !== 1) return;
+        const runClaim = await transaction.run.updateMany({
+          where: { id: candidate.runId, attempt: candidate.attempt, status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
           data: {
             status: 'QUEUED',
             progress: 0,
@@ -82,31 +250,23 @@ export class RunWorkerService implements OnApplicationBootstrap {
             errorMessage: null,
           },
         });
-        if (claim.count !== 1) return;
-        for (const node of nodes) {
-          const currentOutput = node.output && typeof node.output === 'object' && !Array.isArray(node.output)
-            ? node.output as Record<string, unknown>
-            : {};
-          const recorded = typeof currentOutput._autoDlCompletedAt === 'string' ? Date.parse(currentOutput._autoDlCompletedAt) : Number.NaN;
-          const completedAt = Number.isFinite(recorded) ? new Date(recorded) : node.finishedAt ?? node.updatedAt;
-          await transaction.nodeRun.updateMany({
-            where: { id: node.id, status: 'FAILED', errorCategory: 'AUTODL_VIDEO_OUTPUT_MISSING' },
-            data: {
-              status: 'RUNNING',
-              output: { ...currentOutput, _autoDlCompletedAt: completedAt.toISOString() } as Prisma.InputJsonValue,
-              errorCategory: null,
-              errorMessage: null,
-              finishedAt: null,
-              heartbeatAt: null,
-            },
-          });
-        }
+        if (runClaim.count !== 1) throw new Error(autoDlAttachmentRace);
         await transaction.nodeRun.updateMany({
-          where: { runId, attempt, status: 'BLOCKED', errorCategory: 'UPSTREAM_NODE_FAILED' },
+          where: { runId: candidate.runId, attempt: candidate.attempt, status: 'BLOCKED', errorCategory: 'UPSTREAM_NODE_FAILED' },
           data: { status: 'WAITING', errorCategory: null, errorMessage: null, startedAt: null, finishedAt: null, heartbeatAt: null },
         });
       });
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== autoDlAttachmentRace) throw error;
     }
+  }
+
+  private async markAutoDlOutputExpired(nodeRunId: string): Promise<void> {
+    const marked = await this.prisma.nodeRun.updateMany({
+      where: { id: nodeRunId, status: 'FAILED', errorCategory: autoDlOutputMissingCode },
+      data: { errorMessage: autoDlOutputExpiredMessage },
+    });
+    if (marked.count === 1) this.expiredAutoDlChecks.add(nodeRunId);
   }
 
   @Interval('run-scan', scanInterval)

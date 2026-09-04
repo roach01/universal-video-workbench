@@ -93,6 +93,11 @@ function autoDlCompletedAtFromOutput(output: unknown): Date | undefined {
   return Number.isFinite(timestamp) ? new Date(timestamp) : undefined;
 }
 
+function autoDlResultUrlFromOutput(output: unknown): string | undefined {
+  if (!output || typeof output !== 'object' || Array.isArray(output) || !('_autoDlResultUrl' in output)) return undefined;
+  return typeof output._autoDlResultUrl === 'string' && output._autoDlResultUrl ? output._autoDlResultUrl : undefined;
+}
+
 interface ComfyUiDrawSeedRecord {
   drawIndex: number;
   seeds: ComfyUiSeedValue[];
@@ -856,8 +861,9 @@ export class RunExecutorService {
             : undefined;
           if (recorded) tokenToUse = recorded;
         }
+        const reconciledResultUrl = autoDlResultUrlFromOutput(state.output);
         const completedWithoutResultAt = autoDlCompletedAtFromOutput(state.output);
-        const resultUrl = await this.autoDl.waitForResult(tokenToUse, taskId, () => this.controlState(run.id, workerId), {
+        const resultUrl = reconciledResultUrl ?? await this.autoDl.waitForResult(tokenToUse, taskId, () => this.controlState(run.id, workerId), {
           ...(completedWithoutResultAt ? { completedWithoutResultAt } : {}),
           onCompletedWithoutResult: async (completedAt) => {
             if (autoDlCompletedAtFromOutput(state.output)) return;

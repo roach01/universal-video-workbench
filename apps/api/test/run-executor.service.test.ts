@@ -888,7 +888,7 @@ describe('RunExecutorService diagnostics', () => {
     expect(output).toEqual(expect.objectContaining({ kind: 'assets', assetIds: ['video-asset'], resolution: '768p' }));
   });
 
-  it('finishes already submitted siblings before moving an ambiguous AutoDL run to manual review', async () => {
+  it('attaches a reconciled AutoDL result without submitting or polling that task again', async () => {
     const videoConfig = {
       provider: 'autodl' as const,
       autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' as const,
@@ -907,12 +907,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     let runStatus = 'RUNNING';
     let runWorkerId: string | null = 'worker-1';
-    let resolveReviewRecorded!: () => void;
-    const reviewRecorded = new Promise<void>((resolve) => { resolveReviewRecorded = resolve; });
-    const nodeRunUpdate = vi.fn(async (input: { where: { id: string }; data: { status?: string } }) => {
-      if (input.where.id === 'node-ambiguous' && input.data.status === 'NEEDS_REVIEW') resolveReviewRecorded();
-      return {};
-    });
+    const nodeRunUpdate = vi.fn().mockResolvedValue({});
     const runUpdate = vi.fn(async (input: { data: { status?: string; workerId?: string | null } }) => {
       if (input.data.status) runStatus = input.data.status;
       if ('workerId' in input.data) runWorkerId = input.data.workerId ?? null;
@@ -930,7 +925,7 @@ describe('RunExecutorService diagnostics', () => {
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
             { id: 'node-ambiguous', nodeId: 'video-ambiguous', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
-            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1', _autoDlCompletedAt: '2026-09-04T09:25:25.668Z' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
+            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1', _autoDlCompletedAt: '2026-09-04T09:25:25.668Z', _autoDlResultUrl: 'https://cdn.example.com/result.mp4' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
           ],
         }),
         findUnique: vi.fn(async () => ({ status: runStatus, workerId: runWorkerId, cancelRequestedAt: null })),
@@ -951,11 +946,7 @@ describe('RunExecutorService diagnostics', () => {
     const autoDlConfig = { resolve: vi.fn().mockResolvedValue({ apiToken: 'token-1' }) };
     const autoDl = {
       submit: vi.fn().mockRejectedValue(new ProviderSubmissionUncertainError('AutoDL')),
-      waitForResult: vi.fn(async (_token: string, _taskId: string, control: () => Promise<string>) => {
-        await reviewRecorded;
-        if (await control() !== 'run') throw new Error('RUN_INTERRUPTED');
-        return 'https://cdn.example.com/result.mp4';
-      }),
+      waitForResult: vi.fn(),
       downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 42 }),
     };
     const service = new RunExecutorService(
@@ -967,9 +958,7 @@ describe('RunExecutorService diagnostics', () => {
     await service.execute('run-ambiguous', 'worker-1');
 
     expect(autoDl.submit).toHaveBeenCalledOnce();
-    expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'task-submitted', expect.any(Function), expect.objectContaining({
-      completedWithoutResultAt: new Date('2026-09-04T09:25:25.668Z'),
-    }));
+    expect(autoDl.waitForResult).not.toHaveBeenCalled();
     expect(assets.storeGeneratedFile).toHaveBeenCalledOnce();
     expect(nodeRunUpdate).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'node-submitted' }, data: expect.objectContaining({ status: 'SUCCEEDED' }),

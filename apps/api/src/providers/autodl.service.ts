@@ -27,6 +27,11 @@ export interface AutoDlWaitOptions {
   onCompletedWithoutResult?: (completedAt: Date) => Promise<void>;
 }
 
+export type AutoDlResultCheck =
+  | { state: 'pending' }
+  | { state: 'completed-without-result' }
+  | { state: 'ready'; url: string };
+
 type AutoDlEnvelope = {
   code?: unknown;
   msg?: unknown;
@@ -99,45 +104,22 @@ export class AutoDlService {
     while (!queried || Date.now() < deadline()) {
       if (await control() !== 'run') throw new Error('RUN_INTERRUPTED');
       queried = true;
-      let response: Response;
+      let result: AutoDlResultCheck;
       try {
-        response = await this.request(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`, {
-          method: 'GET', headers: this.headers(apiToken),
-        }, '查询视频任务');
+        result = await this.queryResult(apiToken, taskId);
       } catch (error) {
         if (!(error instanceof DomainError) || error.code !== 'AUTODL_UNREACHABLE') throw error;
         if (Date.now() >= deadline()) break;
         await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
         continue;
       }
-      if (!response.ok) throw await this.httpError(response, 'AUTODL_STATUS_QUERY_FAILED', '查询视频任务');
-      const body = await this.json(response, 'AUTODL_RESPONSE_INVALID');
-      if (body.code !== 'Success' || !body.data) throw new DomainError('AUTODL_RESPONSE_INVALID', 'AutoDL 状态响应格式不正确', HttpStatus.BAD_GATEWAY);
-      const status = typeof body.data.status === 'string' ? body.data.status.toUpperCase() : '';
-      if (status === 'SUCCESS' || status === 'COMPLETED') {
-        const results = Array.isArray(body.data.results) ? body.data.results : [];
-        const video = results.find((item): item is { url: string; type?: string } => Boolean(
-          item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
-          && (!('type' in item) || (item as { type?: unknown }).type === 'video'),
-        ));
-        if (!video) {
-          if (!completedWithoutResultAt) {
-            completedWithoutResultAt = new Date();
-            await options.onCompletedWithoutResult?.(completedWithoutResultAt);
-          }
-          if (Date.now() >= deadline()) break;
-          await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
-          continue;
+      if (result.state === 'ready') return result.url;
+      if (result.state === 'completed-without-result') {
+        if (!completedWithoutResultAt) {
+          completedWithoutResultAt = new Date();
+          await options.onCompletedWithoutResult?.(completedWithoutResultAt);
         }
-        await this.assertSafeResultUrl(video.url);
-        return video.url;
-      }
-      if (status === 'FAILED' || status === 'CANCELLED') {
-        const detail = typeof body.data.message === 'string' ? body.data.message : typeof body.msg === 'string' ? body.msg : '';
-        throw new DomainError('AUTODL_TASK_FAILED', `AutoDL 视频任务失败${detail ? `：${detail}` : ''}`, HttpStatus.BAD_GATEWAY);
-      }
-      if (status !== 'QUEUED' && status !== 'RUNNING') {
-        throw new DomainError('AUTODL_STATUS_UNKNOWN', `AutoDL 返回了未知任务状态：${status || '空'}`, HttpStatus.BAD_GATEWAY);
+        throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务成功，但没有返回视频地址', HttpStatus.BAD_GATEWAY);
       }
       if (Date.now() >= deadline()) break;
       await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
@@ -146,6 +128,32 @@ export class AutoDlService {
       throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务完成超过等待时限，仍未返回视频地址', HttpStatus.GATEWAY_TIMEOUT);
     }
     throw new DomainError('AUTODL_TASK_TIMEOUT', 'AutoDL 视频任务等待超时', HttpStatus.GATEWAY_TIMEOUT);
+  }
+
+  async queryResult(apiToken: string, taskId: string): Promise<AutoDlResultCheck> {
+    const response = await this.request(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`, {
+      method: 'GET', headers: this.headers(apiToken),
+    }, '查询视频任务');
+    if (!response.ok) throw await this.httpError(response, 'AUTODL_STATUS_QUERY_FAILED', '查询视频任务');
+    const body = await this.json(response, 'AUTODL_RESPONSE_INVALID');
+    if (body.code !== 'Success' || !body.data) throw new DomainError('AUTODL_RESPONSE_INVALID', 'AutoDL 状态响应格式不正确', HttpStatus.BAD_GATEWAY);
+    const status = typeof body.data.status === 'string' ? body.data.status.toUpperCase() : '';
+    if (status === 'SUCCESS' || status === 'COMPLETED') {
+      const results = Array.isArray(body.data.results) ? body.data.results : [];
+      const video = results.find((item): item is { url: string; type?: string } => Boolean(
+        item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
+        && (!('type' in item) || (item as { type?: unknown }).type === 'video'),
+      ));
+      if (!video) return { state: 'completed-without-result' };
+      await this.assertSafeResultUrl(video.url);
+      return { state: 'ready', url: video.url };
+    }
+    if (status === 'FAILED' || status === 'CANCELLED') {
+      const detail = typeof body.data.message === 'string' ? body.data.message : typeof body.msg === 'string' ? body.msg : '';
+      throw new DomainError('AUTODL_TASK_FAILED', `AutoDL 视频任务失败${detail ? `：${detail}` : ''}`, HttpStatus.BAD_GATEWAY);
+    }
+    if (status === 'QUEUED' || status === 'RUNNING') return { state: 'pending' };
+    throw new DomainError('AUTODL_STATUS_UNKNOWN', `AutoDL 返回了未知任务状态：${status || '空'}`, HttpStatus.BAD_GATEWAY);
   }
 
   async downloadToFile(url: string, filePath: string): Promise<{ mimeType: string; sizeBytes: number }> {
