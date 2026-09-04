@@ -51,6 +51,7 @@
     "@prisma/client-runtime-utils": "7.9.1",
     "@stable-canvas/comfyui-client": "1.5.9",
     "@uvb/contracts": "workspace:*",
+    "archiver": "8.0.0",
     "argon2": "0.45.1",
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
@@ -84,6 +85,7 @@
   },
   "devDependencies": {
     "@nestjs/testing": "11.2.1",
+    "@types/archiver": "8.0.0",
     "@types/cookie-parser": "1.4.10",
     "@types/express": "5.0.6",
     "@types/lodash-es": "4.17.12",

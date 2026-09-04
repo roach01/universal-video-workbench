@@ -154,6 +154,13 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     }
     if (/^assets\/asset-\d+\/url$/.test(path)) return route.fulfill({ json: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } });
     if (/^assets\/[^/]+\/download-url$/.test(path)) return route.fulfill({ json: { url: 'http://127.0.0.1:55100/mock-download/artifact' } });
+    if (path === 'runs/artifacts/archive' && request.method() === 'GET') {
+      return route.fulfill({
+        body: Buffer.from('zip-content'),
+        contentType: 'application/zip',
+        headers: { 'Content-Disposition': "attachment; filename*=UTF-8''%E9%BB%98%E8%AE%A4%E5%9C%BA%E6%99%AF-%E5%85%A8%E9%83%A8%E4%BA%A7%E7%89%A9.zip" },
+      });
+    }
     if (path === 'comfyui-configs' && request.method() === 'GET') return route.fulfill({ json: comfyUiConfigs });
     if (path === 'text-provider-configs' && request.method() === 'GET') return route.fulfill({ json: textProviderConfigs });
     if (path === 'image-provider-configs' && request.method() === 'GET') return route.fulfill({ json: [] });
@@ -252,6 +259,12 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.getByRole('button', { name: '创建并进入' }).click();
   await expect(page).toHaveURL(/\/projects\/project-2\/canvases\/canvas-project-2$/);
   await expect(page.getByText('第二项目', { exact: true })).toBeVisible();
+  const artifactDownload = page.getByRole('button', { name: '下载画布全部产物' });
+  await expect(artifactDownload).toBeVisible();
+  const archiveDownload = page.waitForEvent('download');
+  await artifactDownload.click();
+  expect((await archiveDownload).suggestedFilename()).toBe('默认场景-全部产物.zip');
+  await expect(page.getByText('产物压缩包已开始下载')).toBeVisible();
 
   await page.getByRole('link', { name: '返回项目列表' }).click();
   await page.getByRole('link', { name: '素材' }).click();
