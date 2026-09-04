@@ -18,12 +18,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const response = context.getResponse<Response>();
     const status = error instanceof HttpException ? error.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
     const domainError = error instanceof DomainError ? error : undefined;
+    const rawErrorCode = domainError?.code ?? (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : undefined);
+    const responseCommitted = response.headersSent || response.destroyed;
+    const clientDisconnected = responseCommitted && (rawErrorCode === 'ERR_STREAM_PREMATURE_CLOSE' || rawErrorCode === 'ECONNRESET');
     const message = error instanceof HttpException
       ? (typeof error.getResponse() === 'string' ? String(error.getResponse()) : (error.getResponse() as { message?: string }).message ?? error.message)
       : '服务器内部错误';
 
-    if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      const rawErrorCode = domainError?.code ?? (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : undefined);
+    if (status >= HttpStatus.INTERNAL_SERVER_ERROR && !clientDisconnected) {
       const errorCode = rawErrorCode?.slice(0, 64);
       const errorMessage = redactForLog(error instanceof Error ? error.message : String(error)).slice(0, 4_000);
       const errorStack = error instanceof Error && error.stack ? redactForLog(error.stack).slice(0, 20_000) : undefined;
@@ -39,6 +41,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
       }, errorStack);
     }
 
+    if (responseCommitted) return;
     response.status(status).json({
       code: domainError?.code ?? (status === 500 ? 'INTERNAL_ERROR' : 'HTTP_ERROR'),
       message,

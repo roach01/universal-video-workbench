@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
-import { mkdir, open, readFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { serverDatabaseConfigSchema, type ServerDatabaseConfig } from '@uvb/contracts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -10,6 +11,7 @@ import { runtimeSecretsPath, serverDataDirectory } from './config/environment.js
 
 const apiDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspaceDirectory = path.resolve(apiDirectory, '../..');
+const sqliteMigrationsDirectory = path.join(apiDirectory, 'prisma', 'providers', 'sqlite', 'migrations');
 
 export type MigrationRunner = (database: ServerDatabaseConfig, databaseUrl: string) => Promise<void>;
 
@@ -52,6 +54,7 @@ export async function deployConfiguredMigrations(
     const databaseFile = await open(databasePath, 'a');
     await databaseFile.close();
     databaseUrl = `file:${databasePath.replaceAll('\\', '/')}`;
+    if (await sqliteMigrationsAreCurrent(databasePath)) return database.kind;
   } else {
     databaseUrl = database.kind === 'mysql' && database.url.startsWith('mariadb://')
       ? `mysql://${database.url.slice('mariadb://'.length)}`
@@ -59,6 +62,28 @@ export async function deployConfiguredMigrations(
   }
   await runner(database, databaseUrl);
   return database.kind;
+}
+
+async function sqliteMigrationsAreCurrent(databasePath: string): Promise<boolean> {
+  let database: DatabaseSync | undefined;
+  try {
+    const migrationNames = (await readdir(sqliteMigrationsDirectory, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+    if (!migrationNames.length) return true;
+    database = new DatabaseSync(databasePath, { readOnly: true });
+    const migrationTable = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_prisma_migrations'").get();
+    if (!migrationTable) return false;
+    const rows = database.prepare(
+      'SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL',
+    ).all() as Array<{ migration_name: string }>;
+    const applied = new Set(rows.map((row) => row.migration_name));
+    return migrationNames.every((migrationName) => applied.has(migrationName));
+  } catch {
+    return false;
+  } finally {
+    database?.close();
+  }
 }
 
 export async function runPrismaMigrations(database: ServerDatabaseConfig, databaseUrl: string): Promise<void> {
