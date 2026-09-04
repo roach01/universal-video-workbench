@@ -373,6 +373,22 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText('镜头.mp4')).not.toBeInTheDocument();
   });
 
+  it('keeps a completed partial video visible while showing the later draw failure', () => {
+    const { container } = renderNode({
+      name: '两抽成片', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
+      config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1', generationCount: 2 }, summary: 'generate.video',
+      runtime: {
+        status: 'FAILED', input: { prompt: '镜头缓慢推进' }, output: { kind: 'assets', assetIds: ['video-output'], _completedDraws: 1 },
+        errorCategory: 'COMFYUI_STATUS_FAILED', errorMessage: '第二抽状态查询失败', diagnostic: null,
+        artifacts: [{ id: 'artifact-video', kind: 'VIDEO', name: '两抽成片-01.mp4', mimeType: 'video/mp4', assetId: 'video-output', url: 'https://r2.example/result.mp4' }],
+      },
+    });
+
+    expect(container.querySelector('video.video-player')).toBeInTheDocument();
+    expect(screen.getByText('部分完成')).toBeInTheDocument();
+    expect(screen.getByText('部分完成').closest('[title]')).toHaveAttribute('title', '第二抽状态查询失败');
+  });
+
   it('shows the concrete failure reason on the failed node', () => {
     renderNode({
           name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',

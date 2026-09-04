@@ -722,6 +722,58 @@ describe('RunExecutorService diagnostics', () => {
     expect(output).not.toHaveProperty('generatedName');
   });
 
+  it('keeps completed ComfyUI draw artifacts when a later draw fails', async () => {
+    const workflow = { '1': { class_type: 'RandomNoise', inputs: { noise_seed: 42 } }, '2': { class_type: 'SaveVideo', inputs: {} } };
+    const graph = {
+      nodes: [{ id: 'video-node', type: 'generate.video', name: '两抽成片', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '', generationCount: 2 } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-partial-video', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
+          inputSnapshot: { comfyUiConfigs: { 'cfg-1': { name: '本地工作站', serverUrl: 'http://127.0.0.1:8189', workflow } } },
+          canvasVersion: { graph },
+          nodeRuns: [{ id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: { findUnique: vi.fn().mockResolvedValue({
+        id: 'video-asset-1', sourceRunId: 'run-partial-video', kind: 'VIDEO', originalName: '两抽成片-01.mp4', mimeType: 'video/mp4', metadata: {},
+      }) },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const comfyUi = {
+      submitWithSeedInfo: vi.fn()
+        .mockResolvedValueOnce({ taskId: 'comfy-job-1', seeds: [] })
+        .mockResolvedValueOnce({ taskId: 'comfy-job-2', seeds: [] }),
+      waitForVideos: vi.fn()
+        .mockResolvedValueOnce([{ name: 'ComfyUI_00001.mp4', mimeType: 'video/mp4', sizeBytes: 42, saveTo: vi.fn().mockResolvedValue(undefined) }])
+        .mockRejectedValueOnce(new DomainError('COMFYUI_STATUS_FAILED', '第二抽状态查询失败', HttpStatus.BAD_GATEWAY)),
+    };
+    const assets = { storeGeneratedFile: vi.fn().mockResolvedValueOnce({ id: 'video-asset-1' }) };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
+      comfyUi as never,
+    );
+
+    await service.execute('run-partial-video', 'worker-1');
+
+    expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'video-run' },
+      data: expect.objectContaining({ status: 'FAILED', errorCategory: 'COMFYUI_STATUS_FAILED' }),
+    }));
+    expect(prisma.artifact.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      runId: 'run-partial-video', nodeRunId: 'video-run', assetId: 'video-asset-1', kind: 'VIDEO',
+    }) });
+  });
+
   it('runs an AutoDL H3 workflow with an inline local image reference and archives the result', async () => {
     const authoredPrompt = [
       'subject_definitions:',
