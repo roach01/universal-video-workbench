@@ -1,44 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requestCanvasArtifactArchive } from '../lib/assets';
 
-const { apiFetchMock } = vi.hoisted(() => ({ apiFetchMock: vi.fn() }));
+const { apiJsonMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn() }));
 
 vi.mock('../lib/api', () => ({
-  apiFetch: apiFetchMock,
-  apiJson: vi.fn(),
+  apiJson: apiJsonMock,
+  resolveApiUrl: (path: string) => `http://localhost:55000/api/v1/${path}`,
 }));
 
 describe('canvas artifact archive download', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
-    apiFetchMock.mockReset();
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:canvas-artifacts') });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    apiJsonMock.mockReset();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
-
-  it('uses the server filename and releases the object URL', async () => {
-    apiFetchMock.mockResolvedValue(new Response(new Blob(['zip']), {
-      headers: {
-        'content-disposition': "attachment; filename*=UTF-8''%E9%BB%98%E8%AE%A4%E5%9C%BA%E6%99%AF-%E5%85%A8%E9%83%A8%E4%BA%A7%E7%89%A9.zip",
-        'content-type': 'application/zip',
-      },
-    }));
+  it('starts a native browser download without buffering the ZIP as a Blob', async () => {
+    apiJsonMock.mockResolvedValue({ url: 'runs/artifacts/archive-download/signed-token', expiresIn: 300 });
+    let downloadedFrom = '';
     let downloadedAs = '';
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function captureDownload(this: HTMLAnchorElement) {
+      downloadedFrom = this.href;
       downloadedAs = this.download;
     });
 
     await requestCanvasArtifactArchive('canvas 1', '备用场景');
 
-    expect(apiFetchMock).toHaveBeenCalledWith('runs/artifacts/archive?canvasId=canvas%201');
-    expect(downloadedAs).toBe('默认场景-全部产物.zip');
-    expect(URL.createObjectURL).toHaveBeenCalledOnce();
-    vi.runAllTimers();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:canvas-artifacts');
+    expect(apiJsonMock).toHaveBeenCalledWith('runs/artifacts/archive-url?canvasId=canvas%201');
+    expect(downloadedFrom).toBe('http://localhost:55000/api/v1/runs/artifacts/archive-download/signed-token');
+    expect(downloadedAs).toBe('备用场景-全部产物.zip');
   });
 });

@@ -8,6 +8,11 @@ const client = ky.create({ prefix: `${baseUrl.replace(/\/$/, '')}/`, credentials
 const authPathsWithoutRefresh = new Set(['auth/login', 'auth/register', 'auth/refresh', 'auth/logout']);
 let refreshPromise: Promise<string | null> | null = null;
 
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${baseUrl}/${path.replace(/^\/+/, '')}`;
+}
+
 export class ApiClientError extends Error {
   constructor(public readonly error: ApiError, public readonly status: number) {
     super(error.message);

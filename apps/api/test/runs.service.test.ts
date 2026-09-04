@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { access, writeFile } from 'node:fs/promises';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import yauzl, { type Entry, type ZipFile } from 'yauzl';
 import { RunsService } from '../src/runs/runs.service.js';
@@ -764,6 +764,32 @@ describe('RunsService detail', () => {
     expect(prisma.canvas.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'canvas-1', deletedAt: null, project: { userId: 'user-1', deletedAt: null } },
     }));
+  });
+
+  it('owns an archive output failure while finalization is still running', async () => {
+    const createdAt = new Date('2026-09-04T03:41:07.000Z');
+    const graph = {
+      nodes: [{
+        id: 'text-node', type: 'generate.text', name: '分镜文案', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '写分镜' },
+        resultSnapshot: {
+          output: { kind: 'text', text: '第一镜：雨夜。' }, capturedAt: createdAt.toISOString(),
+          artifacts: [{ assetId: null, kind: 'TEXT', name: '分镜', mimeType: 'text/plain', textContent: '第一镜：雨夜。', jsonContent: null, createdAt: createdAt.toISOString() }],
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', name: '默认场景', graph }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]) },
+    };
+    const service = new RunsService(prisma as never, { materializeReadyAssets: vi.fn() } as never);
+    const prepared = await service.prepareCanvasArtifactArchive('user-1', 'canvas-1');
+    const failure = Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+    const destination = new Writable({
+      write(_chunk, _encoding, callback) { setImmediate(() => callback(failure)); },
+    });
+
+    await expect(prepared.writeTo(destination)).rejects.toBe(failure);
   });
 
   it('rejects archive download when the canvas has no visible artifacts', async () => {

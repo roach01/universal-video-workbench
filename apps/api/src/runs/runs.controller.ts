@@ -6,14 +6,26 @@ import { z } from 'zod';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.js';
 import { ZodValidationPipe } from '../common/zod-validation.pipe.js';
+import { CanvasArtifactArchiveTokenService } from './canvas-artifact-archive-token.service.js';
 import { RunsService } from './runs.service.js';
 
 const batchSchema = z.object({ projectId: z.string().min(1), canvasId: z.string().min(1).optional(), variables: z.array(z.record(z.string(), z.unknown())).min(1).max(100) });
 
+async function writeCanvasArtifactArchive(runs: RunsService, userId: string, canvasId: string, response: Response) {
+  const prepared = await runs.prepareCanvasArtifactArchive(userId, canvasId);
+  response.setHeader('Content-Type', 'application/zip');
+  response.setHeader('Content-Disposition', createContentDisposition(prepared.fileName));
+  response.setHeader('Cache-Control', 'private, no-store');
+  await prepared.writeTo(response);
+}
+
 @Controller()
 @UseGuards(JwtAuthGuard)
 export class RunsController {
-  constructor(private readonly runs: RunsService) {}
+  constructor(
+    private readonly runs: RunsService,
+    private readonly archiveTokens: CanvasArtifactArchiveTokenService,
+  ) {}
 
   @Post('runs')
   create(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(createRunInputSchema)) input: CreateRunInput) {
@@ -51,11 +63,15 @@ export class RunsController {
     @Query('canvasId', new ZodValidationPipe(z.string().min(1))) canvasId: string,
     @Res() response: Response,
   ) {
-    const prepared = await this.runs.prepareCanvasArtifactArchive(user.id, canvasId);
-    response.setHeader('Content-Type', 'application/zip');
-    response.setHeader('Content-Disposition', createContentDisposition(prepared.fileName));
-    response.setHeader('Cache-Control', 'private, no-store');
-    await prepared.writeTo(response);
+    await writeCanvasArtifactArchive(this.runs, user.id, canvasId, response);
+  }
+
+  @Get('runs/artifacts/archive-url')
+  createCanvasArtifactArchiveUrl(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('canvasId', new ZodValidationPipe(z.string().min(1))) canvasId: string,
+  ) {
+    return this.archiveTokens.issue(user.id, canvasId);
   }
 
   @Get('runs/:runId')
@@ -106,5 +122,19 @@ export class RunsController {
   @Post('batches/:batchId/cancel')
   cancelBatch(@CurrentUser() user: AuthenticatedUser, @Param('batchId') batchId: string) {
     return this.runs.cancelBatch(user.id, batchId);
+  }
+}
+
+@Controller()
+export class CanvasArtifactDownloadsController {
+  constructor(
+    private readonly runs: RunsService,
+    private readonly archiveTokens: CanvasArtifactArchiveTokenService,
+  ) {}
+
+  @Get('runs/artifacts/archive-download/:token')
+  async download(@Param('token') token: string, @Res() response: Response) {
+    const payload = this.archiveTokens.verify(token);
+    await writeCanvasArtifactArchive(this.runs, payload.userId, payload.canvasId, response);
   }
 }
