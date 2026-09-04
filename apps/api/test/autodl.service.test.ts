@@ -40,18 +40,18 @@ describe('AutoDlService', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps polling a completed task until its video result becomes available', async () => {
+  it('marks a completed task failed when its video URL is still missing', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [] } }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://1.1.1.1/video.mp4' }] } }), { status: 200 }));
     vi.stubGlobal('fetch', fetch);
     const service = new AutoDlService(config() as never);
 
-    await expect(service.waitForResult('token', 'task-1', async () => 'run')).resolves.toBe('https://1.1.1.1/video.mp4');
-    expect(fetch).toHaveBeenCalledTimes(2);
+    await expect(service.waitForResult('token', 'task-1', async () => 'run')).rejects.toMatchObject({ code: 'AUTODL_VIDEO_OUTPUT_MISSING' });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('records when a completed task first has no video result', async () => {
+  it('records when a completed task first has no video result before failing it', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [] } }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://1.1.1.1/video.mp4' }] } }), { status: 200 }));
@@ -59,9 +59,10 @@ describe('AutoDlService', () => {
     vi.stubGlobal('fetch', fetch);
     const service = new AutoDlService(config() as never);
 
-    await expect(service.waitForResult('token', 'task-1', async () => 'run', { onCompletedWithoutResult })).resolves.toBe('https://1.1.1.1/video.mp4');
+    await expect(service.waitForResult('token', 'task-1', async () => 'run', { onCompletedWithoutResult })).rejects.toMatchObject({ code: 'AUTODL_VIDEO_OUTPUT_MISSING' });
     expect(onCompletedWithoutResult).toHaveBeenCalledOnce();
     expect(onCompletedWithoutResult).toHaveBeenCalledWith(expect.any(Date));
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('queries an expired completed task once before marking its missing video as failed', async () => {
