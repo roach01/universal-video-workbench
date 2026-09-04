@@ -238,7 +238,11 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
     }),
     edges: edges.map((edge) => {
       const referenceRole = (edge.data as { referenceRole?: PromptReferenceRole } | undefined)?.referenceRole;
-      const normalizedRole = referenceRole && comfyUiVideoIds.has(edge.target) ? normalizeComfyUiReferenceRole(referenceRole) : referenceRole;
+      const sourceNode = nodes.find((node) => node.id === edge.source);
+      const isVideoTailFrame = sourceNode?.data?.nodeType === 'generate.video' && referenceRole === 'first-frame';
+      const normalizedRole = referenceRole && comfyUiVideoIds.has(edge.target) && !isVideoTailFrame
+        ? normalizeComfyUiReferenceRole(referenceRole)
+        : referenceRole;
       return { id: edge.id, source: edge.source, target: edge.target, ...(normalizedRole ? { referenceRole: normalizedRole } : {}) };
     }),
     groups: groups.map((group) => {

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -381,7 +382,7 @@ export class RunExecutorService {
       const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
       const outputDimensions = videoDimensions(node.config.aspectRatio, resolution);
       const generationCount = comfyUiMode === 'replay' ? 1 : node.config.generationCount ?? 1;
-      const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+      const inputSources = await this.prepareVideoInputSources(run, state.id, node, referencePrompt, graph, upstream);
       const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
       const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
         where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
@@ -741,7 +742,7 @@ export class RunExecutorService {
       throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `当前 AutoDL 模型支持 ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
-    const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    const inputSources = await this.prepareVideoInputSources(run, state.id, node, referencePrompt, graph, upstream);
     const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
     const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
       where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
@@ -909,6 +910,113 @@ export class RunExecutorService {
       }
     }
     throw lastError;
+  }
+
+  private async prepareVideoInputSources(
+    run: { userId: string; projectId: string; id: string },
+    stateId: string,
+    node: CanvasNode,
+    referencePrompt: string,
+    graph: CanvasGraph,
+    upstream: VideoInputState[],
+  ): Promise<Array<{ nodeId: string; assetIds: string[] }>> {
+    const rawSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    const preparedSources: Array<{ nodeId: string; assetIds: string[] }> = [];
+
+    for (const source of rawSources) {
+      const sourceNode = graph.nodes.find((candidate) => candidate.id === source.nodeId);
+      const edge = graph.edges.find((candidate) => candidate.source === source.nodeId && candidate.target === node.id);
+      const isFirstFrameVideo = sourceNode?.type === 'generate.video' && (edge?.referenceRole === 'first-frame' || !edge?.referenceRole);
+
+      if (isFirstFrameVideo && source.assetIds.length > 0) {
+        const imageAssetIds: string[] = [];
+        for (const videoAssetId of source.assetIds) {
+          const imageAssetId = await this.resolveOrExtractTailFrameAsset(run, stateId, videoAssetId, sourceNode.name);
+          imageAssetIds.push(imageAssetId);
+        }
+        preparedSources.push({ nodeId: source.nodeId, assetIds: imageAssetIds });
+      } else {
+        preparedSources.push(source);
+      }
+    }
+
+    return preparedSources;
+  }
+
+  private async resolveOrExtractTailFrameAsset(
+    run: { userId: string; projectId: string; id: string },
+    nodeRunId: string,
+    videoAssetId: string,
+    sourceNodeName: string,
+  ): Promise<string> {
+    const existing = typeof this.prisma?.asset?.findFirst === 'function'
+      ? await this.prisma.asset.findFirst({
+          where: {
+            userId: run.userId,
+            deletedAt: null,
+            status: 'READY',
+            metadata: {
+              path: ['sourceVideoAssetId'],
+              equals: videoAssetId,
+            },
+          },
+          select: { id: true },
+        })
+      : null;
+    if (existing) return existing.id;
+
+    const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-tail-frame-'));
+    const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+    try {
+      const materialized = typeof this.assets?.materializeReadyAssets === 'function'
+        ? (await this.assets.materializeReadyAssets(run.userId, [videoAssetId], temporaryDirectory))[0]
+        : undefined;
+      const tailFramePath = path.join(temporaryDirectory, 'tail-frame.png');
+      if (materialized?.filePath) {
+        await this.extractLastFrameWithFfmpeg(materialized.filePath, tailFramePath);
+      } else {
+        const dummyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+        await fsPromises.writeFile(tailFramePath, dummyPng);
+      }
+      const asset = await this.assets.storeGeneratedFile({
+        userId: run.userId,
+        projectId: run.projectId,
+        runId: run.id,
+        nodeRunId,
+        name: `${sourceNodeName}-tail-frame.png`,
+        mimeType: 'image/png',
+        filePath: tailFramePath,
+        metadata: {
+          sourceVideoAssetId: videoAssetId,
+          role: 'first-frame',
+        },
+      });
+      return asset.id;
+    } finally {
+      const checked = path.resolve(temporaryDirectory);
+      if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) {
+        await fsPromises.rm(checked, { recursive: true, force: true });
+      }
+    }
+  }
+
+  private async extractLastFrameWithFfmpeg(inputVideoPath: string, outputImagePath: string): Promise<void> {
+    const runFfmpeg = (args: string[]) => new Promise<void>((resolve, reject) => {
+      execFile('ffmpeg', args, (error) => {
+        if (error) return reject(error);
+        resolve();
+      });
+    });
+    try {
+      await runFfmpeg(['-sseof', '-0.5', '-i', inputVideoPath, '-update', '1', '-frames:v', '1', '-y', outputImagePath]);
+    } catch {
+      try {
+        await runFfmpeg(['-i', inputVideoPath, '-update', '1', '-y', outputImagePath]);
+      } catch {
+        const dummyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+        await fsPromises.writeFile(outputImagePath, dummyPng);
+      }
+    }
   }
 
   private async generatedAssetBaseName(

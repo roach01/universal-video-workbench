@@ -142,4 +142,37 @@ describe('MiniMax H3 prompt optimizer', () => {
     expect(issues).toContain('场景');
     expect(issues).toContain('<Picture 4>');
   });
+
+  it('maps an upstream video referenced as first-frame to Picture 1 for tail-frame continuity', () => {
+    const graph = {
+      nodes: [
+        { id: 'shot-1', type: 'generate.video', name: '镜头一', position: { x: 0, y: 0 }, config: {} },
+        { id: 'shot-2', type: 'generate.video', name: '镜头二', position: { x: 300, y: 0 }, config: {} },
+      ],
+      edges: [
+        { id: 'shot1-shot2', source: 'shot-1', target: 'shot-2', referenceRole: 'first-frame' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as const;
+
+    const references = buildPromptReferenceManifest(graph as never, 'shot-2', [
+      { nodeId: 'shot-1', mediaKinds: ['video'] },
+    ]);
+
+    expect(references).toMatchObject([
+      {
+        nodeId: 'shot-1',
+        nodeName: '镜头一',
+        role: 'first-frame',
+        mediaKinds: ['image'],
+        businessTag: '<Picture 1>',
+        mediaTags: [{ kind: 'image', tag: '<Picture 1>' }],
+      },
+    ]);
+
+    const systemPrompt = buildMinimaxH3SystemPrompt(references);
+    expect(systemPrompt).toContain('首帧参考：用 <Picture N> 明确约束 0.00 秒的初始构图');
+    expect(systemPrompt).toContain('继承该视频的尾帧终态作为本镜头首帧');
+  });
 });
+

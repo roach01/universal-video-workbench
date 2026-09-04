@@ -162,7 +162,7 @@ const canvasCreateDescription = [
   '短剧/MV 视频是全能参考节点。先判断关键帧是否必要：动作、走位或运镜主导的镜头默认不建关键帧，视频直接使用最少的人物穿装与场景锚点；只有精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才创建 shot.keyframe。不要把锚点的制作来源递归接入视频。sourceNodeId 只能生成一种共享来源，其余来源可显式连接，也可由节点引用触发服务端补边。',
   '每个视频默认只使用 1–3 张图片输入，最多 4 张。使用关键帧时，不再重复接入已由关键帧可靠承载的场景、构图和道具状态，只额外保留关键帧无法可靠锁定的人物身份素材。直接参考的 generate.image 必须 generationCount=1；已有节点含多个候选输出时，先用单一 assetId 创建 asset.reference 再接入视频。',
   '每个视频输入都必须同时写成富文本 @ 引用。{{node:节点ID}} 绑定画布节点，但不定义 MiniMax H3 编号，也不决定 Provider 输入顺序；服务端会把连线来源规范成可见的 @节点。',
-  'MiniMax H3 的每条输入边都设置 referenceRole。当前 ComfyUI 视频统一使用全能参考：人物、服装、物件用 subject，场景用 scene，关键画面与构图用 keyframe，动作视频用 motion，声音用 audio；不得使用 first-frame 或 last-frame。',
+  'MiniMax H3 的每条输入边都设置 referenceRole。当前 ComfyUI 视频使用全能参考：人物、服装、物件用 subject，场景用 scene，关键画面与构图用 keyframe，动作视频用 motion，声音用 audio；静态图片不得使用 first-frame 或 last-frame。特别地：当引用上游视频节点时，支持且推荐使用 referenceRole: "first-frame" 将上游视频的尾帧终态作为本视频的首帧，以此实现镜头间精准的动作与画面连续性，避免冗余的静态关键帧。',
   '每个 generate.video 的图片输入按工作流实际素材顺序获得 <Picture N>。可复用人物、服装、物件、场景和风格还获得 <Subject M>，并写明 <Subject M> is ... derived from <Picture N>；每个 {{node:节点ID}} 必须与该节点全部 Subject/Picture 标签写在同一行，不能把所有 token 集中到单独的“参考画布节点”行。@ 顺序不会改变 Picture、Video、Audio 编号。',
   '项目与场景共用约束由 production 上下文继承；节点原始提示词只写本节点差异，不要复制视觉、镜头、声音或质量常量。',
   '只有 referenceRole=style 的输入能定义画风，其他参考只继承人物身份、服装、物件结构或场景布局，不继承原图画风。每镜只使用一个主运镜，或明确固定机位。',
@@ -183,7 +183,7 @@ const canvasGroupDescription = [
   '节点 position 相对分组左上角；connection 两端可以引用本次调用的临时 ID 或既有真实 ID。',
   '每个 shot.video 或 camera.preview 只连接本段真正需要的直接参考；关键帧按需连接，不要递归连接关键帧或穿搭锚点背后的制作来源。动作、走位或运镜主导的镜头默认直接连接最少的人物穿装与场景锚点。',
   '生产视频一次只能创建一个生成片段，即最多一个 shot.video/camera.preview，并可按需附带最多一个 shot.keyframe；不要在同一组里批量塞入多镜。',
-  '每条 connection 必须包含 referenceRole。当前 ComfyUI 的准确结构：{"source":"tmp-keyframe","target":"tmp-video","referenceRole":"keyframe"}；人物、服装和物件用 subject，场景用 scene，不得使用 first-frame 或 last-frame。',
+  '每条 connection 必须包含 referenceRole。当前 ComfyUI 的准确结构：{"source":"tmp-keyframe","target":"tmp-video","referenceRole":"keyframe"}；人物、服装和物件用 subject，场景用 scene，静态图片不得使用 first-frame 或 last-frame；但当连接上游视频节点以继承尾帧作为首帧时，允许且推荐使用 {"source":"上一镜视频ID","target":"当前视频ID","referenceRole":"first-frame"}。',
   '同一份视频提示词同时保存完整画布绑定和 H3 语义。Subject 示例：“{{node:anchor-id}} <Subject 1> 是固定人物，derived from <Picture 1>。”关键画面示例：“{{node:tmp-keyframe}} <Picture 2> 作为本镜整体构图与视觉状态参考，不绑定起始或结束时刻。”每个 token 与对应的全部标签必须在同一行；Picture 编号按工作流实际素材输入顺序，而不是 token 顺序。',
   '项目与场景共用约束由 production 上下文继承；组只保存真实共享变量，节点只保存本节点构图、动作、机位、节拍、表演或对白等差异。非 style 参考不得改变画风。',
   'config.prompt 必须等于 config.content.template；config.content.mentions 列出每个引用节点；config.content.html 为每个 token 保存匹配的 mention span。服务端会把所有字段中的临时 ID 规范成真实 ID。',
@@ -2241,6 +2241,7 @@ export class AgentSessionsService {
       const edges = incomingEdges.get(video.id) ?? [];
       const directIds = new Set(edges.map((edge) => edge.source));
       const directImages = graph.nodes.filter((node) => directIds.has(node.id) && (node.type === 'generate.image' || node.type === 'asset.reference'));
+      const directVideos = graph.nodes.filter((node) => directIds.has(node.id) && node.type === 'generate.video');
       const comfyUiOmniReference = video.config.provider === 'comfyui' || video.config.provider === 'autodl';
       const expectedRole = (node: CanvasGraph['nodes'][number]) => node.type === 'generate.image'
         ? node.config.productionRole === 'shot.keyframe' ? (comfyUiOmniReference ? 'keyframe' : 'first-frame')
@@ -2266,6 +2267,12 @@ export class AgentSessionsService {
         const subjectNumber = subjectNodes.indexOf(node) + 1;
         if (subjectNumber > 0 && (!bindingLine.includes(`<Subject ${subjectNumber}>`) || !bindingLine.includes(`derived from <Picture ${pictureNumber}>`))) {
           issues.push(`${node.name} 应写为 <Subject ${subjectNumber}> derived from <Picture ${pictureNumber}>`);
+        }
+      }
+      for (const node of directVideos) {
+        const edgeRole = edges.find((edge) => edge.source === node.id)?.referenceRole;
+        if (edgeRole && !['first-frame', 'motion', 'reference'].includes(edgeRole)) {
+          issues.push(`${node.name} 作为视频引用的 referenceRole 应为 first-frame、motion 或 reference，当前为 ${edgeRole}`);
         }
       }
       const missingSections = h3Sections.filter((section) => !new RegExp(`(?:^|\\n)${section}\\s*:`, 'i').test(template));
@@ -2927,11 +2934,11 @@ export class AgentSessionsService {
       '先评估用户已有参考素材，再规划一致性资产。已有 asset.reference 足以固定人物身份时，直接把它作为 subject 身份来源连入人物穿最终服装的正侧背三视图（character-costume.turnaround），不要重复生成人物基础三视图；只有没有可用人物参考时才创建 character.turnaround。穿搭锚点要结合剧情实际场景、服装和随身物件。简单场景可用一个 scene.anchor，复杂场景按空间区域、关键交互区或状态变化拆成多个 scene.anchor。凡是跨镜复用、推动剧情、被人物拿取/插拔/开关、会改变状态、需要特写或其结构错误会破坏动作的物品与装置，都创建独立 prop.turnaround；会变化的道具提示词必须同时定义状态 0、状态 1、触发动作、固定结构和手持尺度。只属于布景且无人交互的物品留在 scene.anchor，不滥建锚点。每项使用稳定 continuityKey。',
       '生产前先锁定视觉风格、镜头语言、声音基线、质量规则和禁用项，并写入 project 制作常量；地点、GEO、灯光、轴线、环境声和地点人物按空间写入 scene.locations。编译器只注入节点或组所选地点，不要复制到每个节点原始提示词。只有 referenceRole=style 的输入可以定义画风，其他参考不转移来源画风。',
       '每个关键帧把本镜构图、人物状态、首帧调度等差异写入 node；每个视频或预览把动作、节拍、机位、表演、对白与声音写入 node。确有多个节点共享同一组变量时才写 group。每镜只有一个主运镜或明确固定机位，禁止无动机环绕、变焦、甩镜和跳轴。',
-      '再做镜头：先判断关键帧是否必要。动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe，shot.video 直接连接最少的人物穿装与场景锚点；精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才建关键帧。关键帧存在时用 continuityKeys 记录其制作锚点，但视频不重复连接关键帧已经可靠承载的场景、构图和道具状态，只保留必要身份素材。复杂且 Provider 支持的运镜可按需使用 motion 参考；camera.preview 不是 motion 输入。',
+      '再做镜头：先判断关键帧是否必要。动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe，shot.video 直接连接最少的人物穿装与场景锚点；若需严格承接上一镜头的动作、姿态或空间终态，可直接引用上一镜视频节点并设置 referenceRole="first-frame"，系统会自动提取上一镜尾帧作为本镜首帧并注入连续性提示词与尾帧承接约束，无需额外创建静态 shot.keyframe；精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才建关键帧。关键帧存在时用 continuityKeys 记录其制作锚点，但视频不重复连接关键帧已经可靠承载的场景、构图和道具状态，只保留必要身份素材。复杂且 Provider 支持的运镜可按需使用 motion 参考；camera.preview 不是 motion 输入。',
       '节点名称和图片提示词默认使用中文；MiniMax H3 视频的六段字段名、镜头和动作结构使用清晰英文，对白保留原语言。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 token、content.mentions 和生产变量自动补齐缺失连线，但你仍应提交正确引用与 referenceRole。',
       gptImage2PromptPolicy,
       '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',
-      '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。当前 ComfyUI 不区分首帧和尾帧，人物、服装和物件用 subject，场景用 scene，关键画面与构图统一用 keyframe，动作视频用 motion，声音用 audio；严禁 first-frame 和 last-frame。',
+      '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。当前 ComfyUI 对静态图片不区分首帧和尾帧，人物、服装和物件用 subject，场景用 scene，关键画面与构图统一用 keyframe，动作视频用 motion，声音用 audio，静态图片严禁 first-frame 和 last-frame；但当引用上游视频节点作为首帧来源时，允许且推荐使用 referenceRole: "first-frame" 继承其尾帧作为首帧。',
       'MiniMax H3 视频工作流中的每个实际图片素材按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关；一个上游节点的多个输出会占用多个 Picture 槽位，所以直接参考前必须先选定单一素材。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“{{node:节点ID}} <Subject N> is ... derived from <Picture N>”；每个 token 与该节点全部标签必须独占一行，不能把 token 集中在共享参考行。两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
       '多参考 H3 的节点局部提示词依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。六段字段名以及镜头、动作、物理反应使用清晰英文，对白保留原语言。detailed_description 必须先写 0 秒已经成立的地点、站位、朝向、手中物与动静状态，再用连续、不重叠的时间段覆盖 config.durationSeconds，最后约 0.5 秒保持稳定终态；按已选 MV/短剧结构使用连续镜头或有动机的 multi-shot，每个内部镜头只设一个主运镜。5–8 秒单动作通常一镜，10 秒以上必须至少包含两个连续因果节拍或 2–3 个明确标时切镜；不得补前史、建立镜头、无动机蒙太奇或其他地点转场。视觉风格与镜头语言基线由编译器注入，不在节点原始提示词中重复；retention_analysis 说明非 style 参考不转移原图画风。全能参考的 <Picture N> 不绑定具体时间，静态图片不是动作或运镜参考，只有 <Video N> motion 引用才提供时间运动参考。',
       '静态关键帧只提供构图与视觉状态，不自动等于视频首帧。0 秒状态以节点 productionContext.firstFrameBlocking 为准：先写动作开始前或上一镜 END_STATE 已经成立的静止/承接状态，再发生本镜动作；只有明确承接上一镜惯性时才允许从运动中开始。',

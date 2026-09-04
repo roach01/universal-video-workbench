@@ -55,22 +55,28 @@ export function buildPromptReferenceManifest(
   return graph.nodes.flatMap((node) => {
     const source = sourceByNodeId.get(node.id);
     if (!source) return [];
+    const targetNode = graph.nodes.find((candidate) => candidate.id === targetNodeId);
     const inferredRole: PromptReferenceRole = source.mediaKinds.includes('image') || node.type === 'generate.image'
       ? 'subject'
       : source.mediaKinds.includes('video') || node.type === 'generate.video'
-        ? 'motion'
+        ? (targetNode?.type === 'generate.video' ? 'first-frame' : 'motion')
         : source.mediaKinds.includes('audio')
           ? 'audio'
           : node.type === 'asset.reference'
             ? 'reference'
             : 'context';
     const role = referenceRoleOnPath(node.id, targetNodeId, graph) ?? configuredRoles[node.id] ?? inferredRole;
-    const media = source.media?.length ? source.media : source.mediaKinds.map((kind) => ({ kind }));
+    const isVideoFirstFrame = (source.mediaKinds.includes('video') || node.type === 'generate.video') && role === 'first-frame';
+    const effectiveMediaKinds = isVideoFirstFrame ? ['image' as const] : source.mediaKinds;
+    const media = source.media?.length
+      ? source.media
+      : effectiveMediaKinds.map((kind) => ({ kind }));
     const mediaTags = media.map((item) => {
-      const tag = item.kind === 'image' ? `<Picture ${++pictureIndex}>`
+      const isImage = item.kind === 'image' || isVideoFirstFrame;
+      const tag = isImage ? `<Picture ${++pictureIndex}>`
         : item.kind === 'video' ? `<Video ${++videoIndex}>`
           : `<Audio ${++audioIndex}>`;
-      return { ...item, tag };
+      return { ...item, kind: isImage ? ('image' as const) : item.kind, tag };
     });
     const reusableSubject = ['subject', 'scene', 'style'].includes(role) && mediaTags.length > 0;
     const subjectTag = reusableSubject ? `<Subject ${++subjectIndex}>` : undefined;
@@ -80,7 +86,7 @@ export function buildPromptReferenceManifest(
       nodeId: node.id,
       nodeName: node.name,
       nodeType: node.type,
-      mediaKinds: source.mediaKinds,
+      mediaKinds: effectiveMediaKinds,
       role,
       mediaTags,
       ...(subjectTag ? { subjectTag } : {}),
@@ -185,7 +191,7 @@ export function minimaxH3ReferenceBindingIssues(
 const roleInstructions: Record<PromptReferenceRole, string> = {
   context: '文字上下文：吸收需求，但引用其内容时仍保留对应 node token。',
   subject: '人物/主体参考：先按工作流输入获得 <Picture N>，再用 <Subject N> 锁定身份、外观、服装或物体特征并声明来源；不得把它写成首帧、关键帧或 0.00 秒画面。',
-  'first-frame': '首帧参考：用 <Picture N> 明确约束 0.00 秒的初始构图。',
+  'first-frame': '首帧参考：用 <Picture N> 明确约束 0.00 秒的初始构图。当来源为上游视频节点时，代表继承该视频的尾帧终态作为本镜头首帧。',
   'last-frame': '尾帧参考：用 <Picture N> 明确约束视频结束时的最终构图。',
   keyframe: '关键帧参考：用 <Picture N> 锁定指定时刻或镜头构图；只有它确实是起始画面时才写 0.00 秒。',
   style: '风格参考：从对应 <Picture N> 定义可复用 <Subject N>，只继承视觉风格、色彩、光线和质感，不锁定为首帧。',
@@ -202,7 +208,10 @@ export function buildMinimaxH3SystemPrompt(
 ): string {
   const omniReference = options.referenceMode === 'omni-reference';
   const effectiveReferences = omniReference
-    ? references.map((reference) => ({ ...reference, role: normalizeComfyUiReferenceRole(reference.role) }))
+    ? references.map((reference) => {
+        const isVideoFirstFrame = (reference.nodeType === 'generate.video' || reference.mediaKinds.includes('video')) && reference.role === 'first-frame';
+        return isVideoFirstFrame ? reference : { ...reference, role: normalizeComfyUiReferenceRole(reference.role) };
+      })
     : references;
   const roles = [...new Set(effectiveReferences.map((reference) => reference.role))]
     .map((role) => `- ${role}: ${omniReference && role === 'keyframe'
@@ -225,7 +234,7 @@ export function buildMinimaxH3SystemPrompt(
     '- 最后约 0.5 秒保持可辨识的稳定终态，便于剪辑；不得把尚未发生的前史补成视频开头。',
     '- 静态图片只约束其声明的人物、物件、场景或构图事实，不提供动作过程或运镜；只有 <Video N> motion 引用才能作为时间运动参考。',
     omniReference
-      ? '- 当前是 ComfyUI 全能参考模式，AutoDL 多参考也遵循同一规则：有图片时一律按 Ref2VA / 多参考编写；所有图片都是平等的参考输入，不存在首帧或尾帧插槽。'
+      ? '- 当前是 ComfyUI 全能参考模式，AutoDL 多参考也遵循同一规则：有图片时一律按 Ref2VA / 多参考编写；所有静态图片都是平等的参考输入，不存在首帧或尾帧插槽；但若引用上游视频作为 first-frame 首帧，则代表承接其尾帧终态作为当前镜头的起始画面。'
       : '- 只有文字上下文时按 T2VA 编写；存在 subject/style/scene/reference 图片且没有 first-frame 时按 Ref2VA 编写；只有显式 first-frame 才按 I2VA 编写。不要在正文前打印模式名称。',
     '- Ref2VA / 多参考必须依次使用 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music 六个字段，不要附加字段解释。',
     ...(constraints ? [
@@ -246,10 +255,11 @@ export function buildMinimaxH3SystemPrompt(
     '- 对带 subjectTag 的引用，在 subject_definitions 中使用“<Subject N> is ... derived from <Picture N>”结构；如果来源是视频或音频，则改用清单给出的 <Video N> 或 <Audio N>。不要把 Subject 编号当作媒体输入编号。',
     '- 使用某个引用时必须逐字保留它的 token，并紧挨清单给出的 subjectTag 与 mediaTags；不得自行重新编号或编造 token。',
     ...(omniReference ? [
-      '- 不得输出 I2VA，也不得将任何图片声明为起始画面、结束画面或与具体时刻对齐。',
+      '- 对于静态图片，不得输出 I2VA，也不得将任何图片声明为起始画面、结束画面或与具体时刻对齐。',
       '- keyframe 只表示不绑定时间的画面构图参考；动作仍须描述清楚初始状态、连续变化和最终状态。',
+      '- 若存在来自上游视频的 first-frame 引用，必须在 0.00 秒声明对齐并承接该上游视频尾帧的终态（包含主体位置、姿态与构图连续）。',
     ] : [
-      '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.',
+      '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.（若引用来源为上游视频，该 Picture 代表上游视频的尾帧终态，必须承接其终态作为首帧）。',
       '- first-frame 与 last-frame 同时存在时，先声明 Picture 1 对齐 0.00 秒、尾帧 Picture N 对齐视频结束时刻，再描述连续过渡。',
       '- 没有 first-frame 角色时，禁止输出 I2VA、0.00 seconds、opening frame fully references 或其他首帧锚点。',
     ]),

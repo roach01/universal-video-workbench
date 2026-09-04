@@ -300,21 +300,42 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
   const legacyReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, PromptReferenceRole>;
-  const referenceKind = (item: WorkflowNode) => item.data.previewAsset?.kind ?? item.data.output?.kind;
-  const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
+  const referenceKind = (item: WorkflowNode) => {
+    if (item.data.nodeType === 'generate.video') return 'video';
+    if (item.data.nodeType === 'generate.image') return 'image';
+    return item.data.previewAsset?.kind ?? item.data.output?.kind;
+  };
+  const defaultReferenceRole = (item: WorkflowNode) => {
+    const kind = referenceKind(item);
+    if (kind === 'image') return 'subject';
+    if (kind === 'video') return node.data.nodeType === 'generate.video' ? 'first-frame' : 'motion';
+    if (kind === 'audio') return 'audio';
+    return 'context';
+  };
   const selectedReferenceRole = (item: WorkflowNode) => {
     const role = referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item);
+    if (referenceKind(item) === 'video' && role === 'first-frame') return 'first-frame';
     return isComfyUiOmniReference ? normalizeComfyUiReferenceRole(role) : role;
   };
-  const referenceRoleOptions = (item: WorkflowNode) => referenceKind(item) === 'image'
-    ? isComfyUiOmniReference
-      ? [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'keyframe', label: '画面 / 构图' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
-      : [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '关键帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
-    : referenceKind(item) === 'video'
-      ? [{ value: 'motion', label: '动作参考' }, { value: 'reference', label: '普通参考' }]
-      : referenceKind(item) === 'audio'
-        ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
-        : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
+  const referenceRoleOptions = (item: WorkflowNode) => {
+    const kind = referenceKind(item);
+    if (kind === 'image') {
+      return isComfyUiOmniReference
+        ? [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'keyframe', label: '画面 / 构图' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
+        : [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '关键帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }];
+    }
+    if (kind === 'video') {
+      return [
+        { value: 'first-frame', label: '首帧（上一镜尾帧）' },
+        { value: 'motion', label: '动作参考' },
+        { value: 'reference', label: '普通参考' },
+      ];
+    }
+    if (kind === 'audio') {
+      return [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }];
+    }
+    return [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
+  };
   const parsedOptimizationTarget = promptOptimizerTargetSchema.safeParse(promptOptimization.targetModel);
   const optimizationTarget = parsedOptimizationTarget.success ? parsedOptimizationTarget.data : 'minimax-h3';
   const optimizationSettingsOpen = optimizationSettingsOverride ?? !optimizationModelAvailable;
@@ -349,7 +370,11 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
       for (let index = 0; index < mediaCount; index += 1) tags.push(`<Picture ${++pictureIndex}>`);
       if (['subject', 'scene', 'style'].includes(role)) tags.push(`<Subject ${++subjectIndex}>`);
     } else if (kind === 'video') {
-      for (let index = 0; index < mediaCount; index += 1) tags.push(`<Video ${++videoIndex}>`);
+      if (role === 'first-frame') {
+        for (let index = 0; index < mediaCount; index += 1) tags.push(`<Picture ${++pictureIndex}>`);
+      } else {
+        for (let index = 0; index < mediaCount; index += 1) tags.push(`<Video ${++videoIndex}>`);
+      }
     } else if (kind === 'audio') {
       for (let index = 0; index < mediaCount; index += 1) tags.push(`<Audio ${++audioIndex}>`);
     }

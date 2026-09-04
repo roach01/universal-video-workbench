@@ -8,6 +8,7 @@ import {
   resolveNodeProductionContext,
   sceneLocationsForContext,
   sceneProductionContextSchema,
+  type CanvasNode,
 } from '../src/index.js';
 
 const project = projectProductionContextSchema.parse({
@@ -393,4 +394,98 @@ describe('scene graph duplication', () => {
     });
     expect(video?.config.content?.html).toContain(`data-id="${idMap['image-1']}"`);
   });
+
+  it('injects tail-frame continuity prompt when video node references upstream video as first-frame', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        {
+          id: 'video-1',
+          type: 'generate.video',
+          name: '镜头一',
+          position: { x: 0, y: 0 },
+          config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '主角站在雨中' },
+        },
+        {
+          id: 'video-2',
+          type: 'generate.video',
+          name: '镜头二',
+          position: { x: 300, y: 0 },
+          config: {
+            provider: 'autodl',
+            autoDlModel: 'minimax_h3_lightx2v_v5_15s',
+            prompt: '{{node:video-1}} 主角转身走向车库',
+            content: {
+              template: '{{node:video-1}} 主角转身走向车库',
+              mentions: ['video-1'],
+              html: '<p><span data-type="mention" data-id="video-1"></span> 主角转身走向车库</p>',
+            },
+          },
+        },
+      ],
+      edges: [
+        { id: 'v1-v2', source: 'video-1', target: 'video-2', referenceRole: 'first-frame' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    const compiled = compileCanvasProductionContext({ graph, project, scene });
+    const video2 = compiled.graph.nodes.find((node): node is Extract<CanvasNode, { type: 'generate.video' }> => node.id === 'video-2');
+    expect(video2?.config.prompt).toContain('首帧引用：本视频 0.00 秒首帧对齐并继承上游视频“镜头一”（{{node:video-1}}）的尾帧');
+    expect(video2?.config.prompt).toContain('首帧调度：继承上游视频“镜头一”（{{node:video-1}}）的尾帧终态作为首帧。');
+
+    const structuredH3Authored = [
+      'subject_definitions:',
+      '{{node:video-1}} <Subject 1> is the protagonist.',
+      '',
+      'summary:',
+      'The protagonist continues moving.',
+      '',
+      'retention_analysis:',
+      '<Subject 1> keeps outfit.',
+      '',
+      'detailed_description:',
+      '[Shot 1] The protagonist turns around and walks into the garage.',
+      '',
+      'overall_soundscape:',
+      'Rain and footsteps.',
+      '',
+      'non_diegetic_music:',
+      'None.',
+    ].join('\n');
+
+    const h3Graph = canvasGraphSchema.parse({
+      nodes: [
+        {
+          id: 'video-1',
+          type: 'generate.video',
+          name: '镜头一',
+          position: { x: 0, y: 0 },
+          config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '主角站在雨中' },
+        },
+        {
+          id: 'video-2',
+          type: 'generate.video',
+          name: '镜头二',
+          position: { x: 300, y: 0 },
+          config: {
+            provider: 'autodl',
+            prompt: structuredH3Authored,
+            promptOptimization: { targetModel: 'minimax-h3' },
+            durationSeconds: 7,
+          },
+        },
+      ],
+      edges: [
+        { id: 'v1-v2', source: 'video-1', target: 'video-2', referenceRole: 'first-frame' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+
+    const h3Compiled = compileCanvasProductionContext({ graph: h3Graph, project, scene });
+    const h3Video2 = h3Compiled.graph.nodes.find((node): node is Extract<CanvasNode, { type: 'generate.video' }> => node.id === 'video-2');
+    expect(h3Video2?.config.prompt).toContain('Tail-to-first-frame continuity: Maintain visual, posture, and spatial continuity from {{node:video-1}} (镜头一) tail frame into the opening frame.');
+    expect(h3Video2?.config.prompt).toContain('First frame reference: The 0.00-second opening frame strictly references and continues the final tail frame of {{node:video-1}} (镜头一)');
+    expect(h3Video2?.config.prompt).toContain('继承上游视频“镜头一”（{{node:video-1}}）');
+  });
 });
+

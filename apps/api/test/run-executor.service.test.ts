@@ -1347,4 +1347,59 @@ describe('RunExecutorService diagnostics', () => {
       [{ nodeId: 'optimizer', output: { kind: 'text', text: 'cached' } }],
     )).toEqual(['asset-a', 'asset-b']);
   });
+
+  it('resolves and extracts upstream video tail frame as an image input for first-frame reference', async () => {
+    const graph = {
+      nodes: [
+        { id: 'video-1', type: 'generate.video', name: '上一镜', position: { x: 0, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '第一镜' } },
+        { id: 'video-2', type: 'generate.video', name: '当前镜', position: { x: 300, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:video-1}} 接着动作', durationSeconds: 6, aspectRatio: '16:9', resolution: '720p' } },
+      ],
+      edges: [
+        { id: 'v1-v2', source: 'video-1', target: 'video-2', referenceRole: 'first-frame' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as const;
+
+    const assets = {
+      materializeReadyAssets: vi.fn().mockResolvedValue([{ id: 'video-asset-1', filePath: 'test.mp4' }]),
+      storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'tail-frame-image-asset' }),
+    };
+    const prisma = {
+      asset: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'tail-frame-image-asset', kind: 'IMAGE', size: 1024 },
+        ]),
+      },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const service = new RunExecutorService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      assets as never,
+      { getOrThrow: () => 6 } as never,
+      {} as never,
+    );
+
+    const prepared = await (service as any).prepareVideoInputSources(
+      { userId: 'user-1', projectId: 'project-1', id: 'run-1' },
+      'state-1',
+      graph.nodes[1],
+      '{{node:video-1}} 接着动作',
+      graph as never,
+      [{ nodeId: 'video-1', output: { assetIds: ['video-asset-1'] } }],
+    );
+
+    expect(prepared).toEqual([{ nodeId: 'video-1', assetIds: ['tail-frame-image-asset'] }]);
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({
+      name: '上一镜-tail-frame.png',
+      mimeType: 'image/png',
+      metadata: expect.objectContaining({
+        sourceVideoAssetId: 'video-asset-1',
+        role: 'first-frame',
+      }),
+    }));
+  });
 });
+
