@@ -1,5 +1,7 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { createRunInputSchema, type CreateRunInput } from '@uvb/contracts';
+import { create as createContentDisposition } from 'content-disposition';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.js';
@@ -41,6 +43,19 @@ export class RunsController {
     @Query('canvasId', new ZodValidationPipe(z.string().min(1))) canvasId: string,
   ) {
     return this.runs.listNodeRuntimes(user.id, canvasId);
+  }
+
+  @Get('runs/artifacts/archive')
+  async downloadCanvasArtifacts(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('canvasId', new ZodValidationPipe(z.string().min(1))) canvasId: string,
+    @Res() response: Response,
+  ) {
+    const prepared = await this.runs.prepareCanvasArtifactArchive(user.id, canvasId);
+    response.setHeader('Content-Type', 'application/zip');
+    response.setHeader('Content-Disposition', createContentDisposition(prepared.fileName));
+    response.setHeader('Cache-Control', 'private, no-store');
+    await prepared.writeTo(response);
   }
 
   @Get('runs/:runId')

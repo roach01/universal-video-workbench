@@ -1,5 +1,32 @@
+import path from 'node:path';
+import { access, writeFile } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import yauzl, { type Entry, type ZipFile } from 'yauzl';
 import { RunsService } from '../src/runs/runs.service.js';
+
+async function readZipEntries(buffer: Buffer): Promise<Map<string, Buffer>> {
+  const zip = await new Promise<ZipFile>((resolve, reject) => yauzl.fromBuffer(buffer, { lazyEntries: true, autoClose: false }, (error, value) => {
+    if (error || !value) reject(error ?? new Error('ZIP 打开失败'));
+    else resolve(value);
+  }));
+  return new Promise((resolve, reject) => {
+    const entries = new Map<string, Buffer>();
+    zip.on('error', reject);
+    zip.on('entry', (entry: Entry) => {
+      if (entry.fileName.endsWith('/')) { zip.readEntry(); return; }
+      zip.openReadStream(entry, (error, stream) => {
+        if (error || !stream) { reject(error ?? new Error('ZIP 条目读取失败')); return; }
+        const chunks: Buffer[] = [];
+        stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+        stream.on('error', reject);
+        stream.on('end', () => { entries.set(entry.fileName, Buffer.concat(chunks)); zip.readEntry(); });
+      });
+    });
+    zip.on('end', () => { zip.close(); resolve(entries); });
+    zip.readEntry();
+  });
+}
 
 const textProviderConfig = {
   id: 'text-config-1', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com',
@@ -679,5 +706,75 @@ describe('RunsService detail', () => {
     expect(runtimes).toEqual([expect.objectContaining({
       id: 'node-run-success', nodeId: 'video-node', status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['video-new'] },
     })]);
+  });
+
+  it('streams the latest visible canvas artifacts as a node-grouped ZIP', async () => {
+    const createdAt = new Date('2026-09-04T03:41:07.000Z');
+    const graph = {
+      nodes: [
+        { id: 'image-node', type: 'generate.image', name: '镜头/关键帧', position: { x: 0, y: 0 }, config: { prompt: '雨夜街道', size: '16:9', resolution: '1k', imageAssetIds: [] } },
+        {
+          id: 'text-node', type: 'generate.text', name: '分镜文案', position: { x: 240, y: 0 }, config: { ...textSelection, prompt: '写分镜' },
+          resultSnapshot: {
+            output: { kind: 'text', text: '第一镜：雨夜。' }, capturedAt: createdAt.toISOString(),
+            artifacts: [{ assetId: null, kind: 'TEXT', name: '分镜', mimeType: 'text/plain', textContent: '第一镜：雨夜。', jsonContent: null, createdAt: createdAt.toISOString() }],
+          },
+        },
+      ],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const successful = {
+      id: 'node-run-image', nodeId: 'image-node', nodeType: 'generate.image', status: 'SUCCEEDED', attempt: 1, provider: 'apimart',
+      input: null, output: { kind: 'assets', assetIds: ['asset-image'] }, errorCategory: null, errorMessage: null,
+      startedAt: createdAt, finishedAt: createdAt, updatedAt: createdAt, createdAt,
+      artifacts: [{ id: 'artifact-image', nodeRunId: 'node-run-image', assetId: 'asset-image', kind: 'IMAGE', name: '关键帧.png', mimeType: 'image/png', textContent: null, jsonContent: null, createdAt }],
+    };
+    const runningWithoutArtifacts = {
+      ...successful,
+      id: 'node-run-text', nodeId: 'text-node', nodeType: 'generate.text', status: 'RUNNING', output: null,
+      artifacts: [], createdAt: new Date('2026-09-04T03:42:07.000Z'), updatedAt: new Date('2026-09-04T03:42:07.000Z'), finishedAt: null,
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', name: '默认场景', graph }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValueOnce([runningWithoutArtifacts]).mockResolvedValueOnce([successful]) },
+    };
+    let materializedDirectory = '';
+    const assets = {
+      materializeReadyAssets: vi.fn(async (_userId: string, _assetIds: string[], directory: string) => {
+        materializedDirectory = directory;
+        const filePath = path.join(directory, 'asset-image.png');
+        await writeFile(filePath, Buffer.from('image-content'));
+        return [{ id: 'asset-image', kind: 'image', name: '关键帧.png', mimeType: 'image/png', filePath }];
+      }),
+    };
+    const service = new RunsService(prisma as never, assets as never);
+
+    const prepared = await service.prepareCanvasArtifactArchive('user-1', 'canvas-1');
+    const chunks: Buffer[] = [];
+    const destination = new PassThrough();
+    destination.on('data', (chunk: Buffer) => chunks.push(chunk));
+    await prepared.writeTo(destination);
+    const entries = await readZipEntries(Buffer.concat(chunks));
+
+    expect(prepared.fileName).toMatch(/^默认场景-全部产物-\d{8}-\d{6}\.zip$/);
+    expect(entries.get('01-镜头关键帧/关键帧.png')?.toString()).toBe('image-content');
+    expect(entries.get('02-分镜文案/分镜.txt')?.toString()).toBe('第一镜：雨夜。');
+    expect(assets.materializeReadyAssets).toHaveBeenCalledWith('user-1', ['asset-image'], expect.stringContaining('uvb-canvas-archive-'));
+    await expect(access(materializedDirectory)).rejects.toThrow();
+    expect(prisma.canvas.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'canvas-1', deletedAt: null, project: { userId: 'user-1', deletedAt: null } },
+    }));
+  });
+
+  it('rejects archive download when the canvas has no visible artifacts', async () => {
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', name: '空场景', graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } }) },
+      nodeRun: { findMany: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]) },
+    };
+    const service = new RunsService(prisma as never, { materializeReadyAssets: vi.fn() } as never);
+
+    await expect(service.prepareCanvasArtifactArchive('user-1', 'canvas-1')).rejects.toMatchObject({
+      code: 'CANVAS_ARTIFACTS_EMPTY', status: 404,
+    });
   });
 });

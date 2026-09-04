@@ -4,7 +4,7 @@ import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCa
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
-import { ArrowLeft, Check, ChevronDown, CircleAlert, LoaderCircle, Play, RotateCcw, Save, Settings2, Square } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, Download, LoaderCircle, Play, RotateCcw, Save, Settings2, Square } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
@@ -15,7 +15,7 @@ import SceneSelector from '../components/SceneSelector';
 import InlineEdit from '../components/ui/InlineEdit';
 import { openAgentEventStream, type AgentEventStreamState } from '../lib/agent-events';
 import { ApiClientError, apiJson, apiVoid } from '../lib/api';
-import { fetchMediaAssets, uploadMediaFiles, type MediaUploadProgressHandler } from '../lib/assets';
+import { fetchMediaAssets, requestCanvasArtifactArchive, uploadMediaFiles, type MediaUploadProgressHandler } from '../lib/assets';
 import { useSessionStore } from '../store/session';
 import type { MediaAsset } from '../types';
 
@@ -33,6 +33,7 @@ export default function CanvasPage() {
   const setCurrentProjectId = useSessionStore((state) => state.setCurrentProjectId);
   const [toast, setToast] = useState('');
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [downloadingArtifacts, setDownloadingArtifacts] = useState(false);
   const [runsOpen, setRunsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [agentSession, setAgentSession] = useState<AgentSessionDto | null>(null);
@@ -619,6 +620,19 @@ export default function CanvasPage() {
     notify('画布制作设置已保存');
   }, [notify, updateSceneSettings]);
 
+  const downloadCanvasArtifacts = useCallback(async () => {
+    if (!canvasId || !canvas.data || downloadingArtifacts) return;
+    setDownloadingArtifacts(true);
+    try {
+      await requestCanvasArtifactArchive(canvasId, canvas.data.name);
+      notify('产物压缩包已开始下载');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '产物打包下载失败');
+    } finally {
+      setDownloadingArtifacts(false);
+    }
+  }, [canvas.data, canvasId, downloadingArtifacts, notify]);
+
   if (projects.isLoading || scenes.isLoading || (canvasId && canvas.isLoading)) return <div className="loading-screen"><span className="loading-mark">F</span><p>正在打开项目画布</p></div>;
   if (projects.data && !project) return <Navigate to="/projects" replace />;
   if (!canvasId && projectId && scenes.data?.[0]) return <Navigate to={`/projects/${projectId}/canvases/${scenes.data[0].id}`} replace />;
@@ -655,6 +669,9 @@ export default function CanvasPage() {
             </div>}
           </div>
           {agentActive && <button className="button danger-button agent-header-stop" aria-label="停止 Agent" disabled={agentBusy === 'stop' || agentSession?.status === 'STOPPING'} onClick={() => void stopAgent()}><Square size={12} fill="currentColor" />{agentSession?.status === 'STOPPING' ? '停止中' : '停止 Agent'}</button>}
+          <button type="button" className="button secondary canvas-artifact-download" aria-label="下载画布全部产物" title="将画布上的全部产物打包为 ZIP" disabled={downloadingArtifacts} onClick={() => void downloadCanvasArtifacts()}>
+            {downloadingArtifacts ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{downloadingArtifacts ? '打包中' : '下载产物'}
+          </button>
           <button className="button secondary production-settings-button" onClick={() => setSettingsOpen(true)}><Settings2 size={15} />制作设置</button>
           <button className="button primary run-all" disabled={agentActive} onClick={() => void createRun('ALL')}><Play size={15} fill="currentColor" />运行画布</button>
         </div>

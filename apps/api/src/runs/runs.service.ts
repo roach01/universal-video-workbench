@@ -1,5 +1,11 @@
+import { promises as fsPromises } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type Run, type RunMode } from '@prisma/client';
+import { ZipArchive } from 'archiver';
 import {
   AUTO_DL_MODEL_CAPABILITIES,
   AUTO_DL_DEFAULT_MODEL,
@@ -20,6 +26,8 @@ import {
   type CreateRunInput,
 } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
+import { extension as extensionForMime } from 'mime-types';
+import sanitizeFilename from 'sanitize-filename';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -55,6 +63,56 @@ interface ActiveNodeResult {
 const prismaAssetKinds: Partial<Record<string, AssetKind>> = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' };
 const activeNodeRunStatuses = new Set(['WAITING', 'SUBMITTING', 'RUNNING']);
 const activeRunStatuses = new Set(['QUEUED', 'RUNNING', 'PAUSED']);
+
+type CanvasArchiveArtifact = {
+  assetId: string | null;
+  kind: 'TEXT' | 'JSON' | 'IMAGE' | 'AUDIO' | 'VIDEO' | 'FILE';
+  name: string;
+  mimeType: string;
+  textContent: string | null;
+  jsonContent: unknown | null;
+};
+
+type CanvasArchiveEntry = {
+  archivePath: string;
+  assetId?: string;
+  content?: Buffer;
+};
+
+export interface PreparedCanvasArtifactArchive {
+  fileName: string;
+  writeTo(destination: Writable): Promise<void>;
+}
+
+function archiveTimestamp(date = new Date()): string {
+  return date.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+}
+
+function safeArchiveName(value: string, fallback: string): string {
+  return sanitizeFilename(value).trim() || fallback;
+}
+
+function artifactFileName(artifact: CanvasArchiveArtifact): string {
+  const safeName = safeArchiveName(artifact.name, '产物');
+  if (path.extname(safeName)) return safeName;
+  const extension = artifact.kind === 'TEXT' ? 'txt'
+    : artifact.kind === 'JSON' ? 'json'
+      : extensionForMime(artifact.mimeType) || 'bin';
+  return `${safeName}.${extension}`;
+}
+
+function uniqueArchivePath(folder: string, fileName: string, used: Set<string>): string {
+  const extension = path.extname(fileName);
+  const stem = extension ? fileName.slice(0, -extension.length) : fileName;
+  let candidate = `${folder}/${fileName}`;
+  let sequence = 2;
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${folder}/${stem}-${sequence}${extension}`;
+    sequence += 1;
+  }
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
 
 @Injectable()
 export class RunsService {
@@ -415,68 +473,122 @@ export class RunsService {
   }
 
   async listNodeRuntimes(userId: string, canvasId: string) {
-    const relation = { userId, canvasId };
-    const include = { artifacts: { orderBy: { createdAt: 'asc' as const } } };
-    const orderBy = [{ createdAt: 'desc' as const }, { updatedAt: 'desc' as const }];
-    const [active, terminal] = await Promise.all([
-      this.prisma.nodeRun.findMany({
-        where: { run: relation, status: { in: ['WAITING', 'SUBMITTING', 'RUNNING'] } },
-        include,
-        orderBy,
-        distinct: ['nodeId'],
-      }),
-      this.prisma.nodeRun.findMany({
-        where: { run: relation, status: { notIn: ['WAITING', 'SUBMITTING', 'RUNNING'] } },
-        include,
-        orderBy,
-        distinct: ['nodeId'],
-      }),
-    ]);
-    const latestByNode = new Map(terminal.map((nodeRun) => [nodeRun.nodeId, nodeRun]));
-    for (const nodeRun of active) {
-      const latest = latestByNode.get(nodeRun.nodeId);
-      if (!latest
-        || nodeRun.createdAt.getTime() > latest.createdAt.getTime()
-        || (nodeRun.createdAt.getTime() === latest.createdAt.getTime() && nodeRun.updatedAt.getTime() > latest.updatedAt.getTime())) {
-        latestByNode.set(nodeRun.nodeId, nodeRun);
+    return Promise.all((await this.latestNodeRuns(userId, canvasId)).map(async (nodeRun) => ({
+      id: nodeRun.id,
+      nodeId: nodeRun.nodeId,
+      nodeType: nodeRun.nodeType,
+      status: nodeRun.status,
+      attempt: nodeRun.attempt,
+      provider: nodeRun.provider,
+      input: nodeRun.input,
+      output: nodeRun.output,
+      errorCategory: nodeRun.errorCategory,
+      errorMessage: nodeRun.errorMessage,
+      diagnostic: resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage),
+      startedAt: nodeRun.startedAt?.toISOString() ?? null,
+      finishedAt: nodeRun.finishedAt?.toISOString() ?? null,
+      updatedAt: nodeRun.updatedAt.toISOString(),
+      artifacts: await Promise.all(nodeRun.artifacts.map(async (artifact) => {
+        let url: string | undefined;
+        if (artifact.assetId) {
+          try { url = (await this.assets.createAccessUrl(userId, artifact.assetId)).url; } catch { /* preserve runtime metadata if storage is unavailable */ }
+        }
+        return {
+          id: artifact.id,
+          nodeRunId: artifact.nodeRunId,
+          assetId: artifact.assetId,
+          kind: artifact.kind,
+          name: artifact.name,
+          mimeType: artifact.mimeType,
+          textContent: artifact.textContent,
+          jsonContent: artifact.jsonContent,
+          ...(url ? { url } : {}),
+          createdAt: artifact.createdAt.toISOString(),
+        };
+      })),
+    })));
+  }
+
+  async prepareCanvasArtifactArchive(userId: string, canvasId: string): Promise<PreparedCanvasArtifactArchive> {
+    const canvas = await this.prisma.canvas.findFirst({
+      where: { id: canvasId, deletedAt: null, project: { userId, deletedAt: null } },
+      select: { name: true, graph: true },
+    });
+    if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
+    const graph = canvasGraphSchema.safeParse(canvas.graph);
+    if (!graph.success) throw new DomainError('INVALID_CANVAS', '画布数据不合法', HttpStatus.UNPROCESSABLE_ENTITY, graph.error.flatten());
+
+    const latestByNode = new Map((await this.latestNodeRuns(userId, canvasId)).map((nodeRun) => [nodeRun.nodeId, nodeRun]));
+    const usedArchivePaths = new Set<string>();
+    const seenAssetIds = new Set<string>();
+    const entries: CanvasArchiveEntry[] = [];
+    for (const [index, node] of graph.data.nodes.entries()) {
+      const runtime = latestByNode.get(node.id);
+      const artifacts: CanvasArchiveArtifact[] = runtime?.artifacts.length
+        ? runtime.artifacts
+        : node.resultSnapshot?.artifacts ?? [];
+      const folder = `${String(index + 1).padStart(2, '0')}-${safeArchiveName(node.name, `节点-${index + 1}`)}`;
+      for (const artifact of artifacts) {
+        if (artifact.assetId) {
+          if (seenAssetIds.has(artifact.assetId)) continue;
+          seenAssetIds.add(artifact.assetId);
+          entries.push({
+            archivePath: uniqueArchivePath(folder, artifactFileName(artifact), usedArchivePaths),
+            assetId: artifact.assetId,
+          });
+          continue;
+        }
+        const content = artifact.textContent !== null
+          ? Buffer.from(artifact.textContent, 'utf8')
+          : artifact.jsonContent !== null
+            ? Buffer.from(`${JSON.stringify(artifact.jsonContent, null, 2) ?? 'null'}\n`, 'utf8')
+            : undefined;
+        if (!content) continue;
+        entries.push({
+          archivePath: uniqueArchivePath(folder, artifactFileName(artifact), usedArchivePaths),
+          content,
+        });
       }
     }
-    return Promise.all([...latestByNode.values()]
-      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())
-      .map(async (nodeRun) => ({
-        id: nodeRun.id,
-        nodeId: nodeRun.nodeId,
-        nodeType: nodeRun.nodeType,
-        status: nodeRun.status,
-        attempt: nodeRun.attempt,
-        provider: nodeRun.provider,
-        input: nodeRun.input,
-        output: nodeRun.output,
-        errorCategory: nodeRun.errorCategory,
-        errorMessage: nodeRun.errorMessage,
-        diagnostic: resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage),
-        startedAt: nodeRun.startedAt?.toISOString() ?? null,
-        finishedAt: nodeRun.finishedAt?.toISOString() ?? null,
-        updatedAt: nodeRun.updatedAt.toISOString(),
-        artifacts: await Promise.all(nodeRun.artifacts.map(async (artifact) => {
-          let url: string | undefined;
-          if (artifact.assetId) {
-            try { url = (await this.assets.createAccessUrl(userId, artifact.assetId)).url; } catch { /* preserve runtime metadata if storage is unavailable */ }
+    if (!entries.length) throw new DomainError('CANVAS_ARTIFACTS_EMPTY', '当前画布暂无可下载产物', HttpStatus.NOT_FOUND);
+
+    const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-canvas-archive-'));
+    const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+    try {
+      const assetIds = entries.flatMap((entry) => entry.assetId ? [entry.assetId] : []);
+      const materialized = assetIds.length ? await this.assets.materializeReadyAssets(userId, assetIds, temporaryDirectory) : [];
+      const materializedById = new Map(materialized.map((asset) => [asset.id, asset.filePath]));
+      let consumed = false;
+      return {
+        fileName: `${safeArchiveName(canvas.name, '画布')}-全部产物-${archiveTimestamp()}.zip`,
+        writeTo: async (destination) => {
+          if (consumed) throw new Error('CANVAS_ARTIFACT_ARCHIVE_ALREADY_CONSUMED');
+          consumed = true;
+          const archive = new ZipArchive({ zlib: { level: 6 } });
+          archive.on('warning', (error) => archive.destroy(error));
+          const streaming = pipeline(archive, destination);
+          try {
+            for (const entry of entries) {
+              if (entry.assetId) archive.file(materializedById.get(entry.assetId)!, { name: entry.archivePath });
+              else archive.append(entry.content!, { name: entry.archivePath });
+            }
+            await archive.finalize();
+            await streaming;
+          } finally {
+            const checked = path.resolve(temporaryDirectory);
+            if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) {
+              await fsPromises.rm(checked, { recursive: true, force: true });
+            }
           }
-          return {
-            id: artifact.id,
-            nodeRunId: artifact.nodeRunId,
-            assetId: artifact.assetId,
-            kind: artifact.kind,
-            name: artifact.name,
-            mimeType: artifact.mimeType,
-            textContent: artifact.textContent,
-            jsonContent: artifact.jsonContent,
-            ...(url ? { url } : {}),
-            createdAt: artifact.createdAt.toISOString(),
-          };
-        })),
-      })));
+        },
+      };
+    } catch (error) {
+      const checked = path.resolve(temporaryDirectory);
+      if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) {
+        await fsPromises.rm(checked, { recursive: true, force: true });
+      }
+      throw error;
+    }
   }
 
   async listBatches(userId: string, projectId?: string, canvasId?: string) {
@@ -625,6 +737,36 @@ export class RunsService {
     const batch = await this.prisma.batch.findFirst({ where: { id: batchId, userId } });
     if (!batch) throw new DomainError('BATCH_NOT_FOUND', '批次不存在', HttpStatus.NOT_FOUND);
     return batch;
+  }
+
+  private async latestNodeRuns(userId: string, canvasId: string) {
+    const relation = { userId, canvasId };
+    const include = { artifacts: { orderBy: { createdAt: 'asc' as const } } };
+    const orderBy = [{ createdAt: 'desc' as const }, { updatedAt: 'desc' as const }];
+    const [active, terminal] = await Promise.all([
+      this.prisma.nodeRun.findMany({
+        where: { run: relation, status: { in: ['WAITING', 'SUBMITTING', 'RUNNING'] } },
+        include,
+        orderBy,
+        distinct: ['nodeId'],
+      }),
+      this.prisma.nodeRun.findMany({
+        where: { run: relation, status: { notIn: ['WAITING', 'SUBMITTING', 'RUNNING'] } },
+        include,
+        orderBy,
+        distinct: ['nodeId'],
+      }),
+    ]);
+    const latestByNode = new Map(terminal.map((nodeRun) => [nodeRun.nodeId, nodeRun]));
+    for (const nodeRun of active) {
+      const latest = latestByNode.get(nodeRun.nodeId);
+      if (!latest
+        || nodeRun.createdAt.getTime() > latest.createdAt.getTime()
+        || (nodeRun.createdAt.getTime() === latest.createdAt.getTime() && nodeRun.updatedAt.getTime() > latest.updatedAt.getTime())) {
+        latestByNode.set(nodeRun.nodeId, nodeRun);
+      }
+    }
+    return [...latestByNode.values()].sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime());
   }
 
   private assertComfyUiInputLimits(

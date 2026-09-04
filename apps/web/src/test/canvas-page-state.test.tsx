@@ -6,7 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasGraph, NodeRuntimeDto, RunDetailDto, RunDto } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 
-const { apiJsonMock, openAgentEventStreamMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn(), openAgentEventStreamMock: vi.fn() }));
+const { apiJsonMock, openAgentEventStreamMock, requestCanvasArtifactArchiveMock } = vi.hoisted(() => ({
+  apiJsonMock: vi.fn(),
+  openAgentEventStreamMock: vi.fn(),
+  requestCanvasArtifactArchiveMock: vi.fn(),
+}));
 
 vi.mock('../lib/api', () => ({
   apiJson: apiJsonMock,
@@ -15,6 +19,7 @@ vi.mock('../lib/api', () => ({
 
 vi.mock('../lib/assets', () => ({
   fetchMediaAssets: vi.fn().mockResolvedValue([]),
+  requestCanvasArtifactArchive: requestCanvasArtifactArchiveMock,
   uploadMediaFiles: vi.fn().mockResolvedValue([]),
 }));
 
@@ -56,6 +61,8 @@ describe('CanvasPage state continuity', () => {
   beforeEach(() => {
     apiJsonMock.mockReset();
     openAgentEventStreamMock.mockReset();
+    requestCanvasArtifactArchiveMock.mockReset();
+    requestCanvasArtifactArchiveMock.mockResolvedValue(undefined);
     openAgentEventStreamMock.mockImplementation((_sessionId: string, _after: number, signal: AbortSignal) => new Promise<void>((resolve) => {
       if (signal.aborted) resolve();
       else signal.addEventListener('abort', () => resolve(), { once: true });
@@ -67,6 +74,22 @@ describe('CanvasPage state continuity', () => {
       if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?') || path.startsWith('runs/node-runtimes?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
+  });
+
+  it('downloads every canvas artifact as one archive', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '下载画布全部产物' }));
+
+    await waitFor(() => expect(requestCanvasArtifactArchiveMock).toHaveBeenCalledWith('canvas-1', '默认场景'));
+    expect(await screen.findByText('产物压缩包已开始下载')).toBeInTheDocument();
   });
 
   it('keeps the selected node when a focus refetch updates canvas metadata', async () => {
