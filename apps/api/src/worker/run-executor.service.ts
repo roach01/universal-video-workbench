@@ -274,6 +274,7 @@ export class RunExecutorService {
                 state.status = 'NEEDS_REVIEW';
                 state.errorCategory = 'AMBIGUOUS_SUBMISSION';
                 state.errorMessage = error.message;
+                await this.persistCompletedMediaArtifacts(completeRun.id, state, node);
                 return 'needs-review';
               }
               const category = error instanceof DomainError ? error.code : 'NODE_EXECUTION_FAILED';
@@ -282,6 +283,7 @@ export class RunExecutorService {
               state.status = 'FAILED';
               state.errorCategory = category;
               state.errorMessage = message;
+              await this.persistCompletedMediaArtifacts(completeRun.id, state, node);
             } finally {
               activeNodeRunIds.delete(state.id);
               if (terminalNodeStatuses.has(state.status)) await updateProgress();
@@ -998,6 +1000,11 @@ export class RunExecutorService {
       return;
     }
     await this.prisma.artifact.create({ data: { runId, nodeRunId, kind: 'JSON', name: `${node.name}.json`, mimeType: 'application/json', jsonContent: output as Prisma.InputJsonValue } });
+  }
+
+  private async persistCompletedMediaArtifacts(runId: string, state: ExecutionNodeState, node: CanvasNode): Promise<void> {
+    if ((node.type !== 'generate.image' && node.type !== 'generate.video') || !state.output || typeof state.output !== 'object' || !assetIdsFromOutput(state.output).length) return;
+    await this.persistArtifact(runId, state.id, node, state.output as Record<string, unknown>).catch(() => undefined);
   }
 
   private async controlState(runId: string, workerId: string): Promise<'run' | 'pause' | 'cancel' | 'lost'> {

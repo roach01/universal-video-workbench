@@ -217,6 +217,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         </div>
       )}
         {generatedMediaNode && <div className="flow-media-actions">
+          {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />部分完成</span>}
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}
           {runControl}
         </div>}
