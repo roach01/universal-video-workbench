@@ -1,5 +1,5 @@
 import type { AssetDto } from '@uvb/contracts';
-import { apiFetch, apiJson } from './api';
+import { apiJson, resolveApiUrl } from './api';
 import type { AssetKind, MediaAsset } from '../types';
 
 export interface AssetListResponse {
@@ -37,30 +37,17 @@ export async function requestAssetDownload(assetId: string, name: string): Promi
 }
 
 export async function requestCanvasArtifactArchive(canvasId: string, canvasName: string): Promise<void> {
-  const response = await apiFetch(`runs/artifacts/archive?canvasId=${encodeURIComponent(canvasId)}`);
-  const objectUrl = URL.createObjectURL(await response.blob());
+  const response = await apiJson<{ url: string }>(`runs/artifacts/archive-url?canvasId=${encodeURIComponent(canvasId)}`);
   const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = responseFileName(response.headers.get('content-disposition')) ?? `${canvasName}-全部产物.zip`;
+  anchor.href = resolveApiUrl(response.url);
+  anchor.download = `${canvasName}-全部产物.zip`;
   anchor.rel = 'noopener';
   try {
     document.body.append(anchor);
     anchor.click();
   } finally {
     anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
   }
-}
-
-function responseFileName(contentDisposition: string | null): string | null {
-  if (!contentDisposition) return null;
-  const encoded = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(contentDisposition)?.[1]?.trim().replace(/^"|"$/g, '');
-  if (encoded) {
-    try { return decodeURIComponent(encoded); } catch { /* fall through to the plain filename */ }
-  }
-  return /filename\s*=\s*"([^"]+)"/i.exec(contentDisposition)?.[1]
-    ?? /filename\s*=\s*([^;]+)/i.exec(contentDisposition)?.[1]?.trim()
-    ?? null;
 }
 
 export function assetKindForFile(file: File): AssetKind | null {

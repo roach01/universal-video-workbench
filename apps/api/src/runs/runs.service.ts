@@ -572,8 +572,7 @@ export class RunsService {
               if (entry.assetId) archive.file(materializedById.get(entry.assetId)!, { name: entry.archivePath });
               else archive.append(entry.content!, { name: entry.archivePath });
             }
-            await archive.finalize();
-            await streaming;
+            await Promise.all([archive.finalize(), streaming]);
           } finally {
             const checked = path.resolve(temporaryDirectory);
             if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) {
