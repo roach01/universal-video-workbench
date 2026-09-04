@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import '../config/environment.js';
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Interval } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
@@ -22,7 +22,7 @@ type DependencyReadiness =
   | { state: 'failed'; category: string; message: string };
 
 @Injectable()
-export class RunWorkerService {
+export class RunWorkerService implements OnApplicationBootstrap {
   private readonly workerId = `${hostname()}-${process.pid}-${nanoid(8)}`;
   private readonly limit: LimitFunction;
   private readonly inFlight = new Set<Promise<void>>();
@@ -34,6 +34,79 @@ export class RunWorkerService {
     private readonly config: ConfigService<Environment, true>,
   ) {
     this.limit = pLimit(config.getOrThrow('WORKER_CONCURRENCY'));
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    await this.recoverAutoDlOutputMissingRuns();
+    await this.recoverStaleRuns();
+  }
+
+  async recoverAutoDlOutputMissingRuns(): Promise<void> {
+    if (!(await this.prisma.refresh())) return;
+    const candidates = await this.prisma.nodeRun.findMany({
+      where: {
+        provider: 'autodl',
+        status: 'FAILED',
+        errorCategory: 'AUTODL_VIDEO_OUTPUT_MISSING',
+        providerTaskId: { not: null },
+        run: { status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
+      },
+      select: {
+        id: true,
+        runId: true,
+        attempt: true,
+        output: true,
+        finishedAt: true,
+        updatedAt: true,
+        run: { select: { status: true, attempt: true } },
+      },
+    });
+    const grouped = new Map<string, typeof candidates>();
+    for (const candidate of candidates) {
+      if (candidate.attempt !== candidate.run.attempt) continue;
+      grouped.set(candidate.runId, [...(grouped.get(candidate.runId) ?? []), candidate]);
+    }
+    for (const [runId, nodes] of grouped) {
+      const attempt = nodes[0]!.attempt;
+      await this.prisma.$transaction(async (transaction) => {
+        const claim = await transaction.run.updateMany({
+          where: { id: runId, attempt, status: { in: ['FAILED', 'NEEDS_REVIEW'] } },
+          data: {
+            status: 'QUEUED',
+            progress: 0,
+            workerId: null,
+            heartbeatAt: null,
+            startedAt: null,
+            finishedAt: null,
+            errorCategory: null,
+            errorMessage: null,
+          },
+        });
+        if (claim.count !== 1) return;
+        for (const node of nodes) {
+          const currentOutput = node.output && typeof node.output === 'object' && !Array.isArray(node.output)
+            ? node.output as Record<string, unknown>
+            : {};
+          const recorded = typeof currentOutput._autoDlCompletedAt === 'string' ? Date.parse(currentOutput._autoDlCompletedAt) : Number.NaN;
+          const completedAt = Number.isFinite(recorded) ? new Date(recorded) : node.finishedAt ?? node.updatedAt;
+          await transaction.nodeRun.updateMany({
+            where: { id: node.id, status: 'FAILED', errorCategory: 'AUTODL_VIDEO_OUTPUT_MISSING' },
+            data: {
+              status: 'RUNNING',
+              output: { ...currentOutput, _autoDlCompletedAt: completedAt.toISOString() } as Prisma.InputJsonValue,
+              errorCategory: null,
+              errorMessage: null,
+              finishedAt: null,
+              heartbeatAt: null,
+            },
+          });
+        }
+        await transaction.nodeRun.updateMany({
+          where: { runId, attempt, status: 'BLOCKED', errorCategory: 'UPSTREAM_NODE_FAILED' },
+          data: { status: 'WAITING', errorCategory: null, errorMessage: null, startedAt: null, finishedAt: null, heartbeatAt: null },
+        });
+      });
+    }
   }
 
   @Interval('run-scan', scanInterval)

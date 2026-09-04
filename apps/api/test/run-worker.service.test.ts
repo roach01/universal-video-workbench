@@ -2,6 +2,56 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunWorkerService } from '../src/worker/run-worker.service.js';
 
 describe('RunWorkerService', () => {
+  it('requeues legacy AutoDL output-missing failures when the worker starts', async () => {
+    const completedAt = new Date('2026-09-04T09:25:25.668Z');
+    const updateNodeRuns = vi.fn()
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 });
+    const updateRuns = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = {
+      refresh: vi.fn().mockResolvedValue(true),
+      run: { findMany: vi.fn().mockResolvedValue([]), updateMany: updateRuns },
+      nodeRun: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: 'node-run-autodl',
+          runId: 'run-1',
+          attempt: 1,
+          output: { kind: 'assets', assetIds: [], _autoDlToken: 'saved-token' },
+          finishedAt: completedAt,
+          updatedAt: completedAt,
+          run: { status: 'NEEDS_REVIEW', attempt: 1 },
+        }]),
+        updateMany: updateNodeRuns,
+      },
+      $transaction: vi.fn((callback: (client: typeof prisma) => unknown) => callback(prisma)),
+    };
+    const worker = new RunWorkerService(prisma as never, { execute: vi.fn() } as never, {
+      getOrThrow: (key: string) => key === 'WORKER_CONCURRENCY' ? 2 : 60_000,
+    } as never);
+
+    await worker.onApplicationBootstrap();
+
+    expect(updateRuns).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'run-1', attempt: 1, status: { in: ['FAILED', 'NEEDS_REVIEW'] } }),
+      data: expect.objectContaining({ status: 'QUEUED', workerId: null, heartbeatAt: null, finishedAt: null }),
+    }));
+    expect(updateNodeRuns).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'node-run-autodl', status: 'FAILED', errorCategory: 'AUTODL_VIDEO_OUTPUT_MISSING' }),
+      data: expect.objectContaining({
+        status: 'RUNNING',
+        output: expect.objectContaining({ _autoDlToken: 'saved-token', _autoDlCompletedAt: completedAt.toISOString() }),
+        errorCategory: null,
+        errorMessage: null,
+        finishedAt: null,
+      }),
+    }));
+    expect(updateNodeRuns.mock.calls[0]?.[0]?.data).not.toHaveProperty('providerTaskId');
+    expect(updateNodeRuns).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ runId: 'run-1', attempt: 1, status: 'BLOCKED', errorCategory: 'UPSTREAM_NODE_FAILED' }),
+      data: expect.objectContaining({ status: 'WAITING' }),
+    }));
+  });
+
   it('executes only runs won by the atomic QUEUED to RUNNING claim', async () => {
     const execute = vi.fn().mockResolvedValue(undefined);
     const updateMany = vi.fn()
