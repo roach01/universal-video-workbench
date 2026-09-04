@@ -5,6 +5,27 @@ import { ApiExceptionFilter } from '../src/common/api-exception.filter.js';
 afterEach(() => vi.restoreAllMocks());
 
 describe('ApiExceptionFilter', () => {
+  it('does not write another response after streamed headers were sent', () => {
+    const error = Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const response = {
+      headersSent: true,
+      destroyed: true,
+      status: vi.fn(() => { throw new Error('Cannot set headers after they are sent'); }),
+      json: vi.fn(),
+    };
+    const host = {
+      switchToHttp: () => ({
+        getRequest: () => ({ method: 'GET', originalUrl: '/api/v1/storage/local/token', requestId: 'request-stream' }),
+        getResponse: () => response,
+      }),
+    };
+
+    expect(() => new ApiExceptionFilter().catch(error, host as never)).not.toThrow();
+    expect(response.status).not.toHaveBeenCalled();
+    expect(response.json).not.toHaveBeenCalled();
+  });
+
   it('logs an unexpected login failure with request context and the original stack', () => {
     const error = Object.assign(new Error('RefreshSession table is missing'), { code: 'P2021' });
     const loggerError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);

@@ -1,6 +1,7 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stringify as stringifyYaml } from 'yaml';
@@ -31,6 +32,33 @@ describe('runtime database migrations', () => {
       { kind: 'sqlite' },
       `file:${path.join(directory, 'sqlite', 'app.db').replaceAll('\\', '/')}`,
     );
+  });
+
+  it('skips SQLite migrate deploy when every migration is already applied', async () => {
+    const directory = await runtimeDirectory({ kind: 'sqlite' });
+    const databaseDirectory = path.join(directory, 'sqlite');
+    const databasePath = path.join(databaseDirectory, 'app.db');
+    await mkdir(databaseDirectory, { recursive: true });
+    const database = new DatabaseSync(databasePath);
+    database.exec(`CREATE TABLE _prisma_migrations (
+      id TEXT PRIMARY KEY,
+      checksum TEXT NOT NULL,
+      finished_at DATETIME,
+      migration_name TEXT NOT NULL,
+      logs TEXT,
+      rolled_back_at DATETIME,
+      started_at DATETIME NOT NULL DEFAULT current_timestamp,
+      applied_steps_count INTEGER UNSIGNED NOT NULL DEFAULT 0
+    )`);
+    const insert = database.prepare('INSERT INTO _prisma_migrations (id, checksum, finished_at, migration_name) VALUES (?, ?, ?, ?)');
+    const migrationNames = await readdir(path.resolve('prisma/providers/sqlite/migrations'));
+    for (const migrationName of migrationNames) insert.run(migrationName, 'checksum', Date.now(), migrationName);
+    database.close();
+    const runner = vi.fn();
+
+    await expect(deployConfiguredMigrations(directory, runner)).resolves.toBe('sqlite');
+
+    expect(runner).not.toHaveBeenCalled();
   });
 
   it('normalizes a MariaDB URL for the MySQL Prisma migration provider', async () => {
