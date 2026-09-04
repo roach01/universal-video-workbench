@@ -527,12 +527,12 @@ export default function CanvasPage() {
     try {
       const retried = await apiJson<RunDetailDto>(`runs/${runId}/retry`, { method: 'post' });
       queryClient.setQueryData(['run', runId], retried);
-      await runs.refetch();
+      await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
       notify('已重新加入运行队列');
     } catch (error) {
       notify(error instanceof Error ? error.message : '重试运行失败');
     }
-  }, [notify, queryClient, runs]);
+  }, [nodeRuntimes, notify, queryClient, runs]);
 
   const renameProject = useCallback(async (name: string) => {
     if (!projectId || !project || agentActive) return;
