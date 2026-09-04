@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { useState, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanvasGraph } from '@uvb/contracts';
+import type { CanvasGraph, NodeRuntimeDto, RunDetailDto, RunDto } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 
 const { apiJsonMock, openAgentEventStreamMock } = vi.hoisted(() => ({ apiJsonMock: vi.fn(), openAgentEventStreamMock: vi.fn() }));
@@ -120,6 +120,63 @@ describe('CanvasPage state continuity', () => {
     );
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
+  });
+
+  it('refreshes the durable node runtime when retry starts a new attempt', async () => {
+    const now = '2026-09-04T02:00:00.000Z';
+    const diagnostic = { reason: '生成失败', suggestion: '请重试', retryable: true };
+    let retried = false;
+    let summary: RunDto = {
+      id: 'run-retry', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-1',
+      status: 'FAILED', progress: 100, attempt: 1, errorCategory: 'PROVIDER_ERROR', errorMessage: '生成失败', diagnostic,
+      createdAt: now, updatedAt: now,
+    };
+    const failedNodeRun: NodeRuntimeDto = {
+      id: 'node-run-failed', nodeId: 'node-1', nodeType: 'input.text', status: 'FAILED', attempt: 1, provider: 'test',
+      input: null, output: null, errorCategory: 'PROVIDER_ERROR', errorMessage: '生成失败', diagnostic,
+      startedAt: now, finishedAt: now, updatedAt: now, artifacts: [],
+    };
+    const waitingNodeRun: NodeRuntimeDto = {
+      ...failedNodeRun, id: 'node-run-retry', status: 'WAITING', attempt: 2, errorCategory: null, errorMessage: null,
+      diagnostic: null, startedAt: null, finishedAt: null,
+    };
+    let detail: RunDetailDto = { ...summary, nodeRuns: [failedNodeRun], artifacts: [] };
+
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
+      if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active') return Promise.resolve(null);
+      if (path === 'projects/project-1/canvases/canvas-1/agent-sessions') return Promise.resolve([]);
+      if (path === 'runs?projectId=project-1&canvasId=canvas-1') return Promise.resolve([summary]);
+      if (path === 'runs/node-runtimes?canvasId=canvas-1') return Promise.resolve([retried ? waitingNodeRun : failedNodeRun]);
+      if (path === 'runs/run-retry' && !options?.method) return Promise.resolve(detail);
+      if (path === 'runs/run-retry/retry' && options?.method === 'post') {
+        retried = true;
+        summary = { ...summary, status: 'QUEUED', progress: 0, attempt: 2, errorCategory: null, errorMessage: null, diagnostic: null };
+        detail = { ...summary, nodeRuns: [waitingNodeRun], artifacts: [] };
+        return Promise.resolve(detail);
+      }
+      if (path === 'skills' || path === 'asset-folders' || path === 'comfyui-configs' || path === 'text-provider-configs' || path === 'image-provider-configs') return Promise.resolve([]);
+      if (path === 'autodl-config' || path === 'agent-providers/codex') return Promise.resolve(null);
+      if (path === 'generation-defaults') return Promise.resolve({ text: null, image: null, video: null });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+          <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布节点运行' })).toHaveTextContent('node-run-failed'));
+    fireEvent.click(await screen.findByRole('button', { name: /运行失败/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '重试运行' }));
+
+    await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布节点运行' })).toHaveTextContent('node-run-retry'));
   });
 
   it('keeps an older successful node result visible after it falls outside the recent run window', async () => {
