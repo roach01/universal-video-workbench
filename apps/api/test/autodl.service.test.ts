@@ -40,6 +40,17 @@ describe('AutoDlService', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('retries a transient status-query network failure without losing the submitted task', async () => {
+    const fetch = vi.fn()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://1.1.1.1/video.mp4' }] } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const service = new AutoDlService(config() as never);
+
+    await expect(service.waitForResult('token', 'task-1', async () => 'run')).resolves.toBe('https://1.1.1.1/video.mp4');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('does not prefix the documented raw Authorization token with Bearer', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response('{}', { status: 422 }));
     vi.stubGlobal('fetch', fetch);

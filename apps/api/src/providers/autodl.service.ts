@@ -81,9 +81,16 @@ export class AutoDlService {
     const deadline = Date.now() + this.config.getOrThrow('AUTODL_JOB_TIMEOUT_MS');
     while (Date.now() < deadline) {
       if (await control() !== 'run') throw new Error('RUN_INTERRUPTED');
-      const response = await this.request(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`, {
-        method: 'GET', headers: this.headers(apiToken),
-      }, '查询视频任务');
+      let response: Response;
+      try {
+        response = await this.request(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`, {
+          method: 'GET', headers: this.headers(apiToken),
+        }, '查询视频任务');
+      } catch (error) {
+        if (!(error instanceof DomainError) || error.code !== 'AUTODL_UNREACHABLE') throw error;
+        await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
+        continue;
+      }
       if (!response.ok) throw await this.httpError(response, 'AUTODL_STATUS_QUERY_FAILED', '查询视频任务');
       const body = await this.json(response, 'AUTODL_RESPONSE_INVALID');
       if (body.code !== 'Success' || !body.data) throw new DomainError('AUTODL_RESPONSE_INVALID', 'AutoDL 状态响应格式不正确', HttpStatus.BAD_GATEWAY);
