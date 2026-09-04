@@ -161,14 +161,15 @@ const canvasCreateDescription = [
   'AutoDL 仅支持三种 autoDlModel：minimax_h3_image_audio_to_video_v2_15s、minimax_h3_lightx2v_v5_15s、minimax_h3_lightx2v_v5；具体图片数、音频数、分辨率与最长时长以启动快照的 autoDl.models 为准。',
   '所有生成字段都放进 node.config。短剧/MV 图片的 config.productionRole 使用 character.turnaround、character-costume.turnaround、prop.turnaround、scene.anchor 或 shot.keyframe；可复用锚点写 config.continuityKey，镜头在 config.continuityKeys 写入实际消费的全部锚点。视频使用 camera.preview 或 shot.video。',
   'productionContext 是节点顶层字段，不放进 config。每个 H3 镜头创建时都要填写 locationId、characterIds、firstFrameBlocking、timing、action、camera；不要创建后再补。',
-  '短剧/MV 视频是全能参考节点：关键帧以及本镜实际使用的人物穿装、场景、物件锚点直接连入视频；不要再把这些锚点的制作来源递归接入视频。sourceNodeId 只能生成一种共享来源，其余来源可显式连接，也可由节点引用触发服务端补边。',
+  '短剧/MV 视频是全能参考节点。先判断关键帧是否必要：动作、走位或运镜主导的镜头默认不建关键帧，视频直接使用最少的人物穿装与场景锚点；只有精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才创建 shot.keyframe。不要把锚点的制作来源递归接入视频。sourceNodeId 只能生成一种共享来源，其余来源可显式连接，也可由节点引用触发服务端补边。',
+  '每个视频默认只使用 1–3 张图片输入，最多 4 张。使用关键帧时，不再重复接入已由关键帧可靠承载的场景、构图和道具状态，只额外保留关键帧无法可靠锁定的人物身份素材。直接参考的 generate.image 必须 generationCount=1；已有节点含多个候选输出时，先用单一 assetId 创建 asset.reference 再接入视频。',
   '每个视频输入都必须同时写成富文本 @ 引用。{{node:节点ID}} 绑定画布节点，但不定义 MiniMax H3 编号，也不决定 Provider 输入顺序；服务端会把连线来源规范成可见的 @节点。',
   'MiniMax H3 的每条输入边都设置 referenceRole。当前 ComfyUI 视频统一使用全能参考：人物、服装、物件用 subject，场景用 scene，关键画面与构图用 keyframe，动作视频用 motion，声音用 audio；不得使用 first-frame 或 last-frame。',
-  '每个 generate.video 的图片输入按工作流输入顺序获得 <Picture N>。可复用人物、服装、物件、场景和风格还获得 <Subject M>，并写明 <Subject M> is ... derived from <Picture N>；@ 顺序不会改变 Picture、Video、Audio 编号。',
+  '每个 generate.video 的图片输入按工作流实际素材顺序获得 <Picture N>。可复用人物、服装、物件、场景和风格还获得 <Subject M>，并写明 <Subject M> is ... derived from <Picture N>；每个 {{node:节点ID}} 必须与该节点全部 Subject/Picture 标签写在同一行，不能把所有 token 集中到单独的“参考画布节点”行。@ 顺序不会改变 Picture、Video、Audio 编号。',
   '项目与场景共用约束由 production 上下文继承；节点原始提示词只写本节点差异，不要复制视觉、镜头、声音或质量常量。',
   '只有 referenceRole=style 的输入能定义画风，其他参考只继承人物身份、服装、物件结构或场景布局，不继承原图画风。每镜只使用一个主运镜，或明确固定机位。',
   'MiniMax H3 多参考提示词包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。六段内的镜头与动作结构使用英文，对白保留原语言；detailed_description 明确初始状态、覆盖完整时长的连续时间段、单一主运镜和稳定终态。config.prompt 与 config.content.template 使用同一份最终文字，config.content.mentions 列出节点 ID，config.content.html 保存对应 mention span。',
-  '生产视频的镜头必须逐镜创建：一次最多一个 shot.keyframe 和对应一个 shot.video/camera.preview；不要批量创建多镜。人物、场景和剧情道具等基础锚点仍可批量创建。',
+  '生产视频必须逐个生成片段创建：一次最多一个 shot.video/camera.preview，并可按需附带最多一个 shot.keyframe；不要批量创建多镜。人物、场景和剧情道具等基础锚点仍可批量创建。',
   '只创建最终生产节点，不创建分析阶段文档；只有多个节点共享制作变量时才使用 canvas.group。',
   '临时节点 ID 以 tmp 开头；真实节点与边 ID 由服务端返回。',
 ].join(' ');
@@ -182,10 +183,10 @@ const canvasGroupDescription = [
   gptImage2PromptPolicy,
   '节点顶层可放 id、type、name、position、width、height、productionContext。所有生成字段都放进 node.config：config.productionRole、config.continuityKey 或 config.continuityKeys、config.size、config.aspectRatio、config.resolution、config.durationSeconds、config.prompt；不得使用 config.duration。',
   '节点 position 相对分组左上角；connection 两端可以引用本次调用的临时 ID 或既有真实 ID。',
-  '每个 shot.video 或 camera.preview 都必须直接连接关键帧及该关键帧实际消费的一致性锚点；不要递归连接穿搭锚点背后的人物本体等制作来源。',
-  '生产视频一次只能创建一镜，即最多一个 shot.keyframe 和对应一个 shot.video/camera.preview；不要在同一组里批量塞入多镜。',
+  '每个 shot.video 或 camera.preview 只连接本段真正需要的直接参考；关键帧按需连接，不要递归连接关键帧或穿搭锚点背后的制作来源。动作、走位或运镜主导的镜头默认直接连接最少的人物穿装与场景锚点。',
+  '生产视频一次只能创建一个生成片段，即最多一个 shot.video/camera.preview，并可按需附带最多一个 shot.keyframe；不要在同一组里批量塞入多镜。',
   '每条 connection 必须包含 referenceRole。当前 ComfyUI 的准确结构：{"source":"tmp-keyframe","target":"tmp-video","referenceRole":"keyframe"}；人物、服装和物件用 subject，场景用 scene，不得使用 first-frame 或 last-frame。',
-  '同一份视频提示词同时保存完整画布绑定和 H3 语义。Subject 示例：“{{node:anchor-id}} <Subject 1> 是固定人物，derived from <Picture 1>。”关键画面示例：“{{node:tmp-keyframe}} <Picture 2> 作为本镜整体构图与视觉状态参考，不绑定起始或结束时刻。”Picture 编号按工作流图片输入顺序，而不是 token 顺序。',
+  '同一份视频提示词同时保存完整画布绑定和 H3 语义。Subject 示例：“{{node:anchor-id}} <Subject 1> 是固定人物，derived from <Picture 1>。”关键画面示例：“{{node:tmp-keyframe}} <Picture 2> 作为本镜整体构图与视觉状态参考，不绑定起始或结束时刻。”每个 token 与对应的全部标签必须在同一行；Picture 编号按工作流实际素材输入顺序，而不是 token 顺序。',
   '项目与场景共用约束由 production 上下文继承；组只保存真实共享变量，节点只保存本节点构图、动作、机位、节拍、表演或对白等差异。非 style 参考不得改变画风。',
   'config.prompt 必须等于 config.content.template；config.content.mentions 列出每个引用节点；config.content.html 为每个 token 保存匹配的 mention span。服务端会把所有字段中的临时 ID 规范成真实 ID。',
   '如果完整连线超过 12 个原子操作，先创建节点，再用 canvas.apply edge.connect 和返回的真实 ID 补齐既有锚点；只有确实共享变量时才分组。',
@@ -1796,7 +1797,7 @@ export class AgentSessionsService {
     if (newShotKeyframes.length > 1 || newShotVideos.length > 1) {
       throw new DomainError(
         'AGENT_VIDEO_SHOT_BATCH_TOO_LARGE',
-        '生产视频必须逐镜落画布：一次 canvas.create/canvas.group 最多创建一个 shot.keyframe 和对应的一个 shot.video（或 camera.preview）。先完成当前镜头的上下文与提示词检查，再创建下一镜。',
+        '生产视频必须逐段落画布：一次 canvas.create/canvas.group 最多创建一个 shot.video（或 camera.preview），并可按需附带最多一个 shot.keyframe。先完成当前片段的上下文与提示词检查，再创建下一段。',
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
@@ -1878,7 +1879,7 @@ export class AgentSessionsService {
         if (!linkedInBatch && !linkedInContent) {
           throw new DomainError(
             'AGENT_VIDEO_SHOT_PAIR_REQUIRED',
-            '同一批创建的 shot.video 必须通过连线或富文本 @ 引用绑定该批 shot.keyframe；不要把不同镜头的关键帧和视频拼成一批。',
+            '同一批同时创建 shot.keyframe 与 shot.video 时，必须通过连线或富文本 @ 引用绑定；不要把不同镜头的关键帧和视频拼成一批。',
             HttpStatus.UNPROCESSABLE_ENTITY,
           );
         }
@@ -2046,7 +2047,6 @@ export class AgentSessionsService {
     }
     if (characterDependent && !costumeAnchors.length) corrections.push('创建 productionRole=character-costume.turnaround 的人物穿装三视图，并由对应人物身份来源连入。');
     if (!sceneAnchors.length) corrections.push('为主要空间创建 productionRole=scene.anchor 的场景锚点，固定布局、光线、色彩和空间关系。');
-    if (!shotKeyframes.length) corrections.push('为每个镜头创建 productionRole=shot.keyframe 的 generate.image 剧本资产节点。');
     if (!shotVideos.length) corrections.push('为每个镜头创建 productionRole=shot.video 的 generate.video 视频节点。');
     const unclassifiedMedia = [...imageNodes, ...videoNodes].filter((node) => !node.config.productionRole);
     if (unclassifiedMedia.length) corrections.push(`为生成节点标明 productionRole：${unclassifiedMedia.map((node) => node.name).join('、')}。`);
@@ -2113,6 +2113,41 @@ export class AgentSessionsService {
     const incomingEdges = new Map<string, CanvasGraph['edges']>();
     for (const edge of graph.edges) incomingEdges.set(edge.target, [...(incomingEdges.get(edge.target) ?? []), edge]);
     const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+    const imageSlotEstimate = (node: CanvasGraph['nodes'][number]): number => {
+      const completedImages = node.resultSnapshot?.artifacts.filter((artifact) => artifact.kind === 'IMAGE').length ?? 0;
+      if (completedImages) return completedImages;
+      if (node.type === 'generate.image') return node.config.generationCount ?? 1;
+      if (node.type === 'asset.reference') return node.config.assetIds.length;
+      return 0;
+    };
+    const referenceLoads = [...shotVideos, ...cameraPreviews].map((video) => {
+      const imageReferences = (incomingEdges.get(video.id) ?? []).flatMap((edge) => {
+        if (edge.referenceRole === 'motion' || edge.referenceRole === 'audio') return [];
+        const source = nodeById.get(edge.source);
+        if (!source || (source.type !== 'generate.image' && source.type !== 'asset.reference')) return [];
+        return [{ source, slots: imageSlotEstimate(source) }];
+      });
+      return {
+        video,
+        slots: imageReferences.reduce((total, reference) => total + reference.slots, 0),
+        multiOutputSources: imageReferences.filter((reference) => reference.slots > 1).map((reference) => reference.source),
+      };
+    });
+    const videosWithMultiOutputReferences = referenceLoads.filter((load) => load.multiOutputSources.length);
+    if (videosWithMultiOutputReferences.length) {
+      corrections.push(`每个视频直连参考节点只能提供一个选定图片；多候选输出会分别占用 Picture 槽位并造成编号和注意力漂移。请把选中的单一 assetId 建成 asset.reference 后再连接：${videosWithMultiOutputReferences.map(({ video, multiOutputSources }) => `${video.name}（${multiOutputSources.map((source) => source.name).join('、')}）`).join('；')}。`);
+    }
+    const videosWithExcessiveReferences = referenceLoads.filter((load) => load.slots > 4);
+    if (videosWithExcessiveReferences.length) {
+      corrections.push(`动作视频默认只使用 1–3 张图片输入，最多 4 张；请删除重复的构图、场景或道具参考，关键帧存在时不要再次接入它已经承载的制作来源：${videosWithExcessiveReferences.map(({ video, slots }) => `${video.name}（预计 ${slots} 张）`).join('；')}。`);
+    }
+    const videosMissingRequiredImages = referenceLoads.filter(({ video, slots }) => {
+      if (video.config.provider !== 'autodl' || !video.config.autoDlModel) return false;
+      return AUTO_DL_MODEL_CAPABILITIES[video.config.autoDlModel].imageRequired && slots === 0;
+    });
+    if (videosMissingRequiredImages.length) {
+      corrections.push(`当前 AutoDL 模型至少需要一张图片输入；“无关键帧”应直接保留最少的人物/服装或场景锚点，不能变成零图片：${videosMissingRequiredImages.map(({ video }) => video.name).join('、')}。`);
+    }
     const groupById = new Map((graph.groups ?? []).map((group) => [group.id, group]));
     const selectedLocationId = (node: CanvasGraph['nodes'][number]) => node.productionContext?.locationId
       ?? (node.groupId ? groupById.get(node.groupId)?.productionContext?.locationId : null);
@@ -2183,36 +2218,12 @@ export class AgentSessionsService {
       corrections.push(`每个 shot.keyframe 都要在 continuityKeys 中列出并连入本镜使用的人物穿装、场景和剧情物件锚点：${malformedShots.join('、')}。`);
     }
 
-    const videosWithoutKeyframe = [...shotVideos, ...cameraPreviews].filter((node) => !(incoming.get(node.id) ?? []).some((sourceId) => {
-      const source = nodeById.get(sourceId);
-      return source?.type === 'generate.image' && source.config.productionRole === 'shot.keyframe';
-    }));
-    if (videosWithoutKeyframe.length) {
-      corrections.push(`镜头视频与运镜预览必须由对应 shot.keyframe 连入：${videosWithoutKeyframe.map((node) => node.name).join('、')}。`);
-    }
-
-    const anchorByContinuityKey = new Map(consistencyAnchors.flatMap((anchor) => (
-      anchor.config.continuityKey ? [[anchor.config.continuityKey, anchor] as const] : []
-    )));
-    const requiredAssetsForKeyframe = (keyframe: typeof shotKeyframes[number]) => {
-      const assets: CanvasGraph['nodes'] = [];
-      const assetIds = new Set<string>();
-      for (const key of keyframe.config.continuityKeys ?? []) {
-        const anchor = anchorByContinuityKey.get(key);
-        if (!anchor || assetIds.has(anchor.id)) continue;
-        assetIds.add(anchor.id);
-        assets.push(anchor);
-      }
-      return assets;
-    };
     const referenceProblems = [...shotVideos, ...cameraPreviews].flatMap((video) => {
       const incomingIds = new Set(incoming.get(video.id) ?? []);
-      const keyframe = [...incomingIds].map((sourceId) => nodeById.get(sourceId))
-        .find((node): node is typeof shotKeyframes[number] => node?.type === 'generate.image' && node.config.productionRole === 'shot.keyframe');
-      if (!keyframe) return [];
-      const requiredAssets = requiredAssetsForKeyframe(keyframe);
-      const requiredReferences = [keyframe, ...requiredAssets];
-      const missingConnections = requiredAssets.filter((asset) => !incomingIds.has(asset.id));
+      const requiredReferences = [...incomingIds].flatMap((sourceId) => {
+        const source = nodeById.get(sourceId);
+        return source && ['asset.reference', 'generate.image', 'generate.video'].includes(source.type) ? [source] : [];
+      });
       const templateIds = new Set([...(video.config.content?.template ?? '').matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!));
       const htmlIds = new Set([...(video.config.content?.html ?? '').matchAll(/data-id=(['"])([^'"]+)\1/g)].map((match) => match[2]!));
       const declaredIds = new Set(video.config.content?.mentions ?? []);
@@ -2220,17 +2231,13 @@ export class AgentSessionsService {
         !templateIds.has(reference.id) || !declaredIds.has(reference.id) || !htmlIds.has(reference.id)
       ));
       const promptMismatch = video.config.prompt !== video.config.content?.template;
-      return missingConnections.length || missingMentions.length || promptMismatch
-        ? [{ video, missingConnections, missingMentions, promptMismatch }]
+      return missingMentions.length || promptMismatch
+        ? [{ video, missingMentions, promptMismatch }]
         : [];
     });
-    const videosMissingOriginalAssets = referenceProblems.filter((problem) => problem.missingConnections.length);
-    if (videosMissingOriginalAssets.length) {
-      corrections.push(`镜头视频必须把对应关键帧实际使用的一致性锚点直接连入，不能只连接关键帧：${videosMissingOriginalAssets.map(({ video, missingConnections }) => `${video.name}（缺少 ${missingConnections.map((node) => node.name).join('、')}）`).join('；')}。`);
-    }
     const videosMissingMentions = referenceProblems.filter((problem) => problem.missingMentions.length || problem.promptMismatch);
     if (videosMissingMentions.length) {
-      corrections.push(`镜头视频提示词必须完整 @ 引用关键帧及每个参考资产：在 config.content.template 写 {{node:节点ID}}，在 config.content.mentions 列出同一批 ID，并在 config.content.html 使用 data-type="mention"、data-id="节点ID" 的 span；同时让 config.prompt 等于 template。待补：${videosMissingMentions.map(({ video, missingMentions, promptMismatch }) => `${video.name}（${[...missingMentions.map((node) => node.name), ...(promptMismatch ? ['prompt/template 不一致'] : [])].join('、')}）`).join('；')}。`);
+      corrections.push(`镜头视频提示词必须完整 @ 引用每个实际直连媒体：在 config.content.template 写 {{node:节点ID}}，在 config.content.mentions 列出同一批 ID，并在 config.content.html 使用 data-type="mention"、data-id="节点ID" 的 span；同时让 config.prompt 等于 template。待补：${videosMissingMentions.map(({ video, missingMentions, promptMismatch }) => `${video.name}（${[...missingMentions.map((node) => node.name), ...(promptMismatch ? ['prompt/template 不一致'] : [])].join('、')}）`).join('；')}。`);
     }
 
     const h3Sections = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
@@ -2921,24 +2928,24 @@ export class AgentSessionsService {
       '一个画布可以有多个地点。scene.productionContext.locations 中每个地点条目必须把 name、location、geo、lighting、axis、ambience、characterIds 作为一个不可拆散的空间包保存，defaultLocationId 指向画布默认地点；不要把多个地点混写进一组字符串。group/node 通过 productionContext.locationId 选择地点，null 表示继续继承。',
       `Agent 需要增删改地点时，先用 ${runtimeType === 'responses' ? 'production_inspect' : 'production.inspect'} 读取 scene.raw.locations，保留未修改条目的稳定 id，再用 ${runtimeType === 'responses' ? 'production_update' : 'production.update'} 提交完整 locations 集合和有效的 defaultLocationId；不要只发送被修改的单个数组元素。`,
       `用 ${runtimeType === 'responses' ? 'production_update' : 'production.update'} 修改制作上下文，一次只改一个作用域并使用唯一 requestId。不要为了校验强行建组；不要把已继承的项目或场景常量复制进每个节点的原始提示词。项目级修改存在实质歧义时先用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'}，用户已明确时直接执行。`,
-      '叙事视频、短剧或 MV 的最终画布必须是可生产拓扑：一个 input.text 概览；用户 @ 引用的 asset.reference；可复用的一致性资产；逐镜的 generate.image 关键帧和 generate.video。分析过程不要拆成文本阶段链。',
+      '叙事视频、短剧或 MV 的最终画布必须是可生产拓扑：一个 input.text 概览；用户 @ 引用的 asset.reference；可复用的一致性资产；逐段的 generate.video，以及仅在必要时创建的 generate.image 关键帧。分析过程不要拆成文本阶段链。',
       '先评估用户已有参考素材，再规划一致性资产。已有 asset.reference 足以固定人物身份时，直接把它作为 subject 身份来源连入人物穿最终服装的正侧背三视图（character-costume.turnaround），不要重复生成人物基础三视图；只有没有可用人物参考时才创建 character.turnaround。穿搭锚点要结合剧情实际场景、服装和随身物件。简单场景可用一个 scene.anchor，复杂场景按空间区域、关键交互区或状态变化拆成多个 scene.anchor。凡是跨镜复用、推动剧情、被人物拿取/插拔/开关、会改变状态、需要特写或其结构错误会破坏动作的物品与装置，都创建独立 prop.turnaround；会变化的道具提示词必须同时定义状态 0、状态 1、触发动作、固定结构和手持尺度。只属于布景且无人交互的物品留在 scene.anchor，不滥建锚点。每项使用稳定 continuityKey。',
       '生产前先锁定视觉风格、镜头语言、声音基线、质量规则和禁用项，并写入 project 制作常量；地点、GEO、灯光、轴线、环境声和地点人物按空间写入 scene.locations。编译器只注入节点或组所选地点，不要复制到每个节点原始提示词。只有 referenceRole=style 的输入可以定义画风，其他参考不转移来源画风。',
       '每个关键帧把本镜构图、人物状态、首帧调度等差异写入 node；每个视频或预览把动作、节拍、机位、表演、对白与声音写入 node。确有多个节点共享同一组变量时才写 group。每镜只有一个主运镜或明确固定机位，禁止无动机环绕、变焦、甩镜和跳轴。',
-      '再做镜头：每个 shot.keyframe 的 continuityKeys 必须完整列出本镜使用的人物穿装、场景和剧情物件，并通过边直接连入这些锚点；每个 shot.video 或 camera.preview 直接连接关键帧与本镜实际使用的一致性锚点，不递归连接锚点的制作来源。复杂推进、环绕、摇移或转场可额外创建 camera.preview。',
+      '再做镜头：先判断关键帧是否必要。动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe，shot.video 直接连接最少的人物穿装与场景锚点；精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才建关键帧。关键帧存在时用 continuityKeys 记录其制作锚点，但视频不重复连接关键帧已经可靠承载的场景、构图和道具状态，只保留必要身份素材。复杂且 Provider 支持的运镜可按需使用 motion 参考；camera.preview 不是 motion 输入。',
       '节点名称和图片提示词默认使用中文；MiniMax H3 视频的六段字段名、镜头和动作结构使用清晰英文，对白保留原语言。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 token、content.mentions 和生产变量自动补齐缺失连线，但你仍应提交正确引用与 referenceRole。',
       gptImage2PromptPolicy,
       '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',
       '编写 MiniMax H3 全能参考提示词时，严格使用本系统规则：每条视频输入边都写 referenceRole。当前 ComfyUI 不区分首帧和尾帧，人物、服装和物件用 subject，场景用 scene，关键画面与构图统一用 keyframe，动作视频用 motion，声音用 audio；严禁 first-frame 和 last-frame。',
-      'MiniMax H3 视频工作流中的每个图片输入按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“<Subject N> is ... derived from <Picture N>”；两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
+      'MiniMax H3 视频工作流中的每个实际图片素材按工作流图片输入顺序获得 <Picture N>，与提示词中 @ 的先后无关；一个上游节点的多个输出会占用多个 Picture 槽位，所以直接参考前必须先选定单一素材。人物、服装、物件、场景和风格还要获得独立的 <Subject N>，在 subject_definitions 中写成“{{node:节点ID}} <Subject N> is ... derived from <Picture N>”；每个 token 与该节点全部标签必须独占一行，不能把 token 集中在共享参考行。两个 N 各属于自己的编号序列，不要把 Subject 编号当成图片槽位编号。视频和音频分别按输入顺序使用 <Video N>、<Audio N>。',
       '多参考 H3 的节点局部提示词依次包含 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music。六段字段名以及镜头、动作、物理反应使用清晰英文，对白保留原语言。detailed_description 必须先写 0 秒已经成立的地点、站位、朝向、手中物与动静状态，再用连续、不重叠的时间段覆盖 config.durationSeconds，最后约 0.5 秒保持稳定终态；按已选 MV/短剧结构使用连续镜头或有动机的 multi-shot，每个内部镜头只设一个主运镜。5–8 秒单动作通常一镜，10 秒以上必须至少包含两个连续因果节拍或 2–3 个明确标时切镜；不得补前史、建立镜头、无动机蒙太奇或其他地点转场。视觉风格与镜头语言基线由编译器注入，不在节点原始提示词中重复；retention_analysis 说明非 style 参考不转移原图画风。全能参考的 <Picture N> 不绑定具体时间，静态图片不是动作或运镜参考，只有 <Video N> motion 引用才提供时间运动参考。',
       '静态关键帧只提供构图与视觉状态，不自动等于视频首帧。0 秒状态以节点 productionContext.firstFrameBlocking 为准：先写动作开始前或上一镜 END_STATE 已经成立的静止/承接状态，再发生本镜动作；只有明确承接上一镜惯性时才允许从运动中开始。',
       '每个新视频都显式填写 config.provider 及该 Provider 的模型/配置。用户明确指定 AutoDL 时，必须使用 provider=autodl 和 snapshot.autoDl.models 中的 autoDlModel，绝不能改用 ComfyUI、comfyUiConfigId 或 LibTV；AutoDL 未启用才向用户说明。用户明确指定其他 Provider 时同理，不得静默替换。',
       'AutoDL 模型没有 audio 输入或未实际连入 audio 引用时，不能要求模型继续、保留或同步指定原曲/音乐母版；non_diegetic_music 写 N/A，并注明母版音乐后期回铺，节点只生成必要的低电平叙事环境声。',
       `若一次创建超过 12 个原子操作，先用 ${runtimeType === 'responses' ? 'canvas_create' : 'canvas.create'} 创建节点，再用 ${runtimeType === 'responses' ? 'canvas_apply' : 'canvas.apply'} 和返回的真实 ID 补齐连线；只有共享变量确实需要组时才使用 ${runtimeType === 'responses' ? 'canvas_group' : 'canvas.group'}。临时 ID 绝不能跨工具调用复用。`,
       '组是共享变量的便利作用域，不是镜头、生成或校验前提。未分组的关键帧、视频与其他节点同样是有效生产拓扑。',
-      `生产视频必须一次只落一个生成片段：每次 ${runtimeType === 'responses' ? 'canvas_create/canvas_group' : 'canvas.create/canvas.group'} 最多创建一个 shot.keyframe 和对应一个 shot.video/camera.preview。写完该片段的 locationId、characterIds、首帧调度、完整时间段、因果动作节拍和稳定终态；连续拍摄时设一个主运镜，multi-shot 时每个内部镜头各设一个主运镜。检查引用与连线后再创建下一段。人物、场景和道具基础锚点可以先批量创建。`,
-      '图片节点局部提示词只定义画面是什么（角色、场景、本镜构图、光线）；视频节点局部提示词只定义画面怎么动（动作、本镜运镜、时序与连续性限制）。最终编译提示词会分别继承共享视觉规则与镜头语言，不要在原始提示词中复写，也不要让二者互相发明新画风或新机位。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个镜头只连接实际使用的人物穿搭、场景区域和剧情物件；视频连接关键帧和这些直接锚点，不要把锚点的原始制作素材再次扇入视频。',
+      `生产视频必须一次只落一个生成片段：每次 ${runtimeType === 'responses' ? 'canvas_create/canvas_group' : 'canvas.create/canvas.group'} 最多创建一个 shot.video/camera.preview，并可按需附带最多一个 shot.keyframe。写完该片段的 locationId、characterIds、首帧调度、完整时间段、因果动作节拍和稳定终态；连续拍摄时设一个主运镜，multi-shot 时每个内部镜头各设一个主运镜。检查引用与连线后再创建下一段。人物、场景和道具基础锚点可以先批量创建。`,
+      '图片节点局部提示词只定义画面是什么（角色、场景、本镜构图、光线）；视频节点局部提示词只定义画面怎么动（动作、本镜运镜、时序与连续性限制）。最终编译提示词会分别继承共享视觉规则与镜头语言，不要在原始提示词中复写，也不要让二者互相发明新画风或新机位。已有用户人物素材先连对应穿搭锚点；没有人物素材时才先连人物三视图。每个视频默认只使用 1–3 张、最多 4 张图片；直接引用节点必须只有一个选定输出。关键帧存在时不要把其场景、构图和道具制作来源再次扇入视频。',
       '每次新建图片都亲自选择具体 size 与 resolution；每次新建视频都选择 provider、对应模型/配置、aspectRatio、resolution 与符合剪辑节奏的 durationSeconds。视频支持 5–15 秒：短反应/插入镜头通常 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，12–15 秒只给确实需要完整长动作链的镜头；禁止统一写成 15 秒。竖屏短剧通常选择 9:16，但以用户目标为准。',
       workflowKind === 'music-video'
         ? `除经用户授权使用 ${lyricsToolName} 外，绝不运行节点、调用生成 Provider、Shell、文件、数据库、其他网络或审批工具。`
@@ -3007,12 +3014,12 @@ export class AgentSessionsService {
       ...(approvedStoryProposal ? { approvedStoryProposal } : {}),
       ...(productionPlan ? { productionPlan: this.productionPlanPromptSummary(productionPlan) } : {}),
       canvasDeliverable: isProductionVideoWorkflow(workflowKind)
-        ? '一个完整的剧本/MV概览，并用 production 上下文保存项目常量与当前场景常量；保留用户引用资产。已有 asset.reference 足以固定人物身份时直接作为身份来源，不重复生成基础人物三视图；按需生成场景穿搭三视图。简单场景一个锚点，复杂场景按空间区域、关键交互区或状态变化使用多个锚点；为跨镜复用、推动情节、手持交互、状态变化或特写物件建立 prop.turnaround，状态变化道具同时定义状态 0/1。再逐镜建立一对 generate.image 关键帧与 generate.video，节点原始提示词只保存本镜差异。每镜只消费实际使用的直接锚点；非 style 参考不得改变画风。每个视频连接关键帧及本镜实际使用的一致性锚点，不递归连接锚点制作来源；在提示词中完整 @ 绑定它们，并按 Provider 实际输入顺序使用 MiniMax H3 的 Subject/Picture/Video/Audio 语义。各视频按节奏使用不同 durationSeconds，禁止统一拉满 15 秒。组只在多个节点共享变量时使用，分析阶段留在对话中。'
+        ? '一个完整的剧本/MV概览，并用 production 上下文保存项目常量与当前场景常量；保留用户引用资产。已有 asset.reference 足以固定人物身份时直接作为身份来源，不重复生成基础人物三视图；按需生成场景穿搭三视图。简单场景一个锚点，复杂场景按空间区域、关键交互区或状态变化使用多个锚点；为跨镜复用、推动情节、手持交互、状态变化或特写物件建立 prop.turnaround，状态变化道具同时定义状态 0/1。再逐段建立 generate.video，只有精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才附带 generate.image 关键帧；动作、走位或运镜主导的片段默认无关键帧。每个视频默认只消费 1–3 张、最多 4 张实际图片，直接参考节点只能有一个选定输出；关键帧存在时不重复接入它已经承载的场景、构图和道具制作来源。非 style 参考不得改变画风；在提示词中完整 @ 绑定实际直连媒体，并按 Provider 实际素材输入顺序使用 MiniMax H3 的 Subject/Picture/Video/Audio 语义。各视频按节奏使用不同 durationSeconds，禁止统一拉满 15 秒。组只在多个节点共享变量时使用，分析阶段留在对话中。'
         : '按用户目标创建最小可执行画布。',
       referencedNodes,
       snapshot: context,
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
-      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一个生成片段，每段明确 locationId、实际 characterIds、初始调度、连续时间节拍和稳定终态；连续片段只设一个主运镜，multi-shot 则为每个内部镜头分别设置一个主运镜。让每个 shot.keyframe 通过 continuityKeys 和连线只消费本段所需锚点，每个 shot.video 及 camera.preview 直接连入关键帧和本段直接锚点，不递归连入锚点制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，并写出与 Provider 实际输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。使用 AutoDL 时只从 snapshot.autoDl.models 选择 id，合法标识已经提供，不向用户索取内部模型标识。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
+      instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一个生成片段，每段明确 locationId、实际 characterIds、初始调度、连续时间节拍和稳定终态；连续片段只设一个主运镜，multi-shot 则为每个内部镜头分别设置一个主运镜。逐段判断关键帧必要性：动作、走位或运镜主导时默认无关键帧，直接连接最少锚点；只有精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才创建 shot.keyframe。视频默认只用 1–3 张、最多 4 张实际图片，每个直接参考节点只能提供一个选定输出；关键帧存在时不重复连接它已经承载的场景、构图和道具制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，每个 token 与其全部标签写在同一行，并写出与 Provider 实际素材输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。使用 AutoDL 时只从 snapshot.autoDl.models 选择 id，合法标识已经提供，不向用户索取内部模型标识。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
     });
   }
 

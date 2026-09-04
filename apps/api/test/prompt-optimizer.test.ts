@@ -1,6 +1,6 @@
 import { videoDimensions, type VideoAspectRatio, type VideoResolution } from '@uvb/contracts';
 import { describe, expect, it } from 'vitest';
-import { buildMinimaxH3SystemPrompt, buildPromptReferenceManifest, cleanFinalPrompt, normalizeMinimaxH3ReferenceTags, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
+import { buildMinimaxH3SystemPrompt, buildPromptReferenceManifest, cleanFinalPrompt, minimaxH3ReferenceBindingIssues, normalizeMinimaxH3ReferenceTags, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
 
 describe('MiniMax H3 prompt optimizer', () => {
   it('returns only the final prompt body from a wrapped model response', () => {
@@ -118,5 +118,28 @@ describe('MiniMax H3 prompt optimizer', () => {
       'summary:',
       '<Subject 1> enters <Subject 2> using the composition in <Picture 3>.',
     ].join('\n'));
+  });
+
+  it('rejects shared token headers and missing media slots before provider submission', () => {
+    const references: PromptReferenceManifestItem[] = [
+      { token: '{{node:character}}', nodeId: 'character', nodeName: '人物', nodeType: 'generate.image', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>', businessTag: '<Subject 1>' },
+      { token: '{{node:costume}}', nodeId: 'costume', nodeName: '双候选穿搭', nodeType: 'generate.image', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 2>' }, { kind: 'image', tag: '<Picture 3>' }], subjectTag: '<Subject 2>', businessTag: '<Subject 2>' },
+      { token: '{{node:scene}}', nodeId: 'scene', nodeName: '场景', nodeType: 'generate.image', mediaKinds: ['image'], role: 'scene', mediaTags: [{ kind: 'image', tag: '<Picture 4>' }], subjectTag: '<Subject 3>', businessTag: '<Subject 3>' },
+    ];
+    const invalid = [
+      '参考画布节点：{{node:character}}、{{node:costume}}、{{node:scene}}',
+      'subject_definitions:',
+      '<Subject 1> is the character derived from <Picture 1>.',
+      '<Subject 2> is the costume derived from <Picture 2>.',
+      '<Subject 3> is the scene derived from <Picture 3>.',
+    ].join('\n');
+
+    const issues = minimaxH3ReferenceBindingIssues(invalid, references).join('\n');
+
+    expect(issues).toContain('每行只能绑定一个画布节点');
+    expect(issues).toContain('双候选穿搭');
+    expect(issues).toContain('<Picture 3>');
+    expect(issues).toContain('场景');
+    expect(issues).toContain('<Picture 4>');
   });
 });

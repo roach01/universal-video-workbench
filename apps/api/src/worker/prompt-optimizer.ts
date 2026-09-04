@@ -152,6 +152,36 @@ export function normalizeMinimaxH3ReferenceTags(
   return lines.join('\n');
 }
 
+export function minimaxH3ReferenceBindingIssues(
+  prompt: string,
+  references: PromptReferenceManifestItem[],
+): string[] {
+  const lines = prompt.split(/\r?\n/);
+  const issues: string[] = [];
+  for (const reference of references) {
+    if (!reference.subjectTag && !reference.mediaTags.length) continue;
+    const matchingLines = lines.filter((line) => line.includes(reference.token));
+    if (!matchingLines.length) {
+      issues.push(`${reference.nodeName} 缺少画布 token ${reference.token}`);
+      continue;
+    }
+    if (matchingLines.length > 1) issues.push(`${reference.nodeName} 的画布 token 只能出现一次`);
+    const bindingLine = matchingLines[0]!;
+    const tokensOnLine = references.filter((candidate) => bindingLine.includes(candidate.token));
+    if (tokensOnLine.length > 1) {
+      issues.push(`${reference.nodeName}：每行只能绑定一个画布节点，不能把多个 token 集中在共享参考行`);
+    }
+    const expectedTags = [
+      ...(reference.subjectTag ? [reference.subjectTag] : []),
+      ...reference.mediaTags.map((item) => item.tag),
+    ];
+    for (const tag of expectedTags) {
+      if (!bindingLine.includes(tag)) issues.push(`${reference.nodeName} 的 token 所在行缺少 ${tag}`);
+    }
+  }
+  return [...new Set(issues)];
+}
+
 const roleInstructions: Record<PromptReferenceRole, string> = {
   context: '文字上下文：吸收需求，但引用其内容时仍保留对应 node token。',
   subject: '人物/主体参考：先按工作流输入获得 <Picture N>，再用 <Subject N> 锁定身份、外观、服装或物体特征并声明来源；不得把它写成首帧、关键帧或 0.00 秒画面。',

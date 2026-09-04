@@ -57,11 +57,13 @@ describe('AgentSessionsService', () => {
     const mv = JSON.parse(directorPrompt('制作一支剧情与演唱交错的 MV', context, [], 'codex', 'music-video', false, true, undefined));
     const general = JSON.parse(directorPrompt('整理画布', context, [], 'codex', 'general', false, true, undefined));
 
-    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '1.1.0' });
+    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '1.2.0' });
     expect(mv.productionSkill.instructions).toContain('编辑镜头');
     expect(mv.productionSkill.instructions).toContain('剧情 × 表演穿插型');
     expect(mv.productionSkill.instructions).toContain('purpose=lyrics-lookup');
     expect(mv.productionSkill.instructions).toContain('逐行歌词起唱点');
+    expect(mv.productionSkill.instructions).toContain('动作主导、走位变化或运镜主导');
+    expect(mv.productionSkill.instructions).toContain('默认只使用 1–3 张图片输入');
     expect(general.productionSkill).toBeUndefined();
   });
 
@@ -2227,7 +2229,7 @@ describe('AgentSessionsService', () => {
 
     expect(result.approved).toBe(false);
     expect(result.corrections.join('\n')).toContain('剧本概览');
-    expect(result.corrections.join('\n')).toContain('generate.image');
+    expect(result.corrections.join('\n')).toContain('character.turnaround');
     expect(result.corrections.join('\n')).toContain('generate.video');
     expect(control.finishRequested).toBe(false);
   });
@@ -2365,7 +2367,100 @@ describe('AgentSessionsService', () => {
     expect(corrections.join('\n')).toContain('剧本概览必须完整承载已确认故事方案');
   });
 
-  it('requires every shot video to connect and @ mention its keyframe and direct consistency anchors', async () => {
+  it('accepts a motion-led shot without a keyframe when the video directly binds minimal subject and scene references', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const workflowCorrections = (service as unknown as {
+      workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
+    }).workflowCorrections.bind(service);
+    const prompt = [
+      'subject_definitions:',
+      '{{node:costume}} <Subject 1> is the fixed red-shirt appearance derived from <Picture 1>.',
+      '{{node:scene}} <Subject 2> is the fixed living-room layout derived from <Picture 2>.',
+      '',
+      'summary:',
+      'One continuous motion-led shot.',
+      '',
+      'retention_analysis:',
+      '<Subject 1> identity and <Subject 2> layout remain stable.',
+      '',
+      'detailed_description:',
+      '0.0–4.5 seconds: <Subject 1> leans forward and rises slightly while the camera makes one slow push-in. 4.5–5.0 seconds: hold the stable end state.',
+      '',
+      'overall_soundscape:',
+      'Quiet room tone and cloth movement.',
+      '',
+      'non_diegetic_music:',
+      'N/A.',
+    ].join('\n');
+    const graph = {
+      nodes: [
+        { id: 'overview', type: 'input.text', name: '剧本概览', position: { x: 0, y: 0 }, config: { text: '白白在客厅起身。' } },
+        {
+          id: 'character', type: 'generate.image', name: '白白人物三视图', position: { x: 0, y: 160 },
+          config: { prompt: '白白人物三视图', size: '16:9', resolution: '2k', imageAssetIds: [], generationCount: 1, productionRole: 'character.turnaround', continuityKey: 'character:bai' },
+        },
+        {
+          id: 'costume', type: 'generate.image', name: '白白红衣造型', position: { x: 260, y: 160 },
+          config: { prompt: '白白穿红衣的造型参考', size: '16:9', resolution: '2k', imageAssetIds: [], generationCount: 1, productionRole: 'character-costume.turnaround', continuityKey: 'costume:bai:red' },
+        },
+        {
+          id: 'scene', type: 'generate.image', name: '客厅场景锚点', position: { x: 520, y: 160 },
+          config: { prompt: '客厅空间布局', size: '16:9', resolution: '2k', imageAssetIds: [], generationCount: 1, productionRole: 'scene.anchor', continuityKey: 'scene:living-room' },
+        },
+        {
+          id: 'video', type: 'generate.video', name: '镜头01视频', position: { x: 800, y: 160 },
+          productionContext: {
+            locationId: null, characterIds: ['bai'], firstFrameBlocking: '白白坐在长椅边缘，双脚着地。',
+            timing: '0.0–4.5 秒前倾并起身；4.5–5.0 秒保持稳定终态。', action: '白白前倾并略微起身。', camera: '单一缓慢推进。',
+          },
+          config: {
+            prompt, content: { template: prompt, mentions: ['costume', 'scene'], html: '<p><span data-type="mention" data-id="costume"></span><span data-type="mention" data-id="scene"></span></p>' },
+            provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5', aspectRatio: '16:9', resolution: '768p', durationSeconds: 5,
+            productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' },
+          },
+        },
+      ],
+      edges: [
+        { id: 'character-costume', source: 'character', target: 'costume', referenceRole: 'subject' },
+        { id: 'costume-video', source: 'costume', target: 'video', referenceRole: 'subject' },
+        { id: 'scene-video', source: 'scene', target: 'video', referenceRole: 'scene' },
+      ],
+      groups: [],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as unknown as CanvasGraph;
+
+    const corrections = workflowCorrections(graph, {
+      workflowKind: 'story-video',
+      createdNodeIds: new Set(graph.nodes.map((node) => node.id)),
+      referenceAssetNodeIds: new Set<string>(),
+    });
+
+    expect(corrections).toEqual([]);
+
+    const costume = graph.nodes.find((node) => node.id === 'costume') as Extract<CanvasGraph['nodes'][number], { type: 'generate.image' }>;
+    const scene = graph.nodes.find((node) => node.id === 'scene') as Extract<CanvasGraph['nodes'][number], { type: 'generate.image' }>;
+    costume.config.generationCount = 3;
+    scene.config.generationCount = 2;
+    const overloaded = workflowCorrections(graph, {
+      workflowKind: 'story-video',
+      createdNodeIds: new Set(graph.nodes.map((node) => node.id)),
+      referenceAssetNodeIds: new Set<string>(),
+    }).join('\n');
+    expect(overloaded).toContain('只能提供一个选定图片');
+    expect(overloaded).toContain('默认只使用 1–3 张图片输入，最多 4 张');
+
+    costume.config.generationCount = 1;
+    scene.config.generationCount = 1;
+    graph.edges = graph.edges.filter((edge) => edge.target !== 'video');
+    const noImages = workflowCorrections(graph, {
+      workflowKind: 'story-video',
+      createdNodeIds: new Set(graph.nodes.map((node) => node.id)),
+      referenceAssetNodeIds: new Set<string>(),
+    }).join('\n');
+    expect(noImages).toContain('“无关键帧”应直接保留最少的人物/服装或场景锚点');
+  });
+
+  it('requires shot videos to @ mention only their actual minimal direct references', async () => {
     const graph = {
       nodes: [
         { id: 'reference', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 240 }, config: { assetIds: ['asset-1'] } },
@@ -2392,7 +2487,7 @@ describe('AgentSessionsService', () => {
         },
         {
           id: 'video', type: 'generate.video', name: '镜头01视频', groupId: 'shot-1', position: { x: 280, y: 50 },
-          config: { prompt: `${visualStyleLine}\n${cameraLanguageLine}\n本镜运镜：单一主运镜，镜头缓慢推进。\n白白弯腰检查包裹`, provider: 'libtv', libtvModel: 'seedance-2.5', aspectRatio: '9:16', resolution: '1080p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } },
+          config: { prompt: `${visualStyleLine}\n${cameraLanguageLine}\n本镜运镜：单一主运镜，镜头缓慢推进。\n白白弯腰检查包裹`, provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5', aspectRatio: '9:16', resolution: '768p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } },
         },
       ],
       edges: [
@@ -2440,7 +2535,6 @@ describe('AgentSessionsService', () => {
     ) as { approved: boolean; corrections: string[] };
 
     expect(incomplete.approved).toBe(false);
-    expect(incomplete.corrections.join('\n')).toContain('一致性锚点');
     expect(incomplete.corrections.join('\n')).toContain('@ 引用');
     expect(control.finishRequested).toBe(false);
 
@@ -2451,21 +2545,17 @@ describe('AgentSessionsService', () => {
       '本镜运镜：单一主运镜，镜头缓慢推进。',
       '',
       'subject_definitions:',
-      '{{node:reference}} <Subject 1> is the original character identity derived from <Picture 1>.',
-      '{{node:character}} <Subject 2> is the fixed character turnaround derived from <Picture 2>.',
-      '{{node:costume}} <Subject 3> is the fixed red-shirt appearance derived from <Picture 3>.',
-      '{{node:scene}} <Subject 4> is the living-room location derived from <Picture 4>.',
-      '{{node:prop}} <Subject 5> is the yellow package derived from <Picture 5>.',
+      '{{node:costume}} <Subject 1> is the fixed red-shirt appearance derived from <Picture 1>.',
+      '{{node:shot}} <Picture 2> is the composition and visible scene-state reference without temporal binding.',
       '',
       'summary:',
-      'Generate one continuous shot using all defined subjects and {{node:shot}} <Picture 6> as the opening frame.',
+      'Generate one continuous motion-led shot using <Subject 1> and the composition facts in <Picture 2>.',
       '',
       'retention_analysis:',
-      '<Subject 1>, <Subject 2>, <Subject 3>, <Subject 4>, and <Subject 5>: fully_preserved.',
-      '<Picture 6>: fully_preserved at 0.00 seconds.',
+      '<Subject 1> identity is fully preserved. <Picture 2> provides composition only and does not lock a frame in time.',
       '',
       'detailed_description:',
-      'For the target video, at 0.00 seconds into the target video, <Picture 6> (from [Shot 1]) is fully referenced. The camera slowly pushes in as <Subject 2> bends down to inspect <Subject 5>.',
+      '0.0–4.5 seconds: the camera slowly pushes in as <Subject 1> bends down to inspect the package. 4.5–5.0 seconds: hold the stable end state.',
       '',
       'overall_soundscape:',
       'Quiet room tone, cloth movement, and package rustle.',
@@ -2477,9 +2567,9 @@ describe('AgentSessionsService', () => {
       ...video.config,
       prompt: h3Prompt,
       content: {
-        html: '<p><span data-type="mention" data-id="shot"></span> <span data-type="mention" data-id="reference"></span> <span data-type="mention" data-id="character"></span> <span data-type="mention" data-id="costume"></span> <span data-type="mention" data-id="scene"></span> <span data-type="mention" data-id="prop"></span> 镜头缓慢推进</p>',
+        html: '<p><span data-type="mention" data-id="costume"></span> <span data-type="mention" data-id="shot"></span> 镜头缓慢推进</p>',
         template: h3Prompt,
-        mentions: ['shot', 'reference', 'character', 'costume', 'scene', 'prop'],
+        mentions: ['costume', 'shot'],
       },
     };
     video.productionContext = {
@@ -2489,13 +2579,9 @@ describe('AgentSessionsService', () => {
       action: '白白弯腰检查包裹。', camera: '单一缓慢推进。', performance: '', dialogue: '', audio: '',
     };
     const keyframeEdge = graph.edges.find((edge) => edge.id === 'edge-shot-video')!;
-    keyframeEdge.referenceRole = 'first-frame';
+    keyframeEdge.referenceRole = 'keyframe';
     graph.edges.push(
-      { id: 'edge-reference-video', source: 'reference', target: 'video', referenceRole: 'subject' },
-      { id: 'edge-character-video', source: 'character', target: 'video', referenceRole: 'subject' },
       { id: 'edge-costume-video', source: 'costume', target: 'video', referenceRole: 'subject' },
-      { id: 'edge-scene-video', source: 'scene', target: 'video', referenceRole: 'scene' },
-      { id: 'edge-prop-video', source: 'prop', target: 'video', referenceRole: 'subject' },
     );
 
     const complete = await invokeTool(
@@ -2787,13 +2873,15 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).toContain('视觉风格基线');
     expect(director.input.baseInstructions).toContain('只有 referenceRole=style 的输入可以定义画风');
     expect(director.input.baseInstructions).toContain('每镜只有一个主运镜或明确固定机位');
-    expect(director.input.baseInstructions).toContain('直接连接关键帧与本镜实际使用的一致性锚点');
+    expect(director.input.baseInstructions).toContain('动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe');
+    expect(director.input.baseInstructions).toContain('默认只使用 1–3 张、最多 4 张图片');
     expect(director.input.baseInstructions).toContain('禁止统一写成 15 秒');
     expect(director.input.baseInstructions).toContain('服务端也会自动补齐无重复、无环的连线');
     expect(director.input.baseInstructions).toContain('{{node:节点ID}}');
     expect(director.input.baseInstructions).toContain('<Subject N>');
     expect(director.input.baseInstructions).toContain('derived from <Picture N>');
     expect(director.input.baseInstructions).toContain('工作流图片输入顺序');
+    expect(director.input.baseInstructions).toContain('每个 token 与该节点全部标签必须独占一行');
     expect(director.input.baseInstructions).not.toContain('shot.video 只由对应关键帧连入');
     expect(director.input.dynamicTools?.map((tool) => `${tool.type}:${tool.name}`)).toEqual([
       'function:canvas_inspect',

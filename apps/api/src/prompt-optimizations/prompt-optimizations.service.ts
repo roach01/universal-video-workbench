@@ -9,6 +9,7 @@ import {
   buildMinimaxH3SystemPrompt,
   buildPromptReferenceManifest,
   cleanFinalPrompt,
+  minimaxH3ReferenceBindingIssues,
   normalizeMinimaxH3ReferenceTags,
   removeUnknownCanvasReferenceTokens,
   stripCanvasReferenceTokens,
@@ -59,6 +60,16 @@ export class PromptOptimizationsService {
       ? normalizeMinimaxH3ReferenceTags(cleaned, input.references)
       : cleaned;
     if (!text) throw new DomainError('TEXT_PROVIDER_EMPTY_RESULT', '生文服务未返回最终提示词', HttpStatus.BAD_GATEWAY);
+    if (input.targetModel === 'minimax-h3') {
+      const bindingIssues = minimaxH3ReferenceBindingIssues(text, input.references);
+      if (bindingIssues.length) {
+        throw new DomainError(
+          'MINIMAX_H3_REFERENCE_BINDING_INVALID',
+          `生文服务返回的 MiniMax H3 参考绑定与实际媒体槽位不一致：${bindingIssues.slice(0, 8).join('；')}`,
+          HttpStatus.BAD_GATEWAY,
+        );
+      }
+    }
     return { text, providerText: stripCanvasReferenceTokens(text), provider: result.provider };
   }
 

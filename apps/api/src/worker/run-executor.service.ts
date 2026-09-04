@@ -52,6 +52,7 @@ import {
   buildPromptReferenceManifest,
   buildMinimaxH3SystemPrompt,
   cleanFinalPrompt,
+  minimaxH3ReferenceBindingIssues,
   normalizeMinimaxH3ReferenceTags,
   removeUnknownCanvasReferenceTokens,
   stripCanvasReferenceTokens,
@@ -400,6 +401,16 @@ export class RunExecutorService {
       const reboundPrompt = node.config.promptOptimization?.targetModel === 'minimax-h3'
         ? normalizeMinimaxH3ReferenceTags(referencePrompt, references)
         : referencePrompt;
+      if (node.config.promptOptimization?.targetModel === 'minimax-h3') {
+        const bindingIssues = minimaxH3ReferenceBindingIssues(reboundPrompt, references);
+        if (bindingIssues.length) {
+          throw new DomainError(
+            'MINIMAX_H3_REFERENCE_BINDING_INVALID',
+            `MiniMax H3 参考绑定与实际媒体槽位不一致：${bindingIssues.slice(0, 8).join('；')}`,
+            HttpStatus.UNPROCESSABLE_ENTITY,
+          );
+        }
+      }
       const providerPrompt = normalizeComfyUiOmniReferencePrompt(this.renderVideoProviderContent(node, upstream, graph, reboundPrompt));
       if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
       for (const kind of ['image', 'video', 'audio'] as const) {
@@ -747,11 +758,22 @@ export class RunExecutorService {
       mediaKinds: uniq(source.assetIds.map((assetId) => kinds[byId.get(assetId)!.kind])),
       media: source.assetIds.map((assetId) => ({ assetId, kind: kinds[byId.get(assetId)!.kind] })),
     })));
+    const reboundPrompt = normalizeMinimaxH3ReferenceTags(referencePrompt, references);
+    if (node.config.promptOptimization?.targetModel === 'minimax-h3') {
+      const bindingIssues = minimaxH3ReferenceBindingIssues(reboundPrompt, references);
+      if (bindingIssues.length) {
+        throw new DomainError(
+          'MINIMAX_H3_REFERENCE_BINDING_INVALID',
+          `MiniMax H3 参考绑定与实际媒体槽位不一致：${bindingIssues.slice(0, 8).join('；')}`,
+          HttpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+    }
     const providerPrompt = this.renderVideoProviderContent(
       node,
       upstream,
       graph,
-      normalizeMinimaxH3ReferenceTags(referencePrompt, references),
+      reboundPrompt,
     );
     if (!providerPrompt.trim()) throw new DomainError('AUTODL_PROMPT_REQUIRED', 'AutoDL 视频节点必须填写提示词', HttpStatus.UNPROCESSABLE_ENTITY);
     if (groupedIds.video.length) throw new DomainError('AUTODL_VIDEO_REFERENCE_UNSUPPORTED', '这三个 AutoDL 工作流不支持视频参考输入', HttpStatus.UNPROCESSABLE_ENTITY);

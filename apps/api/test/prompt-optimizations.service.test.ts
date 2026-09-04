@@ -5,7 +5,7 @@ import { PromptOptimizationsService } from '../src/prompt-optimizations/prompt-o
 describe('PromptOptimizationsService', () => {
   it('uses the shared H3 compiler and preserves only known canvas tokens', async () => {
     const textProviders = { generate: vi.fn().mockResolvedValue({
-      text: '## 最终视频提示词\n```text\n{{node:person}} <Subject 1> runs. {{node:unknown}}\n```',
+      text: '## 最终视频提示词\n```text\n{{node:person}} <Subject 1> derived from <Picture 1> runs. {{node:unknown}}\n```',
       provider: 'deepseek',
       configName: 'DeepSeek',
     }) };
@@ -25,7 +25,7 @@ describe('PromptOptimizationsService', () => {
       model: 'deepseek-chat',
       systemPrompt: expect.stringMatching(/MiniMax H3[\s\S]*不得把它写成首帧/),
     }));
-    expect(result).toMatchObject({ text: '{{node:person}} <Subject 1> runs.', providerText: '<Subject 1> runs.' });
+    expect(result).toMatchObject({ text: '{{node:person}} <Subject 1> derived from <Picture 1> runs.', providerText: '<Subject 1> derived from <Picture 1> runs.' });
   });
 
   it('reads duration, aspect ratio and concrete dimensions from the saved video node', async () => {
