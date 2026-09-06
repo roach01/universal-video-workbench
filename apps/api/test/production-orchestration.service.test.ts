@@ -71,6 +71,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
   it.each([
     ['制作完整 MV，母版实测217574ms，每段5–15秒', 217574],
     ['重新制作《十一年》MV，每段至少5秒，跟着原曲走', null],
+    ['制作完整MV。只为22再生成一个7秒候选，其他成果保留。', null],
   ])('repairs duration metadata without losing creative artifacts or reviews: %s', async (originalPrompt, repairedDuration) => {
     const oldPlan = { request: { originalPrompt, targetDurationMs: 5000 as number | null }, routing: { profile: 'MULTI_SHOT' }, artifacts: { storyId: 'story', editPlanId: 'edit' }, approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [] };
     const plans = { getLatestPlan: vi.fn().mockResolvedValue(oldPlan), createPlanRevision: vi.fn().mockResolvedValue({ id: 'repaired' }), invalidateActiveArtifacts: vi.fn() };

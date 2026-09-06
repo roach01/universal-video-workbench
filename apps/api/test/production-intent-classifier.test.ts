@@ -75,4 +75,20 @@ describe('ProductionIntentClassifier', () => {
     expect(classifier.targetDurationMs('每段至少5秒，制作一个90秒的MV')).toBe(90_000);
     expect(classifier.targetDurationMs('每段5秒，总时长217.574秒')).toBe(217_574);
   });
+  it.each([
+    '制作《哥只是个传说》的完整MV。保留21和其他成果，预算不变，只为22再生成一个7秒候选。',
+    '只修第22镜，再生成一个7秒的新候选，其他成果保留。',
+    '把镜头22改成7秒，保留其他镜头。',
+    'Replace shot 22 with a 7 second video; keep the rest of the film.',
+    'Generate another 7 second candidate for shot 22.',
+  ])('does not replace a film duration with a shot revision duration: %s', prompt => {
+    expect(classifier.targetDurationMs(prompt)).toBeNull();
+  });
+  it('preserves an explicit whole-film duration alongside a numbered shot repair', () => {
+    expect(classifier.targetDurationMs('只为22再生成一个7秒候选。全片时长247.928秒，其他镜头保留。')).toBe(247_928);
+    expect(classifier.targetDurationMs('全片时长247.928秒。把第22镜改成7秒。')).toBe(247_928);
+    expect(classifier.targetDurationMs('做一个7.5秒镜头')).toBe(7_500);
+    expect(classifier.targetDurationMs('以第22镜为开场制作一个90秒的完整MV。')).toBe(90_000);
+    expect(classifier.targetDurationMs('Use shot 22 as the opening of a 90 second music video.')).toBe(90_000);
+  });
 });

@@ -162,8 +162,13 @@ export class ProductionIntentClassifier {
       // Per-shot/provider limits are not an exact whole-film target. In
       // particular, "每段至少5秒" must not constrain a full-song MV to 5s.
       const clipScope = /(?:每|各|单)(?:个|条|一)?[^，,。；;！!？?\n]{0,30}(?:段|镜|片|槽位|视频|生成)|(?:每段|单段)|\b(?:each|every|per|individual)\s+(?:(?:generated|video|edit)\s+)?(?:clip|shot|segment|slot)\b/iu;
+      // A replacement candidate or numbered shot has a local duration. Keep
+      // existing whole-film plans intact when a user repairs just one take.
+      const numberedShot = /(?:第\s*\d+\s*镜|镜头\s*\d+|\bshot\s*#?\s*\d+\b)/iu;
+      const candidateDuration = /^\s*(?:的)?(?:新|额外|追加|修订)?(?:的)?候选|^\s*(?:long\s+)?(?:new\s+)?(?:candidate|take|variation)\b/iu;
+      const wholeFilmDuration = /^\s*(?:的)?(?:完整|整部|整支|全长)?(?:MV\b|音乐视频|影片|电影|短片)|^\s*(?:long\s+)?(?:(?:complete|full(?:[- ]length)?)\s+)?(?:music\s+video|film|movie)\b/iu;
       const lowerOrUpperBound = /(?:至少|最低|最少|最多|最长|最短|不低于|不短于|不少于|不超过|上限|下限|\b(?:at\s+least|at\s+most|minimum|maximum|min|max)\b)\s*$/iu;
-      if (clipScope.test(before) || lowerOrUpperBound.test(before)
+      if (clipScope.test(before) || (numberedShot.test(before) && !wholeFilmDuration.test(after)) || candidateDuration.test(after) || lowerOrUpperBound.test(before)
         || /^\s*(?:\/\s*|(?:long\s+)?(?:per|for\s+each)\s+)(?:clip|shot|segment|slot)\b/iu.test(after)
         || /^\s*(?:每段|每镜|起(?:步)?(?:[，,。；;！!？?\n]|$)|以上|以下)/u.test(after)) continue;
       return Math.round(Number(match[1]) * (/^(?:分钟|分|min)/iu.test(match[2]!) ? 60_000 : 1_000));
