@@ -985,6 +985,9 @@ describe('AgentPanel', () => {
     />);
 
     const proposal = screen.getByLabelText('已确认剧本方案');
+    expect(proposal.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText('查看已确认剧本'));
+    expect(proposal.closest('details')).toHaveAttribute('open');
     expect(proposal).toHaveTextContent('神秘快递');
     expect(proposal.closest('.agent-timeline-question')).toHaveTextContent('已确认');
     expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
