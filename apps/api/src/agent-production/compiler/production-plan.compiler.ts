@@ -30,9 +30,10 @@ import {
   type ShotPlanV1,
 } from '@uvb/contracts';
 import { hashProductionValue } from '../production-hash.js';
+import { productionNodeStableKey as managedStableKey, productionReferenceStableKey } from '../production-reference.js';
 import { serializeImagePrompt } from '../image-prompt.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v15';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v16';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -94,10 +95,6 @@ export class ProductionCompileError extends Error {
     super(message);
     this.name = 'ProductionCompileError';
   }
-}
-
-function managedStableKey(namespace: string, semantic: string): string {
-  return `${MANAGED_STABLE_KEY_PREFIX}${namespace}:${hashProductionValue({ namespace, semantic }).slice(0, 24)}`;
 }
 
 function deterministicId(kind: 'node' | 'edge', stableKey: string, usedIds: Set<string>): string {
@@ -565,11 +562,8 @@ export class ProductionPlanCompiler {
       let nodeId = externalSourceIds.get(`${reference.sourceKind}:${reference.sourceId}`);
       if (!nodeId && reference.sourceKind === 'CANVAS_NODE') {
         nodeId = semanticNodeIds.get(reference.sourceId) ?? stableKeyMap[reference.sourceId];
-        // Reference-only batches omit older image drafts. Their semantic anchor
-        // names still identify real baseline nodes that must be reused intact.
-        if (!nodeId && reference.sourceId.startsWith('asset:')) nodeId = existingByStableKey.get(managedStableKey('anchor', reference.sourceId))?.id;
-        const shotVideo = /^shot:(.+):video$/u.exec(reference.sourceId);
-        if (!nodeId && shotVideo) nodeId = existingByStableKey.get(managedStableKey('shot-video', shotVideo[1]!))?.id;
+        const existingKey = productionReferenceStableKey(reference.sourceId);
+        if (!nodeId && existingKey) nodeId = existingByStableKey.get(existingKey)?.id;
       }
       if (!nodeId && reference.sourceKind === 'ARTIFACT') {
         nodeId = promptNodeIds.get(reference.sourceId);

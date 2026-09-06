@@ -23,6 +23,7 @@ import {
   type ReviewReport,
 } from '@uvb/contracts';
 import { hashProductionValue } from '../production-hash.js';
+import { productionReferenceStableKey } from '../production-reference.js';
 
 export interface ProductionGateAssignment {
   id: string;
@@ -392,11 +393,12 @@ export class ProductionGateEngine {
           });
         } else if (reference.sourceKind === 'CANVAS_NODE'
           && !existingReferenceNodeKeys.has(reference.sourceId)
+          && !existingReferenceNodeKeys.has(productionReferenceStableKey(reference.sourceId) ?? '')
           && !plannedReferenceNodeKeys.has(reference.sourceId)) {
           add('PROMPT', 'PRODUCTION_REFERENCE_NODE_MISSING', `PromptPackage 引用了不存在且不会由本计划创建的节点 ${reference.sourceId}`, {
             artifactId: prompt.id,
             targetPath,
-            suggestedFix: '使用现有节点 id/stableKey，或本计划定义的 asset:<type>:<continuityKey> / shot:<shotId>:keyframe。',
+            suggestedFix: '使用现有节点 id/stableKey 或对应的 asset:<type>:<continuityKey> / shot:<shotId>:video/keyframe/camera-preview；前一批节点存在时可直接沿用，无需重写提示词或取消尾帧依赖。',
           });
         }
       }

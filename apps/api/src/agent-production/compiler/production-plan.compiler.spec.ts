@@ -176,6 +176,48 @@ function pilotFixture() {
 }
 
 describe('reviewed pilot compilation', () => {
+  it.each(['video', 'keyframe', 'camera-preview'] as const)('validates and compiles an existing previous-batch %s through its semantic reference', referenceKind => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const firstShot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+    if (firstShot.kind !== 'SHOT_PLAN') throw new Error('fixture');
+    firstShot.content.cameraPreview.required = true;
+    firstShot.content.cameraPreview.reason = '核对前镜运镜';
+    const compiler = new ProductionPlanCompiler();
+    const baseline = compiler.compile({ ...source, pilotShotIds: ['shot-1'] }).graph;
+    const previous = baseline.nodes.find(n => n.type === (referenceKind === 'keyframe' ? 'generate.image' : 'generate.video')
+      && n.config.productionRole === (referenceKind === 'video' ? 'shot.video' : referenceKind === 'keyframe' ? 'shot.keyframe' : 'camera.preview'))!;
+    expect(previous).toBeDefined();
+    previous.selectedOutputAssetId = 'paid-previous-result';
+    const current = structuredClone(source);
+    for (const artifact of current.artifacts) {
+      if (artifact.kind === 'SHOT_PLAN') {
+        artifact.content.shotId = 'shot-2'; artifact.content.order = 2;
+        artifact.content.editRange = { startMs: 5000, endMs: 10000 };
+      } else if (artifact.kind === 'PROMPT_PACKAGE') {
+        artifact.content.shotId = 'shot-2';
+        artifact.content.nodeStableKey = artifact.content.nodeStableKey.replace('shot-1', 'shot-2');
+        if (artifact.content.mediaType === 'VIDEO') artifact.content.references = [{
+          sourceKind: 'CANVAS_NODE', sourceId: `shot:shot-1:${referenceKind}`, role: 'keyframe', continuityKey: null, description: '沿用前批已保存画面',
+          ...(referenceKind === 'keyframe' ? {} : { videoFrame: { position: 'last', timeMs: 5000 } }),
+        }];
+      }
+      artifact.contentHash = hashProductionValue(artifact.content);
+    }
+    current.reviews = current.reviews.map(review => ({ ...review, targetContentHash: current.artifacts.find(a => a.id === review.targetArtifactId)!.contentHash }));
+    current.graph = baseline;
+    current.plan.baseline.graphHash = hashProductionValue(baseline);
+    const input = { ...current, pilotShotIds: ['shot-2'], canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() };
+    const gate = new ProductionGateEngine();
+    expect(gate.evaluate(input)).toEqual({ valid: true, issues: [] });
+    const compiled = compiler.compile(input);
+    expect(compiled.graph.nodes.find(n => n.id === previous.id)).toEqual(previous);
+    const next = compiled.graph.nodes.find(n => n.type === 'generate.video' && n.config.productionRole === 'shot.video' && n.id !== previous.id && n.name.startsWith('镜头 02'))!;
+    const referenceNode = referenceKind === 'keyframe' ? previous : compiled.graph.nodes.find(n => n.type === 'asset.reference' && n.config.videoFrame?.sourceNodeId === previous.id)!;
+    expect(compiled.graph.edges.some(edge => edge.source === referenceNode.id && edge.target === next.id)).toBe(true);
+    const missing = { ...input, graph: { ...baseline, nodes: baseline.nodes.filter(n => n.id !== previous.id), edges: baseline.edges.filter(e => e.source !== previous.id && e.target !== previous.id) } };
+    expect(gate.evaluate(missing).issues.some(issue => issue.code === 'PRODUCTION_REFERENCE_NODE_MISSING')).toBe(true);
+  });
+
   it('compiles a previous take into a visible frame dependency and preserves opening-frame intent', () => {
     const source = fixture();
     source.graph.nodes.push(canvasNodeSchema.parse({ id: 'previous-video', type: 'generate.video', name: 'Previous take', position: { x: -400, y: 0 }, selectedOutputAssetId: 'paid-take', config: { provider: 'autodl', prompt: 'previous action', durationSeconds: 10 } }));
