@@ -854,7 +854,7 @@ export class RunExecutorService {
     }
     const parsedH3 = parseH3Sections(providerPrompt);
     if (parsedH3) providerPrompt = serializeH3Sections(parsedH3);
-    const promptAudit = auditH3Prompt(providerPrompt, { imageCount: groupedIds.image.length, audioCount: groupedIds.audio.length, videoCount: groupedIds.video.length, durationSeconds: node.config.durationSeconds, performance: node.config.mv?.mode === 'performance' });
+    const promptAudit = auditH3Prompt(providerPrompt, { imageCount: groupedIds.image.length, audioCount: groupedIds.audio.length, videoCount: groupedIds.video.length, durationSeconds: node.config.durationSeconds, performance: node.config.mv?.mode === 'performance', performanceMode: node.config.mv?.performanceMode });
     const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v1', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
     const generationInputSnapshot = { ...snapshotBody, inputHash: createHash('sha256').update(canonicalJsonStringify(snapshotBody)).digest('hex') };
     await this.recordInput(state.id, { providerPrompt, generationInputSnapshot });

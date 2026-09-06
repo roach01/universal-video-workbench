@@ -28,6 +28,9 @@ export const mvShotSchema = z.object({
   takeId: z.string().min(1),
   section: z.string().default(''),
   mode: z.enum(['story', 'performance', 'insert']).default('story'),
+  // MV performance normally follows the existing recording; vocal synthesis
+  // must be an explicit choice. Optional to preserve stored artifact hashes.
+  performanceMode: z.enum(['lip-sync', 'generated-vocal']).optional(),
   storyTime: z.string().default('现在'),
   event: z.string().default(''),
   audienceInformation: z.string().default(''),
@@ -73,13 +76,13 @@ export function serializeH3Sections(sections: H3Sections): string {
 }
 
 export interface H3PromptAudit {
-  version: 'h3-audit.v1';
+  version: 'h3-audit.v2';
   passed: boolean;
   errors: string[];
   warnings: string[];
 }
 
-export function auditH3Prompt(prompt: string, input: { imageCount: number; audioCount: number; videoCount?: number; durationSeconds: number; performance?: boolean }): H3PromptAudit {
+export function auditH3Prompt(prompt: string, input: { imageCount: number; audioCount: number; videoCount?: number; durationSeconds: number; performance?: boolean; performanceMode?: MvShot['performanceMode'] }): H3PromptAudit {
   const errors: string[] = [];
   const warnings: string[] = [];
   const sections = parseH3Sections(prompt);
@@ -108,15 +111,25 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
       previous = t;
     }
     if (input.performance) {
-      if (!input.audioCount) errors.push('演唱镜头必须提交原曲音频切片');
-      if (!/<Subject \d+>\s*\(S\d+\)/.test(sections.detailed_description)) errors.push('演唱正文缺少人物与声源绑定');
-      if (!/<d>\[[^\]]+\][\s\S]+?<\/d>/.test(sections.detailed_description)) errors.push('演唱正文缺少原语言歌词');
-      if (!/fully_copy|partially_copy/.test(sections.retention_analysis)) errors.push('原曲演唱需要明确复制音频关系');
+      if (!input.audioCount) errors.push('表演镜头必须提交真实原曲音频切片');
+      if (input.performanceMode === 'generated-vocal') {
+        if (!/<Subject \d+>\s*\(S\d+\)/.test(sections.detailed_description)) errors.push('生成歌声的正文缺少人物与声源绑定');
+        if (!/<d>\[[^\]]+\][\s\S]+?<\/d>/.test(sections.detailed_description)) errors.push('生成歌声的正文缺少原语言歌词');
+      } else {
+        // The actor supplies visual articulation, not a new vocal source.
+        // Validate a positive mouth-sync instruction rather than requiring
+        // speaker IDs, invented lyric transcripts, or copied generated audio.
+        const instructions = sections.detailed_description.split(/(?<=[.!?。！？])\s*/u);
+        const syncInstruction = instructions.find(line => /<Subject \d+>/.test(line) && /<Audio \d+>/.test(line)
+          && /lip[ -]?sync|(?:mouth|lips|lip movements)[^.!?\n]{0,100}(?:sync|match|follow)|(?:sync|match)[^.!?\n]{0,100}(?:mouth|lips)|对(?:嘴|口)型|口型同步/iu.test(line)
+          && !/(?:\b(?:do not|does not|don't|never|no|without|not yet|not)\b|不能|不要|暂不)[^.!?\n]{0,45}(?:lip[ -]?sync|sync|match|对(?:嘴|口)型|口型同步)/iu.test(line));
+        if (!syncInstruction) errors.push('对口型正文须明确人物跟随原曲音频同步嘴部动作（Subject 与 Audio 引用）');
+      }
     }
   }
   if (/\{\{[^}]*\}\}/.test(prompt)) errors.push('出站提示词残留未解析变量');
   if (prompt.length > 10_000) errors.push('提示词超过 AutoDL 10000 字符限制');
-  return { version: 'h3-audit.v1', passed: errors.length === 0, errors: [...new Set(errors)], warnings };
+  return { version: 'h3-audit.v2', passed: errors.length === 0, errors: [...new Set(errors)], warnings };
 }
 
 export function selectedReferenceAssetIds(ids: string[], selected?: string): string[] {

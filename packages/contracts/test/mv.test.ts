@@ -12,7 +12,26 @@ describe('MV final input invariants', () => {
     const sections = parseH3Sections(prompt)!;
     expect(sections).not.toBeNull();
     expect(serializeH3Sections(sections).startsWith('subject_definitions:\n')).toBe(true);
-    expect(auditH3Prompt(serializeH3Sections(sections), { imageCount: 1, audioCount: 1, durationSeconds: 5, performance: true }).passed).toBe(true);
+    expect(auditH3Prompt(serializeH3Sections(sections), { imageCount: 1, audioCount: 1, durationSeconds: 5, performance: true, performanceMode: 'generated-vocal' }).passed).toBe(true);
+  });
+  it('accepts audio-driven lip sync without inventing lyrics, a speaker voice or copied audio', () => {
+    const sections = parseH3Sections(prompt)!;
+    sections.summary = '[reference generation + audio reference] Create a visual performance following the original recording.';
+    sections.retention_analysis = '<Subject 1>: fully_preserved. <Audio 1>: reference - use the original syllable timing for mouth articulation.';
+    sections.detailed_description = '[Shot 1] <Subject 1> lip-syncs to the original vocal timing in <Audio 1> with visible mouth movements and a restrained expression. No new vocals are requested.';
+    sections.overall_soundscape = 'No new vocals. Discard generated sound and use the original recording in the final edit.';
+    sections.non_diegetic_music = 'N/A';
+    const compiled = serializeH3Sections(sections);
+    const input = { imageCount: 1, audioCount: 1, durationSeconds: 5, performance: true };
+    expect(auditH3Prompt(compiled, input).passed).toBe(true);
+    expect(auditH3Prompt(compiled, { ...input, performanceMode: 'lip-sync' }).passed).toBe(true);
+    expect(auditH3Prompt(compiled, { ...input, performanceMode: 'generated-vocal' }).errors.join(' ')).toContain('原语言歌词');
+    expect(auditH3Prompt(compiled, { ...input, audioCount: 0 }).passed).toBe(false);
+    for (const description of [
+      '[Shot 1] <Subject 1> looks toward the street while <Audio 1> plays.',
+      '[Shot 1] <Subject 1> does not lip-sync to <Audio 1> until the lyrics are verified.',
+      '[Shot 1] <Subject 1> lip-syncs to <Audio 2>.',
+    ]) expect(auditH3Prompt(serializeH3Sections({ ...sections, detailed_description: description }), input).passed).toBe(false);
   });
   it('combines known H3 task relationships in one canonical bracket without changing the prose', () => {
     const sections = parseH3Sections(prompt)!;

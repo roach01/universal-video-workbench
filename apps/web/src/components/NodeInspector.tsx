@@ -313,6 +313,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     updateConfig({ content, ...legacy });
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
+  const mvConfig = node.data.config.mv as import('@uvb/contracts').MvShot | undefined;
   const legacyReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, PromptReferenceRole>;
   const referenceKind = (item: WorkflowNode) => item.data.nodeType === 'asset.reference' && item.data.config.videoFrame ? 'image'
     : item.data.previewAsset?.kind ?? item.data.output?.kind
@@ -509,6 +510,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           <div className="inspector-section-body inspector-generation-settings">
         {node.data.nodeType === 'generate.video' && <>
         <AudioRangeEditor assets={assets} value={node.data.config.audioSlice as import('@uvb/contracts').AudioSliceSpec | undefined} durationSeconds={videoDurationSeconds} disabled={readOnly} onChange={(audioSlice) => updateConfig({ audioSlice, ...(audioSlice ? { autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' } : {}) })} />
+        {mvConfig?.mode === 'performance' && <div className="field"><span>表演方式</span><AppSelect ariaLabel="表演方式" value={mvConfig.performanceMode ?? 'lip-sync'} onValueChange={(performanceMode) => updateConfig({ mv: { ...mvConfig, performanceMode } })} options={[{ value: 'lip-sync', label: '跟原曲对口型', description: '仅制作嘴部表演，成片使用原曲' }, { value: 'generated-vocal', label: '生成新歌声', description: '需要明确的歌词与声源' }]} /></div>}
         <section className="video-prompt-optimizer">
           <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅改写提示词，不改变视频模型</small></header>
           <div className="video-prompt-optimizer-actions">

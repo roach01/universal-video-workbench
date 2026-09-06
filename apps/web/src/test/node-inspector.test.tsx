@@ -32,7 +32,7 @@ afterEach(cleanup);
 
 describe('NodeInspector', () => {
   it('counts a deferred video frame as an image and gives it the provider Picture slot before generation', () => {
-    const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', durationSeconds: 7, resolution: '768p', aspectRatio: '16:9' }, output: { kind: 'video' } } } as unknown as WorkflowNode;
+    const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', durationSeconds: 7, resolution: '768p', aspectRatio: '16:9', mv: { takeId: 'S06', mode: 'performance' } }, output: { kind: 'video' } } } as unknown as WorkflowNode;
     const scene = { ...node, id: 'scene', data: { ...node.data, name: '未来工作室', nodeType: 'generate.image', config: {}, output: undefined } } as unknown as WorkflowNode;
     const frame = { ...node, id: 'frame', data: { ...node.data, name: '上镜尾帧', nodeType: 'asset.reference', config: { assetIds: [], videoFrame: { sourceNodeId: 'previous-video', selection: { position: 'last', timeMs: 6000 } } }, output: undefined } } as unknown as WorkflowNode;
     const { container } = render(<MemoryRouter><NodeInspector node={video} upstream={[scene, frame]} directUpstream={[scene, frame]} referenceRoles={{ scene: 'scene', frame: 'keyframe' }} assets={[]} onChange={vi.fn()} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
@@ -41,6 +41,7 @@ describe('NodeInspector', () => {
     expect(rows[1]?.textContent).toContain('<Picture 2>');
     expect(rows[1]?.textContent).not.toContain('<Video');
     expect(screen.getByRole('combobox', { name: '上镜尾帧 引用用途' })).toHaveTextContent('关键帧');
+    expect(screen.getByRole('combobox', { name: '表演方式' })).toHaveTextContent('跟原曲对口型');
   });
 
   it('keeps initial review available through the scoped endpoint while creative settings are locked', async () => {

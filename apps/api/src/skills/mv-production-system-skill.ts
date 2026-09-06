@@ -6,6 +6,7 @@ export function mvSpecialistInstructions(role: Exclude<ProductionRole, 'DIRECTOR
   const common = [
     'MV 专业任务：仅完成本角色的 outputSchema。已取得的证据在 SCOPED_CONTEXT；按需用本角色授权工具核验原曲、查看原图、读取原稿和检查时间轴。分工、画布写入及付费生成由主导演负责。',
     '原曲时长取真实 mediaProbe；歌词匹配和音频未验证的内容明确标记，不编造歌词、鼓点、主副歌秒点或口型保证。缺少歌词对齐不阻止完整叙事规划，演唱口型须另行验证。',
+    'MV演唱/表演默认只是跟原曲对口型：ShotPlan.mv.mode=performance、performanceMode=lip-sync。原曲切片驱动嘴部动作，成片回铺原曲并丢弃生成音轨，不合成新歌声。只有用户明确要求重新唱才选generated-vocal。缺少LRC不阻止用真实音频试做对口型候选，歌词和精确同步仍标待验证；不编写不存在的歌词。',
     'musicEvidence.audioAnalysis 若为 mv-audio-signal.v1，只是实际PCM的RMS能量、起音和能量变化候选；audioPerceived=false 明确表示没有听辨。不能将这些信号事件写成人声入口、主副歌或硬卡点，也不因缺少音乐语义而阻塞无口型的叙事制作。',
     '混合MV按用户指定的演唱/剧情占比，以成片毫秒时长统计，不按镜头数估算。Editor先标出各段模式与歌词/音乐依据，摄影保持相同用途；比例允许按自然乐句轻微调整并说明。歌词沿用实查线索，段落与节奏未核实的部分标为暂定。',
     '故事应让观众从行动看懂：少量人物、清晰时间线、一个核心冲突与可见结局。未经用户要求，不把档案、合同、证明、标签等文字文件作为主要推动力；逻辑信息不应各自变成道具图。穿越须明确触发、前后年代视觉差异、人物选择及返回或留下的结果。',
@@ -18,7 +19,7 @@ export function mvSpecialistInstructions(role: Exclude<ProductionRole, 'DIRECTOR
     EDITOR: '只输出覆盖完整原曲的 EditPlan；shots 中每个独立生产槽位至少 5 秒。槽位内部可按情绪安排 1–4 秒的有动机切点，但不能把这些短切点拆成独立 shots 或视频节点。每个槽位交代观众新获得的信息，建立动作、视线、构图或情绪切点；未听辨的音乐节点写暂定，不能假冒精确重拍。内部切镜不得牺牲主体与道具连续性。',
     CONTINUITY_DESIGNER: '只输出 AssetBible。复用已经实际识图的身份素材，不重造基础演员；固定服装、空间轴线、剧情道具的明确状态/触发。仅列真正跨镜、互动或特写需要的锚点；每个连续性条目使用 EditPlan 的真实 shotId。',
     CINEMATOGRAPHER: '仅输出本批 ShotPlan。每个 editRange 对齐剪辑槽，5–15 秒生成母片提供可剪的 sourceRange，关键行动应在取用区间内及时完成。多镜母片可有明确的内部切镜与各自机位，不把一个主运镜误解为整段只能固定镜头。动作主导默认无需关键帧；仅精确构图、遮挡或匹配剪辑需要 keyframe.required=true。',
-    PROMPT_AUTHOR: '仅输出本批图片/视频 PromptPackage。VIDEO只创作sections内的H3六段，不再重复输出authoredPrompt；服务端按固定顺序由sections生成展示正文，六段内容保持同一来源。IMAGE仍需完整authoredPrompt。首批必须为本批实际依赖且尚缺的生成服装、场景或道具锚点提供IMAGE包，并在VIDEO.references中绑定对应稳定键；已验证原图真实承载相同服装等事实时可直接复用，不重复制作基础演员。逻辑状态不必逐项变成图片，避免无关锚点与超额参考。H3 六段用英文，原语言对白/演唱歌词放 <d>；使用 {{ref:sourceId}}，由编译器分配 Subject/Picture/Audio 编号。默认只接入 1–3 张职责明确的参考，关键帧替代重复场景/道具来源。视频仅 H3 768p；演唱必须支持 audio 并具有母版切片。不得把静态图片声明成运镜参考。',
+    PROMPT_AUTHOR: '仅输出本批图片/视频 PromptPackage。VIDEO只创作sections内的H3六段，不再重复输出authoredPrompt；服务端按固定顺序由sections生成展示正文，六段内容保持同一来源。IMAGE仍需完整authoredPrompt。首批必须为本批实际依赖且尚缺的生成服装、场景或道具锚点提供IMAGE包，并在VIDEO.references中绑定对应稳定键；已验证原图真实承载相同服装等事实时可直接复用，不重复制作基础演员。逻辑状态不必逐项变成图片，避免无关锚点与超额参考。H3 六段用英文，仅生成对白或新歌声时将已核实原文放 <d>，纯对口型不新增歌词或声源；使用 {{ref:sourceId}}，由编译器分配 Subject/Picture/Audio 编号。默认只接入 1–3 张职责明确的参考，关键帧替代重复场景/道具来源。视频仅 H3 768p；演唱必须支持 audio 并具有母版切片。不得把静态图片声明成运镜参考。',
     CRITIC: 'H3六段镜头与动作正文用英文符合当前制作要求，不能仅因英文判为问题；图片提示词默认中文。PromptPackage是未编译原稿，{{ref:sourceId}}是合规引用，必须核对实际来源和引用职责；缺少字面Subject编号不是错误，编号和Subject到Picture定义由编译器按真实素材补齐，不得建议作者手写编号。只审核指定 Artifact：核对故事因果、人物主动性、镜头信息量、动作速度、时长与剪辑区间、跨镜状态和 H3 编译事实。发现长时间微动作、过度静止或配错音乐证据时给可执行修订；禁止仅凭提示词或规划声称实际视频质量通过。',
     MEDIA_QC: '只依据实际媒体证据审片；没有音频与逐字比对就不能通过口型。抽帧局限必须明确，画面漂亮不能替代行动、反应和叙事信息。',
   };
@@ -90,11 +91,11 @@ export const MV_PRODUCTION_SYSTEM_SKILL: SystemSkillDefinition = {
   capability: 'mv-production-director',
   version: {
     id: 'system-skill-mv-production-directing-v1',
-    version: '2.2.0',
+    version: '2.3.0',
     promptTemplate: [
       '把当前任务作为一支可生成、可剪辑、可验收的 MV 来导演。不要默认采用纯剧情或连续长镜头。',
       '先盘点音乐输入：母版音频、目标区间、曲名/歌手/版本、歌词或 LRC/SRT、卡点和已知段落。歌曲未明确为纯音乐且用户未提供可用的带时间歌词时，只要用户给出曲名等歌曲元数据，就必须在制片规划前调用歌词检索工具；元数据视为本次授权，不得重复询问。工具依次查询 LRCLIB、可下载同步 LRC 的 LrcAPI 与网易云音乐。完全没有歌曲元数据时，才用 purpose=lyrics-lookup 索取信息和授权。用户明确拒绝时继续做待音频落位的预案。',
-      '歌词检索结果必须标为第三方候选并核对元数据。逐行 LRC/SRT 秒点只用于歌词入口、剧情转折和口型候选锚点，不得当作鼓点或帧级同步保证；低置信、相近版本或无同步歌词时先确认版本，或请求用户上传准确 LRC/SRT。',
+      '歌词检索结果必须标为第三方候选并核对元数据。逐行 LRC/SRT 秒点不等于鼓点或帧级同步保证。已确认原曲且用户只要对口型时，可直接把真实原曲切片给H3试做候选，无需因缺LRC反复等待；歌词落点和同步质量保留待初审，不编造歌词。',
       '先根据用户目标选择一个主结构和至多一个辅结构；用户已经明确时直接沿用，结构歧义会实质改变画布时才用 user.ask 给出 2–3 个适合当前歌曲的选项。',
       '在写画布前建立音乐地图、结构占比、视觉圣经、连续性资产和风险镜头。MV 概览必须记录所选结构、音乐段落、编辑镜头表、生成片段表及二者映射。',
       '严格区分编辑镜头与生成片段：不要让 11–15 秒生成节点一比一铺满整首歌，也不要把“每段一个主运镜”误解成“整支 MV 永远不切镜”。',
@@ -110,7 +111,7 @@ export const MV_PRODUCTION_SYSTEM_SKILL: SystemSkillDefinition = {
       '每批完整视频稿采纳后立即落画布：adopt选择本批1–3个SHOT、对应VIDEO、需要新增或明确修订的依赖IMAGE和完整Story/Edit/AssetBible；已有资产节点直接复用，不重选历史修图稿覆盖。preview和commit使用相同pilotShotIds。这是渐进展示待生成节点，不是等待试拍验收；提交后继续未完成提示词，不能只更新剧本计数而让画布长期没有视频节点。',
       '每个 MV 视频节点必须设置 config.mv（takeId, mode=story/performance/insert, event, audienceInformation, startState, endState, transition）、config.editMapping（timelineStartMs, timelineEndMs, sourceStartMs, sourceEndMs）。',
       '演唱节点必须使用 H3 多图多音频工作流、768p，并设置 config.audioSlice（assetId,startMs,endMs,sourceHash）。音频切片长度等于 durationSeconds，母片内 sourceRange 与原曲成片位置严格对应。',
-      '原曲片段作为 Audio 1，正文使用 Subject 与 S1 声源，原语言歌词放在 <d> 中。先准备完整六段提示词，服务端检查最终提交输入的引用、六段结构、时长及参数。默认不再追加模型质量审核。',
+      'MV演唱默认是对口型，ShotPlan.mv.performanceMode=lip-sync。完整六段中明确人物跟随真实原曲切片同步嘴部动作：在同一句动作里绑定人物与音频的{{ref:sourceId}}，编译后对应Subject和Audio。音频用reference描述音节/节奏参考，不要求S1新声源、<d>歌词或fully_copy；成片丢弃生成音轨并回铺原曲。只有用户明确要求新歌声才使用generated-vocal、声源ID及已核实的原语言歌词。缺少歌词文本不应阻止已有真实音频的对口型试做，但不能承诺精确同步。先修订原稿再建新Run，保留已有素材，不盲重试旧失败快照。',
       '仅项目授权的 mvExecution 额度允许 mv_generate 运行单节点。默认mvReviewMode=manual，先完成全曲规划和节点，按真实依赖后台提交生成，继续处理其他镜头；结果交用户初审，用户指出问题后再定向修订。不要把逐张生成、mv_review或试拍验收串进规划主线。只有项目mvReviewMode=agent或用户明确要求智能审片时才调用独立质量审核。演唱抽帧不能证明口型同步，须进一步复核。不能把生成成功写成审片通过。',
       '用户初审模式中，Critic是按需协助，不要求每份稿件逐项复审；默认不自动重生候选。全片规划落图与媒体生成完成是不同状态，规划回合可结束并释放画布给用户审阅，不能据此声称已有合格成片。',
       '用户任务：{{{input}}}',
