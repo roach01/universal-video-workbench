@@ -492,19 +492,29 @@ export class ProductionPlanRepository {
       const restoring = restoreUpstream || restoreInvalidated && artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'USER_DIRECTIVE_CHANGED';
       if (artifact.status !== 'DRAFT' && !restoring) throw new DomainError('PRODUCTION_ARTIFACT_NOT_DRAFT', '只有草稿可以采纳；明确保留的指令变更失效稿或上游同内容换版失效稿可用 restoreInvalidated 恢复', HttpStatus.CONFLICT);
       let recovery: Extract<ReturnType<typeof unchangedUpstreamRecovery>, { ready: true }> | undefined;
+      let replacedDraftIds: string[] = [];
       if (restoreUpstream) {
         const records = await transaction.agentArtifact.findMany({ where: { sessionId } });
         const proof = unchangedUpstreamRecovery(artifact, records);
         if (!proof.ready) throw new DomainError(proof.code, '无法原样恢复：须无同类新稿，且所有上游均为已采纳的相同内容；先恢复所列上游。正文直接引用旧 Artifact ID 时须正式修订。', HttpStatus.CONFLICT, { dependencyIds: proof.dependencyIds });
         recovery = proof;
       } else if (restoring) {
-        const competing = await transaction.agentArtifact.findFirst({ where: { sessionId, artifactKey: artifact.artifactKey, id: { not: artifact.id }, status: { in: ['DRAFT', 'ACCEPTED'] } } });
-        if (competing) throw new DomainError('PRODUCTION_RESTORE_VERSION_CONFLICT', '已有同类新版本，不能恢复旧版本', HttpStatus.CONFLICT);
+        const competing = await transaction.agentArtifact.findFirst({ where: { sessionId, artifactKey: artifact.artifactKey, id: { not: artifact.id }, status: 'ACCEPTED' } });
+        if (competing) throw new DomainError('PRODUCTION_RESTORE_VERSION_CONFLICT', '已有同类已采纳版本，不能恢复旧版本', HttpStatus.CONFLICT);
+        const drafts = await transaction.agentArtifact.findMany({ where: { sessionId, artifactKey: artifact.artifactKey, id: { not: artifact.id }, status: 'DRAFT' } });
+        if (drafts.length && !artifact.acceptedAt) throw new DomainError('PRODUCTION_RESTORE_VERSION_CONFLICT', '只有曾经采纳的原稿可以替换未采纳草稿', HttpStatus.CONFLICT);
+        replacedDraftIds = drafts.map(draft => draft.id);
         const basedOn = Array.isArray(artifact.basedOn) ? artifact.basedOn as Array<{ artifactId: string; contentHash: string }> : [];
         const dependencies = basedOn.length ? await transaction.agentArtifact.findMany({ where: { sessionId, id: { in: basedOn.map(ref => ref.artifactId) }, status: 'ACCEPTED' } }) : [];
         if (basedOn.some(ref => !dependencies.some(dependency => dependency.id === ref.artifactId && dependency.contentHash === ref.contentHash))) {
           throw new DomainError('PRODUCTION_RESTORE_DEPENDENCY_STALE', '请先恢复相同内容版本的上游产物', HttpStatus.CONFLICT);
         }
+      }
+      if (replacedDraftIds.length) {
+        // Explicitly restoring an accepted baseline rejects competing drafts,
+        // but keeps their text and author history and never replaces accepted work.
+        await transaction.agentArtifact.updateMany({ where: { sessionId, id: { in: replacedDraftIds }, status: 'DRAFT' }, data: { status: 'INVALIDATED', invalidatedAt: new Date(), invalidationReason: 'DIRECTOR_RESTORED_PRIOR_VERSION' } });
+        await this.appendEvent(transaction, sessionId, 'production.artifact.invalidated', { artifactIds: replacedDraftIds, reason: 'DIRECTOR_RESTORED_PRIOR_VERSION', restoredArtifactId: artifact.id });
       }
       const updated = await transaction.agentArtifact.update({ where: { id: artifactId }, data: { status: 'ACCEPTED', acceptedAt: new Date(), invalidatedAt: null, invalidationReason: null, ...(recovery ? { basedOn: recovery.basedOn as Prisma.InputJsonValue } : {}) } });
       await this.appendEvent(transaction, sessionId, 'production.artifact.accepted', {

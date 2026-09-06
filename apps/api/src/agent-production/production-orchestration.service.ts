@@ -66,7 +66,7 @@ export const inspectProductionPlanInputSchema = z.object({
 
 export const acceptProductionArtifactInputSchema = z.object({
   artifactId: z.string().trim().min(1).max(128),
-  restoreInvalidated: z.boolean().optional().describe('明确恢复原稿。支持用户保留的USER_DIRECTIVE_CHANGED；已采纳稿的UPSTREAM_SUPERSEDED仅在上游已采纳且内容哈希完全一致时恢复，先恢复依赖，不改正文或作者。'),
+  restoreInvalidated: z.boolean().optional().describe('明确恢复原稿。支持用户保留的USER_DIRECTIVE_CHANGED；曾采纳原稿可取代同类未采纳草稿（保留草稿记录），已有同类已采纳稿仍拒绝。UPSTREAM_SUPERSEDED仅在上游已采纳且内容哈希完全一致时恢复。先恢复依赖，不改正文或作者。'),
 }).strict();
 
 export const adoptProductionPlanInputSchema = z.object({

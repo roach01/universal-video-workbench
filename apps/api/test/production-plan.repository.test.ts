@@ -188,6 +188,33 @@ describe('ProductionPlanRepository', () => {
     expect(canonicalSpecialistArtifactKey('PROMPT_PACKAGE', { nodeStableKey: 'x'.repeat(200) })).toHaveLength(112);
   });
 
+  it.each(['draft', 'accepted', 'never-accepted', 'stale-dependency'] as const)('restores the accepted baseline without letting an unadopted draft block recovery: %s', async mode => {
+    const artifact = {
+      id: 'original-story', sessionId: 'session-1', originPlanId: 'plan-1', artifactKey: 'story:main', kind: 'STORY',
+      schemaVersion: 'story-plan.v1', artifactVersion: 1, status: 'INVALIDATED', content: story, contentHash: hashProductionValue(story),
+      authorRole: 'STORY_EDITOR', authorThreadId: 'original-author', assignmentId: 'assignment-1',
+      basedOn: mode === 'stale-dependency' ? [{ artifactId: 'missing', contentHash: sha('d') }] : [],
+      createdAt: now, updatedAt: now, acceptedAt: mode === 'never-accepted' ? null : now, invalidatedAt: now, invalidationReason: 'USER_DIRECTIVE_CHANGED',
+    };
+    const draft = { ...artifact, id: 'unadopted-rewrite', status: 'DRAFT', artifactVersion: 2, acceptedAt: null };
+    const transaction = transactionHarness();
+    transaction.agentArtifact.findFirst.mockResolvedValueOnce(artifact).mockResolvedValueOnce(mode === 'accepted' ? { ...draft, status: 'ACCEPTED' } : null);
+    transaction.agentArtifact.findMany.mockImplementation(({ where }) => Promise.resolve(where.status === 'DRAFT' ? [draft] : []));
+    transaction.agentArtifact.update.mockImplementation(({ data }) => Promise.resolve({ ...artifact, ...data }));
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const result = new ProductionPlanRepository(prisma as never).acceptArtifact('user-1', 'session-1', artifact.id, 'director-1', true);
+    if (mode !== 'draft') {
+      await expect(result).rejects.toMatchObject({ code: mode === 'stale-dependency' ? 'PRODUCTION_RESTORE_DEPENDENCY_STALE' : 'PRODUCTION_RESTORE_VERSION_CONFLICT' });
+      expect(transaction.agentArtifact.updateMany).not.toHaveBeenCalled();
+      expect(transaction.agentArtifact.update).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(result).resolves.toMatchObject({ id: artifact.id, status: 'ACCEPTED', contentHash: artifact.contentHash, authorThreadId: artifact.authorThreadId, content: story });
+    expect(transaction.agentArtifact.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { sessionId: 'session-1', id: { in: [draft.id] }, status: 'DRAFT' }, data: expect.objectContaining({ status: 'INVALIDATED', invalidationReason: 'DIRECTOR_RESTORED_PRIOR_VERSION' }) }));
+    expect(transaction.agentArtifact.update.mock.calls[0]?.[0].data).not.toHaveProperty('content');
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'production.artifact.invalidated', payload: expect.objectContaining({ restoredArtifactId: artifact.id, artifactIds: [draft.id] }) }) }));
+  });
+
   it.each([false, true])('restores identical upstream versions only explicitly, retaining author and auditing dependency changes (%s)', async explicit => {
     const upstream = { id: 'old', sessionId: 'session-1', artifactKey: 'upstream', kind: 'STORY', status: 'INVALIDATED',
       content: story, contentHash: hashProductionValue(story), acceptedAt: now, invalidationReason: 'SUPERSEDED_BY_NEW_VERSION', basedOn: [] };
