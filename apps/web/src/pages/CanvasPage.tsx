@@ -38,6 +38,7 @@ export default function CanvasPage() {
   const [downloadingArtifacts, setDownloadingArtifacts] = useState(false);
   const [runsOpen, setRunsOpen] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [runControlBusy, setRunControlBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [agentSession, setAgentSession] = useState<AgentSessionDto | null>(null);
   const [agentStartingNew, setAgentStartingNew] = useState(false);
@@ -579,6 +580,18 @@ export default function CanvasPage() {
     }
   }, [nodeRuntimes, notify, queryClient, runs]);
 
+  const controlQueuedRun = async (runId: string, action: 'pause' | 'resume') => {
+    if (runControlBusy) return;
+    setRunControlBusy(true);
+    try {
+      const updated = await apiJson<RunDetailDto>(`runs/${runId}/${action}`, { method: 'post' });
+      queryClient.setQueryData(['run', runId], updated);
+      await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
+      notify(action === 'pause' ? '此运行已暂停，其他运行继续' : '此运行已恢复排队');
+    } catch (error) { notify(error instanceof Error ? error.message : '更新运行状态失败'); }
+    finally { setRunControlBusy(false); }
+  };
+
   const renameProject = useCallback(async (name: string) => {
     if (!projectId || !project || agentActive) return;
     try {
@@ -727,6 +740,7 @@ export default function CanvasPage() {
               <header><strong>最近运行</strong><button className="icon-button quiet" onClick={() => { void runs.refetch(); void queryClient.invalidateQueries({ queryKey: ['run'] }); }} title="刷新"><RotateCcw size={14} /></button></header>
               <div className="run-popover-list">{visibleRuns.map((run) => <button type="button" className={`run-popover-row ${focusedRun?.id === run.id ? 'selected' : ''}`} key={run.id} aria-label={`${runTargetLabel(run)} · ${runLabels[run.status] ?? run.status}`} onClick={() => setSelectedRunId(run.id)}><span className={`run-dot ${run.status.toLowerCase()}`} /><span><strong>{runTargetLabel(run)}</strong><small>{runLabels[run.status] ?? run.status} · {dayjs(run.createdAt).format('MM.DD HH:mm:ss')} · 第 {run.attempt} 次</small></span><code>{run.progress}%</code></button>)}</div>
               {!runs.data?.length && <p>运行后会在这里显示状态。</p>}
+              {focusedRun && ['QUEUED', 'PAUSED'].includes(focusedRun.status) && <footer className="run-queue-control"><span>{runTargetLabel(focusedRun)}</span><button type="button" className="button secondary" disabled={runControlBusy} onClick={() => void controlQueuedRun(focusedRun.id, focusedRun.status === 'PAUSED' ? 'resume' : 'pause')}>{focusedRun.status === 'PAUSED' ? '恢复排队' : '暂停排队'}</button></footer>}
               {focusedDiagnostic && <div className="run-diagnostic" role="alert"><strong>{focusedDiagnostic.reason}</strong><p>{focusedDiagnostic.suggestion}</p><small>{focusedDiagnostic.retryable ? '“继续未完成项”沿用原任务参数，保留已完成候选，只补失败或缺失部分。' : '请先按建议修正并发起新运行；原运行不会吸收当前画布修改。'}</small><footer><code>{focusedErrorCategory}</code>{focusedDiagnostic.retryable && focusedRun && <button type="button" onClick={() => void retryRun(focusedRun.id)}>继续未完成项</button>}</footer></div>}
             </div>}
           </div>

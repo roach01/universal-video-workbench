@@ -263,6 +263,8 @@ describe('AgentSessionsService', () => {
     expect(messageChangesProductionPlan('上下文裁剪修复已部署，解除维护暂停，继续原试拍制作。保留当前Story v2、Edit v2、AssetBible、全部45份已采纳摄影和S022 v3 PASS，不重做成功上游。先重新调用 PROMPT_AUTHOR，显式 shotIds=[S022,S033,S034]；若范围仍被体积门禁拒绝，查看新增componentCharacters诊断后可以逐镜推进，不改变镜头方案或略过关键证据。不要只交提示词或节点，完整MV目标保持。')).toBe(false);
     expect(messageChangesProductionPlan('维护部署已完成，保留 Story v2。把第2镜头运镜改成固定机位。')).toBe(true);
     expect(messageChangesProductionPlan('程序已修复，恢复制作，先核验人物原图。')).toBe(false);
+    expect(messageChangesProductionPlan('程序更新好了，继续制作。人物只跟原曲对嘴型，成片保留原曲；请检查并解除旧稿里等待程序修复的暂停，保留已有素材，先把剩余规划和节点补齐，再按原预算试做。第11镜提交超时，远端是否创建任务还不确定，先保留，不要重复提交；其他镜头继续。')).toBe(false);
+    expect(messageChangesProductionPlan('程序更新好了，保留已有素材。把人物服装换成黑色。')).toBe(true);
     expect(messageChangesProductionPlan('上下文问题已修复，继续补齐视频提示词。按工具给出的可执行批次推进，已有成果保留，生成质量仍交给我初审。')).toBe(false);
     expect(messageChangesProductionPlan('上下文压缩失败已修复，继续补齐分镜。')).toBe(false);
     expect(messageChangesProductionPlan('智能体压缩修复完成，继续补齐视频提示词。')).toBe(false);

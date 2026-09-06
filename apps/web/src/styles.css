@@ -438,6 +438,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .run-popover-row small { margin-top: 2px; color: var(--muted); font-size: var(--font-size-caption); }
 .run-popover-row code { color: var(--muted); font-size: var(--font-size-caption); }
 .run-popover > p { margin: 14px; color: var(--muted); }
+.run-queue-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 6px 0; border-top: 1px solid var(--border); font-size: var(--font-size-caption); }
+.run-queue-control > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.run-queue-control > button { flex: 0 0 auto; min-height: 28px; padding: 0 8px; font-size: inherit; }
 .run-diagnostic { margin: 5px 3px 2px; padding: 10px; border-top: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-soft); }
 .run-diagnostic > strong, .run-diagnostic > p { display: block; margin: 0; }
 .run-diagnostic > strong { color: #efb2a5; font-size: var(--font-size-label); }

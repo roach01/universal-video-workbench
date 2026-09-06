@@ -1600,12 +1600,14 @@ export class AgentSessionsService {
   private messageChangesProductionPlan(message: string): boolean {
     // A completed software repair is status, not a request to rewrite nearby creative content.
     // Only remove a complete maintenance clause; retain all actual creative directives.
-    const clauses = message.split(/[。；;\n，,]/u).map((clause) => clause.trim())
-      .filter((clause) => !/^(?:程序|系统|服务|接口|工具|代码|上下文(?:压缩|裁剪)?|(?:智能体|Agent)压缩)(?:问题|故障|错误|超限|失败)?(?:(?:已经|已)(?:修复|恢复|更新)(?:完成)?|(?:修复|恢复|更新)(?:完成|好了))$/u.test(clause));
+    const allClauses = message.split(/[。；;\n，,]/u).map((clause) => clause.trim());
+    const completedMaintenance = /^(?:程序|系统|服务|接口|工具|代码|上下文(?:压缩|裁剪)?|(?:智能体|Agent)压缩)(?:问题|故障|错误|超限|失败)?(?:(?:已经|已)(?:修复|恢复|更新)(?:完成)?|(?:修复|恢复|更新)(?:完成|好了))$/u;
+    const maintenanceCompleted = allClauses.some(clause => completedMaintenance.test(clause));
+    const clauses = allClauses.filter(clause => !completedMaintenance.test(clause));
     message = clauses.join('；');
     const positiveClauses = clauses.filter((clause) => !/^(?:不要|无需|不必|勿|不再|不需要|不改|不重)/u.test(clause));
     const positiveDirective = positiveClauses.join('；');
-    const preservesSources = positiveClauses.some((clause) => /(?:保留|沿用).{0,120}(?:Story|Edit|AssetBible|Artifact|剧本|故事|已采纳|成功.*(?:产物|成果))/iu.test(clause));
+    const preservesSources = positiveClauses.some((clause) => /(?:保留|沿用).{0,120}(?:Story|Edit|AssetBible|Artifact|剧本|故事|已采纳|(?:已有|现有)素材|成功.*(?:产物|成果))/iu.test(clause));
     const targetedReview = /(?:定向|局部).{0,24}(?:审查|审核|检查|修订)|(?:Critic|评审|审查).{0,60}(?:缺口|问题|连续性|衔接)|(?:仅|只).{0,24}(?:修订|修复|重试)/iu.test(positiveDirective);
     const replacesWholeStory = /(?:推翻|重写|重做|重新(?:设计|创作|规划)).{0,16}(?:整个|全部|全片|原有)?(?:故事|剧情|剧本)|(?:故事|剧情|剧本).{0,16}(?:改成|改为|换成|替换)/u.test(positiveDirective);
     if (preservesSources && targetedReview && !replacesWholeStory) return false;
@@ -1618,7 +1620,7 @@ export class AgentSessionsService {
       .replace(/(?:不要|无需|不必)(?:重新)?(?:运行|重跑|执行)[^。；;\n]{0,160}/giu, '');
     const creativeMutationPattern = /(?:把|将).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId).{0,80}(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再)|(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId)/i;
     const explicitCreativeMutation = creativeMutationPattern.test(mutationProbe);
-    const maintenanceResume = /维护|修复已部署|裁剪修复|入口已部署|部署已完成/u.test(message);
+    const maintenanceResume = maintenanceCompleted || /维护|修复已部署|裁剪修复|入口已部署|部署已完成/u.test(message);
     if (preservesSources && maintenanceResume && !replacesWholeStory
       && !positiveClauses.some(clause => creativeMutationPattern.test(clause))) return false;
     if (preservesCurrentPlan && !explicitCreativeMutation) return false;

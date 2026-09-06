@@ -138,13 +138,17 @@ describe('CanvasPage state continuity', () => {
     expect(screen.getByRole('button', { name: '测试节点已选中' })).toBeVisible();
   });
 
-  it('keeps concurrent node runs isolated when a newer run is created', async () => {
+  it('pauses and resumes only the selected queued run while other generation continues', async () => {
     const now = '2026-08-25T00:00:00.000Z';
     const summaries = [
       { id: 'run-new', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-2', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
       { id: 'run-old', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
     ];
-    apiJsonMock.mockImplementation((path: string) => {
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string }) => {
+      if (['runs/run-new/pause', 'runs/run-new/resume'].includes(path) && options?.method === 'post') {
+        summaries[0] = { ...summaries[0]!, status: path.endsWith('/pause') ? 'PAUSED' : 'QUEUED' };
+        return Promise.resolve({ ...summaries[0], nodeRuns: [], artifacts: [] });
+      }
       if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
       if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
       if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
@@ -167,6 +171,17 @@ describe('CanvasPage state continuity', () => {
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
     expect(screen.getByRole('button', { name: /运行中 1 · 等待 1/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /运行中 1 · 等待 1/ }));
+    expect(screen.queryByRole('button', { name: '暂停排队' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /· 等待运行$/ }));
+    fireEvent.click(screen.getByRole('button', { name: '暂停排队' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '恢复排队' })).toBeEnabled());
+    expect(apiJsonMock).toHaveBeenCalledWith('runs/run-new/pause', { method: 'post' });
+    expect(summaries[1]?.status).toBe('RUNNING');
+    fireEvent.click(screen.getByRole('button', { name: '恢复排队' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '暂停排队' })).toBeEnabled());
+    expect(apiJsonMock).toHaveBeenCalledWith('runs/run-new/resume', { method: 'post' });
+    expect(apiJsonMock.mock.calls.some(([path]) => path === 'runs/run-old/pause' || path === 'runs/run-old/resume')).toBe(false);
   });
 
   it('refreshes the durable node runtime when retry starts a new attempt', async () => {
