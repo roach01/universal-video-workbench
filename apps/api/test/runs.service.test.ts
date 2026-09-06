@@ -68,7 +68,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn() },
       run: { create: vi.fn().mockResolvedValue({ id: 'run', projectId: 'project', mode: 'NODE', targetNodeId: 'out', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'p', nodeId: 'previous' }, { id: 'f', nodeId: 'frame' }, { id: 'o', nodeId: 'out' }] }) },
     };
-    const prisma = { agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) }, canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas', revision: 2, graph, project: { id: 'project' } }) }, nodeRun: { findMany: vi.fn().mockResolvedValue(candidates) }, $transaction: (work: (client: typeof tx) => unknown) => work(tx) };
+    const prisma = { run: { findFirst: vi.fn().mockResolvedValue(null) }, agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) }, canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas', revision: 2, graph, project: { id: 'project' } }) }, nodeRun: { findMany: vi.fn().mockResolvedValue(candidates) }, $transaction: (work: (client: typeof tx) => unknown) => work(tx) };
     await new RunsService(prisma as never, {} as never).create('user', { projectId: 'project', mode: 'NODE', targetNodeId: 'out' });
     expect(tx.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
       expect.objectContaining({ nodeId: 'previous', provider: 'cache', output: { kind: 'assets', assetIds: ['chosen'] } }),
@@ -78,6 +78,7 @@ describe('RunsService detail', () => {
   });
   it('rejects run creation while an Agent owns the project', async () => {
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
       canvas: { findFirst: vi.fn() },
     };
@@ -105,6 +106,7 @@ describe('RunsService detail', () => {
       }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
@@ -147,6 +149,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
     };
@@ -176,6 +179,7 @@ describe('RunsService detail', () => {
       }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -198,6 +202,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
     } as never, {} as never);
@@ -213,6 +218,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
     } as never, {} as never);
@@ -228,6 +234,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
@@ -244,6 +251,7 @@ describe('RunsService detail', () => {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     };
     const service = new RunsService({
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       textProviderConfig: { findMany: vi.fn().mockResolvedValue([{ ...textProviderConfig, discoveredModels: ['deepseek-chat'] }]) },
@@ -266,6 +274,7 @@ describe('RunsService detail', () => {
       run: { create: vi.fn().mockResolvedValue({ id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'node-run-1', nodeId: 'video-1' }] }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
@@ -296,6 +305,7 @@ describe('RunsService detail', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
@@ -330,6 +340,7 @@ describe('RunsService detail', () => {
       run: { create: vi.fn().mockResolvedValue({ id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'node-run-1', nodeId: 'video-1' }] }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow }]) },
@@ -385,6 +396,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 3, graph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -434,6 +446,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -477,6 +490,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn() },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 9, graph, project: { id: 'project-1' } }) },
       nodeRun: { findMany: vi.fn().mockResolvedValue([{
@@ -554,6 +568,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 8, graph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -607,6 +622,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 2 }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 9, graph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -641,6 +657,7 @@ describe('RunsService detail', () => {
       assetReference: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -665,6 +682,7 @@ describe('RunsService detail', () => {
       run: { create: vi.fn() },
     };
     const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 2, graph: copiedImageGraph, project: { id: 'project-1' } }) },
       nodeRun: transaction.nodeRun,
@@ -745,7 +763,7 @@ describe('RunsService detail', () => {
       nodeRuns: [], artifacts: [],
     };
     const transaction = {
-      run: { update: vi.fn().mockResolvedValue({}) },
+      run: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       nodeRun: { create: vi.fn(({ data }: { data: { nodeId: string } }) => Promise.resolve({ id: `${data.nodeId}-attempt-2` })) },
       artifact: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
@@ -759,8 +777,8 @@ describe('RunsService detail', () => {
 
     await service.retry('user-1', 'run-retry');
 
-    expect(transaction.run.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'run-retry' }, data: expect.objectContaining({ status: 'QUEUED', attempt: 2, progress: 0 }),
+    expect(transaction.run.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'run-retry', userId: 'user-1', attempt: 1, status: 'FAILED' }, data: expect.objectContaining({ status: 'QUEUED', attempt: 2, progress: 0 }),
     }));
     expect(transaction.nodeRun.create).toHaveBeenNthCalledWith(1, { data: expect.objectContaining({
       nodeId: 'prompt-node', attempt: 2, status: 'SUCCEEDED', provider: 'cache', output: { kind: 'text', text: '镜头推进' },

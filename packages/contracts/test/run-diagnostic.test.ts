@@ -19,6 +19,13 @@ describe('run diagnostics', () => {
     });
   });
 
+  it('describes explicit, potentially billable continuation only after a recorded not-created confirmation', () => {
+    expect(resolveRunDiagnostic('PROVIDER_SUBMISSION_NOT_CREATED', '人工核实完成')).toMatchObject({
+      retryable: true, suggestion: expect.stringContaining('可能产生费用'),
+    });
+    expect(resolveRunDiagnostic('AMBIGUOUS_SUBMISSION', '仍未核实')).toMatchObject({ retryable: false });
+  });
+
   it('explains how to fix a ComfyUI dynamic input overflow', () => {
     expect(resolveRunDiagnostic('COMFYUI_INPUT_LIMIT_EXCEEDED', '图片输入最多支持 9 个')).toEqual({
       reason: '图片输入最多支持 9 个',

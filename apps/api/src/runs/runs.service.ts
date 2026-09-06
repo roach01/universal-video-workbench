@@ -13,6 +13,7 @@ import {
   comfyUiVideoAssetMetadataSchema,
   compileCanvasProductionContext,
   compileComfyUiWorkflowTemplate,
+  confirmSubmissionNotCreatedInputSchema,
   normalizeSceneProductionContext,
   projectProductionContextSchema,
   resolveRunDiagnostic,
@@ -25,6 +26,7 @@ import {
   type ComfyUiSeedValue,
   type ComfyUiWorkflowTemplate,
   type CreateRunInput,
+  type ConfirmSubmissionNotCreatedInput,
 } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { extension as extensionForMime } from 'mime-types';
@@ -228,6 +230,13 @@ export class RunsService {
         );
       }
     }
+    const unresolvedSubmission = await this.prisma.run.findFirst({
+      where: { userId, canvasId: canvas.id, nodeRuns: { some: {
+        nodeId: { in: selectedIds }, status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION',
+      } } },
+      select: { id: true },
+    });
+    if (unresolvedSubmission) throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', '所选节点仍有提交结果不明的任务，请先核实提交；新建运行也不能跳过核实。', HttpStatus.CONFLICT, { runId: unresolvedSubmission.id });
     if (projectContext.mvExecution?.enabled && projectContext.mvReviewMode !== 'agent'
       && parsed.data.nodes.some(node => selectedIds.includes(node.id) && node.type === 'generate.video' && node.config.mv?.mode === 'performance' && node.config.mv.performanceMode !== 'generated-vocal')) {
       const gate = await resolveMvLipSyncPilotGate(this.prisma, { userId, projectId: input.projectId, canvasId: canvas.id, targetNodeIds: selectedIds });
@@ -584,11 +593,13 @@ export class RunsService {
     }
     return Promise.all((await this.latestNodeRuns(userId, canvasId)).map(async (nodeRun) => ({
       id: nodeRun.id,
+      runId: nodeRun.runId,
       nodeId: nodeRun.nodeId,
       nodeType: nodeRun.nodeType,
       status: nodeRun.status,
       attempt: nodeRun.attempt,
       provider: nodeRun.provider,
+      providerTaskId: nodeRun.providerTaskId,
       input: nodeRun.input,
       output: publicNodeOutput(nodeRun.output),
       errorCategory: nodeRun.errorCategory,
@@ -801,11 +812,13 @@ export class RunsService {
       ...this.toDto(run),
       nodeRuns: run.nodeRuns.map((nodeRun) => ({
         id: nodeRun.id,
+        runId: nodeRun.runId,
         nodeId: nodeRun.nodeId,
         nodeType: nodeRun.nodeType,
         status: nodeRun.status,
         attempt: nodeRun.attempt,
         provider: nodeRun.provider,
+        providerTaskId: nodeRun.providerTaskId,
         input: nodeRun.input,
         output: publicNodeOutput(nodeRun.output),
         errorCategory: nodeRun.errorCategory,
@@ -863,6 +876,45 @@ export class RunsService {
     return this.detail(userId, runId);
   }
 
+  async confirmSubmissionNotCreated(userId: string, runId: string, nodeRunId: string, rawInput: ConfirmSubmissionNotCreatedInput) {
+    const input = confirmSubmissionNotCreatedInputSchema.parse(rawInput);
+    const confirmedAt = new Date();
+    await this.prisma.$transaction(async (transaction) => {
+      // Serialize confirmation with retry/cancellation. Confirmation never queues work.
+      const claim = await transaction.run.updateMany({
+        where: { id: runId, userId, attempt: input.attempt, status: 'NEEDS_REVIEW' },
+        data: { updatedAt: confirmedAt },
+      });
+      if (claim.count !== 1) throw new DomainError('SUBMISSION_REVIEW_STALE', '运行状态已变化或无权核实，请刷新后检查当前任务。', HttpStatus.CONFLICT);
+      const nodeRun = await transaction.nodeRun.findFirst({
+        where: { id: nodeRunId, runId, attempt: input.attempt, status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', providerTaskId: null },
+        select: { id: true, nodeId: true, provider: true, errorCategory: true, errorMessage: true, startedAt: true, finishedAt: true },
+      });
+      if (!nodeRun) throw new DomainError('SUBMISSION_REVIEW_NOT_ALLOWED', '只能核实本轮尚无服务商任务号的结果不明提交；已有任务号时应先回收原任务。', HttpStatus.CONFLICT);
+      const original = { status: 'NEEDS_REVIEW', errorCategory: nodeRun.errorCategory, errorMessage: nodeRun.errorMessage, providerTaskId: null, startedAt: nodeRun.startedAt?.toISOString() ?? null, finishedAt: nodeRun.finishedAt?.toISOString() ?? null };
+      const message = '已人工确认服务商未创建本次任务；可显式继续未完成项。';
+      const updated = await transaction.nodeRun.updateMany({
+        where: { id: nodeRunId, runId, attempt: input.attempt, status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', providerTaskId: null },
+        data: { status: 'FAILED', errorCategory: 'PROVIDER_SUBMISSION_NOT_CREATED', errorMessage: message },
+      });
+      if (updated.count !== 1) throw new DomainError('SUBMISSION_REVIEW_STALE', '任务状态已变化，未保存核实；请刷新后重查。', HttpStatus.CONFLICT);
+      await transaction.auditLog.create({ data: {
+        userId, action: 'RUN_SUBMISSION_CONFIRMED_NOT_CREATED', entityType: 'NodeRun', entityId: nodeRunId,
+        data: { runId, nodeId: nodeRun.nodeId, attempt: input.attempt, provider: nodeRun.provider, confirmedAt: confirmedAt.toISOString(), evidence: input.evidence,
+          original },
+      } });
+      const remaining = await transaction.nodeRun.findFirst({
+        where: { runId, attempt: input.attempt, status: 'NEEDS_REVIEW' },
+        select: { errorCategory: true, errorMessage: true },
+      });
+      await transaction.run.update({ where: { id: runId }, data: {
+        status: remaining ? 'NEEDS_REVIEW' : 'FAILED',
+        errorCategory: remaining?.errorCategory ?? 'PROVIDER_SUBMISSION_NOT_CREATED', errorMessage: remaining?.errorMessage ?? message,
+      } });
+    });
+    return this.detail(userId, runId);
+  }
+
   async retry(userId: string, runId: string) {
     const run = await this.prisma.run.findFirst({
       where: { id: runId, userId },
@@ -885,10 +937,11 @@ export class RunsService {
     }
     const nextAttempt = run.attempt + 1;
     await this.prisma.$transaction(async (transaction) => {
-      await transaction.run.update({
-        where: { id: run.id },
+      const claim = await transaction.run.updateMany({
+        where: { id: run.id, userId, attempt: run.attempt, status: run.status },
         data: { status: 'QUEUED', stopScheduling: false, attempt: nextAttempt, progress: 0, workerId: null, heartbeatAt: null, cancelRequestedAt: null, startedAt: null, finishedAt: null, errorCategory: null, errorMessage: null },
       });
+      if (claim.count !== 1) throw new DomainError('RUN_RETRY_STALE', '运行已由其他请求更新，请刷新后检查当前任务；没有重复提交。', HttpStatus.CONFLICT);
       const graphNodes = new Map(graph.nodes.map((node) => [node.id, node]));
       for (const previous of previousNodes) {
         const node = graphNodes.get(previous.nodeId);

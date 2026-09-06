@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canvasGraphSchema, type NodeRuntimeDto, type ProductionScriptSummary } from '@uvb/contracts';
 import MvWorkbench from '../components/MvWorkbench';
@@ -14,6 +15,19 @@ function setup(initialGraph = graph) {
   return { ...render(<MvWorkbench {...props} />), props };
 }
 describe('MV shared-graph workbench', () => {
+  it('blocks a new generation for an ambiguous submission and exposes the shared manual verification entry', () => {
+    const { props, unmount } = setup(); unmount();
+    const runtimes = [{ id: 'node-run', runId: 'run', nodeId: 'T1', status: 'NEEDS_REVIEW', attempt: 1, provider: 'autodl', providerTaskId: null,
+      errorCategory: 'AMBIGUOUS_SUBMISSION', startedAt: null, finishedAt: null, artifacts: [] }] as unknown as NodeRuntimeDto[];
+    render(<QueryClientProvider client={new QueryClient()}><MvWorkbench {...props} initialGraph={{ ...graph, nodes: graph.nodes.map(node => ({ ...node, disabled: false })) }} runtimes={runtimes} /></QueryClientProvider>);
+    const button = screen.getByRole('button', { name: '生成此镜头' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', '提交结果尚未核实，请先核对服务商任务，避免重复计费');
+    fireEvent.click(button);
+    expect(props.onRun).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: '核对说明' })).toBeEnabled();
+  });
+
   it('preserves the linked master song while preview metadata is unavailable', () => {
     const current = canvasGraphSchema.parse({ ...graph, nodes: [...graph.nodes,
       { id: 'mv-master-audio', type: 'asset.reference', name: '原曲 · 夜行', position: { x: 0, y: 0 }, config: { assetIds: ['master-song'] } },

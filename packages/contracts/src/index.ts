@@ -1913,6 +1913,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     UPSTREAM_OUTPUT_UNAVAILABLE: { suggestion: '对应素材已删除或未就绪，请先重新运行提示中的上游节点。', retryable: true },
     LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
     AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
+    PROVIDER_SUBMISSION_NOT_CREATED: { suggestion: '已记录人工核实。可点击“继续未完成项”沿用原运行参数再次提交，可能产生费用；已完成结果会保留。', retryable: true },
     R2_NOT_CONFIGURED: { suggestion: '在服务器初始化配置中重新填写 R2 存储信息。', retryable: true },
     PROVIDER_RESULT_INVALID: { suggestion: '检查 Provider 返回的 MIME 类型与响应内容是否为有效媒体文件。', retryable: true },
   };
@@ -1927,6 +1928,13 @@ export const createRunInputSchema = z.object({
   variables: z.record(z.string(), z.unknown()).optional(),
 });
 export type CreateRunInput = z.infer<typeof createRunInputSchema>;
+
+export const confirmSubmissionNotCreatedInputSchema = z.object({
+  attempt: z.number().int().positive(),
+  confirmedNotCreated: z.literal(true),
+  evidence: z.string().trim().min(10).max(2_000),
+}).strict();
+export type ConfirmSubmissionNotCreatedInput = z.infer<typeof confirmSubmissionNotCreatedInputSchema>;
 
 export const runSchema = z.object({
   stopScheduling: z.boolean().optional(),
@@ -1948,11 +1956,13 @@ export type RunDto = z.infer<typeof runSchema>;
 
 export const nodeRunSchema = z.object({
   id: idSchema,
+  runId: idSchema.optional(),
   nodeId: idSchema,
   nodeType: z.string(),
   status: nodeRunStatusSchema,
   attempt: z.number().int(),
   provider: z.string().nullable(),
+  providerTaskId: z.string().nullable().optional(),
   input: z.unknown().nullable(),
   output: z.unknown().nullable(),
   errorCategory: z.string().nullable(),

@@ -31,6 +31,22 @@ const textProviderConfig = {
 afterEach(cleanup);
 
 describe('NodeInspector', () => {
+  it('blocks ambiguous generation and keeps human submission verification editable outside the Agent read-only fields', () => {
+    const video = { ...node, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', durationSeconds: 5 }, runtime: {
+      id: 'node-run', runId: 'run', nodeId: node.id, nodeType: 'generate.video', status: 'NEEDS_REVIEW', attempt: 1, provider: 'autodl', providerTaskId: null,
+      errorCategory: 'AMBIGUOUS_SUBMISSION', startedAt: null, finishedAt: null, artifacts: [],
+    } } } as unknown as WorkflowNode;
+    const onRun = vi.fn();
+    render(<MemoryRouter><NodeInspector node={video} readOnly upstream={[]} assets={[]} onChange={vi.fn()} onRun={onRun}
+      onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    const run = screen.getByRole('button', { name: /运行此节点：提交结果尚未核实/ });
+    expect(run).toBeDisabled();
+    fireEvent.click(run);
+    expect(onRun).not.toHaveBeenCalled();
+    expect(screen.getByRole('textbox', { name: '核对说明' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: '我已核实，确认服务商未创建此次任务' })).toBeEnabled();
+  });
+
   it.each(['PLANNED', 'AWAITING_PROMPT', 'NEEDS_REPAIR', 'AWAITING_REFERENCE'])('keeps the inspector run entry consistent for production stage %s', (status) => {
     const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', durationSeconds: 5, resolution: '768p', aspectRatio: '16:9', productionReadiness: { status, missing: [] } } } } as unknown as WorkflowNode;
     const reference = { ...node, id: 'reference', data: { ...node.data, nodeType: 'generate.image', config: { prompt: 'portrait' }, output: { kind: 'image' } } } as unknown as WorkflowNode;

@@ -1,0 +1,15 @@
+.submission-review { display: flex; flex-direction: column; gap: 9px; padding: 12px 0; border-top: 1px solid var(--border); font-size: var(--font-size-caption); line-height: 1.5; }
+.submission-review > header { display: flex; align-items: center; gap: 6px; color: var(--muted-strong); }
+.submission-review > header strong { font-size: var(--font-size-label); font-weight: 600; }
+.submission-review p, .submission-review dl { margin: 0; }
+.submission-review dl > div { display: grid; grid-template-columns: 45px minmax(0, 1fr); gap: 6px; }
+.submission-review dt, .submission-review small { color: var(--muted); }
+.submission-review dd { margin: 0; overflow-wrap: anywhere; }
+.submission-review-log { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; }
+.submission-review-evidence { display: flex; flex-direction: column; gap: 5px; }
+.submission-review-evidence textarea { width: 100%; min-height: 70px; resize: vertical; font-size: inherit; }
+.submission-review-check { display: flex; align-items: flex-start; gap: 7px; }
+.submission-review-check input { flex: 0 0 auto; width: 14px; height: 14px; margin-top: 3px; }
+.submission-review .button { align-self: flex-start; min-height: 30px; font-size: var(--font-size-caption); }
+.submission-review-saved { color: var(--accent-strong); }
+.submission-review-retry { display: flex; flex-direction: column; gap: 9px; padding-top: 9px; border-top: 1px solid var(--border); }

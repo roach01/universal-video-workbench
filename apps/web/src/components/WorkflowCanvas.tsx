@@ -1,4 +1,5 @@
 import { productionRunDisabledReason } from '../lib/production-run-readiness';
+import { submissionRunBlockedReason } from './SubmissionReviewAction';
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes, type NodeChange } from '@xyflow/react';
 import type { ProductionScriptSummary } from '@uvb/contracts';
@@ -453,7 +454,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const requestNodeRun = useCallback((mode: 'NODE' | 'THROUGH', nodeId: string, replaceCurrent = false) => {
     const runtime = runtimeByNodeRef.current.get(nodeId);
     const node = contentNodesRef.current.find((item) => item.id === nodeId);
-    const blockedReason = node ? productionRunDisabledReason(node.data.nodeType, node.data.config) : '';
+    const blockedReason = submissionRunBlockedReason(runtime) || (node ? productionRunDisabledReason(node.data.nodeType, node.data.config) : '');
     if (blockedReason) { onToast(blockedReason); return; }
     const hasCurrentOutput = (runtime?.status === 'SUCCEEDED' && (runtime.artifacts.length > 0 || runtime.output !== null)) || Boolean(node?.data.resultSnapshot);
     if (hasCurrentOutput && !replaceCurrent) {

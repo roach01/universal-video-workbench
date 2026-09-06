@@ -5,6 +5,7 @@ import type { MediaAsset } from '../types';
 import { apiJson } from '../lib/api';
 import AudioRangeEditor from './AudioRangeEditor';
 import MvCandidatePlayer from './MvCandidatePlayer';
+import SubmissionReviewAction, { submissionRunBlockedReason } from './SubmissionReviewAction';
 import { mvCoverage } from '../lib/mv-coverage';
 import { mvDeliveryProgress } from '../lib/mv-delivery-progress';
 import './mv-delivery.css';
@@ -45,7 +46,7 @@ export default function MvWorkbench({ initialGraph, assets, runtimes, canvasId, 
   const references = graph.nodes.filter((node) => referenceIds.has(node.id) && (node.type === 'generate.image' || node.type === 'asset.reference'));
   const runtime = runtimes.find((item) => item.nodeId === selected?.id);
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
-  const runBlockedReason = running ? '此镜头已在运行队列中，请等待当前结果' : readOnly ? '智能体正在制作中' : productionBlockedReason;
+  const runBlockedReason = submissionRunBlockedReason(runtime) || (running ? '此镜头已在运行队列中，请等待当前结果' : readOnly ? '智能体正在制作中' : productionBlockedReason);
   const selectedPlanning = selected ? mvShotPlanning(selected, productionSummary) : {};
   const latestSnapshot = runtime?.input as { providerPrompt?: string; prompt?: string; generationInputSnapshot?: { providerPrompt: string; inputHash: string; promptAudit: { passed: boolean; errors: string[]; warnings: string[] }; audioSlice?: unknown; mediaAssetIds?: unknown } } | null;
   const runtimeCandidates = runtime?.artifacts.filter((artifact) => artifact.kind === 'VIDEO' && artifact.assetId) ?? [];
@@ -187,6 +188,7 @@ export default function MvWorkbench({ initialGraph, assets, runtimes, canvasId, 
       })}</div></details>}
       {candidateIds.length > 0 && <label className="field"><span>采纳候选</span><select value={selected.selectedOutputAssetId ?? ''} disabled={busy || (readOnly && !onReview)} onChange={(event) => void review(event.target.value, 'selected')}><option value="">尚未采纳</option>{candidateIds.map((id, i) => <option key={id} value={id}>候选 {i + 1}</option>)}</select></label>}
       {runtime?.errorMessage && <p role="alert" className="form-error">{runtime.errorMessage}</p>}
+      <SubmissionReviewAction runtime={runtime} readOnly={readOnly} />
       <details open><summary>剧情与时间</summary><label className="field"><span>镜头作用</span><select disabled={readOnly} value={selectedPlanning.mode ?? ''} onChange={(event) => update({ config: { ...selected.config, mv: mvShotSchema.parse({ ...selected.config.mv, takeId: selected.config.mv?.takeId ?? selected.id, mode: event.target.value }) } })}><option value="" disabled>待确定</option><option value="story">剧情</option><option value="performance">对口型表演</option><option value="insert">空镜 / 插入镜头</option></select></label>
       {(['event', 'audienceInformation', 'startState', 'endState'] as const).map((field) => <label className="field" key={field}><span>{{ event: '发生的事件', audienceInformation: '观众获得的信息', startState: '开始状态', endState: '结束状态' }[field]}</span><textarea disabled={readOnly} value={selected.config.mv?.[field] ?? ''} onChange={(event) => update({ config: { ...selected.config, mv: mvShotSchema.parse({ ...selected.config.mv, takeId: selected.config.mv?.takeId ?? selected.id, [field]: event.target.value }) } })} /></label>)}
       <div className="mv-range-fields">{(['timelineStartMs', 'timelineEndMs', 'sourceStartMs', 'sourceEndMs'] as const).map((field) => <label key={field}>{{ timelineStartMs: '成片开始秒', timelineEndMs: '成片结束秒', sourceStartMs: '素材开始秒', sourceEndMs: '素材结束秒' }[field]}<input type="number" step="0.001" min="0" disabled={readOnly} value={(selected.config.editMapping?.[field] ?? 0) / 1000} onChange={(event) => update({ config: { ...selected.config, editMapping: { timelineStartMs: 0, timelineEndMs: selected.config.durationSeconds * 1000, sourceStartMs: 0, sourceEndMs: selected.config.durationSeconds * 1000, ...selected.config.editMapping, [field]: Math.round(Number(event.target.value) * 1000) } } })} /></label>)}</div></details>

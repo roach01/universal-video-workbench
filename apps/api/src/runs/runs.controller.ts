@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
-import { createRunInputSchema, type CreateRunInput } from '@uvb/contracts';
+import { confirmSubmissionNotCreatedInputSchema, createRunInputSchema, type ConfirmSubmissionNotCreatedInput, type CreateRunInput } from '@uvb/contracts';
 import { create as createContentDisposition } from 'content-disposition';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -107,6 +107,16 @@ export class RunsController {
   @Post('runs/:runId/retry')
   retry(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
     return this.runs.retry(user.id, runId);
+  }
+
+  @Post('runs/:runId/nodes/:nodeRunId/confirm-not-created')
+  confirmSubmissionNotCreated(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('runId') runId: string,
+    @Param('nodeRunId') nodeRunId: string,
+    @Body(new ZodValidationPipe(confirmSubmissionNotCreatedInputSchema)) input: ConfirmSubmissionNotCreatedInput,
+  ) {
+    return this.runs.confirmSubmissionNotCreated(user.id, runId, nodeRunId, input);
   }
 
   @Post('batches')

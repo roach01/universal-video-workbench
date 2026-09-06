@@ -36,6 +36,7 @@ import { Link } from 'react-router-dom';
 import { referenceNamesForRun } from '../lib/node-references';
 import type { MediaAsset, SkillOption, WorkflowNode, WorkflowNodeData } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
+import SubmissionReviewAction, { submissionRunBlockedReason } from './SubmissionReviewAction';
 import MediaPreview from './MediaPreview';
 import NodeReferenceText from './NodeReferenceText';
 import ProductionVariablesEditor from './ProductionVariablesEditor';
@@ -450,7 +451,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
                 : videoDurationSeconds > autoDlCapability.maxDurationSeconds ? `当前 AutoDL 模型最长支持 ${autoDlCapability.maxDurationSeconds} 秒`
                   : ''
     : '';
-  const runDisabledReason = baseRunDisabledReason || comfyInputViolation || autoDlInputViolation;
+  const runDisabledReason = submissionRunBlockedReason(node.data.runtime) || baseRunDisabledReason || comfyInputViolation || autoDlInputViolation;
   const runtimeOutputText = node.data.runtime?.output && typeof node.data.runtime.output === 'object' && 'text' in node.data.runtime.output && typeof node.data.runtime.output.text === 'string'
     ? node.data.runtime.output.text
     : '';
@@ -607,6 +608,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           {node.data.runtime.mediaProgress && <small>候选进度：{node.data.runtime.mediaProgress.completed} / {node.data.runtime.mediaProgress.requested}{node.data.runtime.mediaProgress.remaining > 0 ? `，剩余 ${node.data.runtime.mediaProgress.remaining}` : '，已全部完成'}</small>}
           {!node.data.runtime.diagnostic && <small>Provider：{node.data.runtime.provider || '未调用'}</small>}
         </section>}
+        <SubmissionReviewAction runtime={node.data.runtime} readOnly={readOnly} />
         {['generate.image', 'generate.video'].includes(node.data.nodeType) && Boolean(node.data.runtime?.artifacts.some((item) => item.assetId)) && <label className="field"><span>采纳候选（下游只使用这一份）</span><select disabled={reviewBusy || (readOnly && !onReview)} value={node.data.selectedOutputAssetId ?? ''} onChange={(event) => void saveReview(event.target.value, 'selected')}><option value="">尚未采纳</option>{node.data.runtime!.artifacts.filter((item) => item.assetId).map((item, index) => <option key={item.id} value={item.assetId!}>候选 {index + 1}</option>)}</select></label>}
         {['generate.image', 'generate.video'].includes(node.data.nodeType) && Boolean(node.data.runtime?.artifacts.some(item => item.assetId)) && <div className="mv-review-actions">
           <button className="button secondary" disabled={reviewBusy || (readOnly && !onReview)} onClick={() => void saveReview(node.data.selectedOutputAssetId ?? node.data.runtime?.artifacts.find(item => item.assetId)?.assetId ?? '', 'accepted')}>初审通过</button>

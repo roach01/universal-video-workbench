@@ -16,6 +16,7 @@ function setup() {
   const create = vi.fn().mockResolvedValue({ id: 'run', status: 'QUEUED', createdAt: now, updatedAt: now, nodeRuns: graph.nodes.map(node => ({ id: `nr-${node.id}`, nodeId: node.id })) });
   const tx = { run: { create }, canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version' }) } };
   const prisma = {
+    run: { findFirst: vi.fn().mockResolvedValue(null) },
     agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
     canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas', revision: 1, graph, project: { id: 'project', productionContext: { mvExecution: { enabled: true, maxImageCount: 20, maxVideoSeconds: 100 } } } }) },
     nodeRun: { findMany: vi.fn().mockResolvedValue([]) },
