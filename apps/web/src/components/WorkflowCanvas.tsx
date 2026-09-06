@@ -976,8 +976,8 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           zoomOnPinch
           minZoom={CANVAS_MIN_ZOOM}
           maxZoom={2}
-          fitView={initialGraph.nodes.length > 0}
-          fitViewOptions={{ nodes: initialGraph.nodes.map(node => ({ id: node.id })), padding: 0.18, maxZoom: 1.2 }}
+          fitView={flowNodes.length > 0}
+          fitViewOptions={{ nodes: flowNodes.map(node => ({ id: node.id })), padding: 0.18, maxZoom: 1.2 }}
           defaultEdgeOptions={defaultEdgeOptions}
         >
           <Background gap={18} size={1} color="var(--border)" />

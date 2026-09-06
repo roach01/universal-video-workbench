@@ -10,6 +10,16 @@ const evidence = [
   { id: 'current', kind: 'SHOT_PLAN', artifactVersion: 2, status: 'ACCEPTED', content: { shotId: 'S002', generationDurationMs: 6000, narrativePurpose: '当前分镜' } },
 ] as unknown as ProductionArtifactV1[];
 
+it('keeps the script beside the canvas start as more video rows arrive', () => {
+  const graph = canvasGraphSchema.parse({ nodes: [{ id: 'master', type: 'asset.reference', name: 'audio', position: { x: 80, y: -240 }, config: { assetIds: ['song'] } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+  const summary = summarizeProductionScript(evidence);
+  const first = productionCanvasProjection(graph, summary)[0]!;
+  graph.nodes.push({ ...graph.nodes[0]!, id: 'last-row', position: { x: 1800, y: 10000 } });
+  expect(productionCanvasProjection(graph, summary)[0]!.position).toEqual(first.position);
+  expect(first.position.y).toBe(-240);
+  expect(first.position.x + first.width!).toBeLessThan(80);
+});
+
 it('bounds an unresized text source and preserves explicit sizes and full text', () => {
   const node = canvasGraphSchema.parse({ nodes: [{ id: 'overview', name: '制作概览', type: 'input.text', position: { x: 0, y: 0 }, config: { text: '完整原稿'.repeat(1000) } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }).nodes[0]!;
   expect(toWorkflowNode(node, []).height).toBe(164);
