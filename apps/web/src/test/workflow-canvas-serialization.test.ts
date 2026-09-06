@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { CanvasFlowNode } from '../types';
 import { toCanvasGraph } from '../components/WorkflowCanvas';
+import type { Edge } from '@xyflow/react';
 
 describe('WorkflowCanvas serialization', () => {
+  it('preserves compiler edge identity across canvas saves without persisting React Flow UI state', () => {
+    const edge = { id: 'compiled-edge', stableKey: 'production:edge:identity', source: 'a', target: 'b', selected: true, data: { referenceRole: 'subject', hovered: true } };
+    const graph = toCanvasGraph([], [edge as Edge], { x: 4, y: 5, zoom: 0.8 });
+    expect(graph.edges).toEqual([{ id: edge.id, stableKey: edge.stableKey, source: 'a', target: 'b', referenceRole: 'subject' }]);
+    expect(edge).toHaveProperty('selected', true);
+  });
   it('preserves freely resized node dimensions', () => {
     const node = {
       id: 'long-text',

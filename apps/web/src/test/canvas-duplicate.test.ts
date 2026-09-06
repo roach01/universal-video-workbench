@@ -12,6 +12,30 @@ const contentNode = (id: string, parentId?: string): WorkflowNode => ({
 });
 
 describe('duplicateConnectedEdges', () => {
+  it('remaps a copied tail-frame node to the copied source video', () => {
+    const source = contentNode('video');
+    const frame = contentNode('frame'); frame.data.nodeType = 'asset.reference'; frame.data.config = { assetIds: [], videoFrame: { sourceNodeId: 'video', selection: { position: 'last', timeMs: 5000 } } };
+    let i = 0;
+    const copied = pasteCanvasSelection(copyCanvasSelection([source, frame], [{ id: 'edge', source: 'video', target: 'frame' }], ['video', 'frame']), () => `copy-${++i}`, 20);
+    expect(copied.nodes[1]!.data).toMatchObject({ config: { videoFrame: { sourceNodeId: 'copy-1', selection: { position: 'last', timeMs: 5000 } } } });
+    expect(copied.edges[0]).toMatchObject({ source: 'copy-1', target: 'copy-2' });
+  });
+  it('keeps copied media but does not copy compiler ownership onto new nodes or edges', () => {
+    const node = contentNode('source');
+    node.data.stableKey = 'production:node:original';
+    node.data.productionSource = { planId: 'plan', planHash: 'a'.repeat(64), compilerVersion: 'v8', artifactRefs: [] };
+    node.data.selectedOutputAssetId = 'paid-result';
+    const edge = { id: 'original-edge', stableKey: 'production:edge:original', source: 'source', target: 'other', data: { referenceRole: 'subject' } };
+    const clipboard = copyCanvasSelection([node], [edge], ['source']);
+    const pasted = pasteCanvasSelection(clipboard, () => 'copy', 20);
+    expect(pasted.nodes[0]!.data).toHaveProperty('selectedOutputAssetId', 'paid-result');
+    expect(pasted.nodes[0]!.data).not.toHaveProperty('stableKey');
+    expect(pasted.nodes[0]!.data).not.toHaveProperty('productionSource');
+    expect(pasted.edges[0]).not.toHaveProperty('stableKey');
+    expect(duplicateConnectedEdges([edge], 'source', 'copy')[0]).not.toHaveProperty('stableKey');
+    expect(edge).toHaveProperty('stableKey', 'production:edge:original');
+    expect(node.data).toHaveProperty('stableKey', 'production:node:original');
+  });
   it('copies incoming, outgoing and self-loop edges while preserving their metadata', () => {
     const edges: Edge[] = [
       { id: 'incoming', source: 'source', target: 'original', sourceHandle: 'out', targetHandle: 'in', animated: true },

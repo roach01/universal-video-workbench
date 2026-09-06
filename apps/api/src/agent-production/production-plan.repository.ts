@@ -1,3 +1,6 @@
+import { PRODUCTION_TASK_MAX_CHARS } from './assignment-scope.js';
+import { reuseSourceCode, type ArtifactReuse } from './artifact-reuse.js';
+import { unchangedUpstreamRecovery } from './artifact-recovery.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, type AgentArtifact, type AgentArtifactReview, type AgentProductionPlan, type AgentRoleAssignment } from '@prisma/client';
 import {
@@ -12,6 +15,7 @@ import {
   roleAssignmentPlanSchema,
   shotPlanV1Schema,
   storyPlanV1Schema,
+  summarizeProductionScript,
   videoPromptPackageV1Schema,
   type IssueDisposition,
   type PlanApproval,
@@ -187,7 +191,7 @@ export class ProductionPlanRepository {
 
   async createAssignment(userId: string, sessionId: string, planId: string, input: CreateRoleAssignmentInput): Promise<{ assignment: AgentRoleAssignment; taskPrompt: string }> {
     const { id: requestedId, taskPrompt, ...assignmentInput } = input;
-    if (!taskPrompt.trim() || taskPrompt.length > 40_000) throw new DomainError('PRODUCTION_ASSIGNMENT_PROMPT_INVALID', '角色任务提示词为空或过长', HttpStatus.UNPROCESSABLE_ENTITY);
+    if (!taskPrompt.trim() || taskPrompt.length > PRODUCTION_TASK_MAX_CHARS) throw new DomainError('PRODUCTION_ASSIGNMENT_PROMPT_INVALID', '角色任务提示词为空或过长', HttpStatus.UNPROCESSABLE_ENTITY);
     const parsed = roleAssignmentSchema.omit({ id: true }).parse(assignmentInput);
     return this.prisma.$transaction(async (transaction) => {
       await this.requireSessionInTransaction(transaction, userId, sessionId);
@@ -218,7 +222,7 @@ export class ProductionPlanRepository {
         const artifact = inputArtifacts.find((entry) => entry.id === id)!;
         return { id, contentHash: artifact.contentHash };
       });
-      const inputHash = hashProductionValue({ planHash: plan.planHash, role: parsed.role, inputArtifacts: inputRefs });
+      const inputHash = hashProductionValue({ planHash: plan.planHash, role: parsed.role, inputArtifacts: inputRefs, ...(parsed.reasonCodes.some((code) => code.startsWith('BATCH:')) ? { batch: parsed.reasonCodes.filter((code) => code.startsWith('BATCH:')) } : {}), ...(parsed.reasonCodes.some((code) => code.startsWith('CONTEXT:')) ? { context: parsed.reasonCodes.filter((code) => code.startsWith('CONTEXT:')) } : {}) });
       const priorAttempts = await transaction.agentRoleAssignment.count({ where: { sessionId, planId, role: parsed.role, inputHash } });
       if (priorAttempts >= 2) {
         throw new DomainError('PRODUCTION_ROLE_RETRY_EXHAUSTED', `${parsed.role} 对同一输入最多尝试两次`, HttpStatus.CONFLICT);
@@ -313,6 +317,7 @@ export class ProductionPlanRepository {
     assignmentId: string,
     childThreadId: string,
     output: AssignmentIngestionOutput,
+    reused: ArtifactReuse[] = [],
   ): Promise<{ assignment: AgentRoleAssignment; artifacts: ProductionArtifactV1[]; reviews: ReviewReport[] }> {
     return this.prisma.$transaction(async (transaction) => {
       await this.requireSessionInTransaction(transaction, userId, sessionId);
@@ -341,20 +346,52 @@ export class ProductionPlanRepository {
         if (!assignment.outputKind || assignment.role === 'CRITIC' || assignment.role === 'MEDIA_QC') {
           throw new DomainError('PRODUCTION_ASSIGNMENT_OUTPUT_KIND_INVALID', '该角色任务不能提交 Artifact', HttpStatus.UNPROCESSABLE_ENTITY);
         }
-        for (const item of output.artifacts) {
-          const content = contentSchemas[assignment.outputKind as ProductionArtifactKind].parse(item.content);
+        const contents = output.artifacts.map(item => contentSchemas[assignment.outputKind as ProductionArtifactKind].parse(item.content));
+        const keys = contents.map(content => canonicalSpecialistArtifactKey(assignment.outputKind as ProductionArtifactKind, content));
+        if (new Set(keys).size !== keys.length) throw new DomainError('PRODUCTION_OUTPUT_DUPLICATE', '同批不能提交或复用相同产物的多个版本', HttpStatus.CONFLICT);
+        if (new Set(reused.map(item => item.sourceArtifactId)).size !== reused.length) throw new DomainError('PRODUCTION_REUSE_DUPLICATE', '同批不能重复复用原稿', HttpStatus.CONFLICT);
+        const reuseByKey = new Map<string, ArtifactReuse>();
+        for (const reuse of reused) {
+          if (!Array.isArray(assignment.reasonCodes) || !assignment.reasonCodes.includes(reuseSourceCode(reuse))) throw new DomainError('PRODUCTION_REUSE_NOT_ASSIGNED', '原稿未绑定到该专家任务', HttpStatus.FORBIDDEN);
+          const source = await transaction.agentArtifact.findFirst({ where: { id: reuse.sourceArtifactId, sessionId } });
+          if (!source || source.kind !== assignment.outputKind || source.authorRole !== assignment.role || source.contentHash !== reuse.sourceContentHash
+            || !(source.status === 'ACCEPTED' || source.status === 'DRAFT' || (source.status === 'INVALIDATED' && source.invalidationReason === 'UPSTREAM_SUPERSEDED'))) {
+            throw new DomainError('PRODUCTION_REUSE_SOURCE_STALE', '原稿版本或状态已变化', HttpStatus.CONFLICT);
+          }
+          const latest = await transaction.agentArtifact.findFirst({ where: { sessionId, artifactKey: source.artifactKey }, orderBy: { artifactVersion: 'desc' } });
+          if (latest?.id !== source.id) throw new DomainError('PRODUCTION_REUSE_SOURCE_STALE', '已有更新的原稿，不能复用旧版本', HttpStatus.CONFLICT);
+          const content = contents[keys.indexOf(source.artifactKey)];
+          if (!content || hashProductionValue(content) !== source.contentHash) throw new DomainError('PRODUCTION_REUSE_CONTENT_CHANGED', '重新核验必须逐字保留原稿；有改动须提交完整新稿', HttpStatus.CONFLICT);
+          reuseByKey.set(source.artifactKey, reuse);
+        }
+        for (const content of contents) {
+          const artifactKey = canonicalSpecialistArtifactKey(assignment.outputKind as ProductionArtifactKind, content);
+          // An image backed only by immutable assets does not depend on peer
+          // prompt packages supplied for context. Otherwise replacing one peer
+          // can invalidate another input halfway through this atomic batch.
+          const assetOnlyImage = assignment.outputKind === 'PROMPT_PACKAGE'
+            && 'mediaType' in content && content.mediaType === 'IMAGE'
+            && content.references.every(reference => reference.sourceKind === 'ASSET');
+          const outputBasedOn = assetOnlyImage
+            ? basedOn.filter(reference => inputRecords.find(record => record.id === reference.artifactId)!.kind !== 'PROMPT_PACKAGE')
+            : basedOn;
           const record = await this.createArtifactRecord(transaction, {
             sessionId,
             originPlanId: assignment.planId,
-            artifactKey: canonicalSpecialistArtifactKey(assignment.outputKind as ProductionArtifactKind, content),
+            artifactKey,
             kind: assignment.outputKind as ProductionArtifactKind,
             authorRole: assignment.role as ProductionRole,
             authorThreadId: childThreadId,
             assignmentId,
-            basedOn,
+            basedOn: outputBasedOn,
             content,
           });
           artifacts.push(this.toArtifact(record));
+          const reuse = reuseByKey.get(artifactKey);
+          if (reuse) await this.appendEvent(transaction, sessionId, 'production.artifact.revalidated', {
+            artifactId: record.id, sourceArtifactId: reuse.sourceArtifactId, contentHash: record.contentHash,
+            assignmentId, authorThreadId: childThreadId, reason: reuse.reason, basedOn: outputBasedOn,
+          });
         }
       } else if ('reviews' in output) {
         if (assignment.role !== 'CRITIC') {
@@ -433,16 +470,34 @@ export class ProductionPlanRepository {
     });
   }
 
-  async acceptArtifact(userId: string, sessionId: string, artifactId: string, directorThreadId: string): Promise<ProductionArtifactV1> {
+  async acceptArtifact(userId: string, sessionId: string, artifactId: string, directorThreadId: string, restoreInvalidated = false): Promise<ProductionArtifactV1> {
     return this.prisma.$transaction(async (transaction) => {
       const session = await this.requireSessionInTransaction(transaction, userId, sessionId);
       if (session.directorThreadId !== directorThreadId) throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有当前根 Director 可以采纳 Artifact', HttpStatus.FORBIDDEN);
       const artifact = await transaction.agentArtifact.findFirst({ where: { id: artifactId, sessionId } });
       if (!artifact) throw new DomainError('PRODUCTION_ARTIFACT_NOT_FOUND', 'Artifact 不存在', HttpStatus.NOT_FOUND);
-      if (artifact.status !== 'DRAFT') throw new DomainError('PRODUCTION_ARTIFACT_NOT_DRAFT', '只有草稿 Artifact 可以采纳', HttpStatus.CONFLICT);
-      const updated = await transaction.agentArtifact.update({ where: { id: artifactId }, data: { status: 'ACCEPTED', acceptedAt: new Date() } });
+      const restoreUpstream = restoreInvalidated && artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED';
+      const restoring = restoreUpstream || restoreInvalidated && artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'USER_DIRECTIVE_CHANGED';
+      if (artifact.status !== 'DRAFT' && !restoring) throw new DomainError('PRODUCTION_ARTIFACT_NOT_DRAFT', '只有草稿可以采纳；明确保留的指令变更失效稿或上游同内容换版失效稿可用 restoreInvalidated 恢复', HttpStatus.CONFLICT);
+      let recovery: Extract<ReturnType<typeof unchangedUpstreamRecovery>, { ready: true }> | undefined;
+      if (restoreUpstream) {
+        const records = await transaction.agentArtifact.findMany({ where: { sessionId } });
+        const proof = unchangedUpstreamRecovery(artifact, records);
+        if (!proof.ready) throw new DomainError(proof.code, '无法原样恢复：须无同类新稿，且所有上游均为已采纳的相同内容；先恢复所列上游。正文直接引用旧 Artifact ID 时须正式修订。', HttpStatus.CONFLICT, { dependencyIds: proof.dependencyIds });
+        recovery = proof;
+      } else if (restoring) {
+        const competing = await transaction.agentArtifact.findFirst({ where: { sessionId, artifactKey: artifact.artifactKey, id: { not: artifact.id }, status: { in: ['DRAFT', 'ACCEPTED'] } } });
+        if (competing) throw new DomainError('PRODUCTION_RESTORE_VERSION_CONFLICT', '已有同类新版本，不能恢复旧版本', HttpStatus.CONFLICT);
+        const basedOn = Array.isArray(artifact.basedOn) ? artifact.basedOn as Array<{ artifactId: string; contentHash: string }> : [];
+        const dependencies = basedOn.length ? await transaction.agentArtifact.findMany({ where: { sessionId, id: { in: basedOn.map(ref => ref.artifactId) }, status: 'ACCEPTED' } }) : [];
+        if (basedOn.some(ref => !dependencies.some(dependency => dependency.id === ref.artifactId && dependency.contentHash === ref.contentHash))) {
+          throw new DomainError('PRODUCTION_RESTORE_DEPENDENCY_STALE', '请先恢复相同内容版本的上游产物', HttpStatus.CONFLICT);
+        }
+      }
+      const updated = await transaction.agentArtifact.update({ where: { id: artifactId }, data: { status: 'ACCEPTED', acceptedAt: new Date(), invalidatedAt: null, invalidationReason: null, ...(recovery ? { basedOn: recovery.basedOn as Prisma.InputJsonValue } : {}) } });
       await this.appendEvent(transaction, sessionId, 'production.artifact.accepted', {
-        artifactId, kind: updated.kind, version: updated.artifactVersion, contentHash: updated.contentHash,
+        artifactId, kind: updated.kind, version: updated.artifactVersion, contentHash: updated.contentHash, ...(restoring ? { restored: true } : {}),
+        ...(recovery ? { recoveryReason: 'IDENTICAL_UPSTREAM_CONTENT', dependencyReplacements: recovery.replacements } : {}),
       });
       return this.toArtifact(updated);
     });
@@ -452,6 +507,10 @@ export class ProductionPlanRepository {
     await this.requireSession(userId, sessionId);
     const records = await this.prisma.agentArtifact.findMany({ where: { sessionId }, orderBy: [{ createdAt: 'asc' }, { artifactVersion: 'asc' }] });
     return records.map((record) => this.toArtifact(record));
+  }
+
+  async scriptSummary(userId: string, sessionId: string) {
+    return summarizeProductionScript(await this.listArtifacts(userId, sessionId));
   }
 
   async invalidateActiveArtifacts(userId: string, sessionId: string, reason: string): Promise<string[]> {
@@ -579,6 +638,7 @@ export class ProductionPlanRepository {
     planId: string,
     directorThreadId: string,
     input: AdoptProductionPlanInput,
+    baseline?: ProductionPlanV1['baseline'],
   ): Promise<ProductionPlanV1> {
     return this.prisma.$transaction(async (transaction) => {
       const session = await this.requireSessionInTransaction(transaction, userId, sessionId);
@@ -598,7 +658,10 @@ export class ProductionPlanRepository {
         throw new DomainError('PRODUCTION_PLAN_ARTIFACT_STALE', '制片计划只能采纳当前会话内已接受且未失效的 Artifact', HttpStatus.CONFLICT);
       }
       const artifacts = artifactRecords.map((record) => this.toArtifact(record));
-      const requiredRoutes = basePlan.routing.assignments.filter((route) => route.required);
+      const projectPolicy = basePlan.routing.reasonCodes.includes('MUSIC_VIDEO_WORKFLOW')
+        ? await transaction.project.findUniqueOrThrow({ where: { id: session.projectId }, select: { productionContext: true } }) : null;
+      const manualMvReview = Boolean(projectPolicy) && (projectPolicy!.productionContext as { mvReviewMode?: string } | null)?.mvReviewMode !== 'agent';
+      const requiredRoutes = basePlan.routing.assignments.filter((route) => route.required && !(manualMvReview && ['CRITIC', 'MEDIA_QC'].includes(route.role)));
       const assignments = await transaction.agentRoleAssignment.findMany({ where: { sessionId } });
       const reviewRecords = artifactIds.length
         ? await transaction.agentArtifactReview.findMany({
@@ -638,11 +701,11 @@ export class ProductionPlanRepository {
       this.assertSingularArtifact(artifacts, 'ASSET_BIBLE');
       this.assertSingularArtifact(artifacts, 'EDIT_PLAN');
 
-      if (currentReviews.some((review) => review.verdict === 'CHANGES_REQUIRED'
+      if (!manualMvReview && currentReviews.some((review) => review.verdict === 'CHANGES_REQUIRED'
         || review.issues.some((issue) => issue.severity === 'BLOCKER' || issue.severity === 'MAJOR'))) {
         throw new DomainError('PRODUCTION_REVIEW_BLOCKING', '最终 Artifact 仍有 Blocker、Major 或 CHANGES_REQUIRED 评审结论', HttpStatus.CONFLICT);
       }
-      const dispositions = this.resolveIssueDispositions(
+      const dispositions = manualMvReview ? [] : this.resolveIssueDispositions(
         input.issueDispositions,
         currentReviews,
         artifacts,
@@ -674,8 +737,8 @@ export class ProductionPlanRepository {
         canvasId: previous.canvasId,
         state: 'READY_TO_COMMIT' as const,
         request: basePlan.request,
-        baseline: basePlan.baseline,
-        routing: basePlan.routing,
+        baseline: baseline ?? basePlan.baseline,
+        routing: manualMvReview ? { ...basePlan.routing, assignments: basePlan.routing.assignments.map(route => ['CRITIC', 'MEDIA_QC'].includes(route.role) ? { ...route, required: false } : route) } : basePlan.routing,
         artifacts: artifactRefs,
         approvalIds: approvalRecords
           .filter((approval) => !storyArtifact || (approval.targetId === storyArtifact.id && approval.targetHash === storyArtifact.contentHash))

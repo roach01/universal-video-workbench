@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import type { AgentProxyInput, CodexModel, CodexProviderPreferencesInput, CodexProviderStatus } from '@uvb/contracts';
-import { Bot, CircleAlert, ExternalLink, Link2, LogOut, X } from 'lucide-react';
+import { Bot, CircleAlert, ExternalLink, Link2, LogOut, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiJson, apiVoid } from '../lib/api';
 import AppSelect from './ui/AppSelect';
@@ -77,7 +77,7 @@ export default function CodexAgentSettings({ notify }: { notify: (message: strin
 
   const selectedModel = models.data?.find((model) => model.id === modelId);
   const login = status.data?.login;
-  const issue = connect.error?.message ?? cancel.error?.message ?? disconnect.error?.message ?? save.error?.message ?? saveProxy.error?.message ?? status.data?.issue ?? status.error?.message;
+  const issue = connect.error?.message ?? cancel.error?.message ?? disconnect.error?.message ?? save.error?.message ?? saveProxy.error?.message ?? status.data?.issue ?? status.error?.message ?? models.error?.message;
   const hasProxyInput = Boolean(proxyUrl.trim());
   const connectLabel = proxyDirty
     ? hasProxyInput ? '保存代理并连接 Codex' : '切换直连并连接 Codex'
@@ -110,6 +110,7 @@ export default function CodexAgentSettings({ notify }: { notify: (message: strin
         <p>留空即直连。仅在网络需要时填写代理；Docker 会把 localhost 或 127.0.0.1 映射为 <code>host.docker.internal</code>，宿主机代理必须开启“允许局域网”或监听非回环地址。</p>
         <button className="button secondary" disabled={saveProxy.isPending} onClick={() => saveProxy.mutate({ proxyUrl: proxyUrl.trim() || null })}>{saveProxy.isPending ? '保存中…' : hasProxyInput ? '保存代理' : '使用直连'}</button>
       </div>
+      {status.data?.state === 'CONNECTED' && <button className="button secondary" disabled={models.isFetching} onClick={() => void models.refetch()}><RefreshCw size={13} />{models.isFetching ? '正在刷新模型…' : '刷新模型列表'}</button>}
       {status.data?.state === 'CONNECTED' && selectedModel && <div className="codex-preferences">
         <label className="field"><span>模型</span><AppSelect ariaLabel="Codex 模型" value={modelId} onValueChange={(value) => {
           setModelId(value);

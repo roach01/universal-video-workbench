@@ -27,19 +27,19 @@ import { CodexRuntimeManager, type CodexRuntimeProfile } from './codex-runtime.m
 const DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS = 90_000;
 const DEFAULT_TURN_TIMEOUT_MS = 15 * 60_000;
 const CODEX_AGENT_DEVELOPER_INSTRUCTIONS = [
-  'Do not use shell, files, network, providers, or node execution.',
+  'Do not use shell, files, network or providers directly. Scoped MV generation is allowed only through the supplied mv_generate tool and its server-enforced project budget.',
   'Use only the supplied canvas dynamic tools and native collaboration tools.',
   'Subagents are advisory and read-only. Only the root Director may call canvas write tools.',
-  'A task whose first line starts with [UVB_ASSIGNMENT: is a production leaf assignment. For that task, do not call any tool or collaboration action, including spawn, send, follow up, interrupt, list, or wait. Complete the assigned work yourself and return exactly one raw JSON object matching the supplied schema, with no Markdown or prose.',
+  'A task whose first line starts with [UVB_ASSIGNMENT: is a production leaf assignment. For that task, use only the explicitly supplied specialist dynamic tools. Never delegate or call collaboration actions. Report public progress through production_progress and return exactly one final raw JSON object matching the supplied schema.',
   'Before each root tool call or delegation, emit a concise user-visible Markdown update; expose plans and conclusions, never hidden chain-of-thought.',
   '画布节点名称和用户可见的图片、视频提示词默认使用中文；只保留必要模型标签、固定协议句式和原语言对白。引用节点必须使用工具协议要求的规范 token，禁止直接展示裸节点 ID。',
 ].join(' ');
 const CODEX_PRODUCTION_LEAF_DEVELOPER_INSTRUCTIONS = [
   'You are a production leaf specialist, not a Director or orchestrator.',
-  'Do not call any tool or collaboration action. Do not spawn, message, follow up, interrupt, list, or wait for another agent.',
+  'Use only the explicitly supplied specialist dynamic tools. Do not spawn, message, follow up, interrupt, list, or wait for another agent.',
   'Do not use shell, files, network, providers, node execution, canvas tools, or database tools.',
   'Complete only the supplied [UVB_ASSIGNMENT:...] task yourself.',
-  'Return exactly one raw JSON object matching the supplied JSON Schema. Do not return Markdown, prose, commentary, or code fences.',
+  'Use production_progress for concise public progress, production_read_artifact for explicit source detail, and the supplied verification tools to check facts and repair errors in this thread. Never expose hidden reasoning. Return exactly one final raw JSON object matching the supplied JSON Schema, without Markdown or code fences.',
 ].join(' ');
 const CODEX_PRODUCTION_DIRECTOR_DEVELOPER_INSTRUCTIONS = [
   CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
@@ -94,6 +94,7 @@ export interface RunCodexAgentTurn {
   userId: string;
   threadId: string;
   message: string;
+  imageUrls?: string[];
   outputSchema?: JsonValue;
   reasoningEffort?: string;
   onDelta?: (delta: string, channel: CodexVisibleDeltaChannel, context: { turnId: string }) => unknown | Promise<unknown>;
@@ -144,6 +145,7 @@ interface CompactionWaiter {
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
   turnId: string | null;
+  itemCompleted: boolean;
 }
 
 interface AgentTrace {
@@ -250,7 +252,7 @@ export class CodexAgentRuntime {
       if (input.onUsage) state.usageListeners.set(input.threadId, input.onUsage);
       const params: TurnStartParams = {
         threadId: input.threadId,
-        input: [{ type: 'text', text: input.message, text_elements: [] }],
+        input: [{ type: 'text', text: input.message, text_elements: [] }, ...(input.imageUrls ?? []).map((url) => ({ type: 'image' as const, url }))],
         effort: input.reasoningEffort ?? state.efforts.get(input.threadId) ?? null,
         ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
         environments: [],
@@ -345,6 +347,7 @@ export class CodexAgentRuntime {
         resolveCompaction = resolve;
         rejectCompaction = reject;
       });
+      void completed.catch(() => undefined); // The RPC can fail before we begin awaiting completion.
       const timer = setTimeout(() => {
         const waiter = state.compactionWaiters.get(threadId);
         if (!waiter) return;
@@ -357,6 +360,7 @@ export class CodexAgentRuntime {
         reject: rejectCompaction,
         timer,
         turnId: null,
+        itemCompleted: false,
       });
       try {
         await client.request('thread/compact/start', { threadId }, 30_000);
@@ -525,6 +529,24 @@ export class CodexAgentRuntime {
   }
 
   private receiveNotification(state: ClientState, client: CodexAppServerClient, method: string, params: unknown): void {
+    if (method === 'thread/status/changed') {
+      const n = params as { threadId: string; status: { type: string } };
+      const waiter = state.compactionWaiters.get(n.threadId);
+      // An authoritative completed item plus idle is sufficient when a server
+      // omits the redundant turn/completed notification. Idle alone is not.
+      if (waiter?.itemCompleted && n.status.type === 'idle') {
+        state.activeTurns.delete(n.threadId);
+        this.completeCompaction(state, n.threadId);
+      } else if (waiter && n.status.type === 'systemError') {
+        this.failCompaction(state, n.threadId, new Error('Codex context compaction entered systemError'));
+      }
+      return;
+    }
+    if (method === 'error') {
+      const n = params as { threadId?: string; willRetry?: boolean; error?: { message?: string } };
+      if (n.threadId && !n.willRetry && state.compactionWaiters.has(n.threadId)) this.failCompaction(state, n.threadId, new Error(n.error?.message ?? 'Codex context compaction failed'));
+      return;
+    }
     if (method === 'thread/compacted') {
       const notification = params as ContextCompactedNotification;
       const waiter = state.compactionWaiters.get(notification.threadId);
@@ -538,6 +560,8 @@ export class CodexAgentRuntime {
     if (method === 'turn/started') {
       const notification = params as TurnStartedNotification;
       state.activeTurns.set(notification.threadId, notification.turn.id);
+      const compaction = state.compactionWaiters.get(notification.threadId);
+      if (compaction) compaction.turnId = notification.turn.id;
       const trace = state.agents.get(notification.threadId);
       if (trace) {
         this.emitCollaboration(state, trace.rootThreadId, {
@@ -594,8 +618,8 @@ export class CodexAgentRuntime {
       if (notification.item.type === 'contextCompaction') {
         const rootThreadId = state.threadRoots.get(notification.threadId) ?? notification.threadId;
         const waiter = state.compactionWaiters.get(notification.threadId);
-        if (waiter) waiter.turnId = notification.turnId;
-        this.emitCollaboration(state, rootThreadId, {
+        if (waiter) { waiter.turnId = notification.turnId; waiter.itemCompleted = true; }
+        if (!waiter) this.emitCollaboration(state, rootThreadId, {
           type: 'agent.progress',
           payload: { role: 'director', state: 'context_compacted', message: '上下文已压缩，继续执行' },
         });
@@ -1122,6 +1146,7 @@ export class CodexAgentRuntime {
     if (!waiter) return;
     clearTimeout(waiter.timer);
     state.compactionWaiters.delete(threadId);
+    this.emitCollaboration(state, state.threadRoots.get(threadId) ?? threadId, { type: 'agent.progress', payload: { role: 'director', state: 'context_compacted', message: '上下文已压缩，继续执行' } });
     waiter.resolve();
   }
 

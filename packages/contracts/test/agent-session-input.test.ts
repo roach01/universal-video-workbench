@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   agentEventTypeSchema,
   agentQuestionSchema,
+  agentQuestionDraftSchema,
   agentSessionAnswerInputSchema,
   agentSessionMessageInputSchema,
   agentSessionSchema,
@@ -9,6 +10,15 @@ import {
 } from '../src/index.js';
 
 describe('Agent session inputs', () => {
+  it('allows a story draft to reference its artifact while persisted questions still require a full proposal', () => {
+    const draft = { purpose: 'story-approval', storyArtifactId: 'story-1', header: '确认故事', question: '按原稿继续？', options: [
+      { label: '确认', description: '进入制作', action: 'approve' }, { label: '修改', description: '调整故事', action: 'revise' },
+    ] };
+    expect(agentQuestionDraftSchema.safeParse(draft).success).toBe(true);
+    expect(agentQuestionDraftSchema.safeParse({ ...draft, purpose: 'clarification' }).success).toBe(false);
+    expect(agentQuestionDraftSchema.safeParse({ ...draft, options: [draft.options[0]] }).success).toBe(false);
+    expect(agentQuestionSchema.safeParse({ ...draft, id: 'question', options: draft.options.map((option, index) => ({ ...option, id: `o${index}` })) }).success).toBe(false);
+  });
   it('accepts model token-usage events in the ordered Agent stream', () => {
     expect(agentEventTypeSchema.parse('agent.usage')).toBe('agent.usage');
   });
@@ -114,7 +124,7 @@ describe('Agent session inputs', () => {
       id: 'question-lyrics-1',
       purpose: 'lyrics-lookup',
       header: '检索歌词时间轴',
-      question: '是否把曲名、歌手、专辑和时长发送给 LRCLIB 检索同步歌词？',
+      question: '是否把曲名、歌手、专辑和时长发送给 LRCLIB、LrcAPI 与网易云音乐检索同步歌词？',
       options: [
         { id: 'approve', label: '同意检索', description: '联网查找候选 LRC/SRT', action: 'approve' },
         { id: 'decline', label: '暂不检索', description: '按待音频落位的预案继续', action: 'revise' },

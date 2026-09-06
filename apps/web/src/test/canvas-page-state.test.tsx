@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanvasGraph, NodeRuntimeDto, RunDetailDto, RunDto } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 
@@ -58,6 +58,7 @@ const graph = {
 };
 
 describe('CanvasPage state continuity', () => {
+  afterEach(() => cleanup());
   beforeEach(() => {
     apiJsonMock.mockReset();
     openAgentEventStreamMock.mockReset();
@@ -92,6 +93,28 @@ describe('CanvasPage state continuity', () => {
     expect(await screen.findByText('产物压缩包已开始下载')).toBeInTheDocument();
   });
 
+  it('refreshes node outputs when an Agent run appears after an empty canvas and then finishes', async () => {
+    const base = apiJsonMock.getMockImplementation()!;
+    let runtimes: Array<{ id: string; nodeId: string; status: string }> = [];
+    apiJsonMock.mockImplementation((path: string, ...args: unknown[]) => {
+      if (path === 'runs/node-runtimes?canvasId=canvas-1') return Promise.resolve(runtimes);
+      if (path === 'runs/agent-run') return Promise.resolve({ id: 'agent-run', status: 'SUCCEEDED', nodeRuns: [], artifacts: [] });
+      return base(path, ...args);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    await waitFor(() => expect(client.getQueryData(['node-runtimes', 'canvas-1'])).toEqual([]));
+    runtimes = [{ id: 'pending-image', nodeId: 'image', status: 'WAITING' }];
+    const run = { id: 'agent-run', status: 'QUEUED', attempt: 1, updatedAt: '2026-09-06T00:00:00Z' };
+    await act(async () => { client.setQueryData(['runs', 'project-1', 'canvas-1'], [run]); });
+    await waitFor(() => expect(screen.getByRole('status', { name: '画布节点运行' })).toHaveTextContent('pending-image'));
+    runtimes = [{ id: 'completed-image', nodeId: 'image', status: 'SUCCEEDED' }];
+    await act(async () => { client.setQueryData(['runs', 'project-1', 'canvas-1'], [{ ...run, status: 'SUCCEEDED', updatedAt: '2026-09-06T00:00:01Z' }]); });
+    await waitFor(() => expect(screen.getByRole('status', { name: '画布节点运行' })).toHaveTextContent('completed-image'));
+  });
+
   it('keeps the selected node when a focus refetch updates canvas metadata', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
@@ -118,7 +141,7 @@ describe('CanvasPage state continuity', () => {
   it('keeps concurrent node runs isolated when a newer run is created', async () => {
     const now = '2026-08-25T00:00:00.000Z';
     const summaries = [
-      { id: 'run-new', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-2', status: 'RUNNING', progress: 20, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
+      { id: 'run-new', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-2', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
       { id: 'run-old', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
     ];
     apiJsonMock.mockImplementation((path: string) => {
@@ -143,6 +166,7 @@ describe('CanvasPage state continuity', () => {
     );
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布运行' })).toHaveTextContent('run-new,run-old'));
+    expect(screen.getByRole('button', { name: /运行中 1 · 等待 1/ })).toBeInTheDocument();
   });
 
   it('refreshes the durable node runtime when retry starts a new attempt', async () => {
@@ -197,7 +221,7 @@ describe('CanvasPage state continuity', () => {
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布节点运行' })).toHaveTextContent('node-run-failed'));
     fireEvent.click(await screen.findByRole('button', { name: /运行失败/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '重试运行' }));
+    fireEvent.click(await screen.findByRole('button', { name: '继续未完成项' }));
 
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布节点运行' })).toHaveTextContent('node-run-retry'));
   });

@@ -65,6 +65,7 @@ function reviewRecord(issues: unknown[] = [], verdict = 'PASS') {
 
 function harness(reviewRows = [reviewRecord()]) {
   const transaction = {
+    project: { findUniqueOrThrow: vi.fn().mockResolvedValue({ productionContext: {} }) },
     agentSession: {
       findFirst: vi.fn().mockResolvedValue({ id: 'session-1', userId: 'user-1', directorThreadId: 'director-1' }),
       update: vi.fn().mockResolvedValue({ nextEventSeq: 3 }),
@@ -87,6 +88,18 @@ function harness(reviewRows = [reviewRecord()]) {
 }
 
 describe('ProductionPlanRepository adoption gate', () => {
+  it.each(['manual', 'agent'])('uses the stored MV quality policy at adoption (%s)', async mode => {
+    const { repository, transaction } = harness([]);
+    const record = structuredClone(planRecord()); record.routing.reasonCodes = ['MUSIC_VIDEO_WORKFLOW'];
+    const { userId: _u, previousPlanId: _p, artifactRefs: _a, createdAt: _c, updatedAt: _d, planHash: _h, ...candidate } = record;
+    record.planHash = hashProductionValue(candidate);
+    transaction.agentProductionPlan.findFirst.mockResolvedValue(record);
+    transaction.project.findUniqueOrThrow.mockResolvedValue({ productionContext: { mvReviewMode: mode } });
+    const adoption = repository.adoptPlan('user-1', 'session-1', 'plan-1', 'director-1', { artifactIds: ['story-1'], issueDispositions: [] });
+    if (mode === 'agent') await expect(adoption).rejects.toMatchObject({ code: 'PRODUCTION_FRESH_REVIEW_REQUIRED' });
+    else { const plan = await adoption; expect(plan.state).toBe('READY_TO_COMMIT'); expect(plan.reviewIds).toEqual([]); expect(plan.routing.assignments.find(r => r.role === 'CRITIC')?.required).toBe(false); }
+  });
+
   it('creates a READY_TO_COMMIT revision only from accepted, freshly reviewed artifacts', async () => {
     const { repository, transaction } = harness();
     const plan = await repository.adoptPlan('user-1', 'session-1', 'plan-1', 'director-1', {

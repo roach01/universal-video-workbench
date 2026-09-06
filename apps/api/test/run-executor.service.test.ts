@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { ProviderSubmissionUncertainError } from '../src/providers/provider-errors.js';
 import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { canvasGraphSchema } from '@uvb/contracts';
 import {
   assertAutoDlInlineReferenceLimit,
   AUTO_DL_INLINE_REFERENCE_MAX_BYTES,
@@ -15,6 +16,23 @@ const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'dee
 const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
 
 describe('RunExecutorService diagnostics', () => {
+  it('turns the selected previous take into an image input and rejects missing or ambiguous sources', async () => {
+    const graph = canvasGraphSchema.parse({ nodes: [
+      { id: 'previous', type: 'generate.video', name: 'previous', position: { x: 0, y: 0 }, selectedOutputAssetId: 'chosen', config: { provider: 'autodl', prompt: 'walk' } },
+      { id: 'frame', type: 'asset.reference', name: 'tail', position: { x: 300, y: 0 }, config: { assetIds: [], videoFrame: { sourceNodeId: 'previous', selection: { position: 'last', timeMs: 5000 } } } },
+      { id: 'next', type: 'generate.video', name: 'next', position: { x: 600, y: 0 }, config: { provider: 'autodl', prompt: '{{node:frame}} Continue.' } },
+    ], edges: [{ id: 'a', source: 'previous', target: 'frame' }, { id: 'b', source: 'frame', target: 'next' }], viewport: { x: 0, y: 0, zoom: 1 } });
+    const media = { extractVideoFrame: vi.fn().mockResolvedValue({ asset: { id: 'tail-image' }, frame: { sourceAssetId: 'chosen', timeMs: 4960 } }) };
+    const prisma = { nodeRun: { update: vi.fn() } };
+    const service = new RunExecutorService(prisma as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never, undefined, undefined, undefined, media as never);
+    const execute = (upstream: unknown[], inputGraph = graph) => (service as unknown as { executeNode: (...args: unknown[]) => Promise<Record<string, unknown>> }).executeNode({ id: 'run', userId: 'user', projectId: 'project' }, graph.nodes[1], { id: 'nr', nodeId: 'frame' }, upstream, inputGraph, 'worker', async () => undefined);
+    const output = await execute([{ nodeId: 'previous', output: { assetIds: ['older', 'chosen'] } }]);
+    expect(media.extractVideoFrame).toHaveBeenCalledWith('user', 'project', 'chosen', { position: 'last', timeMs: 5000 });
+    expect(resolveVideoInputAssetIds('next', '{{node:frame}} Continue.', graph, [{ nodeId: 'previous', output: { assetIds: ['chosen'] } }, { nodeId: 'frame', output }])).toEqual(['tail-image']);
+    await expect(execute([], { ...graph, edges: [] })).rejects.toMatchObject({ code: 'VIDEO_FRAME_EDGE_MISSING' });
+    delete graph.nodes[0]!.selectedOutputAssetId;
+    await expect(execute([{ nodeId: 'previous', output: { assetIds: ['a', 'b'] } }])).rejects.toMatchObject({ code: 'VIDEO_FRAME_SELECTION_REQUIRED' });
+  });
   it('accepts only a concise Chinese generated asset title', () => {
     expect(normalizeGeneratedAssetTitle('名称：街头篮球少年.png')).toBe('街头篮球少年');
     expect(normalizeGeneratedAssetTitle('basketball player')).toBeNull();
@@ -260,6 +278,60 @@ describe('RunExecutorService diagnostics', () => {
     expect(checkpoints.map((output) => output._completedDraws)).toEqual([1, 2, 3]);
     const success = prisma.nodeRun.update.mock.calls.find(([input]) => input.data.status === 'SUCCEEDED')?.[0].data.output;
     expect(success).toEqual({ kind: 'assets', assetIds: generatedIds });
+    expect(prisma.artifact.create).toHaveBeenCalledTimes(3);
+    const successUpdateIndex = prisma.nodeRun.update.mock.calls.findIndex(([input]) => input.data.status === 'SUCCEEDED');
+    expect(prisma.artifact.create.mock.invocationCallOrder[0]).toBeLessThan(prisma.nodeRun.update.mock.invocationCallOrder[successUpdateIndex]!);
+    expect(prisma.run.updateMany.mock.calls.map(([input]) => input.data.progress).filter((value) => typeof value === 'number')).toEqual(expect.arrayContaining([33, 67, 100]));
+  });
+
+  it('continues a partial image draw by submitting only the missing candidates', async () => {
+    const graph = {
+      nodes: [{
+        id: 'image-node', type: 'generate.image', name: '三连抽', nameMode: 'manual', position: { x: 0, y: 0 },
+        config: { prompt: '同一人物定妆', size: '9:16', resolution: '2k', generationCount: 3, imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'run-resume-image', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 2, workerId: 'worker-1', canvasVersion: { graph },
+          nodeRuns: [{
+            id: 'image-attempt-2', nodeId: 'image-node', nodeType: 'generate.image', attempt: 2, status: 'WAITING', provider: null,
+            input: { generationCount: 3 }, output: { kind: 'assets', assetIds: ['generated-1'], _completedDraws: 1 }, providerTaskId: null,
+            errorCategory: null, errorMessage: null,
+          }],
+        }),
+        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      asset: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn(({ where }: { where: { id: string } }) => Promise.resolve({
+          id: where.id, sourceRunId: 'run-resume-image', kind: 'IMAGE', originalName: `${where.id}.png`, mimeType: 'image/png',
+        })),
+      },
+      artifact: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const imageProviders = { submit: vi.fn().mockResolvedValue({ body: new Uint8Array([1]), mimeType: 'image/png' }) };
+    const assets = { storeGenerated: vi.fn()
+      .mockResolvedValueOnce({ id: 'generated-2' })
+      .mockResolvedValueOnce({ id: 'generated-3' }) };
+    const service = new RunExecutorService(
+      prisma as never, {} as never, imageProviders as never, assets as never,
+      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
+      {} as never,
+    );
+
+    await service.execute('run-resume-image', 'worker-1');
+
+    expect(imageProviders.submit).toHaveBeenCalledTimes(2);
+    expect(assets.storeGenerated.mock.calls.map(([input]) => input.name)).toEqual(['三连抽-02.png', '三连抽-03.png']);
+    expect(prisma.nodeRun.update.mock.calls.find(([input]) => input.data.status === 'SUCCEEDED')?.[0].data.output).toEqual({
+      kind: 'assets', assetIds: ['generated-1', 'generated-2', 'generated-3'],
+    });
+    expect(prisma.artifact.create.mock.calls.map(([input]) => input.data.assetId)).toEqual(['generated-1', 'generated-2', 'generated-3']);
   });
 
   it('keeps the current name when the single naming request times out or the node was named manually', async () => {
@@ -592,7 +664,7 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-1', 'worker-1');
 
-    expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: '@人物参考 西装定妆照', imageReferences: ['https://r2.example/reference.png'] }), expect.any(Function));
+    expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining('Image 1: 人物参考\n\n@人物参考 西装定妆照'), imageReferences: ['https://r2.example/reference.png'] }), expect.any(Function));
   });
 
   it('resolves media and text references through an input text node', async () => {
@@ -774,7 +846,7 @@ describe('RunExecutorService diagnostics', () => {
     }) });
   });
 
-  it('runs an AutoDL H3 workflow with an inline local image reference and archives the result', async () => {
+  it.each([false, true])('prepares AutoDL references and respects cancellation before submission (%s)', async (cancelBeforeSubmit) => {
     const authoredPrompt = [
       'subject_definitions:',
       '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
@@ -809,6 +881,7 @@ describe('RunExecutorService diagnostics', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
+      $transaction: vi.fn(async (operations: unknown[]) => Promise.all(operations)),
       run: {
         findFirst: vi.fn().mockResolvedValue({
           id: 'run-autodl', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
@@ -820,8 +893,9 @@ describe('RunExecutorService diagnostics', () => {
         }),
         findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
       },
-      nodeRun: { update: vi.fn().mockResolvedValue({}) },
+      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       asset: {
         findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE', size: BigInt(11) }]),
         findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-autodl', kind: 'VIDEO', originalName: 'AutoDL 成片.mp4', mimeType: 'video/mp4', metadata: { autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'autodl-task-1' } } }),
@@ -831,7 +905,10 @@ describe('RunExecutorService diagnostics', () => {
     const localImageReference = 'data:image/png;base64,bG9jYWwtaW1hZ2U=';
     const assets = {
       createAccessUrl: vi.fn().mockResolvedValue({ url: '/api/v1/storage/local/signed-token', expiresIn: 3600 }),
-      createProviderReference: vi.fn().mockResolvedValue(localImageReference),
+      createProviderReference: vi.fn(async () => {
+        if (cancelBeforeSubmit) prisma.run.findUnique.mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: new Date() } as never);
+        return localImageReference;
+      }),
       storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
     };
     const autoDlConfig = { resolve: vi.fn().mockResolvedValue({ apiToken: 'token-1' }) };
@@ -862,6 +939,11 @@ describe('RunExecutorService diagnostics', () => {
     );
 
     await service.execute('run-autodl', 'worker-1');
+    if (cancelBeforeSubmit) {
+      expect(autoDl.submit).not.toHaveBeenCalled();
+      expect(prisma.run.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'CANCELLED' }) }));
+      return;
+    }
 
     expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
       model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12,

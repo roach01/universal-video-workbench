@@ -1,3 +1,8 @@
+import { assetInspectInputSchema, specialistToolSchemas, specialistToolDescriptions, specialistToolNames, checkProductionTimeline } from './production-specialist-tools.js';
+import { stripEmptyDraftReceipt, ValidatedProductionDrafts } from './validated-production-drafts.js';
+import { canvasInspectionGraph } from './canvas-inspection.js';
+import { MvToolsService, mvToolSchemas, mvToolDescriptions } from '../mv/mv-tools.service.js';
+import { hashProductionValue } from '../agent-production/production-hash.js';
 import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
@@ -36,6 +41,7 @@ import Mustache from 'mustache';
 import { CodexProviderService } from '../agent-providers/codex-provider.service.js';
 import {
   acceptProductionArtifactInputSchema,
+  inspectProductionPlanInputSchema,
   adoptProductionPlanInputSchema,
   prepareProductionAssignmentInputSchema,
   productionCommitToolInputSchema,
@@ -64,6 +70,9 @@ import { AgentSessionStore, type AgentToolBinding, type ProductionPreviewResult 
 import { lookupTimedLyrics, lyricsLookupInputSchema } from './lyrics-lookup.js';
 
 const emptyToolInputSchema = z.object({}).strict();
+const canvasLayoutInputSchema = z.object({ requestId: z.string().trim().min(1).max(128) }).strict();
+const canvasLayoutDescription = '仅整理当前画布的节点位置与显示尺寸，消除重叠；不改剧本、提示词、连线、生成设置或已生成候选，不运行生成。无需重编制片稿，每次使用唯一 requestId。';
+const canvasInspectInputSchema = z.object({ nodeIds: z.array(z.string().min(1).max(128)).min(1).max(3).optional() }).strict();
 const NATIVE_COMPACTION_THRESHOLD = 0.75;
 const PRODUCTION_DIRECTOR_COMPACTION_TOKEN_CAP = 100_000;
 const assetSearchInputSchema = z.object({
@@ -71,6 +80,15 @@ const assetSearchInputSchema = z.object({
   kind: z.enum(['image', 'audio', 'video']).optional(),
   limit: z.number().int().min(1).max(20).default(10),
 }).strict();
+function parseAssetSearchInput(raw: unknown): z.infer<typeof assetSearchInputSchema> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const value = raw as Record<string, unknown>;
+    if (typeof value.limit === 'number' && Number.isSafeInteger(value.limit) && value.limit > 20) {
+      return assetSearchInputSchema.parse({ ...value, limit: 20 });
+    }
+  }
+  return assetSearchInputSchema.parse(raw);
+}
 const finishInputSchema = z.object({ summary: z.string().trim().max(2_000).optional() }).strict();
 const canvasCreateInputSchema = z.object({
   requestId: z.string().min(1).max(128),
@@ -154,7 +172,7 @@ const canvasCreateDescription = [
   '当全部新节点都要使用或承接同一个既有引用节点时，只传一次 sourceNodeId，服务端会自动创建每条边；视频来源有 H3 用途时同时传 sourceReferenceRole。',
   '可以省略 sourceNodeId，但凡节点文字或 mentions 已引用已有节点，服务端会自动补齐缺失连线；仍应准确填写引用与 referenceRole。',
   '每个 generate.image 必须明确设置 config.size（auto、1:1、3:2、2:3、4:3、3:4、5:4、4:5、16:9、9:16、2:1、1:2、21:9、9:21）和 config.resolution（1k、2k、4k）；需要多抽时设置 config.generationCount（1–10，省略为 1）。',
-  '每个 generate.video 必须明确设置 config.aspectRatio（16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9）、config.resolution（480p、720p、1080p）和 config.durationSeconds（5–15 秒）。按剪辑节奏选时长：短反应/插入镜头 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，只有完整动作链确实需要时才用 12–15 秒；不得习惯性拉满 15 秒。',
+  '每个 generate.video 必须明确设置 config.aspectRatio（16:9、9:16、1:1、4:3、3:4、3:2、2:3、21:9）、config.resolution（使用当前Provider能力列出的分辨率；MV的MiniMax H3固定768p）和 config.durationSeconds（5–15 秒）。按剪辑节奏选时长：短反应/插入镜头 5–6 秒，普通单动作 6–8 秒，双节拍互动 8–11 秒，只有完整动作链确实需要时才用 12–15 秒；不得习惯性拉满 15 秒。',
   '每个 generate.video 必须显式设置 config.provider。AutoDL 与 ComfyUI 是两个独立 Provider：AutoDL 使用 provider=autodl 和 autoDlModel；ComfyUI 使用 provider=comfyui 和 comfyUiConfigId；不得用 comfyUiConfigId 代替 AutoDL。',
   'AutoDL 仅支持三种 autoDlModel：minimax_h3_image_audio_to_video_v2_15s、minimax_h3_lightx2v_v5_15s、minimax_h3_lightx2v_v5；具体图片数、音频数、分辨率与最长时长以启动快照的 autoDl.models 为准。',
   '所有生成字段都放进 node.config。短剧/MV 图片的 config.productionRole 使用 character.turnaround、character-costume.turnaround、prop.turnaround、scene.anchor 或 shot.keyframe；可复用锚点写 config.continuityKey，镜头在 config.continuityKeys 写入实际消费的全部锚点。视频使用 camera.preview 或 shot.video。',
@@ -177,7 +195,7 @@ const canvasImageDescription = [
   '识别后用 action=save、返回的 assetId 和客观结论保存；有素材记录时写入素材，否则写入 asset.reference 节点，绝不改写创作提示词。',
 ].join(' ');
 const canvasGroupDescription = [
-  '一次原子创建 1–6 个新节点、节点间连线和一个分组；不要先创建节点，再在后续调用中用临时 ID 分组。节点名称和用户可见提示词默认中文。',
+  '一次原子创建 1–6 个新节点、节点间连线和一个分组；不要先创建节点，再在后续调用中用临时 ID 分组。节点名称与图片提示词默认中文；H3视频六段的镜头和动作结构用英文，对白保留原语言。',
   gptImage2PromptPolicy,
   '节点顶层可放 id、type、name、position、width、height、productionContext。所有生成字段都放进 node.config：config.productionRole、config.continuityKey 或 config.continuityKeys、config.size、config.aspectRatio、config.resolution、config.durationSeconds、config.prompt；不得使用 config.duration。',
   '节点 position 相对分组左上角；connection 两端可以引用本次调用的临时 ID 或既有真实 ID。',
@@ -195,6 +213,7 @@ const canvasGroupDescription = [
 export type CanvasWorkflowKind = 'general' | 'story-video' | 'music-video';
 
 export function canvasWorkflowKind(prompt: string): CanvasWorkflowKind {
+  if (/^MV 制作任务：/u.test(prompt)) return 'music-video';
   if (/(短剧|微电影|预告片|剧情(?:视频|动画|短片)|故事(?:视频|动画)|动画短片|short\s*film|trailer)/i.test(prompt)) {
     return 'story-video';
   }
@@ -268,7 +287,7 @@ interface AgentContextSnapshot {
     project: { id: string; name: string; settingsRevision: number; context: ReturnType<typeof projectProductionContextSchema.parse> };
     scene: { id: string; name: string; revision: number; context: ReturnType<typeof sceneProductionContextSchema.parse> };
   };
-  assets: Array<{ id: string; name: string; kind: string; mimeType: string; imageAnalysis?: { text: string; updatedAt: string } }>;
+  assets: Array<{ id: string; name: string; kind: string; mimeType: string; mediaProbe?: { durationMs: number; sourceHash: string }; imageAnalysis?: { text: string; updatedAt: string } }>;
   skills: Array<{ name: string; description: string; versionId: string; version: string }>;
   generationDefaults: GenerationDefaults;
   textProviders: Array<{ id: string; name: string; kind: string; models: string[] }>;
@@ -295,6 +314,7 @@ const responsesDirectorToolNames: Record<string, string> = {
   canvas_group: 'canvas.group',
   canvas_image: 'canvas.image',
   canvas_apply: 'canvas.apply',
+  canvas_layout: 'canvas.layout',
   canvas_validate: 'canvas.validate',
   canvas_finish: 'canvas.finish',
   production_inspect: 'production.inspect',
@@ -305,6 +325,7 @@ const responsesDirectorToolNames: Record<string, string> = {
   production_adopt_plan: 'production.adoptPlan',
   canvas_commit_production_plan: 'canvas.commitProductionPlan',
   assets_search: 'assets.search',
+  assets_inspect: 'assets.inspect',
   lyrics_lookup: 'lyrics.lookup',
   user_ask: 'user.ask',
 };
@@ -315,10 +336,15 @@ interface DirectorControl {
   focusMode: boolean;
   focusNodeIds: Set<string>;
   workflowKind?: CanvasWorkflowKind;
+  mvDeliveryRequired?: boolean;
   storyApprovalRequired?: boolean;
   storyApproved?: boolean;
   approvedStoryProposal?: AgentStoryProposal;
   lyricsLookupApproved?: boolean;
+  lyricsLookupRequired?: boolean;
+  lyricsLookupAttempted?: boolean;
+  lyricsEvidence?: unknown;
+  lyricsLookupDeclined?: boolean;
   completedSubagentIds?: Set<string>;
   completedAssetReviewSubagentIds?: Set<string>;
   completedShotReviewSubagentIds?: Set<string>;
@@ -329,6 +355,7 @@ interface DirectorControl {
   productionPlanMode?: ProductionPlanFeatureMode;
   productionPlan?: ProductionPlanV1;
   productionScopedContext?: ProductionScopedContext;
+  discoveredAssetIds?: Set<string>;
   productionAssignmentRunner?: (assignment: PreparedProductionAssignment) => Promise<unknown>;
   activeProductionWorkerThreadIds?: Set<string>;
   waitingForAnswer?: Promise<AgentQuestionResolution>;
@@ -375,6 +402,7 @@ export class AgentSessionsService {
     private readonly prisma: PrismaService,
     @Optional() private readonly assets?: AssetsService,
     @Optional() private readonly production?: ProductionOrchestrationService,
+    @Optional() private readonly mvTools?: MvToolsService,
   ) {}
 
   async start(userId: string, projectId: string, input: CreateAgentSessionInput): Promise<AgentSessionDto>;
@@ -465,13 +493,22 @@ export class AgentSessionsService {
     }
     const control = this.directorControls.get(sessionId);
     if (control) {
+      if (control.productionScopedContext) control.productionScopedContext.userFeedback = [...(control.productionScopedContext.userFeedback ?? []), input.message].slice(-6);
       const requestedWorkflowKind = canvasWorkflowKind(input.message);
       if (requestedWorkflowKind === 'story-video' || (requestedWorkflowKind === 'music-video' && control.workflowKind !== 'story-video')) {
         control.workflowKind = requestedWorkflowKind;
       }
       if (control.workflowKind === 'music-video') {
-        if (this.userRejectedLyricsLookup(input.message)) control.lyricsLookupApproved = false;
-        else if (this.userRequestedLyricsLookup(input.message)) control.lyricsLookupApproved = true;
+        const lyricsContext = `${session.prompt}\n${input.message}`;
+        if (this.userRejectedLyricsLookup(input.message)) {
+          control.lyricsLookupApproved = false;
+          control.lyricsLookupRequired = false;
+          control.lyricsLookupDeclined = true;
+        } else if (this.userRequestedLyricsLookup(input.message) || this.mvLyricsLookupRequired(lyricsContext, 'music-video')) {
+          control.lyricsLookupApproved = true;
+          control.lyricsLookupRequired = true;
+          control.lyricsLookupDeclined = false;
+        }
       }
       if (referencedNodes.length) {
         control.focusMode = true;
@@ -538,6 +575,8 @@ export class AgentSessionsService {
         questionId: result.questionId,
         kind: result.kind,
         answer: result.answer,
+        question: pending.question.question,
+        ...(result.selectedOption ? { selectedOption: result.selectedOption } : {}),
         ...(pending.question.purpose ? { purpose: pending.question.purpose } : {}),
         ...(result.selectedOption?.action ? { action: result.selectedOption.action } : {}),
         ...(input.kind === 'option' ? { optionId: input.optionId } : {}),
@@ -548,6 +587,16 @@ export class AgentSessionsService {
     } catch (error) {
       pending.reject(error);
       throw error;
+    }
+    // Specialists do not inherit the Director conversation. A question-card answer
+    // must reach their scoped facts just like an ordinary follow-up message.
+    if (pending.control.productionScopedContext) {
+      const feedback = this.userAnswerDirective(pending.question.question, result.answer, result.selectedOption?.description);
+      pending.control.productionScopedContext.userFeedback = [...(pending.control.productionScopedContext.userFeedback ?? []), feedback].slice(-6);
+      if (this.messageChangesProductionPlan([result.answer, result.selectedOption?.description ?? ''].join('\n'))) {
+        pending.control.completedAssetReviewSubagentIds?.clear();
+        pending.control.completedShotReviewSubagentIds?.clear();
+      }
     }
     if (pending.question.purpose === 'story-approval') {
       if (pending.control.productionPlanMode === 'on' && this.production) {
@@ -569,7 +618,10 @@ export class AgentSessionsService {
       const freeformAnswer = result.selectedOption ? '' : result.answer.trim();
       const freeformApproval = /^(?:可以|同意|允许|好|要|搜|查|yes|ok|okay|sure)/iu.test(freeformAnswer)
         && !this.userRejectedLyricsLookup(freeformAnswer);
-      pending.control.lyricsLookupApproved = result.selectedOption?.action === 'approve' || freeformApproval;
+      const approved = result.selectedOption?.action === 'approve' || freeformApproval;
+      pending.control.lyricsLookupApproved = approved;
+      pending.control.lyricsLookupDeclined = !approved;
+      pending.control.lyricsLookupRequired = approved;
     }
     if (pending.question.purpose === 'destructive-approval' && pending.destructivePreview && this.production) {
       await this.production.recordDestructiveApproval(
@@ -601,7 +653,8 @@ export class AgentSessionsService {
         role: 'orchestrator', state: 'context', message: '正在读取画布、素材、Skills 与模型配置',
       });
       const focusNodeIds = new Set(referencedNodes.map((node) => node.id));
-      const context = await this.contextSnapshot(userId, sessionId, focusNodeIds);
+      const discoveredAssetIds = continuation ? await this.store.restoreDiscoveredAssetIds(userId, sessionId) : new Set<string>();
+      const context = await this.contextSnapshot(userId, sessionId, focusNodeIds, discoveredAssetIds);
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
         role: 'orchestrator', state: 'ready', message: '上下文快照已准备，正在启动主 Agent',
       });
@@ -623,7 +676,10 @@ export class AgentSessionsService {
       const productionPlanMode = this.production?.featureMode() ?? 'off';
       const productionScopedContext: ProductionScopedContext = {
         focusedNodeIds: [...focusNodeIds],
-        availableAssetFacts: context.assets.map((asset) => ({
+        executionBudget: context.production.project.context.mvExecution,
+        manualMvReview: workflowKind === 'music-video' && context.production.project.context?.mvReviewMode !== 'agent',
+        userFeedback: continuation ? [continuation.message] : [],
+        availableAssetFacts: this.productionAssets(context, discoveredAssetIds, record.prompt).map((asset) => ({
           id: asset.id,
           name: asset.name,
           kind: asset.kind,
@@ -647,7 +703,13 @@ export class AgentSessionsService {
       const restoredStoryState = continuation && isProductionVideoWorkflow(workflowKind)
         ? await this.restoreStoryWorkflowState(userId, sessionId)
         : null;
+      if (continuation && restoredStoryState) {
+        productionScopedContext.userFeedback = [...new Set([...restoredStoryState.userDirectives, continuation.message])].slice(-6);
+      }
       const restoredStoryProposal = storyChanged ? undefined : restoredStoryState?.approvedStoryProposal;
+      const lyricsLookupRequired = this.mvLyricsLookupRequired(workflowRequest, workflowKind);
+      const restoredLyricsEvidence = continuation && workflowKind === 'music-video'
+        ? await this.store.latestLyricsLookupEvidence(userId, sessionId) : null;
       const control: DirectorControl = {
         finishRequested: false,
         warnings: [],
@@ -655,13 +717,20 @@ export class AgentSessionsService {
         focusNodeIds,
         workflowKind,
         storyApprovalRequired,
+        mvDeliveryRequired: workflowKind === 'music-video' && /(?:完整(?:制作|生成|合成)|交付.{0,20}(?:成片|视频)|完成.{0,12}(?:MV|音乐视频)|full\s*(?:mv|music\s*video))/iu.test(workflowRequest),
         storyApproved: !storyApprovalRequired || Boolean(restoredStoryProposal),
-        lyricsLookupApproved: workflowKind === 'music-video' && this.userRequestedLyricsLookup(workflowRequest),
+        lyricsLookupApproved: workflowKind === 'music-video'
+          && (lyricsLookupRequired || this.userRequestedLyricsLookup(workflowRequest)),
+        lyricsLookupRequired,
+        lyricsLookupAttempted: restoredLyricsEvidence !== null,
+        ...(restoredLyricsEvidence ? { lyricsEvidence: restoredLyricsEvidence } : {}),
+        lyricsLookupDeclined: false,
         ...(restoredStoryProposal ? { approvedStoryProposal: restoredStoryProposal } : {}),
         completedSubagentIds: storyChanged ? new Set() : restoredStoryState?.completedSubagentIds ?? new Set(),
         completedAssetReviewSubagentIds: productionPlanChanged ? new Set() : restoredStoryState?.completedAssetReviewSubagentIds ?? new Set(),
         completedShotReviewSubagentIds: productionPlanChanged ? new Set() : restoredStoryState?.completedShotReviewSubagentIds ?? new Set(),
         createdNodeIds: new Set(),
+        discoveredAssetIds,
         createdNodeTypes: new Map(),
         referenceAssetNodeIds: new Set(referencedNodes.filter((node) => node.type === 'asset.reference').map((node) => node.id)),
         visionEnabled: selection.supportsVision,
@@ -733,11 +802,16 @@ export class AgentSessionsService {
         },
       };
       const durableThreadId = continuation ? record.directorThreadId : null;
+      const dynamicTools = this.directorTools(selection.runtimeProfile.type, selection.supportsVision, productionPlanMode === 'on' ? productionPlan ?? undefined : undefined, workflowKind);
+      const toolsetHash = hashProductionValue(dynamicTools);
       let resumedDurableThread = false;
       let fallbackUserDirectives: string[] = [];
       if (durableThreadId) {
         directorThreadId = durableThreadId;
         try {
+          // thread/resume cannot replace dynamicTools in the current Codex protocol.
+          const priorTools = await this.prisma.auditLog.findFirst({ where: { userId, action: 'DIRECTOR_TOOLSET', entityId: durableThreadId }, orderBy: { createdAt: 'desc' }, select: { data: true } });
+          if ((priorTools?.data as { toolsetHash?: string } | null)?.toolsetHash !== toolsetHash) throw new DomainError('DIRECTOR_TOOLSET_CHANGED', '工具清单已升级，正在保留制作计划并更新主 Agent 运行上下文');
           directorThreadId = await this.runtime.resumeThread({ ...threadInput, threadId: durableThreadId });
           resumedDurableThread = true;
         } catch (resumeError) {
@@ -750,14 +824,14 @@ export class AgentSessionsService {
             }
           }
           if (currentDirectiveIndex >= 0) priorDirectives.splice(currentDirectiveIndex, 1);
-          fallbackUserDirectives = [record.prompt.slice(0, 4_000), ...priorDirectives.slice(-10)];
+          fallbackUserDirectives = [record.prompt, ...priorDirectives];
           await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
-            role: 'orchestrator', state: 'context_fallback', message: '原生线程不可恢复，已根据当前画布和历史用户决策建立新线程',
+            role: 'orchestrator', state: 'context_fallback', message: resumeError instanceof DomainError && resumeError.code === 'DIRECTOR_TOOLSET_CHANGED' ? resumeError.message : '原生线程不可恢复，已根据当前画布和历史用户决策建立新线程',
           });
           try {
             directorThreadId = await this.runtime.startThread({
               ...threadInput,
-              dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision, productionPlanMode === 'on' ? productionPlan ?? undefined : undefined, workflowKind),
+              dynamicTools,
             });
           } catch {
             throw resumeError;
@@ -766,9 +840,49 @@ export class AgentSessionsService {
       } else {
         directorThreadId = await this.runtime.startThread({
           ...threadInput,
-          dynamicTools: this.directorTools(selection.runtimeProfile.type, selection.supportsVision, productionPlanMode === 'on' ? productionPlan ?? undefined : undefined, workflowKind),
+          dynamicTools,
         });
       }
+      if (resumedDurableThread) {
+        const usage = await this.store.latestContextUsage(userId, sessionId);
+        if (usage && this.shouldCompactDirectorContext(usage, productionPlanMode)) {
+          await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
+            role: 'orchestrator', state: 'context_compacting', message: productionPlanMode === 'on' ? '上下文较长，正在从保存的制作计划恢复精简上下文' : '上下文较长，正在使用 Codex 原生压缩',
+          });
+          try {
+            if (productionPlanMode === 'on') {
+              await this.runtime.detachThreadTree(userId, directorThreadId);
+              const priorDirectives = [...(restoredStoryState?.userDirectives ?? [])];
+              const currentIndex = priorDirectives.lastIndexOf(continuation?.message ?? '');
+              if (currentIndex >= 0) priorDirectives.splice(currentIndex, 1);
+              fallbackUserDirectives = [record.prompt, ...priorDirectives];
+              directorThreadId = await this.runtime.startThread({ ...threadInput, dynamicTools });
+              resumedDurableThread = false;
+              await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
+                role: 'orchestrator', state: 'context_checkpoint_restored', message: '已从保存的制作计划恢复精简上下文，稿件与用户决定保留，正文按需读取',
+              });
+            } else await this.runtime.compactThread(userId, directorThreadId);
+            await this.runtime.flushCollaborationEvents(userId, directorThreadId);
+          } catch (error) {
+            await this.store.appendSessionEvent(userId, sessionId, lease, 'warning', {
+              role: 'orchestrator',
+              message: `原生上下文压缩未完成，保留制作计划并更新运行上下文：${error instanceof Error ? error.message : '未知错误'}`,
+            });
+            // A timed-out compact turn may still own the native thread. Never submit
+            // another turn to it; durable artifacts remain in the product session.
+            await this.runtime.interrupt(userId, directorThreadId).catch(() => undefined);
+            await this.runtime.detachThreadTree(userId, directorThreadId);
+            const priorDirectives = [...(restoredStoryState?.userDirectives ?? [])];
+            const currentIndex = priorDirectives.lastIndexOf(continuation?.message ?? '');
+            if (currentIndex >= 0) priorDirectives.splice(currentIndex, 1);
+            fallbackUserDirectives = [record.prompt, ...priorDirectives];
+            directorThreadId = await this.runtime.startThread({ ...threadInput, dynamicTools });
+            resumedDurableThread = false;
+          }
+        }
+      }
+
+      if (!resumedDurableThread) await this.prisma.auditLog.create({ data: { userId, action: 'DIRECTOR_TOOLSET', entityType: 'CodexThread', entityId: directorThreadId, data: { toolsetHash, sessionId } } });
       releaseRuntime = await this.runtime.retainThread(userId, directorThreadId);
       await this.store.registerThread(userId, sessionId, lease, 'director', directorThreadId, {
         parentRole: 'orchestrator',
@@ -786,24 +900,6 @@ export class AgentSessionsService {
       await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
         role: 'director', state: 'starting', message: '主 Agent 已接管任务，并将自行决定是否委派子 Agent',
       });
-
-      if (resumedDurableThread) {
-        const usage = await this.store.latestContextUsage(userId, sessionId);
-        if (usage && this.shouldCompactDirectorContext(usage, productionPlanMode)) {
-          await this.store.appendSessionEvent(userId, sessionId, lease, 'agent.progress', {
-            role: 'orchestrator', state: 'context_compacting', message: '上下文较长，正在使用 Codex 原生压缩',
-          });
-          try {
-            await this.runtime.compactThread(userId, directorThreadId);
-            await this.runtime.flushCollaborationEvents(userId, directorThreadId);
-          } catch (error) {
-            await this.store.appendSessionEvent(userId, sessionId, lease, 'warning', {
-              role: 'orchestrator',
-              message: `原生上下文压缩未完成，将由 Codex 自动管理：${error instanceof Error ? error.message : '未知错误'}`,
-            });
-          }
-        }
-      }
 
       let nextMessage = resumedDurableThread && continuation
         ? this.directorContinuationPrompt(
@@ -843,7 +939,7 @@ export class AgentSessionsService {
         if (control.finishRequested) break;
         this.assertCompleted(turn, 'DIRECTOR_TURN_FAILED');
         completionAttempts += 1;
-        nextMessage = `你尚未调用 ${this.finishToolName(selection.runtimeProfile.type)}。继续处理任务；如果需要专门分析，由你自行编写任务并委派只读子 Agent。画布结构完成后调用完成工具。`;
+        nextMessage = `这是应用的自动续跑提醒，不是新的用户指令，也不代表维护已完成或用户已批准下一步。严格遵守最新用户要求：若用户明确要求暂停、等待部署或等通知，调用 user.ask（Responses 模式用 user_ask）保持等待，不得自行解除暂停。否则继续未完成工作；类型化制片只通过 production.prepareAssignment（Responses 模式用 production_prepare_assignment）调度已路由角色。MV用户初审模式在全片节点与提示词落画布、生成任务已提交后即可结束规划回合，待用户初审；不得声称成片完成。其他模式完整MV仍需原曲合成导出。任务真正完成后调用 ${this.finishToolName(selection.runtimeProfile.type)}。`;
       }
       if (!control.finishRequested) throw new DomainError('DIRECTOR_DID_NOT_FINISH', 'Director 未调用 canvas.finish');
       await this.store.complete(userId, sessionId, lease, [...new Set(control.warnings)]);
@@ -945,9 +1041,10 @@ export class AgentSessionsService {
       role: 'director', name, callId: toolContext.callId, arguments: name === 'canvas.image' ? this.imageToolEventArguments(args) : args,
     });
     try {
+      this.assertLyricsLookupBeforeProduction(name, control);
       if (control.productionPlanMode === 'on'
         && control.productionPlan?.routing.profile !== 'DIRECT_EDIT'
-        && ['production.update', 'canvas.create', 'canvas.group', 'canvas.apply', 'canvas.image'].includes(name)) {
+        && ['production.update', 'canvas.create', 'canvas.group', 'canvas.apply'].includes(name)) {
         throw new DomainError(
           'PRODUCTION_LOW_LEVEL_WRITE_FORBIDDEN',
           '当前生产档位只能通过已预览的确定性制片计划原子提交画布',
@@ -956,28 +1053,46 @@ export class AgentSessionsService {
       }
       let result: unknown;
       if (name === 'canvas.inspect') {
-        emptyToolInputSchema.parse(args);
+        const inspection = canvasInspectInputSchema.parse(args);
         const [canvas, generation] = await Promise.all([
           this.store.inspectCanvas(binding.userId, binding.sessionId),
           this.generationContext(binding.userId),
         ]);
         const visibleCanvas = control.focusMode ? this.scopeCanvas(canvas, control.focusNodeIds) : canvas;
-        result = { ...visibleCanvas, generation };
+        result = { ...visibleCanvas, graph: canvasInspectionGraph(visibleCanvas.graph, inspection.nodeIds), generation };
       } else if (name === 'production.inspect') {
         result = await this.store.inspectProduction(binding, productionInspectInputSchema.parse(args));
       } else if (name === 'production.update') {
+        if (JSON.stringify(args).includes('mvExecution')) throw new DomainError('MV_BUDGET_READ_ONLY', 'Agent 不能修改自己的付费授权或额度');
         this.assertStoryWriteApproved(control);
         result = await this.store.updateProduction(binding, productionUpdateInputSchema.parse(args));
       } else if (name === 'production.inspectPlan') {
-        emptyToolInputSchema.parse(args);
+        const input = inspectProductionPlanInputSchema.parse(args);
         if (!this.production || control.productionPlanMode !== 'on') {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
         }
-        result = await this.production.inspect(binding.userId, binding.sessionId);
+        result = {
+          ...await this.production.inspect(binding.userId, binding.sessionId, input, true),
+          ...(control.workflowKind === 'music-video' ? { qualityWorkflow: { mode: control.productionScopedContext?.manualMvReview !== false ? 'manual' : 'agent' } } : {}),
+        };
       } else if (name === 'production.prepareAssignment') {
         if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
         }
+        const freshContext = await this.contextSnapshot(binding.userId, binding.sessionId, new Set(), control.discoveredAssetIds);
+        if (control.productionPlan.state === 'COMMITTED') {
+          control.productionPlan = await this.production.reopenCommittedPlan(binding.userId, binding.sessionId, control.productionPlan, await this.store.inspectProductionCompilation(binding));
+        }
+        control.productionScopedContext = {
+          focusedNodeIds: control.productionScopedContext?.focusedNodeIds ?? [],
+          generationDefaults: freshContext.generationDefaults,
+          musicEvidence: { lyrics: control.lyricsEvidence ?? null, audioAnalysis: await this.mvTools?.musicEvidence?.(binding.userId, binding.sessionId) ?? null },
+          executionBudget: freshContext.production.project.context.mvExecution,
+          manualMvReview: control.workflowKind === 'music-video' && freshContext.production.project.context.mvReviewMode !== 'agent',
+          userFeedback: control.productionScopedContext?.userFeedback,
+          mediaReviewEvidence: freshContext.canvas.graph.nodes.flatMap(node => node.mediaReview && node.mediaReview.status !== 'accepted' ? [{ nodeId: node.id, artifactIds: node.productionSource?.artifactRefs.map(ref => ref.artifactId) ?? [], assetId: node.mediaReview.assetId, status: node.mediaReview.status, findings: node.mediaReview.findings, note: node.mediaReview.note ?? '' }] : []),
+          availableAssetFacts: this.productionAssets(freshContext, control.discoveredAssetIds, control.productionPlan.request.originalPrompt).map((asset) => ({ id: asset.id, name: asset.name, kind: asset.kind, ...(asset.imageAnalysis ? { imageAnalysis: asset.imageAnalysis.text.slice(0, 4000) } : {}), ...(asset.mediaProbe ? { mediaProbe: asset.mediaProbe } : {}) })),
+        };
         const assignment = await this.production.prepareAssignment(
           binding.userId,
           binding.sessionId,
@@ -1002,6 +1117,7 @@ export class AgentSessionsService {
           binding.sessionId,
           input.artifactId,
           binding.threadId,
+          input.restoreInvalidated ?? false,
         );
       } else if (name === 'production.adoptPlan') {
         if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
@@ -1013,6 +1129,7 @@ export class AgentSessionsService {
           control.productionPlan.id,
           binding.threadId,
           adoptProductionPlanInputSchema.parse(args),
+          await this.store.inspectProductionCompilation(binding),
         );
         control.productionPlan = result as ProductionPlanV1;
       } else if (name === 'canvas.commitProductionPlan') {
@@ -1032,6 +1149,8 @@ export class AgentSessionsService {
           settingsRevision: context.settingsRevision,
           projectContext: context.projectContext,
           sceneContext: context.sceneContext,
+          ...(input.pilotShotIds ? { pilotShotIds: input.pilotShotIds } : {}),
+          ...(input.referenceOnly ? { referenceOnly: true } : {}),
         });
         if (!prepared.gateResult.valid || !prepared.mutation || !prepared.graph) {
           await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'production.gate.failed', {
@@ -1061,8 +1180,20 @@ export class AgentSessionsService {
           ]);
           result = committed;
         }
+      } else if (name === 'assets.inspect') {
+        const input = assetInspectInputSchema.parse(args);
+        result = await this.inspectAsset(binding.userId, input, Boolean(control.visionEnabled));
+        await this.rememberDiscoveredAssets(binding, control, [input.assetId]);
       } else if (name === 'assets.search') {
-        result = await this.searchAssets(binding.userId, assetSearchInputSchema.parse(args));
+        const input = parseAssetSearchInput(args);
+        result = await this.searchAssets(binding.userId, input);
+        if (input.query) await this.rememberDiscoveredAssets(binding, control, (result as Array<{ id: string }>).map(asset => asset.id));
+      } else if (name in mvToolSchemas) {
+        if (control.workflowKind !== 'music-video' || !this.mvTools || toolContext.threadId !== binding.threadId) throw new DomainError('MV_TOOL_FORBIDDEN', '仅 MV 主导演可使用制片工具');
+        result = await this.mvTools.execute(binding.userId, binding.sessionId, name as keyof typeof mvToolSchemas, args);
+        if (name === 'mv_music_import' && result && typeof result === 'object' && 'assetId' in result && typeof result.assetId === 'string') {
+          await this.rememberDiscoveredAssets(binding, control, [result.assetId]);
+        }
       } else if (name === 'lyrics.lookup') {
         if (control.workflowKind !== 'music-video') {
           throw new DomainError('AGENT_LYRICS_LOOKUP_FORBIDDEN', '联网歌词检索只对 MV 工作流开放', HttpStatus.FORBIDDEN);
@@ -1070,11 +1201,14 @@ export class AgentSessionsService {
         if (!control.lyricsLookupApproved) {
           throw new DomainError(
             'AGENT_LYRICS_LOOKUP_APPROVAL_REQUIRED',
-            '用户尚未授权联网歌词检索。请先用 user.ask 的 purpose=lyrics-lookup 说明会向 LRCLIB 发送曲名、歌手、专辑和时长，并取得同意。',
+            '用户尚未授权联网歌词检索。歌曲元数据本身即表示允许检索；否则先用 user.ask 的 purpose=lyrics-lookup 说明会向 LRCLIB、LrcAPI 与网易云音乐发送曲名、歌手、专辑和时长，并取得同意。',
             HttpStatus.CONFLICT,
           );
         }
         result = await lookupTimedLyrics(lyricsLookupInputSchema.parse(args));
+        control.lyricsLookupAttempted = true;
+        control.lyricsEvidence = result;
+        if (control.productionScopedContext) control.productionScopedContext.musicEvidence = result;
       } else if (name === 'canvas.create') {
         this.assertStoryWriteApproved(control);
         const batch = this.parseCanvasCreateBatch(args);
@@ -1095,6 +1229,9 @@ export class AgentSessionsService {
         this.assertStoryWriteApproved(control);
         result = await this.store.applyOperations(binding, await this.parseCanvasOperationBatch(binding, args));
         this.updateFocusAfterApply(control, result);
+      } else if (name === 'canvas.layout') {
+        const input = canvasLayoutInputSchema.parse(args);
+        result = await this.store.applyOperations(binding, { requestId: input.requestId, operations: [{ type: 'canvas.layout', direction: 'RIGHT', origin: { x: 80, y: 80 }, layerGap: 360, nodeGap: 220 }] });
       } else if (name === 'canvas.validate') {
         emptyToolInputSchema.parse(args);
         result = await this.validateCanvas(binding.userId, binding.sessionId, control.focusMode ? control.focusNodeIds : undefined);
@@ -1104,6 +1241,10 @@ export class AgentSessionsService {
         result = await this.finishCanvas(binding, control);
       } else if (name === 'user.ask') {
         const question = agentQuestionDraftSchema.parse(args);
+        if (question.storyArtifactId) {
+          if (control.productionPlanMode !== 'on' || !this.production) throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '原稿确认需要已启用的类型化制片计划', HttpStatus.CONFLICT);
+          question.proposal = await this.production.storyApprovalProposal(binding.userId, binding.sessionId, question.storyArtifactId);
+        }
         if (question.purpose === 'story-approval' && control.productionPlanMode === 'on' && this.production) {
           await this.production.assertStoryApprovalReady(binding.userId, binding.sessionId, question.proposal);
         }
@@ -1112,7 +1253,8 @@ export class AgentSessionsService {
         throw new DomainError('AGENT_TOOL_FORBIDDEN', `未授权的动态工具：${name}`, HttpStatus.FORBIDDEN);
       }
       if (name !== 'user.ask') {
-        const imageEventResult = name === 'canvas.image' ? this.imageToolEventResult(args, result) : undefined;
+        const imageEventResult = name === 'assets.inspect' ? this.assetInspectEventResult(args)
+          : name === 'canvas.image' ? this.imageToolEventResult(args, result) : undefined;
         const summary = (name === 'canvas.create' || name === 'canvas.group' || name === 'canvas.apply') && result && typeof result === 'object'
           ? {
             role: 'director', name, callId: toolContext.callId,
@@ -1153,6 +1295,26 @@ export class AgentSessionsService {
     const workerEffort = selection.reasoningEffort;
     let workerThreadId = '';
     let assignmentFinished = false;
+    let output = '';
+    let eventQueue = Promise.resolve();
+    const validatedDrafts = new ValidatedProductionDrafts(assignment.outputJsonSchema);
+    const toolNames = specialistToolNames(assignment.role, selection.supportsVision);
+    const emit = (type: AgentEventType, payload: Record<string, unknown>) => {
+      eventQueue = eventQueue.then(() => this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, type, this.toInputJson({
+        role: 'subagent', agentId: workerThreadId, assignmentId: assignment.assignmentId, ...payload,
+      }))).then(() => undefined);
+      return eventQueue;
+    };
+    let pendingText = '';
+    let pendingTurnId: string | undefined;
+    let lastTextFlush = Date.now();
+    const flushText = () => {
+      if (!pendingText) return eventQueue;
+      const delta = pendingText;
+      pendingText = '';
+      lastTextFlush = Date.now();
+      return emit('agent.text.delta', { delta, channel: 'message', turnId: pendingTurnId });
+    };
     try {
       workerThreadId = await this.runtime.startThread({
         userId: binding.userId,
@@ -1161,6 +1323,29 @@ export class AgentSessionsService {
         baseInstructions: `你是${assignment.visibleName}，只完成应用签发的结构化制片任务。`,
         runtimeProfile: selection.runtimeProfile,
         threadMode: 'production-leaf',
+        dynamicTools: toolNames.map(name => ({ type: 'function' as const, name,
+          description: name === 'assets_inspect' ? '读取本任务授权素材。facts 返回真实元数据；支持识图时 image 返回原图，不能仅凭历史分析声称看过原图。' : name === 'assets_search' ? '搜索本任务已授权素材。' : specialistToolDescriptions[name as keyof typeof specialistToolDescriptions] ?? mvToolDescriptions[name as keyof typeof mvToolDescriptions],
+          inputSchema: this.jsonSchema(name === 'assets_inspect' ? assetInspectInputSchema : name === 'assets_search' ? assetSearchInputSchema : specialistToolSchemas[name as keyof typeof specialistToolSchemas] ?? mvToolSchemas[name as keyof typeof mvToolSchemas]),
+        })),
+        toolHandler: async (name, args, context) => {
+          if (context.threadId !== workerThreadId || !toolNames.includes(name)) throw new DomainError('PRODUCTION_TOOL_FORBIDDEN', '该工具不属于当前专业任务', HttpStatus.FORBIDDEN);
+          await flushText();
+          await emit('tool.started', { name, agentName: assignment.visibleName, callId: context.callId, arguments: name === 'production_validate_output' ? { draftCharacters: String((args as Record<string, JsonValue>)?.outputJson ?? '').length } : args });
+          try {
+            const validationDraft = name === 'production_validate_output' ? stripEmptyDraftReceipt(specialistToolSchemas.production_validate_output.parse(args).outputJson) : undefined;
+            let result = await this.handleSpecialistTool(binding, assignment, name, validationDraft === undefined ? args : { outputJson: validationDraft }, selection.supportsVision);
+            if (name === 'production_validate_output' && result && typeof result === 'object' && 'valid' in result && result.valid === true) {
+              result = validatedDrafts.recordValidated(validationDraft!);
+              await emit('agent.progress', { name: assignment.visibleName, state: 'working', message: '草稿结构校验通过，正在提交结果。' });
+            }
+            if (name === 'production_progress') await emit('agent.progress', { name: assignment.visibleName, state: 'working', message: specialistToolSchemas.production_progress.parse(args).message });
+            await emit('tool.completed', { name, agentName: assignment.visibleName, callId: context.callId, result: name === 'assets_inspect' ? this.assetInspectEventResult(args) : this.toInputJson(result) });
+            return result;
+          } catch (error) {
+            await emit('tool.failed', { name, agentName: assignment.visibleName, callId: context.callId, message: error instanceof Error ? error.message : '工具调用失败' });
+            throw error;
+          }
+        },
       });
       control.activeProductionWorkerThreadIds?.add(workerThreadId);
       await this.production.bindAssignmentWorker(binding.userId, binding.sessionId, assignment, workerThreadId);
@@ -1172,24 +1357,29 @@ export class AgentSessionsService {
         parentRole: 'director',
         name: assignment.visibleName,
         assignmentId: assignment.assignmentId,
-        task: `[UVB_ASSIGNMENT:${assignment.assignmentId}]`,
+        task: assignment.taskSummary ?? `${assignment.visibleName}：完成分配范围内的制片任务`,
         modelId: selection.modelId,
         reasoningEffort: workerEffort,
-        input: { assignmentId: assignment.assignmentId },
+        input: this.toInputJson({ assignmentId: assignment.assignmentId, tools: toolNames, inputArtifactIds: assignment.inputArtifactIds ?? [], availableAssetIds: assignment.availableAssetIds ?? [], taskPrompt: assignment.taskPrompt, ...(assignment.scope ? { scope: assignment.scope } : {}) }),
       });
+      await emit('agent.progress', { name: assignment.visibleName, state: 'ready', message: '已收到任务和授权工具，正在核查输入资料。' });
       const turn = await this.runtime.runTurn({
         userId: binding.userId,
         threadId: workerThreadId,
         message: assignment.taskPrompt,
-        outputSchema: assignment.outputJsonSchema as JsonValue,
+        outputSchema: validatedDrafts.outputSchema as JsonValue,
         reasoningEffort: workerEffort,
-        onUsage: (usage) => this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.usage', {
-          role: 'subagent',
-          agentId: workerThreadId,
-          assignmentId: assignment.assignmentId,
-          ...usage,
-        }).catch(() => undefined),
+        onDelta: (delta, channel, context) => {
+          if (channel !== 'message') return;
+          pendingText += delta;
+          pendingTurnId = context?.turnId;
+          if (pendingText.length >= 384 || Date.now() - lastTextFlush >= 250) return flushText();
+        },
+        onUsage: usage => emit('agent.usage', { ...usage }),
       });
+      output = turn.text;
+      await flushText();
+      await eventQueue;
       if (turn.status !== 'completed' || turn.error) {
         throw new DomainError(
           'PRODUCTION_ROLE_RUNTIME_FAILED',
@@ -1197,12 +1387,13 @@ export class AgentSessionsService {
           HttpStatus.BAD_GATEWAY,
         );
       }
+      output = validatedDrafts.resolve(turn.text);
       const completed = await this.production.completeAssignmentWorker(
         binding.userId,
         binding.sessionId,
         assignment,
         workerThreadId,
-        turn.text,
+        output,
       );
       assignmentFinished = true;
       if (completed.status !== 'SUCCEEDED') {
@@ -1222,6 +1413,8 @@ export class AgentSessionsService {
         assignmentId: assignment.assignmentId,
         durationMs: Date.now() - startedAt,
         outputCaptured: true,
+        outputFormat: 'json',
+        output,
         artifactIds: completed.artifactIds ?? [],
         reviewIds: completed.reviewIds ?? [],
       });
@@ -1231,11 +1424,14 @@ export class AgentSessionsService {
         visibleName: assignment.visibleName,
         attempt: assignment.attempt,
         status: 'SUCCEEDED',
+        ...(assignment.scope ? { scope: assignment.scope } : {}),
         artifactIds: completed.artifactIds ?? [],
         reviewIds: completed.reviewIds ?? [],
         instruction: '专家输出已由应用层按 Schema 校验并入库；下一步调用 production.inspectPlan，并由 Root Director 决定采纳或修订。',
       };
     } catch (error) {
+      await flushText().catch(() => undefined);
+      await eventQueue.catch(() => undefined);
       const message = error instanceof Error ? error.message.slice(0, 2_000) : `${assignment.visibleName}执行失败`;
       if (workerThreadId && !assignmentFinished) {
         await this.production.failAssignmentWorker(
@@ -1255,6 +1451,9 @@ export class AgentSessionsService {
         assignmentId: assignment.assignmentId,
         durationMs: Date.now() - startedAt,
         message,
+        outputFormat: 'json',
+        output,
+        outputValidated: false,
       }).catch(() => undefined);
       throw error;
     } finally {
@@ -1263,6 +1462,36 @@ export class AgentSessionsService {
         await this.runtime.detachThreadTree(binding.userId, workerThreadId).catch(() => undefined);
       }
     }
+  }
+
+  private async handleSpecialistTool(binding: AgentToolBinding, assignment: PreparedProductionAssignment, name: string, args: JsonValue, supportsVision: boolean): Promise<unknown> {
+    if (name === 'production_progress') { specialistToolSchemas.production_progress.parse(args); return { recorded: true }; }
+    if (name === 'production_timeline_check') return checkProductionTimeline(specialistToolSchemas.production_timeline_check.parse(args));
+    if (name === 'production_validate_output') return this.production!.validateAssignmentDraft(binding.userId, binding.sessionId, assignment, specialistToolSchemas.production_validate_output.parse(args).outputJson);
+    if (name === 'production_capabilities') { specialistToolSchemas.production_capabilities.parse(args); return assignment.generationTargets; }
+    if (name === 'production_read_artifact') {
+      const { artifactId } = specialistToolSchemas.production_read_artifact.parse(args);
+      if (!assignment.inputArtifactIds?.includes(artifactId)) throw new DomainError('PRODUCTION_ARTIFACT_OUT_OF_SCOPE', '原稿不属于本次任务输入', HttpStatus.FORBIDDEN);
+      const result = await this.production!.inspect(binding.userId, binding.sessionId, { artifactIds: [artifactId] });
+      return result.requestedArtifacts?.[0];
+    }
+    if (name === 'assets_search') return this.searchAssets(binding.userId, parseAssetSearchInput(args), assignment.availableAssetIds ?? []);
+    const assetInput = assetInspectInputSchema.parse(name === 'assets_inspect' ? args : { assetId: (name === 'mv_music_analyze' ? mvToolSchemas.mv_music_analyze : mvToolSchemas.mv_audio_inspect).parse(args).assetId, view: 'facts' });
+    if (!assignment.availableAssetIds?.includes(assetInput.assetId)) throw new DomainError('PRODUCTION_ASSET_OUT_OF_SCOPE', '素材不属于本次任务输入', HttpStatus.FORBIDDEN);
+    if (name === 'assets_inspect') return this.inspectAsset(binding.userId, assetInput, supportsVision);
+    if ((name === 'mv_audio_inspect' || name === 'mv_music_analyze') && this.mvTools) return this.mvTools.execute(binding.userId, binding.sessionId, name, args);
+    throw new DomainError('PRODUCTION_TOOL_UNAVAILABLE', '专业工具当前不可用', HttpStatus.SERVICE_UNAVAILABLE);
+  }
+
+  private async inspectAsset(userId: string, input: z.infer<typeof assetInspectInputSchema>, supportsVision: boolean): Promise<unknown> {
+    const asset = await this.prisma.asset.findFirst({ where: { id: input.assetId, userId, status: 'READY', deletedAt: null }, select: { id: true, originalName: true, kind: true, mimeType: true, metadata: true } });
+    if (!asset) throw new DomainError('AGENT_ASSET_NOT_FOUND', '素材不存在或未就绪', HttpStatus.NOT_FOUND);
+    const metadata = asset.metadata && typeof asset.metadata === 'object' && !Array.isArray(asset.metadata) ? asset.metadata : {};
+    const facts = { assetId: asset.id, name: asset.originalName, kind: asset.kind, mimeType: asset.mimeType, imageAnalysis: this.assetImageAnalysis(asset.metadata), mediaProbe: metadata.mediaProbe ?? null };
+    if (input.view === 'facts') return facts;
+    if (!supportsVision || asset.kind !== 'IMAGE' || !this.assets) throw new DomainError('AGENT_IMAGE_UNSUPPORTED', '当前模型或素材不支持直接识图', HttpStatus.UNPROCESSABLE_ENTITY);
+    const imageUrl = await this.assets.createProviderReference(userId, asset.id);
+    return codexDynamicToolContent([{ type: 'inputText', text: JSON.stringify(facts) }, { type: 'inputImage', imageUrl }]);
   }
 
   private assertStoryWriteApproved(control: DirectorControl): void {
@@ -1287,7 +1516,52 @@ export class AgentSessionsService {
   }
 
   private userRejectedLyricsLookup(prompt: string): boolean {
-    return /(?:不要|别|无需|不用|禁止|拒绝).{0,18}(?:联网|搜|搜索|检索|查|查询|找|获取|下载)?.{0,8}(?:歌词|lrc|srt)|(?:do\s*not|don't|no).{0,18}(?:search|find|fetch|lookup|lyrics?)/iu.test(prompt);
+    // Negation must target retrieval, not accuracy requirements such as “禁止编造歌词秒点”.
+    return /(?:不要|别|无需|不用|禁止|拒绝)\s*(?:再|去|自动|主动)?\s*(?:联网\s*)?(?:搜索|检索|查询|获取|下载|搜|查|找)\s*(?:这首歌的|歌曲的|同步|带时间的)?\s*(?:歌词|lrc|srt)|(?:不要|无需|不用)\s*(?:歌词|lrc|srt)\s*(?:搜索|检索|查询|下载)|(?:do\s*not|don't|no)\s+(?:search(?:\s+for)?|find|fetch|look\s*up|lookup|download)\s+(?:the\s+|synced\s+|timed\s+)?(?:lyrics?|lrc|srt)/iu.test(prompt);
+  }
+
+  private userProvidedTrackMetadata(prompt: string): boolean {
+    const labeledTitle = /(?:歌名|歌曲名|曲名|track(?:\s*name)?|title)\s*[:：=]\s*[^\n]{1,200}/iu.test(prompt);
+    const quotedTitle = /《[^》\n]{1,200}》/u.test(prompt);
+    const jsonTitle = /["']trackName["']\s*:\s*["'][^"'\n]{1,200}["']/iu.test(prompt);
+    const statedSong = /(?:歌曲|音乐母版|原曲)\s*(?:是|为|[:：])\s*[^\n]{1,200}/u.test(prompt);
+    return labeledTitle || quotedTitle || jsonTitle || statedSong;
+  }
+
+  private userProvidedTimedLyrics(prompt: string): boolean {
+    return /\[(?:\d{1,3}):(?:[0-5]?\d)(?:[.:]\d{1,3})?\]/u.test(prompt)
+      || /\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}/u.test(prompt);
+  }
+
+  private mvLyricsLookupRequired(prompt: string, workflowKind: CanvasWorkflowKind): boolean {
+    if (workflowKind !== 'music-video' || this.userRejectedLyricsLookup(prompt)) return false;
+    if (/(?:纯音乐|伴奏版?|instrumental|karaoke|off\s*vocal)/iu.test(prompt)) return false;
+    return this.userProvidedTrackMetadata(prompt) && !this.userProvidedTimedLyrics(prompt);
+  }
+
+  private assertLyricsLookupBeforeProduction(name: string, control: DirectorControl): void {
+    const requiresLyricsEvidence = control.workflowKind === 'music-video'
+      && control.lyricsLookupRequired
+      && !control.lyricsLookupDeclined
+      && !control.lyricsLookupAttempted;
+    if (!requiresLyricsEvidence) return;
+    const guardedTools = new Set([
+      'production.update',
+      'production.prepareAssignment',
+      'production.acceptArtifact',
+      'production.adoptPlan',
+      'canvas.commitProductionPlan',
+      'canvas.create',
+      'canvas.group',
+      'canvas.apply',
+      'canvas.finish',
+    ]);
+    if (!guardedTools.has(name)) return;
+    throw new DomainError(
+      'AGENT_LYRICS_LOOKUP_REQUIRED',
+      '已收到歌曲元数据。开始制片规划或写画布前必须先调用 lyrics.lookup；该工具会依次检索 LRCLIB、可下载同步 LRC 的 LrcAPI 与网易云音乐。禁止用猜测时长替代。',
+      HttpStatus.CONFLICT,
+    );
   }
 
   private recordCollaborationEvent(control: DirectorControl, event: CodexCollaborationEvent): void {
@@ -1324,11 +1598,29 @@ export class AgentSessionsService {
   }
 
   private messageChangesProductionPlan(message: string): boolean {
+    // A completed software repair is status, not a request to rewrite nearby creative content.
+    // Only remove a complete maintenance clause; retain all actual creative directives.
+    const clauses = message.split(/[。；;\n，,]/u).map((clause) => clause.trim())
+      .filter((clause) => !/^(?:程序|系统|服务|接口|工具|代码|上下文(?:压缩|裁剪)?|(?:智能体|Agent)压缩)(?:问题|故障|错误|超限|失败)?(?:(?:已经|已)(?:修复|恢复|更新)(?:完成)?|(?:修复|恢复|更新)(?:完成|好了))$/u.test(clause));
+    message = clauses.join('；');
+    const positiveClauses = clauses.filter((clause) => !/^(?:不要|无需|不必|勿|不再|不需要|不改|不重)/u.test(clause));
+    const positiveDirective = positiveClauses.join('；');
+    const preservesSources = positiveClauses.some((clause) => /(?:保留|沿用).{0,120}(?:Story|Edit|AssetBible|Artifact|剧本|故事|已采纳|成功.*(?:产物|成果))/iu.test(clause));
+    const targetedReview = /(?:定向|局部).{0,24}(?:审查|审核|检查|修订)|(?:Critic|评审|审查).{0,60}(?:缺口|问题|连续性|衔接)|(?:仅|只).{0,24}(?:修订|修复|重试)/iu.test(positiveDirective);
+    const replacesWholeStory = /(?:推翻|重写|重做|重新(?:设计|创作|规划)).{0,16}(?:整个|全部|全片|原有)?(?:故事|剧情|剧本)|(?:故事|剧情|剧本).{0,16}(?:改成|改为|换成|替换)/u.test(positiveDirective);
+    if (preservesSources && targetedReview && !replacesWholeStory) return false;
+    // Iterative feedback may change downstream work while explicitly retaining its source artifacts.
+    if (/(?:保留|沿用).{0,24}(?:已保存|已采纳|现有|原有|原).{0,24}(?:Story|Edit|Artifact|剧本|故事|剪辑稿|产物|成果)/iu.test(message)
+      && /(?:重试|修订|继续|恢复).{0,20}(?:EDITOR|剪辑|摄影|提示词)|(?:EDITOR|剪辑|摄影|提示词).{0,20}(?:重试|修订)/iu.test(message)) return false;
     const preservesCurrentPlan = /(?:继续|恢复|接着).{0,36}(?:当前|原有|已有|这(?:个|份|段))?.{0,36}(?:计划|ProductionPlan|任务|编排|对话)|不(?:修改|改变|改动)原始需求|不(?:要|需).{0,12}(?:从头|重新).{0,12}(?:新建|建立|创建|规划|开始)/i.test(message);
     const mutationProbe = message
       .replace(/不(?:修改|改变|改动|重做)(?:也不(?:修改|改变|改动|重做))?原始需求/giu, '保留原始需求')
       .replace(/(?:不要|无需|不必)(?:重新)?(?:运行|重跑|执行)[^。；;\n]{0,160}/giu, '');
-    const explicitCreativeMutation = /(?:把|将).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId).{0,80}(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再)|(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId)/i.test(mutationProbe);
+    const creativeMutationPattern = /(?:把|将).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId).{0,80}(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再)|(?:修改|调整|重写|重做|重新设计|改成|改为|换成|替换|删除|移除|新增|增加|不要|不再).{0,80}(?:镜头|分镜|运镜|机位|构图|道具|地点|场景|人物|角色|时长|结局|对白|台词|视觉风格|画风|locationId)/i;
+    const explicitCreativeMutation = creativeMutationPattern.test(mutationProbe);
+    const maintenanceResume = /维护|修复已部署|裁剪修复|入口已部署|部署已完成/u.test(message);
+    if (preservesSources && maintenanceResume && !replacesWholeStory
+      && !positiveClauses.some(clause => creativeMutationPattern.test(clause))) return false;
     if (preservesCurrentPlan && !explicitCreativeMutation) return false;
     const productionScope = /MV|音乐视频|资产|物料|道具|地点|场景|镜头|分镜|提示词|时序|首帧|终态|连续性|H3|AutoDL|剧本|故事|剧情|人物|角色|时长|视觉风格|镜头语言|运镜|构图|机位/i;
     const mutationIntent = /修改|调整|重写|重做|重新规划|重新设计|新增|增加|补充|删除|移除|替换|换成|改成|不要|不再|应该|需要把|修正|修复|纠正|改进|优化|推翻/i;
@@ -1362,6 +1654,7 @@ export class AgentSessionsService {
       completedShotReviewSubagentIds: new Set(),
     };
     const proposals = new Map<string, AgentStoryProposal>();
+    const questions = new Map<string, AgentQuestion>();
     let approvedStoryProposal: AgentStoryProposal | undefined;
     const userDirectives: string[] = [];
     for (const event of events) {
@@ -1380,13 +1673,31 @@ export class AgentSessionsService {
       }
       if (event.type === 'agent.question') {
         const question = agentQuestionSchema.safeParse(event.payload);
+        if (question.success) questions.set(question.data.id, question.data);
         if (question.success && question.data.purpose === 'story-approval' && question.data.proposal) {
           proposals.set(question.data.id, question.data.proposal);
           approvedStoryProposal = undefined;
         }
       }
       if (event.type === 'user.answer') {
-        if (typeof payload.answer === 'string') userDirectives.push(`用户回答：${payload.answer.slice(0, 1_000)}`);
+        if (typeof payload.answer === 'string') {
+          const question = typeof payload.questionId === 'string' ? questions.get(payload.questionId) : undefined;
+          const storedOption = payload.selectedOption && typeof payload.selectedOption === 'object' && !Array.isArray(payload.selectedOption)
+            ? payload.selectedOption as Record<string, unknown> : undefined;
+          const legacyOption = payload.kind === 'option'
+            ? question?.options.find(option => option.id === payload.optionId || option.label === payload.answer) : undefined;
+          const selectedDescription = typeof storedOption?.description === 'string' ? storedOption.description : legacyOption?.description;
+          const feedback = this.userAnswerDirective(
+            typeof payload.question === 'string' ? payload.question : question?.question,
+            payload.answer,
+            selectedDescription,
+          );
+          userDirectives.push(feedback);
+          if (this.messageChangesProductionPlan([payload.answer, selectedDescription ?? ''].join('\n'))) {
+            control.completedAssetReviewSubagentIds?.clear();
+            control.completedShotReviewSubagentIds?.clear();
+          }
+        }
         const proposal = typeof payload.questionId === 'string' ? proposals.get(payload.questionId) : undefined;
         if (!proposal) continue;
         approvedStoryProposal = payload.action === 'approve' ? proposal : undefined;
@@ -1399,6 +1710,14 @@ export class AgentSessionsService {
       completedShotReviewSubagentIds: control.completedShotReviewSubagentIds ?? new Set(),
       userDirectives: userDirectives.slice(-12),
     };
+  }
+
+  private userAnswerDirective(question: string | undefined, answer: string, selectedDescription?: string): string {
+    return [
+      ...(question ? [`问题：${question.slice(0, 1_000)}`] : []),
+      `用户回答：${answer.slice(0, 4_000)}`,
+      ...(selectedDescription ? [`所选方案说明：${selectedDescription.slice(0, 1_000)}`] : []),
+    ].join('\n');
   }
 
   private parseCanvasCreateBatch(args: JsonValue): CanvasOperationBatch {
@@ -1588,7 +1907,7 @@ export class AgentSessionsService {
     if (!englishOnly.length) return;
     throw new DomainError(
       'AGENT_PROMPT_LANGUAGE_REQUIRED',
-      `Agent 创建的图片和视频节点名称、可见提示词默认使用中文，仅保留必要的模型标签、固定句式和原语言对白。请用中文重写：${englishOnly.join('、')}。`,
+      `节点名称及普通图片/视频提示词默认使用中文；MiniMax H3结构化视频六段使用英文，对白保留原语言。当前这些非H3提示词需要改为中文：${englishOnly.join('、')}。`,
       HttpStatus.UNPROCESSABLE_ENTITY,
     );
   }
@@ -1957,6 +2276,11 @@ export class AgentSessionsService {
     if (!validation.valid) {
       return { approved: false, warnings: validation.warnings, corrections: ['先修复画布结构错误'] };
     }
+    if (control.mvDeliveryRequired) {
+      const delivery = await this.mvTools?.deliveryStatus(binding.userId, binding.sessionId);
+      if (delivery?.readyForUserReview && !delivery.complete) control.warnings.push(delivery.message);
+      if (!delivery?.complete && !delivery?.readyForUserReview) return { approved: false, warnings: validation.warnings, corrections: [delivery?.message ?? '完整 MV 尚未合成；请继续生成、审片和 mv_export，不能以画布提交代替成片交付。'] };
+    }
     if (control.productionPlanMode === 'on' && control.productionPlan?.state === 'COMMITTED') {
       control.finishRequested = true;
       control.warnings.push(...validation.warnings);
@@ -1981,9 +2305,13 @@ export class AgentSessionsService {
       ? createdIds
       : control.focusMode ? control.focusNodeIds : null;
     const createdNodes = scopedIds ? graph.nodes.filter((node) => scopedIds.has(node.id)) : graph.nodes;
-    const overviewNodes = createdNodes.filter((node) => node.type === 'input.text');
+    const dependencyIds = new Set(createdNodes.map((node) => node.id));
+    let foundAncestor = true;
+    while (foundAncestor) { foundAncestor = false; for (const edge of graph.edges) if (dependencyIds.has(edge.target) && !dependencyIds.has(edge.source)) { dependencyIds.add(edge.source); foundAncestor = true; } }
+    const productionNodes = graph.nodes.filter((node) => dependencyIds.has(node.id));
+    const overviewNodes = graph.nodes.filter((node) => node.type === 'input.text');
     const intermediateTextNodes = createdNodes.filter((node) => ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(node.type));
-    const imageNodes = createdNodes.filter((node) => node.type === 'generate.image');
+    const imageNodes = productionNodes.filter((node) => node.type === 'generate.image');
     const videoNodes = createdNodes.filter((node) => node.type === 'generate.video');
     const characterAnchors = imageNodes.filter((node) => node.config.productionRole === 'character.turnaround');
     const costumeAnchors = imageNodes.filter((node) => node.config.productionRole === 'character-costume.turnaround');
@@ -2014,7 +2342,7 @@ export class AgentSessionsService {
 
     const overviewNamePattern = storyWorkflow
       ? /剧本(?:概览|概要|总览)/
-      : /(?:MV|音乐视频)(?:概览|概要|总览)|剧本(?:概览|概要|总览)/i;
+      : /(?:MV|音乐视频)\s*(?:概览|概要|总览)|剧本\s*(?:概览|概要|总览)/i;
     if (overviewNodes.length !== 1 || !overviewNodes.every((node) => overviewNamePattern.test(node.name)) || intermediateTextNodes.length) {
       corrections.push('短剧/MV 画布只保留一个 input.text“剧本概览/MV 概览”；故事、音乐结构、分镜和提示词推导属于对话过程，不要拆成文本阶段节点。');
     }
@@ -2073,16 +2401,16 @@ export class AgentSessionsService {
       return !value?.trim();
     }));
     if (incompleteH3Timelines.length) {
-      corrections.push(`每个 H3 视频要在节点制作变量中完整填写首帧调度、时间与节拍、动作和机位；时间段必须覆盖该节点 durationSeconds，最后约 0.5 秒保持稳定终态：${incompleteH3Timelines.map((node) => node.name).join('、')}。`);
+      corrections.push(`每个 H3 视频要在节点制作变量中完整填写首帧调度、时间与节拍、动作和机位；时间段必须覆盖该节点 durationSeconds，结尾动作按剧情与剪辑设计：${incompleteH3Timelines.map((node) => node.name).join('、')}。`);
     }
     const h3Videos = [...shotVideos, ...cameraPreviews].filter((node) => (
       node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3'
     ));
-    const missingStableEndState = h3Videos.filter((node) => !/(?:END_STATE|终态|最终状态|保持|定格|稳定|hold|stable\s+(?:final|end)|settle)/i.test(
+    const missingStableEndState = h3Videos.filter((node) => !node.config.mv?.endState && !/(?:END_STATE|终态|最终状态|保持|定格|稳定|hold|stable\s+(?:final|end)|settle)/i.test(
       `${node.productionContext?.timing ?? ''}\n${generationPrompt(node)}`,
     ));
     if (missingStableEndState.length) {
-      corrections.push(`每个 H3 镜头必须写出可见终态并在末尾稳定约 0.5 秒，供下一镜继承；不能只列动作过程：${missingStableEndState.map((node) => node.name).join('、')}。`);
+      corrections.push(`每个 H3 镜头必须写出可见终态供下一镜继承；末尾是否停顿由剪辑决定：${missingStableEndState.map((node) => node.name).join('、')}。`);
     }
     const rhythmVideos = [...shotVideos, ...cameraPreviews].filter((node) => node.config.provider === 'autodl');
     const maxDurationVideos = rhythmVideos.filter((node) => node.config.durationSeconds === 15);
@@ -2317,13 +2645,23 @@ export class AgentSessionsService {
     return { valid: true, warnings: [...new Set(warnings)] };
   }
 
-  private async searchAssets(userId: string, input: z.infer<typeof assetSearchInputSchema>) {
+  private async rememberDiscoveredAssets(binding: AgentToolBinding, control: DirectorControl, assetIds: string[]) {
+    const known = control.discoveredAssetIds ?? new Set<string>();
+    const added = [...new Set(assetIds)].filter(id => !known.has(id));
+    if (!added.length) return;
+    await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'assets.discovered', { assetIds: added });
+    for (const id of added) known.add(id);
+    control.discoveredAssetIds = known;
+  }
+
+  private async searchAssets(userId: string, input: z.infer<typeof assetSearchInputSchema>, allowedAssetIds?: string[]) {
     const kind = input.kind ? ({ image: 'IMAGE', audio: 'AUDIO', video: 'VIDEO' } as const)[input.kind] : undefined;
     const assets = await this.prisma.asset.findMany({
       where: {
         userId,
         status: 'READY',
         deletedAt: null,
+        ...(allowedAssetIds ? { id: { in: allowedAssetIds } } : {}),
         ...(kind ? { kind } : {}),
         ...(input.query ? { originalName: { contains: input.query } } : {}),
       },
@@ -2346,17 +2684,22 @@ export class AgentSessionsService {
   }
 
   private async handleCanvasImage(binding: AgentToolBinding, input: z.infer<typeof canvasImageInputSchema>): Promise<unknown> {
-    const { graph } = await this.store.inspectCanvas(binding.userId, binding.sessionId);
+    const { graph, canvasId } = await this.store.inspectCanvas(binding.userId, binding.sessionId);
     const node = graph.nodes.find((candidate) => candidate.id === input.nodeId);
     if (!node) throw new DomainError('AGENT_IMAGE_NODE_NOT_FOUND', '要识别的图片节点不存在', HttpStatus.NOT_FOUND);
     if (node.type !== 'asset.reference' && node.type !== 'generate.image') {
       throw new DomainError('AGENT_IMAGE_NODE_UNSUPPORTED', '只有素材图片节点或生图节点可以识图', HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const artifacts = node.resultSnapshot?.artifacts.filter((artifact) => artifact.kind === 'IMAGE' && artifact.assetId) ?? [];
+    const generated = node.type === 'generate.image' && canvasId ? await this.prisma.asset.findMany({
+      where: { userId: binding.userId, kind: 'IMAGE', status: 'READY', deletedAt: null, sourceNodeRun: { nodeId: node.id, run: { canvasId, userId: binding.userId } } },
+      select: { id: true }, orderBy: { createdAt: 'desc' }, take: 500,
+    }) : [];
     const candidateIds = node.type === 'asset.reference'
       ? node.config.assetIds
-      : artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []);
-    const assetId = input.action === 'inspect' ? input.assetId ?? candidateIds[0] : input.assetId;
+      : [...new Set([...generated.map(asset => asset.id), ...artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : [])])];
+    const selectedAssetId = node.selectedOutputAssetId && candidateIds.includes(node.selectedOutputAssetId) ? node.selectedOutputAssetId : undefined;
+    const assetId = input.action === 'inspect' ? input.assetId ?? selectedAssetId ?? candidateIds[0] : input.assetId;
     if (!assetId || !candidateIds.includes(assetId)) {
       throw new DomainError(
         'AGENT_IMAGE_ASSET_UNAVAILABLE',
@@ -2426,6 +2769,12 @@ export class AgentSessionsService {
     };
   }
 
+  private assetInspectEventResult(args: JsonValue): Prisma.InputJsonValue {
+    const input = assetInspectInputSchema.parse(args);
+    // Log the actual library operation without persisting provider URLs or image bytes.
+    return { action: 'inspect', assetId: input.assetId, view: input.view };
+  }
+
   private assetImageAnalysis(metadata: Prisma.JsonValue | null): { text: string; updatedAt: string } | null {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
     const parsed = assetImageAnalysisSchema.safeParse(metadata.imageAnalysis);
@@ -2467,6 +2816,13 @@ export class AgentSessionsService {
     if (draft.purpose === 'lyrics-lookup') {
       if (control.workflowKind !== 'music-video') {
         throw new DomainError('AGENT_LYRICS_LOOKUP_FORBIDDEN', '联网歌词检索确认只对 MV 工作流开放', HttpStatus.FORBIDDEN);
+      }
+      if (control.lyricsLookupApproved && control.lyricsLookupRequired && !control.lyricsLookupDeclined) {
+        throw new DomainError(
+          'AGENT_LYRICS_LOOKUP_ALREADY_AUTHORIZED',
+          '用户已提供歌曲元数据，视为授权本次歌词检索；无需重复询问，直接调用 lyrics.lookup。',
+          HttpStatus.CONFLICT,
+        );
       }
       control.lyricsLookupApproved = false;
     }
@@ -2567,6 +2923,7 @@ export class AgentSessionsService {
     const models = await this.providers.models(userId);
     if (!models.length) throw new DomainError('CODEX_MODELS_UNAVAILABLE', 'Codex 未返回可用模型', HttpStatus.BAD_GATEWAY);
     const stored = await this.prisma.agentProviderSetting.findUnique({ where: { userId } });
+    if (stored?.modelId && !models.some((candidate) => candidate.id === stored.modelId)) throw new DomainError('CODEX_MODEL_UNAVAILABLE', `已保存模型 ${stored.modelId} 未在当前授权账号列表中，刷新模型列表后重试；不会自动更换模型`, HttpStatus.CONFLICT);
     const model = models.find((candidate) => candidate.id === stored?.modelId)
       ?? models.find((candidate) => candidate.isDefault)
       ?? models[0]!;
@@ -2606,7 +2963,7 @@ export class AgentSessionsService {
     });
   }
 
-  private async contextSnapshot(userId: string, sessionId: string, focusNodeIds = new Set<string>()): Promise<AgentContextSnapshot> {
+  private async contextSnapshot(userId: string, sessionId: string, focusNodeIds = new Set<string>(), discoveredAssetIds = new Set<string>()): Promise<AgentContextSnapshot> {
     const [canvas, session, assets, skills, generation] = await Promise.all([
       this.store.inspectCanvas(userId, sessionId),
       this.prisma.agentSession.findFirst({
@@ -2632,7 +2989,7 @@ export class AgentSessionsService {
       name: skill.name, description: skill.description, versionId: skill.version.id, version: skill.version.version,
     }));
     const scopedCanvas = focusNodeIds.size ? this.scopeCanvas(canvas, focusNodeIds) : canvas;
-    const linkedValues = new Set<string>();
+    const linkedValues = new Set<string>(discoveredAssetIds);
     const collectStrings = (value: unknown): void => {
       if (typeof value === 'string') {
         linkedValues.add(value);
@@ -2646,13 +3003,22 @@ export class AgentSessionsService {
         for (const child of Object.values(value)) collectStrings(child);
       }
     };
-    if (focusNodeIds.size) {
-      for (const node of scopedCanvas.graph.nodes) {
-        collectStrings(node.config);
-        collectStrings(node.resultSnapshot);
-      }
+    for (const node of scopedCanvas.graph.nodes) {
+      collectStrings(node.config);
+      collectStrings(node.resultSnapshot);
+      if (node.selectedOutputAssetId) linkedValues.add(node.selectedOutputAssetId);
+      if (node.mediaReview) linkedValues.add(node.mediaReview.assetId);
     }
-    const scopedAssets = focusNodeIds.size ? assets.filter((asset) => linkedValues.has(asset.id)) : assets;
+    // The latest-100 list is discovery only. Bound source assets must remain
+    // readable even after new generations push them out of that window.
+    const recentIds = new Set(assets.map(asset => asset.id));
+    const missingIds = [...linkedValues].filter(id => /^[\w-]{1,128}$/u.test(id) && !recentIds.has(id));
+    const linkedAssets = missingIds.length ? await this.prisma.asset.findMany({
+      where: { id: { in: missingIds }, userId, status: 'READY', deletedAt: null },
+      select: { id: true, originalName: true, kind: true, mimeType: true, metadata: true },
+    }) : [];
+    const availableAssets = [...new Map([...assets, ...linkedAssets].map(asset => [asset.id, asset])).values()];
+    const scopedAssets = focusNodeIds.size ? availableAssets.filter((asset) => linkedValues.has(asset.id)) : availableAssets;
     if (!session?.canvas) throw new DomainError('CANVAS_NOT_FOUND', '场景不存在', HttpStatus.NOT_FOUND);
     return {
       canvas: scopedCanvas,
@@ -2671,12 +3037,31 @@ export class AgentSessionsService {
         },
       },
       assets: scopedAssets.map((asset) => {
+        const metadata = asset.metadata as { mediaProbe?: { durationMs?: unknown; sourceHash?: unknown } } | null;
+        const mediaProbe = metadata?.mediaProbe && typeof metadata.mediaProbe.durationMs === 'number' && typeof metadata.mediaProbe.sourceHash === 'string' ? { durationMs: metadata.mediaProbe.durationMs, sourceHash: metadata.mediaProbe.sourceHash } : undefined;
         const imageAnalysis = this.assetImageAnalysis(asset.metadata);
-        return { id: asset.id, name: asset.originalName, kind: asset.kind.toLowerCase(), mimeType: asset.mimeType, ...(imageAnalysis ? { imageAnalysis } : {}) };
+        return { id: asset.id, name: asset.originalName, kind: asset.kind.toLowerCase(), mimeType: asset.mimeType, ...(mediaProbe ? { mediaProbe } : {}), ...(imageAnalysis ? { imageAnalysis } : {}) };
       }),
       skills: [...systemSkills, ...userSkills],
       ...generation,
     };
+  }
+
+  private productionAssets(context: AgentContextSnapshot, discovered?: Set<string>, request = ''): AgentContextSnapshot['assets'] {
+    const ids = new Set(context.canvas.graph.nodes.flatMap(node => [
+      ...(node.type === 'asset.reference' ? node.config.assetIds : []),
+      ...(node.selectedOutputAssetId ? [node.selectedOutputAssetId] : []),
+      ...(node.mediaReview ? [node.mediaReview.assetId] : []),
+      ...(node.resultSnapshot?.artifacts.flatMap(artifact => artifact.assetId ? [artifact.assetId] : []) ?? []),
+    ]));
+    for (const id of discovered ?? []) ids.add(id);
+    // Seed explicitly named library references before a compiler has created reference nodes.
+    // Do not give an empty project's specialists the entire account's unrelated productions.
+    for (const asset of context.assets) {
+      const stem = (asset.name ?? '').replace(/\.[^.]+$/, '').split(/[（(\s]/u)[0]!.replace(/\d+$/u, '').toLowerCase();
+      if (stem.length >= 2 && request.toLowerCase().includes(stem)) ids.add(asset.id);
+    }
+    return context.assets.filter(asset => ids.has(asset.id));
   }
 
   private async generationContext(userId: string): Promise<AgentGenerationContext> {
@@ -2773,38 +3158,43 @@ export class AgentSessionsService {
     workflowKind: CanvasWorkflowKind = 'general',
   ): DynamicToolSpec[] {
     const productionPlanActive = Boolean(productionPlan);
+    const mvTools = workflowKind === 'music-video' ? Object.entries(mvToolSchemas).map(([name, schema]) => ({ type: 'function' as const, name, description: mvToolDescriptions[name as keyof typeof mvToolSchemas], inputSchema: this.jsonSchema(schema) })) : [];
     const authoritativeCompiler = productionPlanActive && productionPlan?.routing.profile !== 'DIRECT_EDIT';
     if (runtimeType === 'responses') {
       return [
-        { type: 'function', name: 'canvas_inspect', description: '读取最新画布 revision、完整可见图结构，以及当前生图/生视频 Provider、配置和 AutoDL 合法模型标识。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
+      ...mvTools,
+        ...(supportsVision ? [{ type: 'function' as const, name: 'canvas_image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
+        { type: 'function', name: 'canvas_inspect', description: '默认读取画布结构、节点元数据、生成时长和状态，不返回剧本与提示词正文；明确需要某节点详情时传 nodeIds（最多3个）。返回当前合法模型标识。', inputSchema: this.jsonSchema(canvasInspectInputSchema) },
         { type: 'function', name: 'production_inspect', description: '读取项目、当前场景、指定组或节点的原始制作上下文、字段级有效值与来源。', inputSchema: this.jsonSchema(productionInspectInputSchema) },
         ...(!authoritativeCompiler ? [{ type: 'function' as const, name: 'production_update', description: '一次只更新 project、scene、group 或 node 中一个作用域的名称或制作上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。单节点差异直接写 node，不要求创建组。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) }] : []),
         ...(productionPlanActive ? [
-          { type: 'function' as const, name: 'production_plan_inspect', description: '读取当前类型化制片计划、角色任务、Artifact、Review 与 Approval 摘要。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          { type: 'function' as const, name: 'production_prepare_assignment', description: '签发并运行一个应用托管的隔离专业角色任务；调用会等待其结构化输出通过 JSON Schema 并入库，再返回 Artifact 或 Review ID。Root Director 不得为该任务另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
-          { type: 'function' as const, name: 'production_accept_artifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
+          { type: 'function' as const, name: 'production_plan_inspect', description: '读取当前制片计划、角色、产物与评审摘要；可传 artifactIds（最多3个）读取精确完整产物 requestedArtifacts，用于核对实际动作时序与H3六段正文。', inputSchema: this.jsonSchema(inspectProductionPlanInputSchema) },
+          { type: 'function' as const, name: 'production_prepare_assignment', description: '签发并运行隔离专业角色任务。摄影/提示词省略 shotIds 时处理下一批未完成镜头，定向修订必须指定 shotIds；Critic 定向复审必须指定 reviewArtifactIds，每批最多6份，更多目标分批审核。调用等待结构化输出入库，返回 scope 与产物ID。不得另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+          { type: 'function' as const, name: 'production_accept_artifact', description: '采纳 DRAFT Artifact。restoreInvalidated=true 可恢复用户保留的 USER_DIRECTIVE_CHANGED 原稿，或已采纳稿因 UPSTREAM_SUPERSEDED 失效且上游内容完全一致的原稿。先 inspectPlan 查看 upstreamRecovery，按依赖顺序恢复；服务端核对哈希并仅重绑版本依赖，不改正文或作者，不能覆盖新版本或自动修订正文引用。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
           { type: 'function' as const, name: 'production_adopt_plan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
-          { type: 'function' as const, name: 'canvas_commit_production_plan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash 和 baseRevision 执行一次原子 commit。当前 Session 租约由服务端注入，不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) },
+          { type: 'function' as const, name: 'canvas_commit_production_plan', description: '先 preview 编译并取得 compileHash，再用相同参数 commit。试拍时两步都传相同 pilotShotIds（最多3镜），仅采纳这些已评审镜头与完整上游；不会删除范围外节点，也不表示全片完成。先独立制作参考图时，两步均传referenceOnly=true及相同pilotShotIds，adoptPlan仅选已审核上游与1–6份asset:锚点IMAGE稿，无需VIDEO稿；保留已有视频。图验收后再编写VIDEO并正常试拍。全片编译省略 pilotShotIds。服务端注入租约，不运行生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) },
         ] : []),
         ...(!authoritativeCompiler ? [
           { type: 'function' as const, name: 'canvas_create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
           { type: 'function' as const, name: 'canvas_group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
-          ...(supportsVision ? [{ type: 'function' as const, name: 'canvas_image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
           { type: 'function' as const, name: 'canvas_apply', description: canvasApplyDescription, inputSchema: this.jsonSchema(canvasMutationBatchSchema) },
         ] : []),
+        ...(authoritativeCompiler ? [{ type: 'function' as const, name: 'canvas_layout', description: canvasLayoutDescription, inputSchema: this.jsonSchema(canvasLayoutInputSchema) }] : []),
         { type: 'function', name: 'canvas_validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
         { type: 'function', name: 'canvas_finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
+        { type: 'function', name: 'assets_inspect', description: '读取素材库真实信息；空画布识图直接传 assetId 和 view=image，不要把素材ID当成canvas.image的nodeId。', inputSchema: this.jsonSchema(assetInspectInputSchema) },
         { type: 'function', name: 'assets_search', description: '按名称与类型搜索当前用户可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) },
         ...(workflowKind === 'music-video' ? [{
           type: 'function' as const,
           name: 'lyrics_lookup',
-          description: '在用户明确要求联网搜歌词，或已通过 user_ask 的 purpose=lyrics-lookup 同意后，向 LRCLIB 检索候选歌词。返回曲目元数据、同步 LRC、转换后的 SRT 和逐行秒点；结果必须与用户母版核对，歌词秒点不等于鼓点。',
+          description: '按歌曲元数据检索并下载候选歌词：依次查询 LRCLIB、可下载同步 LRC 的 LrcAPI 与网易云音乐。用户提供曲名等歌曲元数据即授权本次检索，无需重复询问；没有元数据时才使用 user_ask 取得授权和信息。返回版本、时长、同步 LRC、SRT 与逐行秒点；必须与用户母版核对，歌词秒点不等于鼓点。',
           inputSchema: this.jsonSchema(lyricsLookupInputSchema),
         }] : []),
-        { type: 'function', name: 'user_ask', description: '暂停并向用户询问一个会实质影响结果的问题，提供 1–4 个选项。短剧最终确认使用 purpose=story-approval；破坏性编译预览使用 purpose=destructive-approval；MV 联网歌词检索授权使用 purpose=lyrics-lookup。三者都必须提供 approve/revise 动作。界面始终允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) },
+        { type: 'function', name: 'user_ask', description: '暂停并向用户询问一个会实质影响结果的问题，提供 1–4 个选项。故事确认使用 purpose=story-approval；类型化制片模式应仅传 storyArtifactId 引用最新已采纳 STORY，由服务器生成完整确认卡，不重抄 proposal；破坏性编译预览使用 purpose=destructive-approval；MV 完全没有歌曲元数据时，联网歌词信息与授权使用 purpose=lyrics-lookup。用户已给出歌曲元数据时不得重复询问。三者都必须提供 approve/revise 动作。界面始终允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) },
       ];
     }
     return [
+      ...mvTools,
       {
         type: 'namespace',
         name: 'production',
@@ -2813,9 +3203,9 @@ export class AgentSessionsService {
           { type: 'function', name: 'inspect', description: '读取指定作用域的原始上下文、有效值和字段来源。', inputSchema: this.jsonSchema(productionInspectInputSchema) },
           ...(!authoritativeCompiler ? [{ type: 'function' as const, name: 'update', description: '一次更新一个作用域的名称或上下文；scene.locations 是完整地点集合，修改前先 inspect，group/node 用 locationId 选择地点。多个节点共用时才写组，单节点差异直接写节点。每次使用唯一 requestId。', inputSchema: this.jsonSchema(productionUpdateInputSchema) }] : []),
           ...(productionPlanActive ? [
-            { type: 'function' as const, name: 'inspectPlan', description: '读取当前类型化制片计划、角色任务、Artifact、Review 与 Approval 摘要。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-            { type: 'function' as const, name: 'prepareAssignment', description: '签发并运行一个应用托管的隔离专业角色任务；调用会等待其结构化输出通过 JSON Schema 并入库，再返回 Artifact 或 Review ID。Root Director 不得为该任务另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
-            { type: 'function' as const, name: 'acceptArtifact', description: 'Root Director 采纳一个已通过 Schema 的 DRAFT Artifact，使其可作为后续角色的输入。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
+            { type: 'function' as const, name: 'inspectPlan', description: '读取当前制片计划、角色、产物与评审摘要；可传 artifactIds（最多3个）读取精确完整产物 requestedArtifacts，用于核对实际动作时序与H3六段正文。', inputSchema: this.jsonSchema(inspectProductionPlanInputSchema) },
+            { type: 'function' as const, name: 'prepareAssignment', description: '签发并运行隔离专业角色任务。摄影/提示词省略 shotIds 时处理下一批未完成镜头，定向修订必须指定 shotIds。缺少参考图时，用PROMPT_AUTHOR、关联shotIds及promptTask=REFERENCE_IMAGES独立补图，不带视频revisionArtifactIds；该任务只产出IMAGE。Critic 定向复审指定已采纳的reviewArtifactIds，每批最多6份，更多目标分批审核。调用等待结构化输出入库，返回scope与产物ID。不得另行spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+            { type: 'function' as const, name: 'acceptArtifact', description: '采纳 DRAFT Artifact。restoreInvalidated=true 可恢复用户保留的 USER_DIRECTIVE_CHANGED 原稿，或已采纳稿因 UPSTREAM_SUPERSEDED 失效且上游内容完全一致的原稿。先 inspectPlan 查看 upstreamRecovery，按依赖顺序恢复；服务端核对哈希并仅重绑版本依赖，不改正文或作者，不能覆盖新版本或自动修订正文引用。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
             { type: 'function' as const, name: 'adoptPlan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
           ] : []),
         ],
@@ -2825,14 +3215,15 @@ export class AgentSessionsService {
         name: 'canvas',
         description: '检查、修改、校验并完成当前绑定项目的画布。',
         tools: [
-          { type: 'function', name: 'inspect', description: '读取最新画布 revision、完整可见图结构，以及当前生图/生视频 Provider、配置和 AutoDL 合法模型标识。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          ...(productionPlanActive ? [{ type: 'function' as const, name: 'commitProductionPlan', description: '先 preview 确定性编译并取得 compileHash；门禁通过后用同一 requestId、planHash、compileHash 和 baseRevision 执行一次原子 commit。当前 Session 租约由服务端注入，不会运行任何生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) }] : []),
+          { type: 'function', name: 'inspect', description: '默认读取画布结构、节点元数据、生成时长和状态，不返回剧本与提示词正文；明确需要某节点详情时传 nodeIds（最多3个）。返回当前合法模型标识。', inputSchema: this.jsonSchema(canvasInspectInputSchema) },
+          ...(productionPlanActive ? [{ type: 'function' as const, name: 'commitProductionPlan', description: '先 preview 编译并取得 compileHash，再用相同参数 commit。试拍时两步都传相同 pilotShotIds（最多3镜），仅采纳这些已评审镜头与完整上游；不会删除范围外节点，也不表示全片完成。先独立制作参考图时，两步均传referenceOnly=true及相同pilotShotIds，adoptPlan仅选已审核上游与1–6份asset:锚点IMAGE稿，无需VIDEO稿；保留已有视频。图验收后再编写VIDEO并正常试拍。全片编译省略 pilotShotIds。服务端注入租约，不运行生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) }] : []),
+          ...(supportsVision ? [{ type: 'function' as const, name: 'image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
           ...(!authoritativeCompiler ? [
             { type: 'function' as const, name: 'create', description: canvasCreateDescription, inputSchema: this.jsonSchema(canvasCreateInputSchema) },
             { type: 'function' as const, name: 'group', description: canvasGroupDescription, inputSchema: this.jsonSchema(canvasGroupInputSchema) },
-            ...(supportsVision ? [{ type: 'function' as const, name: 'image', description: canvasImageDescription, inputSchema: this.jsonSchema(canvasImageInputSchema) }] : []),
             { type: 'function' as const, name: 'apply', description: canvasApplyDescription, inputSchema: this.jsonSchema(canvasMutationBatchSchema) },
           ] : []),
+          ...(authoritativeCompiler ? [{ type: 'function' as const, name: 'layout', description: canvasLayoutDescription, inputSchema: this.jsonSchema(canvasLayoutInputSchema) }] : []),
           { type: 'function', name: 'validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
           { type: 'function', name: 'finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
         ],
@@ -2841,16 +3232,16 @@ export class AgentSessionsService {
         type: 'namespace',
         name: 'assets',
         description: '只搜索当前用户已就绪的素材。',
-        tools: [{ type: 'function', name: 'search', description: '按名称与类型搜索可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) }],
+        tools: [{ type: 'function', name: 'search', description: '按名称与类型搜索可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) }, { type: 'function', name: 'inspect', description: '读取素材库真实信息；空画布识图直接传 assetId 和 view=image，不要把素材ID当成canvas.image的nodeId。', inputSchema: this.jsonSchema(assetInspectInputSchema) }],
       },
       ...(workflowKind === 'music-video' ? [{
         type: 'namespace' as const,
         name: 'lyrics',
-        description: '经用户授权后检索第三方候选歌词与逐行时间轴。',
+        description: '按歌曲元数据检索并下载第三方候选歌词与逐行时间轴。',
         tools: [{
           type: 'function' as const,
           name: 'lookup',
-          description: '仅在用户明确要求联网搜歌词，或已通过 user.ask 的 purpose=lyrics-lookup 同意后调用。向 LRCLIB 检索候选歌词，返回同步 LRC、SRT 和逐行秒点；先核对版本与时长，歌词秒点不等于鼓点。',
+          description: '依次查询 LRCLIB、可下载同步 LRC 的 LrcAPI 与网易云音乐。用户提供曲名等歌曲元数据即授权本次检索，无需重复询问；没有元数据时才使用 user.ask 取得授权和信息。返回同步 LRC、SRT 和逐行秒点；先核对版本与时长，歌词秒点不等于鼓点。',
           inputSchema: this.jsonSchema(lyricsLookupInputSchema),
         }],
       }] : []),
@@ -2858,7 +3249,7 @@ export class AgentSessionsService {
         type: 'namespace',
         name: 'user',
         description: '修改画布前，和用户对齐会实质影响结果的歧义。',
-        tools: [{ type: 'function', name: 'ask', description: '暂停并询问一个问题，提供 1–4 个选项。短剧最终确认使用 purpose=story-approval；破坏性编译预览使用 purpose=destructive-approval；MV 联网歌词检索授权使用 purpose=lyrics-lookup。三者都必须提供 approve/revise 动作。界面也允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) }],
+        tools: [{ type: 'function', name: 'ask', description: '暂停并询问一个问题，提供 1–4 个选项。故事确认使用 purpose=story-approval；类型化制片模式应仅传 storyArtifactId 引用最新已采纳 STORY，由服务器生成完整确认卡，不重抄 proposal；破坏性编译预览使用 purpose=destructive-approval；MV 完全没有歌曲元数据时，联网歌词信息与授权使用 purpose=lyrics-lookup。用户已给出歌曲元数据时不得重复询问。三者都必须提供 approve/revise 动作。界面也允许自由输入。', inputSchema: this.jsonSchema(agentQuestionDraftSchema) }],
       },
     ];
   }
@@ -2880,22 +3271,33 @@ export class AgentSessionsService {
     const lyricsToolName = workflowKind === 'music-video'
       ? runtimeType === 'responses' ? 'lyrics_lookup' : 'lyrics.lookup'
       : '';
-    const toolNames = [baseToolNames, lyricsToolName].filter(Boolean).join('、');
+    const toolNames = [baseToolNames, runtimeType === 'responses' ? 'assets_inspect' : 'assets.inspect', ...(authoritativeCompiler ? [runtimeType === 'responses' ? 'canvas_layout' : 'canvas.layout'] : []), ...(authoritativeCompiler && supportsVision ? [runtimeType === 'responses' ? 'canvas_image' : 'canvas.image'] : []), lyricsToolName, ...(workflowKind === 'music-video' ? Object.keys(mvToolSchemas) : [])].filter(Boolean).join('、');
     if (productionPlan && authoritativeCompiler) {
       const tool = (responses: string, chatgpt: string) => runtimeType === 'responses' ? responses : chatgpt;
       return [
         '你是根 Director，负责决定、调度、验收和向用户解释；专业子 Agent 只提交结构化 Artifact，画布由确定性编译器落地。',
         `只使用这些业务工具：${toolNames}。低层节点增删改和 production.update 在本档位不可用。`,
-        ...(workflowKind === 'music-video' ? [`MV 歌曲未明确为纯音乐且用户没有提供可用的带时间歌词（LRC/SRT/逐句秒点）时，用户未明确要求联网检索就先用 ${tool('user_ask', 'user.ask')} 的 purpose=lyrics-lookup 说明会向 LRCLIB 发送曲名、歌手、专辑和时长，并提供 approve/revise 选项；同意后才调用 ${tool('lyrics_lookup', 'lyrics.lookup')}。逐行歌词秒点是候选起唱点，不是鼓点。`] : []),
+        `现有节点重叠或用户要求整理画布时，直接调用 ${tool('canvas_layout', 'canvas.layout')}，只改变显示布局，保留全部制作内容与候选。不要为排版重新派作者或重编提示词。`,
+        ...(workflowKind === 'music-video' ? [`MV 歌曲未明确为纯音乐且用户没有提供可用的带时间歌词（LRC/SRT/逐句秒点）时：只要用户给出曲名等歌曲元数据，就必须在任何制片分工或画布写入前调用 ${tool('lyrics_lookup', 'lyrics.lookup')}；歌曲元数据视为本次检索授权，不得重复询问。工具依次查询 LRCLIB、可下载同步 LRC 的 LrcAPI 与网易云音乐。只有完全没有歌曲元数据时，才用 ${tool('user_ask', 'user.ask')} 的 purpose=lyrics-lookup 索取信息和授权。不得用猜测的歌曲时长、歌词或秒点代替工具结果。`] : []),
         `当前计划 ${productionPlan.id}，档位 ${productionPlan.routing.profile}；只调度：${productionPlan.routing.assignments.map((assignment) => assignment.role).join('、') || '无专业角色'}。`,
-        'routing.assignments 已按服务端依赖顺序排列；严格逐项推进，只有前置 Artifact 已采纳后才启动下一角色，不自行猜测并行或越序。',
-        `每次专业分工调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}，只需指定角色；应用层会按角色自动选取已采纳的精确上游 Artifact、启动隔离专家、强制 JSON Schema 并完成入库。你不得手工接线 Artifact 依赖，不得为类型化角色调用原生 spawnAgent，也不会看到内部完整 taskPrompt。`,
-        `工具成功返回 Artifact 或 Review ID 后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
-        `全部当前 Artifact 经独立 Critic 审查并处置问题后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
-        `随后调用 ${tool('canvas_commit_production_plan', 'canvas.commitProductionPlan')} mode=preview。只依据返回的 GateIssue 修订；不要手工计算节点 ID、连线、mention、H3 媒体编号或拆批。`,
+        ...(supportsVision ? [`用户素材尚未出现在画布时，用 ${tool('assets_inspect', 'assets.inspect')} 的 view=image 按 assetId 直接读取原图；不得把素材 ID 当 nodeId。已有画布节点才使用 ${tool('canvas_image', 'canvas.image')}。隔离专家有独立 assets_inspect 工具核查同一素材，不要求用户先手工拖入图片；不要凭文件名猜人物外貌。`] : []),
+        'routing.assignments 已按服务端依赖顺序排列，只有本批前置 Artifact 已采纳后才启动下一角色。试拍可在对应摄影完成后先写该批提示词并评审，无需等全片摄影完成；全片故事、剪辑与连续性仍是前置。',
+        `每次专业分工调用 ${tool('production_prepare_assignment', 'production.prepareAssignment')}。全片角色只指定 role；摄影和提示词默认处理下一批未完成镜头，定向修订必须显式传 shotIds，Critic 定向复审必须显式传 reviewArtifactIds（当前产物版本ID）。不要把对话中的修订意图当作工具范围；调用前核对参数，返回后核对 scope。应用层自动选取该范围内精确上游、启动隔离专家、强制 JSON Schema 并完成入库。你不得手工接线 Artifact 依赖，不得为类型化角色调用原生 spawnAgent，也不会看到内部完整 taskPrompt。`,
+        '已提交画布后仍可继续修订或补齐全片：prepareAssignment会保留旧计划与素材，建立绑定当前画布的新工作版本。只修共享IMAGE等特定提示词时，使用PROMPT_AUTHOR、关联shotIds及revisionArtifactIds限定原稿，不能顺带重写视频。实际审片问题会按productionSource传入相应作者；修复后按项目质量模式处理评审，再adopt及重新preview/commit。',
+        '补齐尚未制作的参考图时，单独签发PROMPT_AUTHOR、关联shotIds、promptTask=REFERENCE_IMAGES，不传视频revisionArtifactIds；后者只允许修订指定原稿，不能表达新增图片。图片稿采纳后即可让视频作者绑定稳定键，图片尚未生成或未审不阻止视频稿创作。不能通过反复派发视频修订或审核，代替明确的图片任务。',
+        '效率要求：专业任务调用本身会等待入库结果，不要再通过inspectPlan反复轮询状态。若执行容器提前yield，等待同一cell并使用其支持的最长等待间隔，不重复派发。没有新增结果时不要反复输出等待说明。已读过且哈希未变的全文不重复读取；用摘要/差异决定何时需要全文。Critic按同一阶段的多个目标合批，明确失败才定向复审；用户初审模式不主动派Critic或mv_review，不为素材质量反复修稿。',
+        `工具成功返回 Artifact 或 Review ID 后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。对代表性动作、风险镜头与最终提示词，传 artifactIds（每次最多3个）读取 requestedArtifacts 完整正文，不可仅凭摘要和六段标题声称检查完毕。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
+        `当前 Artifact 通过 Schema 并被采纳后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
+        `随后调用 ${tool('canvas_commit_production_plan', 'canvas.commitProductionPlan')} mode=preview。只依据返回的 GateIssue 修订；不要手工计算节点 ID、连线、mention 或 H3 媒体编号。分批范围使用接口的 pilotShotIds。`,
+        '提示词语言按模型区分：节点名称和GPT Image 2图片提示词默认中文；H3视频六段的镜头、动作与物理结构使用英文，对白保留原语言。不能仅因H3正文是英文要求重写，应核查实际素材绑定、动作与连续性。',
+        'PromptPackage 是未编译原稿，主体与动作使用 {{ref:sourceId}}；编译器按真实媒体顺序分配 Subject/Picture/Video/Audio 编号并补齐定义。Critic若仅因原稿没有编号判错，应按此编译事实定向复审，不能让作者手写编号。最终提交前仍需核验编译结果的实际编号与媒体绑定。',
+        'MV默认用户初审：先完成全曲Story/Edit/AssetBible，再连续补齐分镜与提示词。每批已有完整VIDEO稿时，先adopt本批1–3个SHOT、对应VIDEO及其所需IMAGE和完整上游，再以相同pilotShotIds进行preview/commit，让真实待生成视频节点及时出现在画布，随后继续下一批；不要等全片提示词写完才落图。pilotShotIds也用于渐进落图，不表示必须试拍或先验收；范围外已保存稿件和节点保留。图片尚未生成不阻止创建视频节点，只有实际生成时才等待该节点的真实媒体依赖，不阻塞其他规划。需要独立落参考图时可用referenceOnly，最终全片提交省略pilotShotIds。仅项目mvReviewMode=agent时才要求独立Critic、mv_review和试拍验收。',
+        '增量视频批次直接复用已有资产节点；IMAGE仅选择本次需要新增或用户明确要求修订的图片稿，不要为了引用已有图片而重新选择其历史修图方案。AssetBible未变且未选择替换IMAGE时，编译器会保留现有锚点及其结果，不生成回退提示词覆盖它。',
         '若 preview.requiresApproval=true，使用 user.ask 明确展示删除、覆盖或结果失效风险并等待用户批准；不得绕过。纯新增且门禁通过可直接 commit。',
-        'commit 必须复用成功预览的 requestId、planId、planHash、compileHash 和 baseRevision；当前 Session 租约由服务端注入。提交只编排画布，不运行节点，不调用生图/生视频 Provider。',
-        `提交成功后调用 ${tool('canvas_finish', 'canvas.finish')} 完成本轮；失败时保留画布不变并根据稳定错误码修订相应 Artifact。`,
+        'commit 必须复用成功预览的 requestId、planId、planHash、compileHash 和 baseRevision；当前 Session 租约由服务端注入。提交本身只编排画布。MV 项目已授权执行额度时，随后可用 mv_generate 生成、mv_run_status 检查；必须人工或实际视觉审片，不能把任务成功直接当作质量通过。',
+        workflowKind === 'music-video'
+          ? `用户要求完整成片时，commit 只是生产开始。用户初审模式先完成全片节点和提示词，再按依赖提交生成；全片规划落画布后可结束导演主线，明确告知后台生成与待用户初审、尚无成片。用户采纳后再mv_export。只有mvReviewMode=agent才要求完成自动审片和导出后调用 ${tool('canvas_finish', 'canvas.finish')}。只有用户仅要求规划或节点时才在 commit 后结束；能力缺失或额度不足须准确说明并保留成果。`
+          : `提交成功后调用 ${tool('canvas_finish', 'canvas.finish')} 完成本轮；失败时保留画布不变并根据稳定错误码修订相应 Artifact。`,
         '每次调用工具或委派前用 1–3 句简短 Markdown 告诉用户当前目标；只公开可核查结果，不公开隐藏推理、内部完整任务提示词或密钥。',
       ].join('\n');
     }
@@ -2913,9 +3315,9 @@ export class AgentSessionsService {
       '需要委派时，使用原生多 Agent 工具，并根据当前需求亲自编写具体任务提示词；只发送完成该子任务所需的上下文，不要机械转发原始用户提示词。',
       '子 Agent 仅提供只读分析。你要阅读它们的事实输出、综合判断，并由你自己决定下一步；只有你能调用画布写工具。',
       'MV/音乐视频属于生产视频工作流。创建第一镜前，必须委派一个只读子 Agent 审查人物、地点、服装、剧情道具及状态资产清单；逐镜提示词完成后，再委派另一个只读子 Agent 检查 H3 时间段、动作预算、首尾状态与跨镜连续性。两个审查使用不同子 Agent，二者都不写画布。',
-      ...(workflowKind === 'music-video' ? [`先盘点母版音频、曲名/歌手/版本、歌词或 LRC/SRT、卡点和段落。歌曲未明确为纯音乐且用户没有提供可用的带时间歌词（LRC/SRT/逐句秒点）时，若用户没有明确要求联网检索，先用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'} 的 purpose=lyrics-lookup 说明会向 LRCLIB 发送曲名、歌手、专辑和时长，并提供 action=approve 与 action=revise 选项；用户同意后才调用 ${lyricsToolName}。拒绝或未搜到时继续做待音频落位预案，不得编造歌词、鼓点或秒点。`, '联网返回的是第三方候选；核对曲名、歌手、版本和时长。同步 LRC/SRT 只表示逐行歌词起唱点，不等于鼓点网格；低置信或相近版本先让用户确认，再分配剧情转折、高潮和口型。'] : []),
+      ...(workflowKind === 'music-video' ? [`先盘点母版音频、曲名/歌手/版本、歌词或 LRC/SRT、卡点和段落。歌曲未明确为纯音乐且用户没有提供可用的带时间歌词（LRC/SRT/逐句秒点）时：只要用户给出曲名等歌曲元数据，就必须在任何制片规划或画布写入前调用 ${lyricsToolName}；歌曲元数据视为本次检索授权，不得再问一次。工具依次查询 LRCLIB、可下载同步 LRC 的 LrcAPI 与网易云音乐。只有完全没有歌曲元数据时，才用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'} 的 purpose=lyrics-lookup 索取信息和授权。用户明确拒绝或三个来源都未搜到时，才继续做待音频落位预案；不得编造歌曲总时长、歌词、鼓点或秒点。`, '联网返回的是第三方候选；核对曲名、歌手、版本和时长。同步 LRC/SRT 只表示逐行歌词起唱点，不等于鼓点网格；低置信或相近版本先让用户确认，再分配剧情转折、高潮和口型。'] : []),
       '短剧默认处于协作确认模式，除非用户明确说“无需确认”或要求直接制作。协作确认模式下，你必须先逐轮澄清会改变人物目标、核心冲突、反转、结局、时长、交付结构、视觉风格或镜头语言的歧义。视觉风格不明确时只问一次，让用户选择真人实拍、电影 CG、卡通、动漫或自定义；用户已明确时不得重复询问。必须先完成至少一次只读子 Agent 剧本分析，并由你亲自根据已对齐的上下文编写具体任务提示词。',
-      '完成剧本分析后，用 user.ask 的 purpose=story-approval 提交结构化 proposal；proposal 必须包含片名、logline、时长、画幅、人物目标、冲突、风险、至少三个带时间码节拍、结局、对白说明和制作说明，并在 productionNotes 中保存一条完整的“视觉风格基线：...”和一条完整的“镜头语言基线：...”，提供 action=approve 与 action=revise 两个选项。用户要求修改或自由输入时继续打磨并再次确认。',
+      '完成剧本分析后，用 user.ask 的 purpose=story-approval 提交确认。类型化制片模式仅传最新已采纳 STORY 的 storyArtifactId，不传 proposal，由服务器从原稿精确生成确认内容及毫秒时长。其他模式提交结构化 proposal；proposal 必须包含片名、logline、时长、画幅、人物目标、冲突、风险、至少三个带时间码节拍、结局、对白说明和制作说明，并在 productionNotes 中保存一条完整的“视觉风格基线：...”和一条完整的“镜头语言基线：...”，提供 action=approve 与 action=revise 两个选项。用户要求修改或自由输入时继续打磨并再次确认。',
       '协作确认模式下，用户确认前不得创建、修改、分组或完成生产画布；可以读取画布、搜索素材、按需识图和委派子 Agent。不得把普通题材选择冒充完整剧本确认。',
       '每次调用工具或委派子 Agent 前，先输出 1–3 句简洁、用户可见的 Markdown，说明当前目标和即将做什么；收到结果后说明得到的事实和下一步。不要公开隐藏思维链，只输出可核查的计划、依据和结论。',
       '故事分析、分镜推导和提示词推导是你与子 Agent 的对话过程，不是画布节点模板；不要把“故事分析、剧本与分镜、静态提示词、动态提示词、交付清单”依次创建成文本节点。',
@@ -2976,6 +3378,7 @@ export class AgentSessionsService {
         contextScope: referencedNodes.length ? 'referenced_nodes_only' : 'full_canvas',
         workflowKind,
         ...(productionSkill ? { productionSkill } : {}),
+        qualityWorkflow: { mode: context.production.project.context?.mvReviewMode ?? 'manual' },
         productionPlan: this.productionPlanPromptSummary(productionPlan),
         referencedNodes,
         generationAvailability: {
@@ -2988,7 +3391,7 @@ export class AgentSessionsService {
           comfyUiConfigs: context.comfyUiConfigs.map((config) => ({ id: config.id, name: config.name })),
           autoDl: { enabled: context.autoDl.enabled, models: context.autoDl.models.map((model) => ({ id: model.id })) },
         },
-        instruction: `先按 productionPlan 路由调用专业任务工具；每次调用由应用层启动一个隔离只读专家并只返回经 Schema 校验的 Artifact 或 Review ID，不要再调用原生 spawnAgent。通过 Review 和 adoption 后，用 ${runtimeType === 'responses' ? 'canvas_commit_production_plan' : 'canvas.commitProductionPlan'} 先 preview、再 commit。不要手写节点、连线、Provider 编号或 H3 绑定，也不要运行生成节点。`,
+        instruction: `先按 productionPlan 路由调用专业任务工具；每次调用由应用层启动一个隔离只读专家并只返回经 Schema 校验的 Artifact 或 Review ID，不要再调用原生 spawnAgent。按项目质量模式决定是否需要Review；adoption后，用 ${runtimeType === 'responses' ? 'canvas_commit_production_plan' : 'canvas.commitProductionPlan'} 先 preview、再 commit。不要手写节点、连线、Provider 编号或 H3 绑定。MV默认用户初审：先完成全片节点与提示词，再按依赖后台生成，规划回合可结束供用户初审，不自动审片或重生。只有mvReviewMode=agent才自动审片直至导出；不能把规划完成说成成片完成。`,
       });
     }
     const storyWorkflowPolicy = workflowKind === 'music-video'
@@ -3012,7 +3415,7 @@ export class AgentSessionsService {
         ? '一个完整的剧本/MV概览，并用 production 上下文保存项目常量与当前场景常量；保留用户引用资产。已有 asset.reference 足以固定人物身份时直接作为身份来源，不重复生成基础人物三视图；按需生成场景穿搭三视图。简单场景一个锚点，复杂场景按空间区域、关键交互区或状态变化使用多个锚点；为跨镜复用、推动情节、手持交互、状态变化或特写物件建立 prop.turnaround，状态变化道具同时定义状态 0/1。再逐段建立 generate.video，只有精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才附带 generate.image 关键帧；动作、走位或运镜主导的片段默认无关键帧。每个视频默认只消费 1–3 张、最多 4 张实际图片，直接参考节点只能有一个选定输出；关键帧存在时不重复接入它已经承载的场景、构图和道具制作来源。非 style 参考不得改变画风；在提示词中完整 @ 绑定实际直连媒体，并按 Provider 实际素材输入顺序使用 MiniMax H3 的 Subject/Picture/Video/Audio 语义。各视频按节奏使用不同 durationSeconds，禁止统一拉满 15 秒。组只在多个节点共享变量时使用，分析阶段留在对话中。'
         : '按用户目标创建最小可执行画布。',
       referencedNodes,
-      snapshot: context,
+      snapshot: { ...context, canvas: { ...context.canvas, graph: canvasInspectionGraph(context.canvas.graph) } },
       supportedNodeTypes: ['input.text', 'asset.reference', 'optimize.prompt', 'generate.text', 'generate.image', 'skill.prompt', 'generate.video', 'output'],
       instruction: `先用简短 Markdown 告诉用户当前计划并遵守 storyWorkflowPolicy。由你决定子任务拆分、亲自编写每个委派提示词并综合子 Agent 的事实输出。存在会改变结构、视觉风格或镜头语言的歧义时使用 ${askToolName} 逐轮对齐；用户已明确时不要重复询问。分析阶段只出现在对话中；画布只保留最终生产节点。先读取 production 上下文，把跨场景常量写 project、当前场景常量写 scene；多个节点共享的变量才写 group，单节点差异写 node，绝不把继承常量复制进节点原始提示词。非 style 参考只继承内容事实，不继承原图画风。生产视频先完成资产清单并建立人物、场景以及跨镜复用/情节驱动/手持交互/状态变化/特写道具锚点；状态变化道具写清状态 0/1。之后一次只创建一个生成片段，每段明确 locationId、实际 characterIds、初始调度、连续时间节拍和稳定终态；连续片段只设一个主运镜，multi-shot 则为每个内部镜头分别设置一个主运镜。逐段判断关键帧必要性：动作、走位或运镜主导时默认无关键帧，直接连接最少锚点；只有精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才创建 shot.keyframe。视频默认只用 1–3 张、最多 4 张实际图片，每个直接参考节点只能提供一个选定输出；关键帧存在时不重复连接它已经承载的场景、构图和道具制作来源。每个 generate.video 的 config.content 保存完整 @ 节点绑定，每个 token 与其全部标签写在同一行，并写出与 Provider 实际素材输入顺序一致的 MiniMax H3 <Subject N>/<Picture N>/<Video N>/<Audio N> 引用；H3 六段镜头与动作结构使用英文、对白保留原语言。使用 AutoDL 时只从 snapshot.autoDl.models 选择 id，合法标识已经提供，不向用户索取内部模型标识。没有实际 audio 输入时不得要求延续指定音乐母版，音乐留给后期。durationSeconds 按节奏在 5–15 秒内变化，禁止短于 5 秒或统一写成 15 秒。generate.image 只保存 GPT Image 2 结构和 @ 节点职责，严禁写入 H3 标签。新增节点使用 ${createToolName}；显式边遗漏时服务端会按 token/mentions 自动补齐，但仍须表达准确引用。随后一边播报一边渐进修改当前场景，不创建、切换、复制或删除场景，也不运行节点。完成后总结结果并调用 ${this.finishToolName(runtimeType)}。`,
     });
@@ -3042,9 +3445,10 @@ export class AgentSessionsService {
           sceneRevision: context.production.scene.revision,
           workflowKind,
         },
+        qualityWorkflow: { mode: context.production.project.context?.mvReviewMode ?? 'manual' },
         productionPlan: this.productionPlanPromptSummary(productionPlan),
         referencedNodes,
-        instruction: '只处理本次新增要求。先读取当前计划状态；若要求实质改变制片事实，旧 Artifact 会失效，应重新调度受影响角色、Review、adopt、preview 和 commit。不得使用低层画布写入或运行生成节点。',
+        instruction: '沿用原任务和已授权的制作目标，处理本次补充要求并继续未完成工作。先读取当前计划状态；若要求实质改变制片事实，重新调度受影响角色、Review、adopt、preview 和 commit。不得使用低层画布写入。MV默认用户初审：完成全片节点和提示词后用mv_generate按依赖生成，结束规划回合供用户初审；不主动逐张审片或重生，用户采纳后再mv_export导出。其他任务只编排画布。已完成的原曲核验和未变化产物可以复用，不因续跑而重新执行。',
       });
     }
     return JSON.stringify({
@@ -3112,7 +3516,7 @@ export class AgentSessionsService {
         reasonCodes: assignment.reasonCodes,
         profileVersion: assignment.profileVersion,
       })),
-      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → CONTINUITY_DESIGNER/EDITOR → CINEMATOGRAPHER → PROMPT_AUTHOR → CRITIC 的依赖顺序推进。CONTINUITY_DESIGNER 与 EDITOR 逻辑上可并行，但 production.prepareAssignment 当前是同步调用，必须依次执行且不得向用户宣称正在并行。每次调用只指定角色；应用层自动选取该角色所需的已采纳 Artifact，并完成隔离专家运行与 Schema 校验。不得手工接线依赖或使用原生协作工具。同一角色失败后最多由同一服务端依赖集重试一次；不得用新 assignment 绕过重试上限，稳定运行时错误应停止并提出一个阻塞问题。',
+      instruction: '只执行这里列出的角色，并按 STORY_EDITOR → EDITOR → CONTINUITY_DESIGNER → CINEMATOGRAPHER → PROMPT_AUTHOR 的依赖顺序推进；CRITIC在MV用户初审模式为按需协助。EDITOR 必须先确定全片剪辑槽位，再由 CONTINUITY_DESIGNER 使用相同 shotId 建立连续性；不得越序或声称二者并行。全片角色只指定角色；定向摄影/提示词使用 shotIds，局部Critic使用 reviewArtifactIds。应用层按实际范围选取已采纳 Artifact，完成隔离专家与 Schema 校验；具备本批摄影后可以先制作试拍提示词，不要求全片摄影先完成。不得手工接线依赖或使用原生协作工具。同一角色失败后最多由同一服务端依赖集重试一次；不得用新 assignment 绕过重试上限，稳定运行时错误应停止并提出一个阻塞问题。',
     };
   }
 

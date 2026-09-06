@@ -18,6 +18,11 @@ export class AgentProductionController {
     return this.productionPlans.listArtifacts(user.id, sessionId);
   }
 
+  @Get('script-summary')
+  getScriptSummary(@CurrentUser() user: AuthenticatedUser, @Param('sessionId') sessionId: string) {
+    return this.productionPlans.scriptSummary(user.id, sessionId);
+  }
+
   @Get('reviews')
   getReviews(@CurrentUser() user: AuthenticatedUser, @Param('sessionId') sessionId: string) {
     return this.productionPlans.listReviews(user.id, sessionId);

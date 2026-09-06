@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { canonicalJsonStringify } from '@uvb/contracts';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
@@ -11,12 +13,23 @@ import {
   type DuplicateCanvasInput,
   type SaveCanvasInput,
   type UpdateCanvasSettingsInput,
+  type ReviewCanvasCandidateInput,
 } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const emptyGraph = canvasGraphSchema.parse({ nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } });
+
+/** Only production data and connected ancestors invalidate an accepted take. */
+export function mvReviewHash(graph: CanvasGraph, nodeId: string, projectContext: unknown, sceneContext: unknown): string {
+  const ids = new Set([nodeId]);
+  let changed = true;
+  while (changed) { changed = false; for (const edge of graph.edges) if (ids.has(edge.target) && !ids.has(edge.source)) { ids.add(edge.source); changed = true; } }
+  const nodes = graph.nodes.filter((node) => ids.has(node.id)).map((node) => ({ id: node.id, type: node.type, config: node.config, productionContext: node.productionContext, groupId: node.groupId, selectedOutputAssetId: node.selectedOutputAssetId })).sort((a,b) => a.id.localeCompare(b.id));
+  const edges = graph.edges.filter((edge) => ids.has(edge.target)).map(({ source, target, referenceRole }) => ({ source, target, referenceRole: referenceRole ?? null })).sort((a,b) => canonicalJsonStringify(a).localeCompare(canonicalJsonStringify(b)));
+  return createHash('sha256').update(canonicalJsonStringify(JSON.parse(JSON.stringify({ nodes, edges, groups: (graph.groups ?? []).map(({ id, productionContext }) => ({ id, productionContext })), projectContext, sceneContext })))).digest('hex');
+}
 
 @Injectable()
 export class CanvasService {
@@ -124,14 +137,27 @@ export class CanvasService {
     const canvas = typeof canvasIdOrInput === 'string'
       ? await this.requireCanvas(userId, projectId, canvasIdOrInput)
       : await this.requireDefaultCanvas(userId, projectId);
-    await this.assertAssets(userId, input.graph);
-    const references = this.assetReferences(input.graph);
+    const graph = canvasGraphSchema.parse(input.graph);
+    if (graph.nodes.some((node) => node.mediaReview?.status === 'accepted')) {
+    const previous = canvasGraphSchema.parse(canvas.graph);
+    const project = await this.prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { productionContext: true } });
+    for (const node of graph.nodes) {
+      if (node.mediaReview?.status !== 'accepted') continue;
+      const before = previous.nodes.find((item) => item.id === node.id);
+      const changed = mvReviewHash(previous, node.id, project.productionContext, canvas.productionContext) !== mvReviewHash(graph, node.id, project.productionContext, canvas.productionContext);
+      const staleContext = before?.mediaReview?.graphHash && before.mediaReview.graphHash !== mvReviewHash(graph, node.id, project.productionContext, canvas.productionContext);
+      if ((changed || staleContext) && before?.mediaReview?.reviewedAt === node.mediaReview.reviewedAt) { delete node.mediaReview; continue; }
+      node.mediaReview.graphHash = mvReviewHash(graph, node.id, project.productionContext, canvas.productionContext);
+    }
+    }
+    await this.assertAssets(userId, graph);
+    const references = this.assetReferences(graph);
 
     return this.prisma.$transaction(async (transaction) => {
       await this.assertNoAgentLock(transaction, projectId);
       const claimed = await transaction.canvas.updateMany({
         where: { id: canvas.id, projectId, deletedAt: null, revision: input.revision },
-        data: { graph: input.graph as Prisma.InputJsonValue, revision: { increment: 1 } },
+        data: { graph: graph as Prisma.InputJsonValue, revision: { increment: 1 } },
       });
       if (claimed.count !== 1) {
         throw new DomainError('CANVAS_REVISION_CONFLICT', '画布已被其他修改更新，请刷新后重试', HttpStatus.CONFLICT, { expectedRevision: input.revision });
@@ -146,6 +172,33 @@ export class CanvasService {
 
   async saveDefault(userId: string, projectId: string, input: SaveCanvasInput) {
     return this.save(userId, projectId, input);
+  }
+
+  async reviewCandidate(userId: string, projectId: string, canvasId: string, input: ReviewCanvasCandidateInput): Promise<CanvasDto> {
+    return this.prisma.$transaction(async transaction => {
+      const canvas = await transaction.canvas.findFirst({ where: { id: canvasId, projectId, deletedAt: null, project: { userId, deletedAt: null } }, include: { project: true } });
+      if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
+      if (canvas.revision !== input.revision) throw new DomainError('CANVAS_REVISION_CONFLICT', '画布已更新，请核对最新候选后再次初审', HttpStatus.CONFLICT);
+      const graph = canvasGraphSchema.parse(canvas.graph);
+      const node = graph.nodes.find(item => item.id === input.nodeId);
+      if (!node || !['generate.image', 'generate.video'].includes(node.type)) throw new DomainError('MV_REVIEW_NODE_INVALID', '只能初审图片或视频节点');
+      const asset = await transaction.asset.findFirst({ where: { id: input.assetId, userId, status: 'READY', deletedAt: null, kind: node.type === 'generate.video' ? 'VIDEO' : 'IMAGE', sourceNodeRun: { nodeId: node.id, run: { canvasId, projectId, userId } } }, select: { id: true } });
+      if (!asset) throw new DomainError('MV_REVIEW_CANDIDATE_INVALID', '候选不属于本镜头或已不可用');
+      if (input.status !== 'rejected') node.selectedOutputAssetId = input.assetId;
+      delete node.mediaReview;
+      if (input.status !== 'selected') node.mediaReview = {
+        assetId: input.assetId, status: input.status, findings: [], note: input.note,
+        reviewedAt: new Date().toISOString(), graphHash: mvReviewHash(graph, node.id, canvas.project.productionContext, canvas.productionContext),
+      };
+      for (const other of graph.nodes) if (other.id !== node.id && other.mediaReview?.graphHash && other.mediaReview.graphHash !== mvReviewHash(graph, other.id, canvas.project.productionContext, canvas.productionContext)) delete other.mediaReview;
+      const changed = await transaction.canvas.updateMany({ where: { id: canvasId, revision: input.revision }, data: { graph: graph as Prisma.InputJsonValue, revision: { increment: 1 } } });
+      if (changed.count !== 1) throw new DomainError('CANVAS_REVISION_CONFLICT', '画布已更新，请重新初审', HttpStatus.CONFLICT);
+      await transaction.assetReference.deleteMany({ where: { canvasId, nodeId: node.id } });
+      const references = this.assetReferences(graph).filter(reference => reference.nodeId === node.id);
+      if (references.length) await transaction.assetReference.createMany({ data: references.map(reference => ({ ...reference, canvasId })) });
+      await transaction.auditLog.create({ data: { userId, action: 'MV_USER_REVIEW', entityType: 'Canvas', entityId: canvasId, data: input } });
+      return this.toDto(await transaction.canvas.findUniqueOrThrow({ where: { id: canvasId } }));
+    });
   }
 
   private async requireProject(userId: string, projectId: string) {
@@ -192,7 +245,7 @@ export class CanvasService {
         : node.type === 'generate.image' ? node.config.imageAssetIds
           : [];
       const resultAssets = node.resultSnapshot?.artifacts.flatMap((artifact) => artifact.assetId ? [artifact.assetId] : []) ?? [];
-      return uniq([...configured, ...resultAssets]).map((assetId) => ({ assetId, nodeId: node.id }));
+      return uniq([...configured, ...resultAssets, ...(node.selectedOutputAssetId ? [node.selectedOutputAssetId] : []), ...(node.type === 'generate.video' && node.config.audioSlice ? [node.config.audioSlice.assetId] : [])]).map((assetId) => ({ assetId, nodeId: node.id }));
     });
   }
 

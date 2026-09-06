@@ -1,10 +1,21 @@
 import { describe, expect, it } from 'vitest';
+import { serializeH3Sections } from '@uvb/contracts';
+import { mvSpecialistInstructions } from '../src/skills/mv-production-system-skill.js';
+import { scopeInputArtifacts, scopePromptAuthorInputs, selectAssignmentScope, PRODUCTION_TASK_MAX_CHARS } from '../src/agent-production/assignment-scope.js';
+import { DomainError } from '../src/common/domain-error.js';
 import {
   ProductionRoleProfileRegistry,
   type ProductionGenerationTargets,
+  type RolePromptContext,
 } from '../src/agent-production/roles/role-profile.registry.js';
 
 const registry = new ProductionRoleProfileRegistry();
+const promptEnvelope = {
+  planId: 'plan', sessionId: 'session', artifactVersion: 1, status: 'ACCEPTED' as const,
+  schemaVersion: 'prompt-package.v1' as const, authorRole: 'PROMPT_AUTHOR' as const, authorThreadId: 'author',
+  contentHash: 'a'.repeat(64), basedOn: [], createdAt: '2026-09-04T00:00:00.000Z',
+  acceptedAt: '2026-09-04T00:00:00.000Z', invalidatedAt: null, invalidationReason: null,
+};
 const story = {
   schemaVersion: 'story-plan.v1' as const,
   title: '夜班车', logline: '末班车司机发现唯一乘客来自未来。', durationMs: 30_000, aspectRatio: '9:16' as const,
@@ -77,6 +88,147 @@ const videoPrompt = {
 };
 
 describe('ProductionRoleProfileRegistry', () => {
+  it('defers image prose for video writing but retains exact video targets, image revision targets and read access', () => {
+    const image: RolePromptContext['inputArtifacts'][number] = { ...promptEnvelope, id: 'scene', kind: 'PROMPT_PACKAGE', status: 'INVALIDATED', contentHash: 'image-hash', content: { ...imagePrompt, shotId: null, scene: 'Exact image detail. '.repeat(1800) } };
+    const video = { id: 'video', kind: 'PROMPT_PACKAGE', contentHash: 'video-hash', content: videoPrompt } as RolePromptContext['inputArtifacts'][number];
+    const context: RolePromptContext = { role: 'PROMPT_AUTHOR', assignmentId: 'index', plan: { request: { originalPrompt: 'MV' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
+      inputArtifacts: [video], revisionSources: [image], scope: { shotIds: ['shot-1'], reviewArtifactIds: [], remainingShotIds: [] }, contextSummary: { focusedNodeIds: [], availableAssetFacts: [] }, generationTargets };
+    const original = JSON.stringify(context);
+    const prompt = registry.buildPrompt(context);
+    const index = JSON.parse(prompt.split('SCOPED_CONTEXT=')[1]!);
+    expect(index.inputArtifacts[0].content).toEqual(videoPrompt);
+    expect(index.revisionSources[0]).toMatchObject({ id: 'scene', status: 'INVALIDATED', contentHash: 'image-hash', excerpt: { readMore: { tool: 'production_read_artifact', arguments: { artifactId: 'scene' } } } });
+    expect(index.revisionSources[0].content).not.toHaveProperty('scene');
+    expect(prompt).not.toContain('Exact image detail.');
+    expect(JSON.stringify(context)).toBe(original);
+    const explicit = JSON.parse(registry.buildPrompt({ ...context, scope: { ...context.scope!, revisionArtifactIds: ['scene'] } }).split('SCOPED_CONTEXT=')[1]!);
+    expect(explicit.revisionSources[0].content).toEqual(image.content);
+    const referenceTask = JSON.parse(registry.buildPrompt({ ...context, scope: { ...context.scope!, promptTask: 'REFERENCE_IMAGES' } }).split('SCOPED_CONTEXT=')[1]!);
+    expect(referenceTask.revisionSources[0].content).toEqual(image.content);
+  });
+
+  it('provides measured author batches that cover every shot without dropping its action or image bindings', () => {
+    const ids = ['one', 'two', 'three', 'four'];
+    const image = { id: 'shared-image', kind: 'PROMPT_PACKAGE', contentHash: 'h', content: { ...imagePrompt, shotId: null, nodeStableKey: 'asset:location:shared-scene', references: [{ sourceKind: 'ASSET', sourceId: 'real-image', role: 'scene' }] } };
+    const edit = { id: 'edit', kind: 'EDIT_PLAN', content: { shots: ids.map((shotId, i) => ({ shotId, range: { startMs: i * 6000, endMs: (i + 1) * 6000 } })) } };
+    const artifacts = [image, edit, ...ids.map(id => ({ id: `shot-${id}`, kind: 'SHOT_PLAN', contentHash: id, content: { shotId: id, continuityKeys: ['shared-scene'], generationDurationMs: 6000, action: `${id}:` + 'Keep the complete precise action. '.repeat(250) } }))] as RolePromptContext['inputArtifacts'];
+    const context: RolePromptContext = { role: 'PROMPT_AUTHOR', assignmentId: 'capacity', plan: { request: { originalPrompt: 'MV' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'], scope: { shotIds: ids, reviewArtifactIds: [], remainingShotIds: [] }, inputArtifacts: artifacts, revisionSources: ids.map(id => ({ id: `old-${id}`, kind: 'PROMPT_PACKAGE', contentHash: id, content: { ...videoPrompt, shotId: id, authoredPrompt: 'Complete original video prose. '.repeat(750) } })) as RolePromptContext['inputArtifacts'], contextSummary: { focusedNodeIds: [], availableAssetFacts: [] }, generationTargets };
+    context.authorBatchArtifacts = { accepted: artifacts, revisionSources: context.revisionSources! };
+    let failure: DomainError | undefined;
+    try { registry.buildPrompt(context); } catch (error) { failure = error as DomainError; }
+    expect(failure?.code).toBe('PRODUCTION_ASSIGNMENT_CONTEXT_TOO_LARGE');
+    const recovery = (failure!.details as { recovery: { suggestedAssignments: Array<{ arguments: { shotIds: string[] }; contextCharacters: number }>; blockedShotIds: string[] } }).recovery;
+    expect(recovery.blockedShotIds).toEqual([]);
+    expect(recovery.suggestedAssignments.flatMap(batch => batch.arguments.shotIds)).toEqual(ids);
+    for (const batch of recovery.suggestedAssignments) {
+      const scope = selectAssignmentScope('PROMPT_AUTHOR', artifacts, [], { shotIds: batch.arguments.shotIds })!;
+      const inputArtifacts = scopePromptAuthorInputs(artifacts, scope);
+      const revisionSources = context.revisionSources!.filter(artifact => scope.shotIds.includes((artifact.content as { shotId: string }).shotId));
+      const prompt = registry.buildPrompt({ ...context, scope, inputArtifacts, revisionSources });
+      expect(prompt.length).toBe(batch.contextCharacters);
+      expect(prompt.length).toBeLessThan(PRODUCTION_TASK_MAX_CHARS);
+      const view = JSON.parse(prompt.split('SCOPED_CONTEXT=')[1]!);
+      expect(view).not.toHaveProperty('authorBatchArtifacts');
+      for (const id of scope.shotIds) expect(view.inputArtifacts.find((a: { id: string }) => a.id === `shot-${id}`).content).toEqual(artifacts.find(a => a.id === `shot-${id}`)!.content);
+      expect(prompt).toContain('real-image');
+      expect(view.revisionSources.map((artifact: { id: string }) => artifact.id)).toEqual(revisionSources.map(artifact => artifact.id));
+      for (const source of revisionSources) expect(view.revisionSources.find((artifact: { id: string }) => artifact.id === source.id).content).toEqual(source.content);
+    }
+  });
+
+  it('provides measured review batches with every target and shared image dependency intact', () => {
+    const artifacts = [
+      { id: 'story', kind: 'STORY', content: story },
+      { id: 'shared-image', kind: 'PROMPT_PACKAGE', content: { ...imagePrompt, shotId: null, nodeStableKey: 'shared-scene' } },
+      ...['one', 'two'].flatMap(id => {
+        const sections = { ...videoPrompt.sections, detailed_description: `${id}:` + 'Precise action and continuity. '.repeat(1300) };
+        return [
+          { id: `shot-${id}`, kind: 'SHOT_PLAN', content: { shotId: id, startState: 'sealed', endState: 'opened' } },
+          { id: `video-${id}`, kind: 'PROMPT_PACKAGE', content: { ...videoPrompt, shotId: id, sections, authoredPrompt: serializeH3Sections(sections), references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'shared-scene', role: 'scene' }] } },
+        ];
+      }),
+    ] as RolePromptContext['inputArtifacts'];
+    const ids = ['shot-one', 'shot-two', 'video-one', 'video-two'];
+    const context: RolePromptContext = {
+      role: 'CRITIC', assignmentId: 'capacity-review',
+      plan: { request: { originalPrompt: '制作 MV' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
+      scope: { shotIds: [], reviewArtifactIds: ids, remainingShotIds: [] }, inputArtifacts: artifacts,
+      contextSummary: { focusedNodeIds: [], availableAssetFacts: [] }, generationTargets,
+    };
+    const original = JSON.stringify(context);
+    let failure: DomainError | undefined;
+    try { registry.buildPrompt(context); } catch (error) { failure = error as DomainError; }
+    expect(failure?.code).toBe('PRODUCTION_ASSIGNMENT_CONTEXT_TOO_LARGE');
+    const recovery = (failure!.details as { recovery: { suggestedAssignments: Array<{ arguments: { role: 'CRITIC'; reviewArtifactIds: string[] }; contextCharacters: number }>; blockedArtifactIds: string[] } }).recovery;
+    expect(recovery.blockedArtifactIds).toEqual([]);
+    expect(recovery.suggestedAssignments.map(batch => batch.arguments.reviewArtifactIds)).toEqual([['shot-one', 'video-one'], ['shot-two', 'video-two']]);
+    for (const batch of recovery.suggestedAssignments) {
+      const scope = { ...context.scope!, reviewArtifactIds: batch.arguments.reviewArtifactIds };
+      const prompt = registry.buildPrompt({ ...context, scope, inputArtifacts: scopeInputArtifacts(artifacts, scope) });
+      expect(prompt.length).toBe(batch.contextCharacters);
+      expect(prompt.length).toBeLessThanOrEqual(PRODUCTION_TASK_MAX_CHARS);
+      const input = JSON.parse(prompt.split('SCOPED_CONTEXT=').at(-1)!).inputArtifacts;
+      expect(input.some((artifact: { id: string }) => artifact.id === 'shared-image')).toBe(true);
+      for (const id of batch.arguments.reviewArtifactIds) {
+        const source = artifacts.find(artifact => artifact.id === id)!;
+        const actual = input.find((artifact: { id: string }) => artifact.id === id).content;
+        if (source.kind === 'PROMPT_PACKAGE' && source.content.mediaType === 'VIDEO') expect(actual.sections).toEqual(source.content.sections);
+        else expect(actual).toEqual(source.content);
+      }
+    }
+    expect(JSON.stringify(context)).toBe(original);
+    expect(failure!.message).toContain('无需提高上限或等待程序修复');
+  });
+
+  it('identifies genuinely oversized single targets instead of suggesting the same failed review', () => {
+    const context: RolePromptContext = {
+      role: 'CRITIC', assignmentId: 'capacity-review',
+      plan: { request: { originalPrompt: '审核' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
+      scope: { shotIds: [], reviewArtifactIds: ['huge', 'small'], remainingShotIds: [] },
+      inputArtifacts: [
+        { ...promptEnvelope, id: 'huge', kind: 'PROMPT_PACKAGE', content: { ...imagePrompt, authoredPrompt: 'x'.repeat(PRODUCTION_TASK_MAX_CHARS) } },
+        { ...promptEnvelope, id: 'small', kind: 'PROMPT_PACKAGE', content: imagePrompt },
+      ],
+      contextSummary: { focusedNodeIds: [], availableAssetFacts: [] }, generationTargets,
+    };
+    expect(() => registry.buildPrompt(context)).toThrowError(expect.objectContaining({ details: expect.objectContaining({ recovery: {
+      suggestedAssignments: [{ arguments: { role: 'CRITIC', reviewArtifactIds: ['small'] }, contextCharacters: expect.any(Number) }],
+      blockedArtifactIds: ['huge'],
+    } }) }));
+  });
+
+  it('sends an identical revision draft once but retains distinct source versions in full', () => {
+    const artifact = { id: 'video-1', kind: 'PROMPT_PACKAGE', contentHash: 'h1', content: videoPrompt } as RolePromptContext['inputArtifacts'][number];
+    const context: RolePromptContext = {
+      role: 'PROMPT_AUTHOR', assignmentId: 'assignment-1',
+      plan: { id: 'plan-1', revision: 1, planHash: 'hash', request: { originalPrompt: '制作MV' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
+      inputArtifacts: [artifact], revisionSources: [structuredClone(artifact)],
+      contextSummary: { focusedNodeIds: [], availableAssetFacts: [] }, generationTargets,
+    };
+    const read = () => JSON.parse(registry.buildPrompt(context).split('SCOPED_CONTEXT=').at(-1)!);
+    const deduped = read();
+    expect(deduped.inputArtifacts).toEqual([]);
+    expect(deduped.revisionSources[0].content).toEqual(videoPrompt);
+    for (const source of [
+      { ...artifact, id: 'video-old' },
+      { ...artifact, contentHash: 'h2' },
+      { ...artifact, content: { ...videoPrompt, authoredPrompt: 'A distinct legacy draft.' } },
+    ]) {
+      context.revisionSources = [source as typeof artifact];
+      const retained = read();
+      expect(retained.inputArtifacts[0].content).toEqual(videoPrompt);
+      expect(retained.revisionSources[0].content).toEqual(source.content);
+    }
+  });
+
+  it('gives MV leaf roles scoped writing duties without the Director tool loop', () => {
+    const prompt = mvSpecialistInstructions('STORY_EDITOR');
+    expect(prompt).toContain('beat 不是最终剪辑镜头');
+    expect(prompt).not.toContain('必须先调用');
+    expect(prompt).not.toContain('mv_generate');
+    expect(prompt).not.toContain('{{{input}}}');
+    expect(mvSpecialistInstructions('PROMPT_AUTHOR')).toContain('由编译器分配 Subject/Picture/Audio 编号');
+  });
   it('parses a strict specialist artifact batch', () => {
     const output = registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: story }] }));
     expect(output).toMatchObject({ artifacts: [{ content: { title: '夜班车' } }] });
@@ -156,6 +308,9 @@ describe('ProductionRoleProfileRegistry', () => {
     expect(videoFields.modelId!.const).toBe('minimax_h3_lightx2v_v5_15s');
     expect(videoFields.aspectRatio!.const).toBe('16:9');
     expect(videoFields.resolution!.enum).toEqual(['480p', '768p']);
+    expect(videoFields.authoredPrompt).toBeUndefined();
+    expect(videoBranch.required).not.toContain('authoredPrompt');
+    expect(imageFields.authoredPrompt).toBeDefined();
   });
 
   it('rejects a schema-valid prompt package that changes the configured generation target', () => {
@@ -170,7 +325,7 @@ describe('ProductionRoleProfileRegistry', () => {
     }), generationTargets)).toHaveProperty('artifacts');
   });
 
-  it('losslessly lifts a misplaced video authoredPrompt out of H3 sections', () => {
+  it('derives video display text from the validated six sections, including legacy duplicated output', () => {
     const { authoredPrompt, ...videoWithoutAuthoredPrompt } = videoPrompt;
     const output = registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({
       artifacts: [{
@@ -181,7 +336,26 @@ describe('ProductionRoleProfileRegistry', () => {
       }],
     }), generationTargets) as { artifacts: Array<{ content: typeof videoPrompt }> };
 
-    expect(output.artifacts[0]!.content.authoredPrompt).toBe(authoredPrompt);
+    expect(output.artifacts[0]!.content.authoredPrompt).toBe(serializeH3Sections(videoPrompt.sections));
     expect(output.artifacts[0]!.content.sections).toEqual(videoPrompt.sections);
+    const sectionsOnly = registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({ artifacts: [{ content: videoWithoutAuthoredPrompt }] }), generationTargets) as { artifacts: Array<{ content: typeof videoPrompt }> };
+    expect(sectionsOnly.artifacts[0]!.content.authoredPrompt).toBe(serializeH3Sections(videoPrompt.sections));
+    const divergent = registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({ artifacts: [{ content: { ...videoPrompt, authoredPrompt: 'wrong fourth heading and missing sound sections' } }] }), generationTargets) as { artifacts: Array<{ content: typeof videoPrompt }> };
+    expect(divergent.artifacts[0]!.content.authoredPrompt).toBe(serializeH3Sections(videoPrompt.sections));
+    const { overall_soundscape: _sound, ...missingSound } = videoPrompt.sections;
+    expect(() => registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({ artifacts: [{ content: { ...videoPrompt, sections: missingSound } }] }), generationTargets)).toThrow('输出不符合');
+  });
+
+  it('accepts source markers but rejects premature media numbering during draft validation', () => {
+    const sections = { ...videoPrompt.sections, detailed_description: '{{ref:shot:shot-1:keyframe}} moves toward the door.' };
+    expect(registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({ artifacts: [{ content: { ...videoPrompt, sections } }] }), generationTargets)).toHaveProperty('artifacts');
+    for (const token of ['<Subject 1>', '<Subject1>', '<Picture 2>', '<Video 1>', '<Audio 1>', '{{node:fake}}']) {
+      expect(() => registry.parseOutput('PROMPT_AUTHOR', JSON.stringify({ artifacts: [{ content: {
+        ...videoPrompt, sections: { ...sections, detailed_description: `${token} moves toward the door.` },
+      } }] }), generationTargets)).toThrowError(expect.objectContaining({
+        code: 'PRODUCTION_PROMPT_BINDING_PRECOMPILED',
+        message: expect.stringContaining('artifacts.0.content.sections.detailed_description'),
+      }));
+    }
   });
 });

@@ -163,6 +163,26 @@ describe('CodexAgentRuntime', () => {
     await compaction;
   });
 
+  it('accepts an authoritative compacted item followed by idle without a redundant turn completion', async () => {
+    const client = fakeClient({ deferCompactionTurnCompletion: true });
+    const runtime = new CodexAgentRuntime({ withClient: (_u: string, op: (c: typeof client) => unknown) => op(client) } as never);
+    await runtime.startThread({ userId: 'u', modelId: 'gpt-6-astra', reasoningEffort: 'high', baseInstructions: 'Director.' });
+    const completed = runtime.compactThread('u', 'thread-1');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    client.emit('thread/status/changed', { threadId: 'thread-1', status: { type: 'idle' } });
+    await completed;
+  });
+
+  it('propagates a terminal compaction error immediately instead of waiting for the timeout', async () => {
+    const client = fakeClient({ deferCompactionTurnCompletion: true });
+    const runtime = new CodexAgentRuntime({ withClient: (_u: string, op: (c: typeof client) => unknown) => op(client) } as never);
+    await runtime.startThread({ userId: 'u', modelId: 'gpt-6-astra', reasoningEffort: 'high', baseInstructions: 'Director.' });
+    const completed = runtime.compactThread('u', 'thread-1');
+    const rejected = expect(completed).rejects.toThrow('provider unavailable');
+    client.emit('error', { threadId: 'thread-1', willRetry: false, error: { message: 'provider unavailable' } });
+    await rejected;
+  });
+
   it('keeps a Responses provider profile bound to its thread for later turns', async () => {
     const client = fakeClient();
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
@@ -457,7 +477,7 @@ describe('CodexAgentRuntime', () => {
     });
   });
 
-  it('gives an app-owned production leaf no-tool instructions and blocks root-level collaboration', async () => {
+  it('gives an app-owned production leaf scoped-tool instructions and blocks root-level collaboration', async () => {
     const client = fakeClient();
     const manager = { withClient: vi.fn((_userId: string, operation: (value: typeof client) => unknown) => operation(client)) };
     const runtime = new CodexAgentRuntime(manager as never);
@@ -479,7 +499,7 @@ describe('CodexAgentRuntime', () => {
     await runtime.flushCollaborationEvents('user-1', threadId);
 
     expect(client.request).toHaveBeenNthCalledWith(1, 'thread/start', expect.objectContaining({
-      developerInstructions: expect.stringContaining('Do not call any tool or collaboration action'),
+      developerInstructions: expect.stringContaining('Use only the explicitly supplied specialist dynamic tools'),
     }), 30_000);
     expect(client.request).toHaveBeenCalledWith('turn/interrupt', { threadId, turnId: 'leaf-turn-1' });
     expect(events).toContainEqual(expect.objectContaining({

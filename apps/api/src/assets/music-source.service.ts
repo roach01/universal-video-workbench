@@ -1,0 +1,45 @@
+import { Injectable, HttpStatus } from '@nestjs/common';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { AssetsService } from './assets.service.js';
+import { MediaProcessingService } from './media-processing.service.js';
+import { DomainError } from '../common/domain-error.js';
+
+@Injectable()
+export class MusicSourceService {
+  constructor(private readonly prisma: PrismaService, private readonly assets: AssetsService, private readonly media: MediaProcessingService) {}
+  async search(query: string) {
+    const url = new URL('https://music.163.com/api/search/get/web');
+    url.searchParams.set('s', query); url.searchParams.set('type', '1'); url.searchParams.set('limit', '12');
+    const response = await fetch(url, { headers: { Referer: 'https://music.163.com/' }, signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) throw new DomainError('MUSIC_SEARCH_FAILED', '歌曲检索暂时不可用');
+    const body = await response.json() as { result?: { songs?: Array<{ id: number; name: string; duration: number; artists?: Array<{ name: string }>; album?: { name?: string } }> } };
+    return (body.result?.songs ?? []).map((song) => ({ provider: 'netease', id: String(song.id), title: song.name, artist: song.artists?.map((a) => a.name).join(' / ') ?? '', album: song.album?.name ?? '', durationMs: song.duration, sourceUrl: `https://music.163.com/#/song?id=${song.id}`, audioAvailability: 'unverified' }));
+  }
+  async import(userId: string, projectId: string, songId: string, title: string, expectedDurationMs: number) {
+    if (!/^\d+$/.test(songId)) throw new DomainError('MUSIC_ID_INVALID', '歌曲编号无效');
+    if (!await this.prisma.project.findFirst({ where: { id: projectId, userId, deletedAt: null }, select: { id: true } })) throw new DomainError('PROJECT_NOT_FOUND', '项目不存在', HttpStatus.NOT_FOUND);
+    let url = new URL(`https://music.163.com/song/media/outer/url?id=${songId}.mp3`);
+    let response: Response | undefined;
+    for (let hop = 0; hop < 5; hop++) {
+      if (!['http:', 'https:'].includes(url.protocol) || !(url.hostname === 'music.163.com' || url.hostname.endsWith('.music.126.net')) || url.username || url.password) throw new DomainError('MUSIC_SOURCE_INVALID', '歌曲来源跳转到了不支持的地址');
+      response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+      if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { await response.body?.cancel(); url = new URL(response.headers.get('location')!, url); continue; }
+      break;
+    }
+    if (!response?.ok || !response.headers.get('content-type')?.startsWith('audio/')) { await response?.body?.cancel(); throw new DomainError('MUSIC_AUDIO_UNAVAILABLE', '该版本没有可下载的完整音频，请选择其他版本或导入原曲文件'); }
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uvb-song-'));
+    try {
+      const chunks: Uint8Array[] = []; let size = 0;
+      if (!response.body) throw new DomainError('MUSIC_AUDIO_UNAVAILABLE', '歌曲下载为空');
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) { size += chunk.length; if (size > 30 * 1024 * 1024) throw new DomainError('MUSIC_AUDIO_TOO_LARGE', '歌曲文件超过 30 MB'); chunks.push(chunk); }
+      const filePath = path.join(directory, 'source.mp3'); await fs.writeFile(filePath, Buffer.concat(chunks));
+      const asset = await this.assets.storeGeneratedFile({ userId, projectId, name: `${title}.mp3`, mimeType: 'audio/mpeg', filePath, metadata: { musicSource: { provider: 'netease', songId, sourceUrl: `https://music.163.com/#/song?id=${songId}`, expectedDurationMs, importedAt: new Date().toISOString() } } });
+      const probe = await this.media.inspect(userId, asset.id);
+      if (Math.abs(probe.durationMs - expectedDurationMs) > 2000) { await this.prisma.asset.update({ where: { id: asset.id }, data: { status: 'FAILED', failureReason: '音频与候选时长不符，可能是试听或不同版本' } }); throw new DomainError('MUSIC_VERSION_MISMATCH', '音频与候选时长不符，未采纳为原曲'); }
+      return { assetId: asset.id, ...probe, ...(await this.assets.createAccessUrl(userId, asset.id)) };
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  }
+}

@@ -1,4 +1,7 @@
+export * from './production-summary.js';
 import { z } from 'zod';
+import { audioSliceSpecSchema, mvShotSchema, mediaReviewSchema, parseH3Sections, serializeH3Sections, videoFrameSourceSchema } from './mv.js';
+export * from './mv.js';
 import { productionGateIssueSchema, productionGateResultSchema, productionHashSchema } from './production-plan.js';
 
 export * from './canonical-json.js';
@@ -245,7 +248,10 @@ export const productionCharacterProfileSchema = z.object({
 }).strict();
 export type ProductionCharacterProfile = z.infer<typeof productionCharacterProfileSchema>;
 
+const mvExecutionSchema = z.object({ enabled: z.boolean(), maxVideoSeconds: z.number().int().min(0).max(7200), maxImageCount: z.number().int().min(0).max(500) }).strict();
 const projectProductionContextObjectSchema = z.object({
+  mvExecution: mvExecutionSchema.optional(),
+  mvReviewMode: z.enum(['manual', 'agent']).optional(),
   visualStyle: productionText,
   cameraLanguage: productionText,
   audioBaseline: productionText,
@@ -261,6 +267,8 @@ export const projectProductionContextSchema = projectProductionContextObjectSche
   }
 });
 export const projectProductionContextPatchSchema = z.object({
+  mvExecution: mvExecutionSchema.optional(),
+  mvReviewMode: z.enum(['manual', 'agent']).optional(),
   visualStyle: productionTextInput.optional(),
   cameraLanguage: productionTextInput.optional(),
   audioBaseline: productionTextInput.optional(),
@@ -407,6 +415,8 @@ const baseNode = {
   name: z.string().min(1).max(120),
   nameMode: canvasNodeNameModeSchema.optional(),
   resultSnapshot: canvasNodeResultSnapshotSchema.optional(),
+  selectedOutputAssetId: idSchema.optional(),
+  mediaReview: mediaReviewSchema.optional(),
   position: positionSchema,
   width: z.number().min(200).optional(),
   height: z.number().min(96).optional(),
@@ -422,7 +432,7 @@ const imageAnalysisSchema = z.object({
 
 export const canvasNodeSchema = z.discriminatedUnion('type', [
   z.object({ ...baseNode, type: z.literal('input.text'), config: z.object({ text: z.string().max(20_000), content: richTextContentSchema.optional() }) }),
-  z.object({ ...baseNode, type: z.literal('asset.reference'), config: z.object({ assetIds: z.array(z.string()).max(16), content: richTextContentSchema.optional(), imageAnalysis: imageAnalysisSchema.optional() }) }),
+  z.object({ ...baseNode, type: z.literal('asset.reference'), config: z.object({ assetIds: z.array(z.string()).max(16), videoFrame: videoFrameSourceSchema.optional(), mediaRole: z.enum(['master-audio']).optional(), content: richTextContentSchema.optional(), imageAnalysis: imageAnalysisSchema.optional() }) }),
   z.object({
     ...baseNode,
     type: z.literal('optimize.prompt'),
@@ -489,6 +499,9 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
       generationCount: mediaGenerationCountSchema.optional(),
+      audioSlice: audioSliceSpecSchema.optional(),
+      mv: mvShotSchema.optional(),
+      productionCompilation: z.object({ authoredPrompt: z.string(), compiledPrompt: z.string() }).optional(),
       editMapping: z.object({
         timelineStartMs: z.number().int().nonnegative(),
         timelineEndMs: z.number().int().positive(),
@@ -711,105 +724,12 @@ function productionPromptLines(
   return lines;
 }
 
-const minimaxH3SectionNames = [
-  'subject_definitions',
-  'summary',
-  'retention_analysis',
-  'detailed_description',
-  'overall_soundscape',
-  'non_diegetic_music',
-] as const;
-type MinimaxH3SectionName = typeof minimaxH3SectionNames[number];
-const externalMasterMusicPattern = /发行版|原曲|原版|(?:音乐|歌曲|音频)母版|后期导入|用户(?:提供|指定|上传).{0,32}(?:歌曲|音乐|音频|音轨)|user[- ]specified|provided\s+(?:song|music|audio|track)|uploaded\s+(?:song|music|audio|track)|original\s+track|master\s+(?:song|music|audio|track)/i;
-
-function parseMinimaxH3Sections(prompt: string): Record<MinimaxH3SectionName, string> | null {
-  const heading = new RegExp(`^[ \\t]*(${minimaxH3SectionNames.join('|')})[ \\t]*:[ \\t]*$`, 'gim');
-  const matches = [...prompt.matchAll(heading)];
-  if (matches.length !== minimaxH3SectionNames.length) return null;
-  if (matches.some((match, index) => match[1]?.toLowerCase() !== minimaxH3SectionNames[index])) return null;
-  const preamble = prompt.slice(0, matches[0]?.index ?? 0).trim();
-  const sections = {} as Record<MinimaxH3SectionName, string>;
-  for (const [index, match] of matches.entries()) {
-    const name = minimaxH3SectionNames[index]!;
-    const start = (match.index ?? 0) + match[0].length;
-    const end = matches[index + 1]?.index ?? prompt.length;
-    sections[name] = prompt.slice(start, end).trim();
-  }
-  if (preamble) sections.retention_analysis = `Authored non-temporal constraints:\n${preamble}\n${sections.retention_analysis}`.trim();
-  return sections;
-}
-
-function productionConstraintBlock(title: string, lines: string[]): string {
-  return lines.length ? `${title}\n${lines.map((line) => `- ${line}`).join('\n')}` : '';
-}
-
-function compileMinimaxH3ProductionPrompt(
-  node: Extract<CanvasNode, { type: 'generate.video' }>,
-  resolved: ReturnType<typeof resolveNodeProductionContext>,
-  authoredPrompt: string,
-  hasAudioReference: boolean,
-): string | null {
-  const sections = parseMinimaxH3Sections(authoredPrompt);
-  if (!sections) return null;
-  const project = resolved.effective.project;
-  const scene = resolved.effective.scene;
-  const variables = resolved.effective.variables;
-  const location = resolved.effective.location;
-  const autoDlCapability = node.config.provider === 'autodl' && node.config.autoDlModel
-    ? AUTO_DL_MODEL_CAPABILITIES[node.config.autoDlModel]
-    : undefined;
-  const masterMusicHandledInPost = node.config.provider === 'autodl'
-    && externalMasterMusicPattern.test(`${project.audioBaseline}\n${sections.non_diegetic_music}`)
-    && (!autoDlCapability || autoDlCapability.maxAudio === 0 || !hasAudioReference);
-  const retention = productionConstraintBlock('Production continuity constraints:', [
-    populated(project.visualStyle) ? `Visual style: ${project.visualStyle}` : '',
-    populated(project.qualityRules) ? `Quality rules: ${project.qualityRules}` : '',
-    populated(project.negativePrompt) ? `Forbidden elements: ${project.negativePrompt}` : '',
-    ...resolved.effective.characters.map((character) => [
-      `Character lock — ${character.name}`,
-      populated(character.visualDescription) ? `appearance: ${character.visualDescription}` : '',
-      populated(character.behaviorProfile) ? `behavior: ${character.behaviorProfile}` : '',
-      populated(character.voiceProfile) ? `voice: ${character.voiceProfile}` : '',
-    ].filter(Boolean).join('; ')),
-    'Non-style reference images preserve only their assigned identity, object, scene, or composition facts; they do not transfer source-image style.',
-  ].filter(Boolean));
-  const detailed = productionConstraintBlock('Production constraints (apply throughout; do not stage them as extra events):', [
-    `Duration: ${node.config.durationSeconds} seconds total; fit the described beats inside this exact duration.`,
-    location ? `Selected location: ${location.name} — ${location.location}` : '',
-    populated(scene.geo) ? `Spatial geometry: ${scene.geo}` : '',
-    populated(scene.lighting) ? `Lighting: ${scene.lighting}` : '',
-    populated(scene.axis) ? `Screen direction and axis: ${scene.axis}` : '',
-    populated(project.cameraLanguage) ? `Camera-language baseline: ${project.cameraLanguage}` : '',
-    populated(variables.purpose) ? `Shot purpose: ${variables.purpose}` : '',
-    populated(variables.characterStates) ? `Character state: ${variables.characterStates}` : '',
-    populated(variables.firstFrameBlocking) ? `Initial state and blocking: ${variables.firstFrameBlocking}` : '',
-    populated(variables.timing) ? `Timeline and beat budget: ${variables.timing}` : '',
-    populated(variables.action) ? `Action: ${variables.action}` : '',
-    populated(variables.camera) ? `Camera: ${variables.camera}` : '',
-    populated(variables.performance) ? `Performance: ${variables.performance}` : '',
-    populated(variables.dialogue) ? `Dialogue: ${variables.dialogue}` : '',
-    'Start directly in the selected location and initial action state. Do not add an establishing prelude, travel shot, montage, cutaway, or transition from another location.',
-    'Reference pictures are identity, scene, prop, or composition references only; they do not prescribe an opening action or a motion path.',
-    'Follow the authored shot structure exactly. Keep one motivated primary camera move per shot; do not add unplanned cuts, and do not force a continuous take when authored time blocks specify motivated cuts.',
-    'Complete only the authored action chain, then keep the final state stable for roughly the last 0.5 seconds.',
-  ].filter(Boolean));
-  const sound = productionConstraintBlock('Inherited sound constraints:', [
-    masterMusicHandledInPost
-      ? 'Audio baseline: The master music will be added in post-production; generate only the authored low-level diegetic sounds and do not generate music or singing.'
-      : populated(project.audioBaseline) ? `Audio baseline: ${project.audioBaseline}` : '',
-    populated(scene.ambience) ? `Location ambience: ${scene.ambience}` : '',
-    populated(variables.audio) ? `Shot audio: ${variables.audio}` : '',
-  ].filter(Boolean));
-  const prepend = (block: string, current: string) => [block, current].filter(Boolean).join('\n');
-  return minimaxH3SectionNames.map((name) => {
-    const content = name === 'retention_analysis' ? prepend(retention, sections[name])
-      : name === 'detailed_description' ? prepend(detailed, sections[name])
-        : name === 'overall_soundscape' ? prepend(sound, sections[name])
-          : name === 'non_diegetic_music' && masterMusicHandledInPost
-            ? 'N/A — The master music will be added in post-production; do not generate music or singing.'
-            : sections[name];
-    return `${name}:\n${content}`.trimEnd();
-  }).join('\n\n');
+/** Final H3 sections are already authored against resolved production context.
+ * Never append raw project rules here: global casts and Chinese planning notes can
+ * contradict the shot or alter its audio after review. Context stays in metadata. */
+function compileMinimaxH3ProductionPrompt(authoredPrompt: string): string | null {
+  const sections = parseH3Sections(authoredPrompt);
+  return sections ? serializeH3Sections(sections) : null;
 }
 
 function uniqueUpstreamLocationId(
@@ -856,18 +776,16 @@ export function compileCanvasProductionContext(input: {
       ...(!sceneAnchor && group?.productionContext ? { group: group.productionContext } : {}),
       ...(effectiveNodeContext ? { node: effectiveNodeContext } : {}),
     });
-    const authoredPrompt = node.config.content?.template ?? node.config.prompt;
+    const currentPrompt = node.config.content?.template ?? node.config.prompt;
+    const prior = node.type === 'generate.video' ? node.config.productionCompilation : undefined;
+    const authoredPrompt = prior?.compiledPrompt === currentPrompt ? prior.authoredPrompt : currentPrompt;
     const inherited = productionPromptLines(node, resolved);
-    const structuredH3Prompt = node.type === 'generate.video' && inherited.length
+    const structuredH3Prompt = node.type === 'generate.video'
       && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3')
-      ? compileMinimaxH3ProductionPrompt(
-        node,
-        resolved,
-        authoredPrompt,
-        graph.edges.some((edge) => edge.target === node.id && edge.referenceRole === 'audio'),
-      )
+      ? compileMinimaxH3ProductionPrompt(authoredPrompt)
       : null;
-    const prompt = structuredH3Prompt ?? (inherited.length
+    const isH3 = node.type === 'generate.video' && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3');
+    const prompt = structuredH3Prompt ?? (inherited.length && !isH3
       ? `${inherited.join('\n')}\n\n节点局部指令：\n${authoredPrompt}`.trim()
       : authoredPrompt);
     nodes[node.id] = { authoredPrompt, prompt, ...resolved };
@@ -876,6 +794,7 @@ export function compileCanvasProductionContext(input: {
       config: {
         ...node.config,
         prompt,
+        ...(node.type === 'generate.video' ? { productionCompilation: { authoredPrompt, compiledPrompt: prompt } } : {}),
         ...(node.config.content ? { content: { ...node.config.content, template: prompt } } : {}),
       },
     });
@@ -976,6 +895,9 @@ export const canvasMutationBatchSchema = z.object({
   operations: z.array(canvasMutationOperationSchema).min(1).max(12),
 }).strict();
 
+export const productionPilotShotIdsSchema = z.array(z.string().trim().min(1).max(128)).min(1).max(3)
+  .refine(ids => new Set(ids).size === ids.length, '试拍镜头不得重复');
+
 export const canvasMutationPlanV1Schema = z.object({
   schemaVersion: z.literal('canvas-mutation-plan.v1'),
   planId: idSchema,
@@ -1006,6 +928,8 @@ export const canvasMutationPlanV1Schema = z.object({
       sourceEndMs: z.number().int().positive(),
     }).strict()).max(256).default([]),
     destructive: z.boolean(),
+    pilotShotIds: productionPilotShotIdsSchema.optional(),
+    referenceOnly: z.boolean().optional(),
   }).strict(),
 }).strict();
 export type CanvasMutationPlanV1 = z.infer<typeof canvasMutationPlanV1Schema>;
@@ -1166,6 +1090,7 @@ function rewriteCanvasNodeReferences(node: CanvasNode, idMap: Readonly<Record<st
     ? value.replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => `{{node:${resolveId(nodeId)}}}`)
     : value;
   const config = { ...node.config } as Record<string, unknown>;
+  if (node.type === 'asset.reference' && node.config.videoFrame) config.videoFrame = { ...node.config.videoFrame, sourceNodeId: resolveId(node.config.videoFrame.sourceNodeId) };
   for (const key of ['text', 'prompt', 'input']) {
     if (key in config) config[key] = rewriteTokens(config[key]);
   }
@@ -1247,7 +1172,7 @@ function canvasNodeReferenceIds(node: CanvasNode): string[] {
   const mentionIds = Array.isArray(content?.mentions)
     ? content.mentions.filter((value): value is string => typeof value === 'string')
     : [];
-  return [...new Set([...mentionIds, ...tokenIds])];
+  return [...new Set([...mentionIds, ...tokenIds, ...(node.type === 'asset.reference' && node.config.videoFrame ? [node.config.videoFrame.sourceNodeId] : [])])];
 }
 
 function inferredCanvasReferenceRole(source: CanvasNode, target: CanvasNode): PromptReferenceRole | undefined {
@@ -1645,23 +1570,23 @@ export type AgentQuestionPurpose = z.infer<typeof agentQuestionPurposeSchema>;
 export const agentStoryProposalSchema = z.object({
   title: z.string().trim().min(1).max(120),
   logline: z.string().trim().min(1).max(1_000),
-  durationSeconds: z.number().int().min(5).max(3_600),
+  durationSeconds: z.number().min(5).max(3_600).multipleOf(0.001),
   aspectRatio: videoAspectRatioSchema,
   characters: z.array(z.object({
     name: z.string().trim().min(1).max(80),
     role: z.string().trim().min(1).max(120),
-    goal: z.string().trim().min(1).max(500),
+    goal: z.string().trim().min(1).max(1_000),
   }).strict()).min(1).max(24),
   conflict: z.string().trim().min(1).max(1_000),
   stakes: z.string().trim().min(1).max(1_000),
   beats: z.array(z.object({
     timecode: z.string().trim().min(1).max(40),
     action: z.string().trim().min(1).max(1_000),
-    purpose: z.string().trim().min(1).max(500),
-  }).strict()).min(3).max(48),
+    purpose: z.string().trim().min(1).max(1_000),
+  }).strict()).min(3).max(96),
   ending: z.string().trim().min(1).max(1_000),
-  dialogueNotes: z.string().trim().min(1).max(1_000),
-  productionNotes: z.array(z.string().trim().min(1).max(500)).max(24),
+  dialogueNotes: z.string().trim().max(4_000),
+  productionNotes: z.array(z.string().trim().min(1).max(2_100)).max(51),
 }).strict();
 export type AgentStoryProposal = z.infer<typeof agentStoryProposalSchema>;
 
@@ -1669,10 +1594,14 @@ const validateStoryApprovalQuestion = (
   value: {
     purpose?: AgentQuestionPurpose | undefined;
     proposal?: AgentStoryProposal | undefined;
+    storyArtifactId?: string | undefined;
     options: Array<{ action?: 'answer' | 'approve' | 'revise' | undefined }>;
   },
   context: z.RefinementCtx,
 ): void => {
+  if (value.storyArtifactId && (value.purpose !== 'story-approval' || value.proposal)) {
+    context.addIssue({ code: 'custom', path: ['storyArtifactId'], message: '原稿确认仅用于 story-approval，且不能同时提供改写 proposal' });
+  }
   if (value.purpose === 'lyrics-lookup') {
     if (!value.options.some((option) => option.action === 'approve')) {
       context.addIssue({ code: 'custom', path: ['options'], message: '联网歌词检索确认必须提供同意检索选项' });
@@ -1692,7 +1621,7 @@ const validateStoryApprovalQuestion = (
     return;
   }
   if (value.purpose !== 'story-approval') return;
-  if (!value.proposal) {
+  if (!value.proposal && !value.storyArtifactId) {
     context.addIssue({ code: 'custom', path: ['proposal'], message: '故事确认问题必须包含完整故事方案' });
   }
   if (!value.options.some((option) => option.action === 'approve')) {
@@ -1708,6 +1637,7 @@ export const agentQuestionDraftSchema = z.object({
   header: z.string().trim().min(1).max(40),
   question: z.string().trim().min(1).max(1_000),
   proposal: agentStoryProposalSchema.optional(),
+  storyArtifactId: idSchema.optional(),
   options: z.array(agentQuestionOptionContentSchema).min(1).max(4),
 }).strict().superRefine(validateStoryApprovalQuestion);
 export type AgentQuestionDraft = z.infer<typeof agentQuestionDraftSchema>;
@@ -1756,11 +1686,12 @@ export const agentSessionSchema = z.object({
 export type AgentSessionDto = z.infer<typeof agentSessionSchema>;
 
 export const agentEventTypeSchema = z.enum([
+  'assets.discovered',
   'session.status', 'session.title', 'agent.started', 'agent.completed', 'agent.failed', 'agent.progress', 'agent.text.delta', 'agent.message',
   'agent.question', 'agent.usage', 'user.answer',
   'tool.started', 'tool.completed', 'tool.failed', 'canvas.operations', 'production.updated',
   'production.routing.completed', 'production.role.started', 'production.role.completed', 'production.role.failed',
-  'production.artifact.accepted', 'production.artifact.rejected', 'production.artifact.invalidated',
+  'production.artifact.accepted', 'production.artifact.rejected', 'production.artifact.invalidated', 'production.artifact.revalidated',
   'production.review.completed', 'production.gate.failed', 'production.gate.passed',
   'production.preview.ready', 'production.commit.started', 'production.commit.completed', 'production.commit.failed',
   'warning', 'error',
@@ -1900,6 +1831,13 @@ export const runStatusSchema = z.enum(['QUEUED', 'RUNNING', 'PAUSED', 'SUCCEEDED
 export const nodeRunStatusSchema = z.enum(['WAITING', 'SUBMITTING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW', 'CANCELLED']);
 export const artifactKindSchema = canvasResultArtifactKindSchema;
 
+export const mediaDrawProgressSchema = z.object({
+  completed: z.number().int().nonnegative(),
+  requested: z.number().int().positive(),
+  remaining: z.number().int().nonnegative(),
+});
+export type MediaDrawProgress = z.infer<typeof mediaDrawProgressSchema>;
+
 export const runDiagnosticSchema = z.object({
   reason: z.string(),
   suggestion: z.string(),
@@ -1947,6 +1885,14 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_INPUT_BINDING_FAILED: { suggestion: '检查视频节点的直接上游连接及工作流动态输入原型，然后重新运行。', retryable: true },
     COMFYUI_INPUT_UPLOAD_FAILED: { suggestion: '根据返回文字检查上传接口、工作流输入、文件大小和 ComfyUI 存储权限。', retryable: true },
     COMFYUI_OUTPUT_DOWNLOAD_FAILED: { suggestion: '检查 ComfyUI 输出文件是否存在、下载接口是否可达，然后重试。', retryable: true },
+    H3_PROMPT_AUDIT_FAILED: { suggestion: '修正最终提示词格式、主体引用或音频区间后发起新运行；不会提交当前无效输入。', retryable: false },
+    H3_SEMANTIC_REVIEW_FAILED: { suggestion: '按独立审核指出的问题修改分镜或提示词，再发起新运行。', retryable: false },
+    REFERENCE_SELECTION_REQUIRED: { suggestion: '采纳一张参考候选，再发起视频生成。', retryable: false },
+    AUDIO_RANGE_INVALID: { suggestion: '重新选择原曲范围内 2–15 秒的音频片段。', retryable: false },
+    AUDIO_TAKE_DURATION_MISMATCH: { suggestion: '音频选区必须覆盖完整生成母片时长。', retryable: false },
+    ASTRA_HIGH_UNAVAILABLE: { suggestion: '刷新授权账号模型列表，确认 Astra high 可用后继续。', retryable: false },
+    MINIMAX_H3_REFERENCE_BINDING_INVALID: { suggestion: '修正视频节点提示词中的 <Picture N> 标记或直接上游参考图连接，然后从该节点发起一次新运行；原运行快照不会吸收画布修改。', retryable: false },
+    MV_REFERENCE_REVIEW_REQUIRED: { suggestion: '先对所引用的生成图片执行实际审片并采纳，或修正引用后重新运行视频节点；直接重试不会改变旧运行中的素材及审片状态。', retryable: false },
     ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
     R2_REQUEST_FAILED: { suggestion: '根据 R2 返回文字检查 Endpoint、Bucket、对象权限、凭据和后端网络。', retryable: true },
     SKILL_GIT_INSTALL_FAILED: { suggestion: '根据错误文字检查 Git 地址、仓库权限、DNS、代理和后端网络。', retryable: true },
@@ -1998,6 +1944,7 @@ export const nodeRunSchema = z.object({
   errorCategory: z.string().nullable(),
   errorMessage: z.string().nullable(),
   diagnostic: runDiagnosticSchema.nullable(),
+  mediaProgress: mediaDrawProgressSchema.nullable().optional(),
   startedAt: z.string().nullable(),
   finishedAt: z.string().nullable(),
   updatedAt: z.string(),
@@ -2026,6 +1973,7 @@ export type RunDetailDto = z.infer<typeof runDetailSchema>;
 
 export const nodeRuntimeSchema = nodeRunSchema.extend({
   artifacts: z.array(runArtifactSchema),
+  candidateAssetIds: z.array(idSchema).optional(),
 });
 export type NodeRuntimeDto = z.infer<typeof nodeRuntimeSchema>;
 

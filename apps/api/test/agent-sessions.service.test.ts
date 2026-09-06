@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyCanvasOperationBatch, type CanvasGraph } from '@uvb/contracts';
 import { productionCommitToolInputSchema } from '../src/agent-production/production-orchestration.service.js';
 import { AgentSessionsService, canvasWorkflowKind } from '../src/agent-sessions/agent-sessions.service.js';
+import { hashProductionValue } from '../src/agent-production/production-hash.js';
 
 const storyProposal = {
   title: '神秘快递',
@@ -31,6 +32,101 @@ afterEach(() => {
 });
 
 describe('AgentSessionsService', () => {
+  it('exposes a layout-only tool in production mode without allowing content mutations', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined), applyOperations: vi.fn().mockResolvedValue({ revision: 7, applied: true, operations: [] }) };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never);
+    const internal = service as unknown as { handleDirectorTool: (...args: unknown[]) => Promise<unknown>; directorTools: (...args: unknown[]) => { type: string; name: string; tools?: { name: string }[] }[] };
+    const control = { productionPlanMode: 'on', productionPlan: { routing: { profile: 'MULTI_SHOT' } }, workflowKind: 'music-video', lyricsLookupRequired: true, lyricsLookupAttempted: false };
+    const binding = { userId: 'owner', sessionId: 'session', threadId: 'director', lease: 3 };
+    const call = (name: string, args: unknown) => internal.handleDirectorTool(binding, name, args, { threadId: 'director', callId: 'layout' }, control);
+    await expect(call('canvas.layout', { requestId: 'layout-1' })).resolves.toMatchObject({ revision: 7 });
+    expect(store.applyOperations).toHaveBeenCalledWith(binding, { requestId: 'layout-1', operations: [{ type: 'canvas.layout', direction: 'RIGHT', origin: { x: 80, y: 80 }, layerGap: 360, nodeGap: 220 }] });
+    await expect(call('canvas.layout', { requestId: 'layout-2', operations: [{ type: 'node.delete', nodeId: 'paid-video' }] })).rejects.toThrow();
+    await expect(call('canvas.apply', { requestId: 'edit', operations: [] })).rejects.toThrow();
+    expect(store.applyOperations).toHaveBeenCalledTimes(1);
+    const flat = internal.directorTools('responses', false, control.productionPlan);
+    expect(flat.some(tool => tool.name === 'canvas_layout')).toBe(true);
+    expect(flat.some(tool => tool.name === 'canvas_apply')).toBe(false);
+    const namespaced = internal.directorTools('codex', false, control.productionPlan).find(tool => tool.name === 'canvas')!;
+    expect(namespaced.tools?.some(tool => tool.name === 'layout')).toBe(true);
+    expect(namespaced.tools?.some(tool => tool.name === 'apply')).toBe(false);
+  });
+
+  it('checkpoints named searches and caps oversized search requests without granting broad library results', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const asset = { id: 'original', originalName: '小伟1.png', kind: 'IMAGE', mimeType: 'image/png', size: 100, metadata: null, createdAt: new Date() };
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([asset]) } };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, prisma as never);
+    const internal = service as unknown as { handleDirectorTool: (...args: unknown[]) => Promise<unknown> };
+    const control = { warnings: [], focusMode: false, focusNodeIds: new Set(), discoveredAssetIds: new Set<string>() };
+    const call = (args: unknown) => internal.handleDirectorTool({ userId: 'owner', sessionId: 'session', threadId: 'director', lease: 1 }, 'assets.search', args, { threadId: 'director', callId: 'search' }, control);
+    await call({ kind: 'image', limit: 30 });
+    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 20 }));
+    expect(control.discoveredAssetIds.size).toBe(0);
+    await call({ query: '小伟', kind: 'image', limit: 30 });
+    expect([...control.discoveredAssetIds]).toEqual(['original']);
+    expect(store.appendSessionEvent).toHaveBeenCalledWith('owner', 'session', 1, 'assets.discovered', { assetIds: ['original'] });
+    await call({ query: '小伟', kind: 'image', limit: 20 });
+    expect(store.appendSessionEvent.mock.calls.filter(call => call[3] === 'assets.discovered')).toHaveLength(1);
+    await expect(call({ limit: -1 })).rejects.toThrow();
+    await expect(call({ limit: 20.5 })).rejects.toThrow();
+  });
+  it('persists an exact server-rendered story card from an artifact without treating creation as approval', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const proposal = { ...storyProposal, durationSeconds: 217.574 };
+    const production = { storyApprovalProposal: vi.fn().mockResolvedValue(proposal), assertStoryApprovalReady: vi.fn().mockResolvedValue({ id: 'story-1' }) };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, {} as never, undefined, production as never);
+    const internal = service as unknown as { handleDirectorTool: (...args: unknown[]) => Promise<unknown> };
+    const control = { warnings: [], focusMode: false, focusNodeIds: new Set(), productionPlanMode: 'on', workflowKind: 'music-video', storyApprovalRequired: true, storyApproved: false, completedSubagentIds: new Set(['story-editor']) };
+    await internal.handleDirectorTool({ userId: 'owner', sessionId: 'session', threadId: 'director', lease: 1 }, 'user.ask', {
+      purpose: 'story-approval', storyArtifactId: 'story-1', header: '确认故事', question: '继续制作？',
+      options: [{ label: '确认', description: '进入制作', action: 'approve' }, { label: '修改', description: '调整故事', action: 'revise' }],
+    }, { threadId: 'director', turnId: 'turn', callId: 'ask-story' }, control);
+    expect(production.storyApprovalProposal).toHaveBeenCalledWith('owner', 'session', 'story-1');
+    expect(production.assertStoryApprovalReady).toHaveBeenCalledWith('owner', 'session', proposal);
+    const question = store.appendSessionEvent.mock.calls.find(call => call[3] === 'agent.question')?.[4];
+    expect(question).toMatchObject({ purpose: 'story-approval', proposal });
+    expect(question).not.toHaveProperty('storyArtifactId');
+    expect(control.storyApproved).toBe(false);
+  });
+  it('keeps authorized MV generation and export available after a typed-plan continuation', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const internal = service as unknown as { directorContinuationPrompt: (...args: unknown[]) => string };
+    const prompt = JSON.parse(internal.directorContinuationPrompt('继续当前完整 MV', {
+      canvas: { revision: 13 }, production: { project: { settingsRevision: 1 }, scene: { id: 'scene', revision: 13 } },
+    }, [], 'music-video', false, true, undefined, { routing: { profile: 'STORY_PRODUCTION', assignments: [] }, state: 'COMMITTED' }));
+    expect(prompt.instruction).toContain('已授权的制作目标');
+    expect(prompt.instruction).toContain('mv_generate');
+    expect(prompt.instruction).toContain('mv_export');
+    expect(prompt.instruction).not.toContain('不得使用低层画布写入或运行生成节点');
+    expect(prompt.instruction).toContain('其他任务只编排画布');
+  });
+  it('does not finish a full MV request at the committed-node milestone', async () => {
+    const deliveryStatus = vi.fn().mockResolvedValue({ complete: false, message: 'MV export missing' });
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never, undefined, undefined, { deliveryStatus } as never);
+    const internal = service as unknown as { validateCanvas: () => Promise<unknown>; finishCanvas: (binding: unknown, control: unknown) => Promise<{ approved: boolean }> };
+    internal.validateCanvas = vi.fn().mockResolvedValue({ valid: true, warnings: [] });
+    const control = { mvDeliveryRequired: true, finishRequested: false, warnings: [], productionPlanMode: 'on', productionPlan: { state: 'COMMITTED' } };
+    expect((await internal.finishCanvas({ userId: 'u', sessionId: 's' }, control)).approved).toBe(false);
+    expect(control.finishRequested).toBe(false);
+    deliveryStatus.mockResolvedValue({ complete: true, message: 'export verified' });
+    expect((await internal.finishCanvas({ userId: 'u', sessionId: 's' }, control)).approved).toBe(true);
+  });
+  it('limits specialist facts to the assets actually selected on the canvas', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const scope = (service as unknown as { productionAssets: (context: unknown) => Array<{ id: string }> }).productionAssets.bind(service);
+    const graph = { nodes: [{ type: 'asset.reference', config: { assetIds: ['cast', 'song'] } }, { type: 'generate.image', mediaReview: { assetId: 'rejected-current-candidate' } }] };
+    expect(scope({ canvas: { graph }, assets: [{ id: 'old-project-frame' }, { id: 'cast' }, { id: 'song' }, { id: 'rejected-current-candidate' }] })).toEqual([{ id: 'cast' }, { id: 'song' }, { id: 'rejected-current-candidate' }]);
+  });
+
+  it('keeps an empty canvas specialist scoped to requested or discovered library assets', () => {
+    const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
+    const scope = (service as unknown as { productionAssets: (...args: unknown[]) => Array<{ id: string }> }).productionAssets.bind(service);
+    const context = { canvas: { graph: { nodes: [] } }, assets: [{ id: 'x', name: '小伟1.png' }, { id: 'n', name: 'nanka2.png' }, { id: 'audio', name: '十一年 (原唱).mp3' }, { id: 'old', name: '旧项目舞台.png' }, { id: 'inspected', name: 'IMG001.png' }] };
+    expect(scope(context, new Set(['inspected']), '小伟与nanka出演《十一年》MV').map(asset => asset.id)).toEqual(['x', 'n', 'audio', 'inspected']);
+    expect(scope(context)).toEqual([]);
+  });
+
   it('classifies MV requests as production-video workflows without enabling story approval', () => {
     expect(canvasWorkflowKind('制作个只是个传说的 MV')).toBe('music-video');
     expect(canvasWorkflowKind('继续完善顶级mv3.0')).toBe('music-video');
@@ -57,7 +153,7 @@ describe('AgentSessionsService', () => {
     const mv = JSON.parse(directorPrompt('制作一支剧情与演唱交错的 MV', context, [], 'codex', 'music-video', false, true, undefined));
     const general = JSON.parse(directorPrompt('整理画布', context, [], 'codex', 'general', false, true, undefined));
 
-    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '1.2.0' });
+    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '2.2.0' });
     expect(mv.productionSkill.instructions).toContain('编辑镜头');
     expect(mv.productionSkill.instructions).toContain('剧情 × 表演穿插型');
     expect(mv.productionSkill.instructions).toContain('purpose=lyrics-lookup');
@@ -67,7 +163,7 @@ describe('AgentSessionsService', () => {
     expect(general.productionSkill).toBeUndefined();
   });
 
-  it('exposes lyrics lookup only to MV Directors and requires an explicit lookup request or approval', () => {
+  it('exposes lyrics lookup only to MV Directors and treats supplied track metadata as lookup authorization', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const directorTools = (service as unknown as {
       directorTools: (...args: unknown[]) => Array<{ type: string; name: string; tools?: Array<{ name: string }> }>;
@@ -78,6 +174,12 @@ describe('AgentSessionsService', () => {
     const userRequestedLyricsLookup = (service as unknown as {
       userRequestedLyricsLookup: (message: string) => boolean;
     }).userRequestedLyricsLookup.bind(service);
+    const mvLyricsLookupRequired = (service as unknown as {
+      mvLyricsLookupRequired: (message: string, workflowKind: string) => boolean;
+    }).mvLyricsLookupRequired.bind(service);
+    const assertLyricsLookupBeforeProduction = (service as unknown as {
+      assertLyricsLookupBeforeProduction: (name: string, control: Record<string, unknown>) => void;
+    }).assertLyricsLookupBeforeProduction.bind(service);
 
     expect(directorTools('responses', false, undefined, 'general').map((tool) => tool.name)).not.toContain('lyrics_lookup');
     expect(directorTools('responses', false, undefined, 'music-video').map((tool) => tool.name)).toContain('lyrics_lookup');
@@ -86,9 +188,27 @@ describe('AgentSessionsService', () => {
     ]);
     expect(directorInstructions('codex', false, undefined, 'music-video')).toContain('purpose=lyrics-lookup');
     expect(directorInstructions('codex', false, undefined, 'music-video')).toContain('lyrics.lookup');
+    expect(directorInstructions('codex', false, undefined, 'music-video')).toContain('歌曲元数据视为本次检索授权');
     expect(userRequestedLyricsLookup('请帮我搜索这首歌的同步歌词')).toBe(true);
     expect(userRequestedLyricsLookup('没有歌词时，是否要去搜索歌词？')).toBe(false);
     expect(userRequestedLyricsLookup('不要联网搜索歌词，先做预案')).toBe(false);
+    expect(mvLyricsLookupRequired('为《十一年》制作一支世界级 MV', 'music-video')).toBe(true);
+    expect(mvLyricsLookupRequired('曲名：十一年\n[00:01.00]第一句', 'music-video')).toBe(false);
+    expect(mvLyricsLookupRequired('为《十一年》伴奏版制作 MV', 'music-video')).toBe(false);
+    expect(mvLyricsLookupRequired('完整制作《十一年》的 MV，禁止编造歌词秒点或把波形当作已核验鼓点。', 'music-video')).toBe(true);
+    expect(mvLyricsLookupRequired('为《十一年》做 MV，不要猜测歌词，先检索歌词。', 'music-video')).toBe(true);
+    expect(mvLyricsLookupRequired('为《十一年》做 MV，不要联网搜索歌词，先做预案。', 'music-video')).toBe(false);
+    expect(mvLyricsLookupRequired('为《十一年》做 MV，禁止检索同步歌词。', 'music-video')).toBe(false);
+
+    const control = {
+      workflowKind: 'music-video', lyricsLookupRequired: true, lyricsLookupAttempted: false, lyricsLookupDeclined: false,
+    };
+    expect(() => assertLyricsLookupBeforeProduction('canvas.inspect', control)).not.toThrow();
+    expect(() => assertLyricsLookupBeforeProduction('production.update', control)).toThrowError(expect.objectContaining({
+      code: 'AGENT_LYRICS_LOOKUP_REQUIRED',
+    }));
+    control.lyricsLookupAttempted = true;
+    expect(() => assertLyricsLookupBeforeProduction('production.update', control)).not.toThrow();
   });
 
   it('enforces lyrics lookup approval server-side and only persists a metadata summary', async () => {
@@ -128,6 +248,7 @@ describe('AgentSessionsService', () => {
     }).messageChangesProductionPlan.bind(service);
 
     expect(messageChangesProductionPlan('继续生成剩下的镜头')).toBe(false);
+    expect(messageChangesProductionPlan('继续当前《十一年》完整 MV 制作。保留已保存的 Story v2 和 Edit v1即可。请重试 EDITOR 修订，增加有行动依据的人物反应，不重建整个故事。')).toBe(false);
     expect(messageChangesProductionPlan('继续完成当前计划，不修改原始需求。请根据最新 Review 和 GateIssue 修正问题并完成预览与提交，不要从头新建计划。')).toBe(false);
     expect(messageChangesProductionPlan('继续当前已保存的 ProductionPlan，不改变也不重做原始需求。必须修复 Critic 指出的 sceneIds 与 sourceRange 问题。')).toBe(false);
     expect(messageChangesProductionPlan('继续当前计划，但把第 2 镜头的运镜改成固定机位')).toBe(true);
@@ -135,6 +256,22 @@ describe('AgentSessionsService', () => {
     expect(messageChangesProductionPlan('新增屋顶钥匙这个道具锚点')).toBe(true);
     expect(messageChangesProductionPlan('继续当前已保存的 ProductionPlan，不改变也不重做原始需求。ShotPlan v3 的六个地点字段已经验证，不要重跑 STORY_EDITOR、EDITOR、CONTINUITY_DESIGNER 或 CINEMATOGRAPHER。仅重新运行 PROMPT_AUTHOR。')).toBe(false);
     expect(messageChangesProductionPlan('继续当前计划，但不要这个道具，改成一片红叶')).toBe(true);
+    expect(messageChangesProductionPlan('维护已完成并解除暂停，继续同一计划，保留 Story v2、Edit v2、AssetBible v1 和已成功的摄影产物。请先让 Critic 定向审查 S021→S022 取垫缺口及 S026→S027 置刀连续性；若需要修订，只由对应专业角色修订确实有问题的镜头，保留其他成功上游。不要因维护重做故事或全量摄影。')).toBe(false);
+    expect(messageChangesProductionPlan('保留 Story v2 和现有素材。只修订 Critic 指出的手位衔接问题。')).toBe(false);
+    expect(messageChangesProductionPlan('不要保留原有 Story，请重新创作整个故事')).toBe(true);
+    expect(messageChangesProductionPlan('保留 Story v2 作为参考，定向检查后重写整个故事')).toBe(true);
+    expect(messageChangesProductionPlan('上下文裁剪修复已部署，解除维护暂停，继续原试拍制作。保留当前Story v2、Edit v2、AssetBible、全部45份已采纳摄影和S022 v3 PASS，不重做成功上游。先重新调用 PROMPT_AUTHOR，显式 shotIds=[S022,S033,S034]；若范围仍被体积门禁拒绝，查看新增componentCharacters诊断后可以逐镜推进，不改变镜头方案或略过关键证据。不要只交提示词或节点，完整MV目标保持。')).toBe(false);
+    expect(messageChangesProductionPlan('维护部署已完成，保留 Story v2。把第2镜头运镜改成固定机位。')).toBe(true);
+    expect(messageChangesProductionPlan('程序已修复，恢复制作，先核验人物原图。')).toBe(false);
+    expect(messageChangesProductionPlan('上下文问题已修复，继续补齐视频提示词。按工具给出的可执行批次推进，已有成果保留，生成质量仍交给我初审。')).toBe(false);
+    expect(messageChangesProductionPlan('上下文压缩失败已修复，继续补齐分镜。')).toBe(false);
+    expect(messageChangesProductionPlan('智能体压缩修复完成，继续补齐视频提示词。')).toBe(false);
+    expect(messageChangesProductionPlan('上下文问题已修复，把人物服装换成黑色。')).toBe(true);
+    expect(messageChangesProductionPlan('修复故事上下文，重写分镜。')).toBe(true);
+    expect(messageChangesProductionPlan('接口已经恢复。继续检查资产图和分镜。')).toBe(false);
+    expect(messageChangesProductionPlan('程序已修复，继续制作，把人物服装换成黑色。')).toBe(true);
+    expect(messageChangesProductionPlan('程序已修复，重写整个故事。')).toBe(true);
+    expect(messageChangesProductionPlan('请修复人物左右手穿帮。')).toBe(true);
 
     const messageRequestsProductionRetry = (service as unknown as {
       messageRequestsProductionRetry: (message: string) => boolean;
@@ -288,8 +425,11 @@ describe('AgentSessionsService', () => {
   it('runs typed production roles in an app-owned leaf thread and returns only validated artifact ids', async () => {
     const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
     const runtime = {
-      startThread: vi.fn().mockResolvedValue('worker-story-1'),
-      runTurn: vi.fn(async ({ onUsage }: { onUsage?: (usage: Record<string, number | string>) => Promise<void> }) => {
+      startThread: vi.fn((_input: unknown) => Promise.resolve('worker-story-1')),
+      runTurn: vi.fn(async ({ onUsage, onDelta }: { onUsage?: (usage: Record<string, number | string>) => Promise<void>; onDelta?: (text: string, channel: string, context: { turnId: string }) => Promise<void> }) => {
+        await onDelta?.('私有推理不可展示', 'reasoning', { turnId: 'worker-turn-1' });
+        await onDelta?.('{"artifacts":', 'message', { turnId: 'worker-turn-1' });
+        for (let i = 0; i < 10; i++) await onDelta?.('a', 'message', { turnId: 'worker-turn-1' });
         await onUsage?.({ turnId: 'worker-turn-1', totalTokens: 900, inputTokens: 700, cachedInputTokens: 0, outputTokens: 200, reasoningOutputTokens: 0, cumulativeTotalTokens: 900, modelContextWindow: 128_000 });
         return { turnId: 'worker-turn-1', status: 'completed', text: '{"artifacts":[{"content":{}}]}', error: null };
       }),
@@ -342,8 +482,51 @@ describe('AgentSessionsService', () => {
     );
     expect(result).toMatchObject({ status: 'SUCCEEDED', artifactIds: ['artifact-story-1'] });
     expect(result).not.toHaveProperty('taskPrompt');
+    const workerConfig = runtime.startThread.mock.calls[0]![0] as unknown as { dynamicTools: Array<{ name: string }>; toolHandler: (...args: unknown[]) => Promise<unknown> };
+    expect(workerConfig.dynamicTools.map(tool => tool.name)).toContain('mv_audio_inspect');
+    expect(workerConfig.dynamicTools.map(tool => tool.name)).not.toContain('mv_generate');
+    await expect(workerConfig.toolHandler('assets_inspect', { assetId: 'foreign', view: 'facts' }, { threadId: 'worker-story-1', callId: 'bad-asset' })).rejects.toMatchObject({ code: 'PRODUCTION_ASSET_OUT_OF_SCOPE' });
+    await expect(workerConfig.toolHandler('production_progress', { message: '已核查' }, { threadId: 'another-worker' })).rejects.toMatchObject({ code: 'PRODUCTION_TOOL_FORBIDDEN' });
+    const events = store.appendSessionEvent.mock.calls.map(call => ({ type: call[3], payload: call[4] }));
+    expect(events.find(event => event.type === 'agent.started')?.payload.input.taskPrompt).toBe(assignment.taskPrompt);
+    expect(events.find(event => event.type === 'agent.completed')?.payload.output).toContain('artifacts');
+    expect(events.filter(event => event.type === 'agent.text.delta').map(event => event.payload.delta)).toEqual(['{"artifacts":aaaaaaaaaa']);
+
     expect(runtime.detachThreadTree).toHaveBeenCalledWith('user-1', 'worker-story-1');
     expect(control.activeProductionWorkerThreadIds.size).toBe(0);
+  });
+
+  it('submits a validated worker draft by receipt and still runs final artifact validation', async () => {
+    const raw = '{"artifacts":[{"content":{"title":"工具中完成的原稿"}}]}';
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    let handler: (name: string, args: unknown, context: unknown) => Promise<unknown>;
+    const runtime = {
+      startThread: vi.fn(async (input: { toolHandler: typeof handler }) => { handler = input.toolHandler; return 'worker-receipt'; }),
+      runTurn: vi.fn(async () => {
+        const result = await handler('production_validate_output', { outputJson: JSON.stringify({ ...JSON.parse(raw), validatedDraftId: null }) }, { threadId: 'worker-receipt', callId: 'validate' }) as { finalResponse: unknown };
+        return { status: 'completed', text: JSON.stringify(result.finalResponse), error: null };
+      }),
+      detachThreadTree: vi.fn().mockResolvedValue(undefined),
+    };
+    const production = {
+      bindAssignmentWorker: vi.fn().mockResolvedValue(undefined),
+      validateAssignmentDraft: vi.fn().mockResolvedValue({ valid: true }),
+      completeAssignmentWorker: vi.fn().mockResolvedValue({ status: 'SUCCEEDED', artifactIds: ['saved'], reviewIds: [] }),
+      failAssignmentWorker: vi.fn(),
+    };
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never, undefined, production as never);
+    const assignment = { assignmentId: 'a', role: 'STORY_EDITOR', visibleName: '剧本编辑', attempt: 1, taskPrompt: '专业任务', outputJsonSchema: { type: 'object', properties: { artifacts: { type: 'array' } } } };
+    const result = await (service as unknown as { runProductionAssignment: (...args: unknown[]) => Promise<unknown> }).runProductionAssignment(
+      { userId: 'u', sessionId: 's', threadId: 'root', lease: 1 },
+      { modelId: 'gpt-6-astra', reasoningEffort: 'high', supportsVision: true },
+      { activeProductionWorkerThreadIds: new Set() }, assignment,
+    );
+    expect(production.validateAssignmentDraft).toHaveBeenCalledWith('u', 's', assignment, raw);
+    expect(production.completeAssignmentWorker).toHaveBeenCalledWith('u', 's', assignment, 'worker-receipt', raw);
+    expect(result).toMatchObject({ status: 'SUCCEEDED', artifactIds: ['saved'] });
+    const completed = store.appendSessionEvent.mock.calls.find(call => call[3] === 'agent.completed');
+    expect(completed?.[4].output).toBe(raw);
+    expect(store.appendSessionEvent.mock.calls.some(call => call[3] === 'agent.progress' && call[4].message.includes('结构校验通过'))).toBe(true);
   });
 
   it('drops model text emitted after a blocking user question begins', async () => {
@@ -371,13 +554,14 @@ describe('AgentSessionsService', () => {
   });
 
   it('supports sequential user.ask rounds until the Director has aligned the request', async () => {
-    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined), listWorkflowEvents: vi.fn() };
     const runtime = { interrupt: vi.fn().mockResolvedValue(true) };
     const service = new AgentSessionsService(store as never, runtime as never, {} as never, {} as never, {} as never);
     const invokeTool = (service as unknown as {
       handleDirectorTool: (...args: unknown[]) => Promise<unknown>;
     }).handleDirectorTool.bind(service);
-    const control = { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [] } as Record<string, unknown>;
+    const productionScopedContext = { userFeedback: ['原始制作要求'] };
+    const control = { finishRequested: false, reviewCount: 0, reviewerThreadId: null, warnings: [], productionScopedContext } as Record<string, unknown>;
     const resultPromise = invokeTool(
       { userId: 'user-1', sessionId: 'session-1', threadId: 'director', lease: 3 },
       'user.ask',
@@ -414,6 +598,12 @@ describe('AgentSessionsService', () => {
       questionId: questionPayload.id, kind: 'option', optionId: questionPayload.options[1]!.id,
     });
 
+    expect(productionScopedContext.userFeedback.at(-1)).toBe('问题：你希望画布拆到什么粒度？\n用户回答：细致\n所选方案说明：每个镜头单独成节点');
+    expect(productionScopedContext.userFeedback.at(-1)).not.toContain('只保留主干节点');
+    expect(store.appendSessionEvent.mock.calls.find(call => call[3] === 'user.answer')?.[4]).toMatchObject({
+      question: '你希望画布拆到什么粒度？', selectedOption: { label: '细致', description: '每个镜头单独成节点' },
+    });
+
     expect(earlyState).toBe('returned');
     await expect(resultPromise).resolves.toMatchObject({ status: 'waiting_for_user', questionId: questionPayload.id });
     expect(eventsBeforeAnswer).toEqual(['tool.started', 'agent.question']);
@@ -442,6 +632,35 @@ describe('AgentSessionsService', () => {
       'tool.started', 'agent.question', 'user.answer', 'tool.completed',
       'tool.started', 'agent.question', 'user.answer', 'tool.completed',
     ]);
+    expect(productionScopedContext.userFeedback.at(-1)).toBe('问题：每个镜头大约多长？\n用户回答：每镜 4 到 6 秒，按内容调整');
+    store.listWorkflowEvents.mockResolvedValue(store.appendSessionEvent.mock.calls.map((call, index) => ({
+      seq: index + 1, type: call[3], payload: call[4], createdAt: new Date().toISOString(),
+    })));
+    const restored = await (service as unknown as {
+      restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{ userDirectives: string[] }>;
+    }).restoreStoryWorkflowState('user-1', 'session-1');
+    expect(restored.userDirectives).toEqual(productionScopedContext.userFeedback.slice(1));
+  });
+
+  it('restores the selected legacy option with its question context and preserves long freeform corrections', async () => {
+    const correction = `${'补充说明。'.repeat(230)}最终决定沿用素材原图人物与原服装。`;
+    const events = [
+      { seq: 1, type: 'agent.question', payload: { id: 'costume-question', header: '人物输入', question: '补新照片还是沿用原图？', options: [
+        { id: 'new', label: '补照片', description: '继续制作换装图' },
+        { id: 'keep', label: '沿用原图', description: '保留原图人物与原服装，不再制作换装图' },
+      ] } },
+      { seq: 2, type: 'user.answer', payload: { questionId: 'costume-question', kind: 'option', optionId: 'keep', answer: '沿用原图' } },
+      { seq: 3, type: 'user.answer', payload: { questionId: 'older-question', kind: 'text', answer: correction } },
+    ];
+    const service = new AgentSessionsService({ listWorkflowEvents: vi.fn().mockResolvedValue(events) } as never, {} as never, {} as never, {} as never, {} as never);
+    const restored = await (service as unknown as {
+      restoreStoryWorkflowState: (userId: string, sessionId: string) => Promise<{ userDirectives: string[] }>;
+    }).restoreStoryWorkflowState('user-1', 'session-1');
+    expect(restored.userDirectives).toEqual([
+      '问题：补新照片还是沿用原图？\n用户回答：沿用原图\n所选方案说明：保留原图人物与原服装，不再制作换装图',
+      `用户回答：${correction}`,
+    ]);
+    expect(restored.userDirectives[0]).not.toContain('继续制作换装图');
   });
 
   it('rejects ordinary Director messages while a user question is pending', async () => {
@@ -1005,7 +1224,12 @@ describe('AgentSessionsService', () => {
     );
   });
 
-  it('continues on the durable Director thread without replaying UI event deltas', async () => {
+  it.each([
+    { toolsChanged: false, compactionFails: false, productionMode: false },
+    { toolsChanged: true, compactionFails: false, productionMode: false },
+    { toolsChanged: false, compactionFails: true, productionMode: false },
+    { toolsChanged: false, compactionFails: true, productionMode: true },
+  ])('continues without stale tools, busy compact turns or replaying UI deltas ($toolsChanged, $compactionFails)', async ({ toolsChanged, compactionFails, productionMode }) => {
     const graph: CanvasGraph = { nodes: [], edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 } };
     const now = new Date('2026-09-03T08:00:00.000Z');
     const stopped = {
@@ -1021,6 +1245,7 @@ describe('AgentSessionsService', () => {
     let settle!: (status: 'completed' | 'failed') => void;
     const settled = new Promise<'completed' | 'failed'>((resolve) => { settle = resolve; });
     const store = {
+      restoreDiscoveredAssetIds: vi.fn().mockResolvedValue(new Set(['previous-original'])),
       getRecord: vi.fn(async () => (++recordCalls === 1 ? stopped : resumed)),
       resume: vi.fn().mockResolvedValue(resumed),
       transition: vi.fn().mockResolvedValue(resumed),
@@ -1051,7 +1276,10 @@ describe('AgentSessionsService', () => {
         return { turnId: 'turn-2', status: 'completed', text: message, error: null };
       }),
       flushCollaborationEvents: vi.fn().mockResolvedValue(undefined),
-      compactThread: vi.fn().mockResolvedValue(undefined),
+      compactThread: compactionFails
+        ? vi.fn().mockRejectedValue(new Error('Codex context compaction timed out'))
+        : vi.fn().mockResolvedValue(undefined),
+      interrupt: vi.fn().mockResolvedValue(true),
       detachThreadTree: vi.fn().mockResolvedValue(undefined),
       forgetThreadTree: vi.fn().mockResolvedValue(undefined),
     };
@@ -1060,6 +1288,7 @@ describe('AgentSessionsService', () => {
       availableModels: ['deepseek-v4-pro'], supportsVision: true,
     }) };
     const prisma = {
+      auditLog: { findFirst: vi.fn(), create: vi.fn().mockResolvedValue({}) },
       agentSession: { findFirst: vi.fn().mockResolvedValue({
         canvas: { id: 'canvas-1', name: '默认场景', revision: 3, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } },
       }) },
@@ -1071,29 +1300,98 @@ describe('AgentSessionsService', () => {
       comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
       autoDlConfig: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
     };
-    const service = new AgentSessionsService(store as never, runtime as never, {} as never, textProviders as never, prisma as never);
+    const production = productionMode ? { featureMode: () => 'on', begin: vi.fn().mockResolvedValue(null) } : undefined;
+    const service = new AgentSessionsService(store as never, runtime as never, {} as never, textProviders as never, prisma as never, undefined, production as never);
+
+    const toolset = (service as unknown as { directorTools: (...args: unknown[]) => unknown }).directorTools('responses', true, undefined, 'general');
+    prisma.auditLog.findFirst.mockResolvedValue({ data: { toolsetHash: toolsChanged ? 'old-tools' : hashProductionValue(toolset) } });
 
     await service.message('user-1', stopped.id, { message: '继续完成剩余节点', referencedNodeIds: [] });
     await expect(settled).resolves.toBe('completed');
+    expect(store.restoreDiscoveredAssetIds).toHaveBeenCalledWith('user-1', stopped.id);
+    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: { in: ['previous-original'] }, userId: 'user-1', status: 'READY', deletedAt: null } }));
 
-    expect(runtime.resumeThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'durable-director' }));
-    expect(runtime.startThread).not.toHaveBeenCalled();
+    if (toolsChanged) {
+      expect(runtime.resumeThread).not.toHaveBeenCalled();
+      expect(runtime.startThread).toHaveBeenCalledWith(expect.objectContaining({ dynamicTools: toolset }));
+    } else {
+      expect(runtime.resumeThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'durable-director' }));
+      if (compactionFails) {
+        if (productionMode) expect(runtime.interrupt).not.toHaveBeenCalled();
+        else expect(runtime.interrupt).toHaveBeenCalledWith('user-1', 'durable-director');
+        expect(runtime.detachThreadTree).toHaveBeenCalledWith('user-1', 'durable-director');
+        expect(runtime.detachThreadTree).toHaveBeenCalledBefore(runtime.startThread);
+        expect(runtime.startThread).toHaveBeenCalledWith(expect.objectContaining({ dynamicTools: toolset, reasoningEffort: 'high' }));
+        expect(runtime.runTurn).toHaveBeenCalledTimes(1);
+        expect(runtime.runTurn.mock.calls[0]?.[0].threadId).toBe('replacement-director');
+        expect(store.registerThread).toHaveBeenCalledWith('user-1', stopped.id, 2, 'director', 'replacement-director', expect.anything());
+        expect(JSON.parse(runtime.runTurn.mock.calls[0]?.[0].message ?? '{}')).toMatchObject({ recoveryContext: { priorUserDirectives: ['整理画布'] } });
+      } else {
+        expect(runtime.startThread).not.toHaveBeenCalled();
+      }
+    }
     expect(store.listEvents).not.toHaveBeenCalled();
-    expect(runtime.compactThread).toHaveBeenCalledWith('user-1', 'durable-director');
-    expect(runtime.compactThread).toHaveBeenCalledBefore(runtime.runTurn);
+    if (productionMode) {
+      expect(runtime.compactThread).not.toHaveBeenCalled();
+      expect(store.appendSessionEvent).toHaveBeenCalledWith('user-1', stopped.id, 2, 'agent.progress', expect.objectContaining({ state: 'context_checkpoint_restored' }));
+    }
+    if (!toolsChanged && !productionMode) {
+      expect(runtime.compactThread).toHaveBeenCalledWith('user-1', 'durable-director');
+      expect(runtime.compactThread).toHaveBeenCalledBefore(runtime.runTurn);
+    }
     expect(runtime.runTurn.mock.calls[0]?.[0].message).not.toContain('conversationHistory');
     expect(runtime.runTurn.mock.calls[0]?.[0].message).not.toContain('不应重新注入模型的旧 UI delta');
     const continuation = JSON.parse(runtime.runTurn.mock.calls[0]?.[0].message ?? '{}') as {
       generation?: { autoDl?: { enabled?: boolean; models?: Array<{ id?: string }> } };
     };
+    if (!toolsChanged && !compactionFails) {
     expect(continuation.generation?.autoDl?.enabled).toBe(true);
     expect(continuation.generation?.autoDl?.models?.map((model) => model.id)).toEqual(expect.arrayContaining([
       'minimax_h3_image_audio_to_video_v2_15s',
       'minimax_h3_lightx2v_v5_15s',
       'minimax_h3_lightx2v_v5',
     ]));
-    expect(runtime.detachThreadTree).toHaveBeenCalledWith('user-1', 'durable-director');
+    }
+    expect(runtime.detachThreadTree).toHaveBeenCalledWith('user-1', toolsChanged ? 'replacement-director' : 'durable-director');
     expect(runtime.forgetThreadTree).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('retains older referenced originals outside the latest 100 assets (focused=%s)', async (focused) => {
+    const graph: CanvasGraph = {
+      nodes: ['cast-x', 'cast-n', 'cast-y'].map(id => ({
+        id, type: 'asset.reference', name: id, position: { x: 0, y: 0 }, config: { assetIds: [`original-${id}`] },
+      })),
+      edges: [], groups: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const asset = (id: string) => ({ id, originalName: `${id}.png`, kind: 'IMAGE', mimeType: 'image/png', metadata: null });
+    const recent = Array.from({ length: 100 }, (_, i) => asset(`recent-${i}`));
+    const expectedOldIds = focused ? ['original-cast-x'] : ['discovered-old', 'original-cast-x', 'original-cast-n', 'original-cast-y'];
+    const findMany = vi.fn().mockResolvedValueOnce(recent).mockResolvedValueOnce(expectedOldIds.map(asset));
+    const store = { inspectCanvas: vi.fn().mockResolvedValue({ revision: 9, graph }) };
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '场景', revision: 9, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
+      asset: { findMany },
+      skill: { findMany: vi.fn().mockResolvedValue([]) },
+      user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: { text: null, image: null, video: null } }) },
+      textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      comfyUiConfig: { findMany: vi.fn().mockResolvedValue([]) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue({ enabled: true }) },
+    };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, prisma as never);
+    const internal = service as unknown as {
+      contextSnapshot: (...args: unknown[]) => Promise<{ assets: Array<{ id: string }> }>;
+      productionAssets: (...args: unknown[]) => Array<{ id: string }>;
+    };
+    const discovered = new Set(focused ? [] : ['discovered-old']);
+    const snapshot = await internal.contextSnapshot('user-1', 'session-1', new Set(focused ? ['cast-x'] : []), discovered);
+
+    expect(findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ take: 100 }));
+    expect(findMany).toHaveBeenNthCalledWith(2, {
+      where: { id: { in: expectedOldIds }, userId: 'user-1', status: 'READY', deletedAt: null },
+      select: { id: true, originalName: true, kind: true, mimeType: true, metadata: true },
+    });
+    expect(snapshot.assets).toHaveLength(focused ? 1 : 104);
+    expect(internal.productionAssets(snapshot, discovered).map(item => item.id)).toEqual(expectedOldIds);
   });
 
   it('limits referenced-node context and canvas.inspect to the focused subgraph', async () => {
@@ -1111,6 +1409,7 @@ describe('AgentSessionsService', () => {
       appendSessionEvent: vi.fn().mockResolvedValue(undefined),
     };
     const prisma = {
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
       agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '默认场景', revision: 9, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
       asset: { findMany: vi.fn().mockResolvedValue([
         { id: 'asset-focus', originalName: '白白.png', kind: 'IMAGE', mimeType: 'image/png' },
@@ -1603,6 +1902,25 @@ describe('AgentSessionsService', () => {
     ))).toBe(true);
   });
 
+  it('records the successful library inspection view without leaking image content or marking it invalid', async () => {
+    const store = { appendSessionEvent: vi.fn().mockResolvedValue(undefined) };
+    const prisma = { asset: { findFirst: vi.fn().mockResolvedValue({ id: 'original', kind: 'IMAGE', mimeType: 'image/png', metadata: null }) } };
+    const assets = { createProviderReference: vi.fn().mockResolvedValue('data:image/png;base64,PRIVATE_IMAGE') };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, prisma as never, assets as never);
+    const internal = service as unknown as { handleDirectorTool: (...args: unknown[]) => Promise<unknown> };
+    const binding = { userId: 'owner', sessionId: 'session', threadId: 'director', lease: 1 };
+    const control = { warnings: [], focusMode: false, focusNodeIds: new Set(), visionEnabled: true, discoveredAssetIds: new Set<string>() };
+    const image = await internal.handleDirectorTool(binding, 'assets.inspect', { assetId: 'original', view: 'image' }, { threadId: 'director', callId: 'image' }, control);
+    expect(image).toMatchObject({ __codexDynamicToolContent: true, contentItems: expect.arrayContaining([{ type: 'inputImage', imageUrl: 'data:image/png;base64,PRIVATE_IMAGE' }]) });
+    await internal.handleDirectorTool(binding, 'assets.inspect', { assetId: 'original' }, { threadId: 'director', callId: 'facts' }, control);
+    const events = store.appendSessionEvent.mock.calls.filter(call => call[3] === 'tool.completed').map(call => call[4]);
+    expect(events).toEqual([
+      expect.objectContaining({ callId: 'image', result: { action: 'inspect', assetId: 'original', view: 'image' } }),
+      expect.objectContaining({ callId: 'facts', result: { action: 'inspect', assetId: 'original', view: 'facts' } }),
+    ]);
+    expect(JSON.stringify(store.appendSessionEvent.mock.calls)).not.toContain('PRIVATE_IMAGE');
+  });
+
   it('returns an owned image to the Agent and saves recognition on the library asset', async () => {
     const imageNode = {
       id: 'image-node', type: 'generate.image' as const, name: '人物锚点', position: { x: 0, y: 0 },
@@ -1659,6 +1977,30 @@ describe('AgentSessionsService', () => {
       'user-1', 'session-1', 3, 'tool.completed',
       expect.objectContaining({ name: 'canvas.image', result: expect.objectContaining({ action: 'save', storage: 'asset', assetId: 'asset-output' }) }),
     );
+  });
+
+  it('reads generated candidates from the same canvas and node before a browser result snapshot exists', async () => {
+    const node = { id: 'image-node', type: 'generate.image', name: '共享场景', config: { prompt: '场景' } };
+    const store = { inspectCanvas: vi.fn().mockResolvedValue({ canvasId: 'canvas-current', graph: { nodes: [node] } }) };
+    const prisma = { asset: {
+      findMany: vi.fn().mockResolvedValue([{ id: 'new-candidate' }, { id: 'old-candidate' }]),
+      findFirst: vi.fn().mockResolvedValue({ id: 'new-candidate', originalName: '场景.png', mimeType: 'image/png' }),
+    } };
+    const assets = { createProviderReference: vi.fn().mockResolvedValue('data:image/png;base64,AAAA'), saveImageAnalysis: vi.fn() };
+    const service = new AgentSessionsService(store as never, {} as never, {} as never, {} as never, prisma as never, assets as never);
+    const invoke = (service as unknown as { handleCanvasImage: (...args: unknown[]) => Promise<unknown> }).handleCanvasImage.bind(service);
+    const binding = { userId: 'owner', sessionId: 'session' };
+    await invoke(binding, { action: 'inspect', nodeId: 'image-node' });
+    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      userId: 'owner', kind: 'IMAGE', status: 'READY', deletedAt: null,
+      sourceNodeRun: { nodeId: 'image-node', run: { canvasId: 'canvas-current', userId: 'owner' } },
+    } }));
+    expect(assets.createProviderReference).toHaveBeenLastCalledWith('owner', 'new-candidate');
+    await invoke(binding, { action: 'inspect', nodeId: 'image-node', assetId: 'old-candidate' });
+    expect(assets.createProviderReference).toHaveBeenLastCalledWith('owner', 'old-candidate');
+    await expect(invoke(binding, { action: 'inspect', nodeId: 'image-node', assetId: 'unrelated-candidate' })).rejects.toThrow('该生图节点还没有可识别的图片结果');
+    await expect(invoke(binding, { action: 'save', nodeId: 'image-node', assetId: 'unrelated-candidate', text: '描述' })).rejects.toThrow();
+    expect(assets.saveImageAnalysis).not.toHaveBeenCalled();
   });
 
   it('falls back to the reference node when an image has no library asset record', async () => {
@@ -2698,6 +3040,7 @@ describe('AgentSessionsService', () => {
       }]),
     };
     const prisma = {
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
       agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '默认场景', revision: 1, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
       agentProviderSetting: {
         findUnique: vi.fn().mockResolvedValue({ modelId: 'gpt-5.6-sol', reasoningEffort: 'high', proxyUrl: null }),
@@ -2810,6 +3153,7 @@ describe('AgentSessionsService', () => {
       }]),
     };
     const prisma = {
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
       agentSession: { findFirst: vi.fn().mockResolvedValue({ canvas: { id: 'canvas-1', name: '默认场景', revision, productionContext: {}, project: { id: 'project-1', name: '项目', settingsRevision: 0, productionContext: {} } } }) },
       agentProviderSetting: {
         findUnique: vi.fn().mockResolvedValue({ proxyUrl: 'http://127.0.0.1:7890' }),
@@ -2894,6 +3238,7 @@ describe('AgentSessionsService', () => {
       'function:canvas_apply',
       'function:canvas_validate',
       'function:canvas_finish',
+      'function:assets_inspect',
       'function:assets_search',
       'function:user_ask',
     ]);

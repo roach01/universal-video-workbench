@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentPanel, { availableAgentBrains } from '../components/AgentPanel';
 
@@ -23,6 +23,92 @@ const storyProposal = {
 };
 
 describe('AgentPanel', () => {
+  it('resolves the old compaction banner only after an orchestrator checkpoint while retaining the history and new failures', () => {
+    const now = '2026-09-06T01:00:00.000Z';
+    const warning = '原生上下文压缩未完成，保留制作计划并更新运行上下文：Codex context compaction timed out';
+    const session = { id: 's', projectId: 'p', title: 'MV', status: 'RUNNING' as const, prompt: '做MV', startRevision: 1, finalRevision: null, brainType: 'codex' as const, textProviderConfigId: null, lease: 1, modelId: 'gpt-6-astra', reasoningEffort: 'high', warnings: [warning, '仍需选择候选'], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now };
+    const props = { session, onStart: vi.fn(), onStop: vi.fn(), onMessage: vi.fn(), onAnswer: vi.fn(), onUndo: vi.fn() };
+    const failed = { seq: 1, type: 'warning' as const, payload: { role: 'orchestrator', message: warning }, createdAt: now };
+    const restored = { seq: 2, type: 'agent.progress' as const, payload: { role: 'orchestrator', state: 'context_checkpoint_restored', message: '精简上下文已恢复' }, createdAt: now };
+    const { container, rerender } = render(<AgentPanel {...props} events={[failed]} />);
+    const banner = () => container.querySelector('.agent-warnings');
+    expect(banner()).toHaveTextContent(warning);
+    rerender(<AgentPanel {...props} events={[failed, { ...restored, payload: { ...restored.payload, role: 'subagent' } }]} />);
+    expect(banner()).toHaveTextContent(warning);
+    rerender(<AgentPanel {...props} events={[restored, failed]} />);
+    expect(banner()).not.toHaveTextContent(warning);
+    expect(banner()).toHaveTextContent('仍需选择候选');
+    expect(screen.getByText(warning)).toBeVisible();
+    rerender(<AgentPanel {...props} events={[failed, restored, { ...failed, seq: 3 }]} />);
+    expect(banner()).toHaveTextContent(warning);
+    rerender(<AgentPanel {...props} events={[restored]} />);
+    expect(banner()).toHaveTextContent(warning);
+  });
+
+  it('keeps a specialist detail live and exposes its inputs, tools and rejected draft', () => {
+    const now = '2026-09-06T01:00:00.000Z';
+    const session = { id: 's', projectId: 'p', title: 'MV', status: 'RUNNING' as const, prompt: '做MV', startRevision: 1, finalRevision: null, brainType: 'codex' as const, textProviderConfigId: null, lease: 1, modelId: 'gpt-6-astra', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now };
+    const events = [
+      { seq: 1, type: 'agent.started' as const, payload: { role: 'subagent', agentId: 'editor', name: '剪辑师', task: '核查全片分段', input: { tools: ['production_timeline_check'], taskPrompt: '内部完整任务与原稿', inputArtifactIds: ['raw-artifact-id'], scope: { reviewArtifactIds: ['raw-review-id'], shotIds: [], remainingShotIds: [] } } }, createdAt: now },
+      { seq: 2, type: 'agent.progress' as const, payload: { role: 'subagent', agentId: 'editor', message: '正在核查原曲时长' }, createdAt: now },
+    ];
+    const props = { session, onStart: vi.fn(), onStop: vi.fn(), onMessage: vi.fn(), onAnswer: vi.fn(), onUndo: vi.fn() };
+    const { rerender } = render(<AgentPanel {...props} events={events} />);
+    const scroll = screen.getByRole('button', { name: '查看 剪辑师 实时过程' }).closest('.agent-panel-scroll') as HTMLDivElement;
+    scroll.scrollTop = 240;
+    fireEvent.click(screen.getByRole('button', { name: '查看 剪辑师 实时过程' }));
+    expect(scroll.scrollTop).toBe(0);
+    expect(screen.getByText('production_timeline_check')).toBeVisible();
+    expect(screen.getByText('最近活动')).toBeVisible();
+    expect(screen.getByText('1 份待审原稿')).toBeVisible();
+    expect(screen.getByText('raw-review-id')).not.toBeVisible();
+    expect(screen.getByText('内部完整任务与原稿')).not.toBeVisible();
+    fireEvent.click(screen.getByText('查看完整任务说明'));
+    expect(screen.getByText('内部完整任务与原稿')).toBeVisible();
+    const usageTime = '2026-09-06T01:04:23.000Z';
+    rerender(<AgentPanel {...props} events={[...events,
+      { seq: 3, type: 'agent.usage', payload: { role: 'subagent', agentId: 'editor', totalTokens: 700 }, createdAt: usageTime },
+    ]} />);
+    expect(screen.getByText(new Date(usageTime).toLocaleTimeString('zh-CN', { hour12: false }))).toBeVisible();
+    rerender(<AgentPanel {...props} events={[...events,
+      { seq: 3, type: 'agent.text.delta', payload: { role: 'subagent', agentId: 'editor', channel: 'reasoning', delta: '不要展示隐藏推理' }, createdAt: now },
+      { seq: 4, type: 'agent.failed', payload: { role: 'subagent', agentId: 'editor', outputFormat: 'json', output: '{"title":"保留错误草稿"}', message: '最后一段不足5秒' }, createdAt: now },
+    ]} />);
+    expect(screen.getByRole('heading', { name: '剪辑师' })).toBeVisible();
+    expect(screen.getByText('保留错误草稿')).toBeVisible();
+    expect(screen.getByText('最后一段不足5秒')).toBeVisible();
+    expect(screen.queryByText('不要展示隐藏推理')).toBeNull();
+  });
+
+  it('closes unfinished calls at a session boundary while keeping resumed work active', () => {
+    const now = '2026-09-05T09:00:00.000Z';
+    render(<AgentPanel
+      session={{
+        id: 'session-1', projectId: 'project-1', title: '完整 MV', status: 'RUNNING', prompt: '制作 MV', startRevision: 1, finalRevision: null,
+        brainType: 'codex', textProviderConfigId: null, lease: 2, modelId: 'gpt-6-astra', reasoningEffort: 'high',
+        warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
+      }}
+      events={[
+        { seq: 1, type: 'tool.started', payload: { role: 'director', name: 'production.prepareAssignment', callId: 'old-call' }, createdAt: now },
+        { seq: 2, type: 'agent.started', payload: { role: 'subagent', agentId: 'old-child', name: '旧剪辑任务' }, createdAt: now },
+        { seq: 3, type: 'session.status', payload: { status: 'STOPPED' }, createdAt: now },
+        { seq: 4, type: 'session.status', payload: { status: 'RUNNING', resumed: true }, createdAt: now },
+        { seq: 5, type: 'tool.started', payload: { role: 'director', name: 'production.prepareAssignment', callId: 'new-call' }, createdAt: now },
+        { seq: 6, type: 'agent.started', payload: { role: 'subagent', agentId: 'new-child', name: '新剪辑任务' }, createdAt: now },
+      ]}
+      onStart={vi.fn()} onStop={vi.fn()} onMessage={vi.fn()} onAnswer={vi.fn()} onUndo={vi.fn()}
+    />);
+    expect(screen.getByText('调用已结束，未返回结果')).toBeVisible();
+    expect(screen.getAllByText('正在调用工具')).toHaveLength(1);
+    const old = screen.getByRole('button', { name: '查看 旧剪辑任务 已结束过程' });
+    expect(old.querySelector('.spin')).toBeNull();
+    expect(screen.getByRole('button', { name: '查看 新剪辑任务 实时过程' }).querySelector('.spin')).not.toBeNull();
+    fireEvent.click(old);
+    expect(screen.getByText('执行已结束；本次未保存实时文本或完成结果。')).toBeVisible();
+    expect(screen.getByText('该次执行未保存事实输出')).toBeVisible();
+    expect(screen.queryByText('等待 Agent 返回可核查结果')).not.toBeInTheDocument();
+  });
+
   it('uses a conversation-name list as level one and opens full content at level two', () => {
     const now = '2026-08-28T00:00:00.000Z';
     const current = {
@@ -518,7 +604,7 @@ describe('AgentPanel', () => {
         }, createdAt: now },
         { seq: 4, type: 'agent.progress', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', message: '正在逐项检查素材' }, createdAt: now },
         { seq: 5, type: 'tool.started', payload: { role: 'subagent', agentId: 'child-1', agentName: '素材核查', name: 'agent.list', callId: 'child-tool' }, createdAt: now },
-        { seq: 6, type: 'agent.text.delta', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', channel: 'reasoning', delta: '四张图的风格一致。' }, createdAt: now },
+        { seq: 6, type: 'agent.text.delta', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', channel: 'message', delta: '四张图的风格一致。' }, createdAt: now },
         { seq: 7, type: 'tool.completed', payload: { role: 'subagent', agentId: 'child-1', agentName: '素材核查', name: 'agent.list', callId: 'child-tool' }, createdAt: now },
         { seq: 8, type: 'tool.completed', payload: { role: 'director', name: 'agent.spawn', callId: 'spawn-child-1' }, createdAt: now },
         { seq: 9, type: 'agent.completed', payload: { role: 'subagent', agentId: 'child-1', name: '素材核查', output: '素材足够。' }, createdAt: now },
@@ -538,11 +624,11 @@ describe('AgentPanel', () => {
 
     expect(screen.getByText('四张图的风格一致。')).toBeInTheDocument();
     expect(screen.getAllByText('agent.list', { selector: 'code' })).toHaveLength(2);
-    expect(screen.getByText('正在逐项检查素材')).toBeInTheDocument();
+    expect(screen.getAllByText('正在逐项检查素材').length).toBeGreaterThan(0);
     expect(screen.queryByText('思考摘要')).not.toBeInTheDocument();
   });
 
-  it('shows a failed hidden confirmation tool instead of leaving only a loader', () => {
+  it('shows a failed hidden confirmation tool instead of leaving only a loader', async () => {
     const now = new Date().toISOString();
     render(<AgentPanel
       session={{
@@ -563,10 +649,10 @@ describe('AgentPanel', () => {
     expect(screen.getByText('工具调用失败')).toBeInTheDocument();
     expect(screen.getByText('user.ask', { selector: 'code' })).toBeInTheDocument();
     fireEvent.click(screen.getByText('user.ask', { selector: 'code' }));
-    expect(screen.getByText(/必须先完成至少一次只读子 Agent 剧本分析/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(/必须先完成至少一次只读子 Agent 剧本分析/)).toBeInTheDocument());
   });
 
-  it('expands tool calls to show their arguments and returned facts', () => {
+  it('mounts tool facts only while expanded, so long production histories stay usable', async () => {
     const now = new Date().toISOString();
     render(<AgentPanel
       session={{
@@ -584,12 +670,17 @@ describe('AgentPanel', () => {
 
     const tools = screen.getAllByText('canvas.apply', { selector: 'code' });
     expect(tools).toHaveLength(1);
-    expect(screen.getByText('工具结果已返回，Agent 处理中')).toBeInTheDocument();
+    expect(screen.getByText('工具结果已返回')).toBeInTheDocument();
+    expect(screen.queryByText('工具结果已返回，Agent 处理中')).not.toBeInTheDocument();
     expect(screen.queryByText('工具调用完成')).not.toBeInTheDocument();
+    expect(screen.queryByText('write-1')).not.toBeInTheDocument();
+    expect(screen.queryByText('写入成功')).not.toBeInTheDocument();
     fireEvent.click(tools[0]!);
-    expect(screen.getByText('write-1')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('write-1')).toBeInTheDocument());
     expect(screen.getByText('写入成功')).toBeInTheDocument();
     expect(screen.queryByText('画布已更新')).not.toBeInTheDocument();
+    fireEvent.click(tools[0]!);
+    await waitFor(() => expect(screen.queryByText('写入成功')).not.toBeInTheDocument());
   });
 
   it('shows only a compact live phase loader after the main conversation', () => {
@@ -899,7 +990,7 @@ describe('AgentPanel', () => {
     expect(screen.queryByLabelText('Agent 对齐问题')).not.toBeInTheDocument();
   });
 
-  it('shows typed production roles, accepted artifacts, preview evidence, and the atomic commit revision', () => {
+  it.each([false, true])('shows typed production roles and clearly labels pilot=%s without claiming a complete MV', (pilot) => {
     const now = new Date().toISOString();
     const hash = 'a'.repeat(64);
     render(<AgentPanel
@@ -921,7 +1012,7 @@ describe('AgentPanel', () => {
         { seq: 10, type: 'production.preview.ready', payload: {
           receipt: { schemaVersion: 'production-preview-receipt.v1', requestId: 'request-1', sessionId: 'session-1', planId: 'plan-1', planHash: hash, compileHash: hash, baseRevision: 0, expiresAt: now },
           gateResult: { valid: true, issues: [] },
-          summary: { createNodes: 5, updateNodes: 0, deleteNodes: 0, createGroups: 0, updateGroups: 0, deleteGroups: 0, connectEdges: 4, disconnectEdges: 0, totalDurationMs: 5_000, shotCount: 1, timeline: [{ shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000, generationDurationMs: 5_000, sourceStartMs: 0, sourceEndMs: 5_000 }], destructive: false },
+          summary: { ...(pilot ? { pilotShotIds: ['shot-1'] } : {}), createNodes: 5, updateNodes: 0, deleteNodes: 0, createGroups: 0, updateGroups: 0, deleteGroups: 0, connectEdges: 4, disconnectEdges: 0, totalDurationMs: 5_000, shotCount: 1, timeline: [{ shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000, generationDurationMs: 5_000, sourceStartMs: 0, sourceEndMs: 5_000 }], destructive: false },
           stableKeyMap: { 'production:shot': 'node-1' }, warnings: [], requiresApproval: false,
         }, createdAt: now },
         { seq: 11, type: 'production.commit.completed', payload: { resultRevision: 1 }, createdAt: now },
@@ -935,7 +1026,8 @@ describe('AgentPanel', () => {
     expect(plan).toHaveTextContent('剧本编辑必需完成');
     expect(plan).toHaveTextContent('生成提示词必需完成');
     expect(within(screen.getByLabelText('制片产物与评审')).getByText('剧本')).toBeInTheDocument();
-    expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('镜头1时长5s变更9风险纯新增');
+    expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent(pilot ? '镜头1全曲5s变更9风险纯新增' : '镜头1时长5s变更9风险纯新增');
+    if (pilot) { expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('试拍预览'); expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('完整 MV 尚未完成'); }
     expect(screen.getByLabelText('镜头时长覆盖')).toHaveTextContent('15s');
     expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('已原子写入 revision 1');
   });

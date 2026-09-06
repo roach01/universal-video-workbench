@@ -1,10 +1,17 @@
+import { resolveVideoInputSources } from './video-inputs.js';
+import { assertMvReferencesReviewed } from '../mv/mv-reference-review.js';
+export { resolveVideoInputSources } from './video-inputs.js';
+import { H3QualityService } from './h3-quality.service.js';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
+import { MediaProcessingService } from '../assets/media-processing.service.js';
 import path from 'node:path';
 import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import {
+  auditH3Prompt, parseH3Sections, serializeH3Sections, canonicalJsonStringify,
   AUTO_DL_MODEL_CAPABILITIES,
   AUTO_DL_DEFAULT_MODEL,
   autoDlResolutionLabel,
@@ -44,7 +51,6 @@ import { ImageProviderService } from '../providers/image-provider.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
 import { AutoDlService, type AutoDlVideoInput } from '../providers/autodl.service.js';
 import { ProviderSubmissionUncertainError } from '../providers/provider-errors.js';
-import { selectVideoInputNodeIds } from '../runs/run-selection.js';
 import { TextProviderService } from '../providers/text-provider.service.js';
 import { renderSkillResources } from '../skills/skill-resources.js';
 import { isMinimaxH3SkillName, systemSkillVersionById } from '../skills/system-skills.js';
@@ -64,6 +70,7 @@ interface ExecutionNodeState {
   nodeId: string;
   status: string;
   output: unknown;
+  provider: string | null;
   providerTaskId: string | null;
   errorCategory: string | null;
   errorMessage: string | null;
@@ -132,27 +139,6 @@ export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string
   return resolveVideoInputSources(nodeId, renderedPrompt, graph, upstream).flatMap((source) => source.assetIds);
 }
 
-export function resolveVideoInputSources(
-  nodeId: string,
-  renderedPrompt: string,
-  graph: CanvasGraph,
-  upstream: VideoInputState[],
-): Array<{ nodeId: string; assetIds: string[] }> {
-  const states = new Map(upstream.map((state) => [state.nodeId, state]));
-  const seenAssetIds = new Set<string>();
-  return selectVideoInputNodeIds(graph, nodeId, renderedPrompt, (sourceId) => assetIdsFromOutput(states.get(sourceId)?.output).length > 0)
-    .flatMap((sourceId) => {
-      const source = graph.nodes.find((candidate) => candidate.id === sourceId);
-      if (!source) return [];
-      const staticAssetIds = source.type === 'asset.reference' ? source.config.assetIds : [];
-      const assetIds = [...staticAssetIds, ...assetIdsFromOutput(states.get(source.id)?.output)].filter((assetId) => {
-        if (seenAssetIds.has(assetId)) return false;
-        seenAssetIds.add(assetId);
-        return true;
-      });
-      return assetIds.length ? [{ nodeId: sourceId, assetIds }] : [];
-    });
-}
 
 export const AUTO_DL_INLINE_REFERENCE_MAX_BYTES = 50 * 1024 * 1024;
 
@@ -176,6 +162,7 @@ const failedDependencyStatuses = new Set(['FAILED', 'BLOCKED', 'CANCELLED', 'NEE
 @Injectable()
 export class RunExecutorService {
   private readonly nodeLimit: LimitFunction;
+  private readonly persistedArtifactKeys = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -187,6 +174,8 @@ export class RunExecutorService {
     @Optional() private readonly promptOptimizations?: PromptOptimizationsService,
     @Optional() private readonly autoDlConfig?: AutoDlConfigService,
     @Optional() private readonly autoDl?: AutoDlService,
+    @Optional() private readonly media?: MediaProcessingService,
+    @Optional() private readonly quality?: H3QualityService,
   ) {
     const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 6;
     this.nodeLimit = pLimit(concurrency);
@@ -219,6 +208,7 @@ export class RunExecutorService {
       nodeId: node.nodeId,
       status: node.status,
       output: node.output,
+      provider: node.provider,
       providerTaskId: node.providerTaskId,
       errorCategory: node.errorCategory,
       errorMessage: node.errorMessage,
@@ -230,11 +220,29 @@ export class RunExecutorService {
     heartbeat.unref();
 
     try {
+      const graphNodes = new Map(parsed.data.nodes.map((node) => [node.id, node]));
       const updateProgress = async () => {
-        const done = [...states.values()].filter((item) => terminalNodeStatuses.has(item.status)).length;
-        const progress = Math.round(done / states.size * 100);
+        let totalUnits = 0;
+        let completedUnits = 0;
+        for (const state of states.values()) {
+          if (state.provider === 'cache') continue;
+          const node = graphNodes.get(state.nodeId);
+          const requested = node?.type === 'generate.image'
+            ? node.config.generationCount ?? 1
+            : node?.type === 'generate.video'
+              ? node.config.provider === 'comfyui' && node.config.comfyUiMode === 'replay' ? 1 : node.config.generationCount ?? 1
+              : 1;
+          totalUnits += requested;
+          completedUnits += terminalNodeStatuses.has(state.status)
+            ? requested
+            : Math.min(requested, completedMediaDrawsFromOutput(state.output, 0));
+        }
+        const progress = totalUnits === 0 ? 100 : Math.round(completedUnits / totalUnits * 100);
         await this.prisma.run.updateMany({ where: { id: runId, workerId, progress: { lt: progress } }, data: { progress, heartbeatAt: new Date() } });
       };
+
+      await this.prisma.run.updateMany({ where: { id: runId, workerId, status: 'RUNNING' }, data: { progress: 0, heartbeatAt: new Date() } });
+      await updateProgress();
 
       type NodeOutcome = 'done' | 'interrupted' | 'needs-review';
       const scheduled = new Map<string, Promise<NodeOutcome>>();
@@ -273,7 +281,7 @@ export class RunExecutorService {
                 throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `上游节点“${names || '未知节点'}”没有可复用输出，请改用“运行到此节点”`);
               }
               const upstream = this.ancestorStates(nodeId, parsed.data, states);
-              const output = await this.executeNode(completeRun, node, state, upstream, parsed.data, workerId);
+              const output = await this.executeNode(completeRun, node, state, upstream, parsed.data, workerId, updateProgress);
               await this.prisma.nodeRun.update({
                 where: { id: state.id },
                 data: { status: 'SUCCEEDED', output: output as Prisma.InputJsonValue, finishedAt: new Date(), heartbeatAt: new Date() },
@@ -367,6 +375,7 @@ export class RunExecutorService {
     upstream: ExecutionNodeState[],
     graph: CanvasGraph,
     workerId: string,
+    onProgress: () => Promise<void>,
   ): Promise<Record<string, unknown>> {
     const content = this.renderNodeContent(node, upstream, graph);
     if (node.type === 'input.text') {
@@ -374,6 +383,18 @@ export class RunExecutorService {
       return { kind: 'text', text: content };
     }
     if (node.type === 'asset.reference') {
+      if (node.config.videoFrame) {
+        if (!this.media) throw new DomainError('MEDIA_PROCESSING_UNAVAILABLE', 'Worker 未加载抽帧服务');
+        const spec = node.config.videoFrame;
+        const source = graph.nodes.find(item => item.id === spec.sourceNodeId);
+        if (!source || !graph.edges.some(edge => edge.source === source.id && edge.target === node.id)) throw new DomainError('VIDEO_FRAME_EDGE_MISSING', '抽帧节点必须连接实际来源视频');
+        const output = upstream.find(item => item.nodeId === source.id)?.output as { assetIds?: string[] } | undefined;
+        const ids = source.selectedOutputAssetId ? [source.selectedOutputAssetId] : source.type === 'asset.reference' ? source.config.assetIds : output?.assetIds ?? [];
+        if (ids.length !== 1) throw new DomainError('VIDEO_FRAME_SELECTION_REQUIRED', '请选择唯一的视频候选作为抽帧来源');
+        const result = await this.media.extractVideoFrame(run.userId, run.projectId, ids[0]!, spec.selection);
+        await this.recordInput(state.id, { videoFrame: { ...spec, ...result.frame } });
+        return { kind: 'assets', assetIds: [result.asset.id], videoFrame: result.frame };
+      }
       await this.recordInput(state.id, { assetIds: node.config.assetIds });
       return { kind: 'assets', assetIds: node.config.assetIds, ...(content ? { text: content } : {}) };
     }
@@ -383,7 +404,7 @@ export class RunExecutorService {
     }
     if (node.type === 'generate.video') {
       if (node.config.provider === 'libtv') throw new DomainError('LIBTV_PROVIDER_DISABLED', 'LibTV 暂未开放运行；当前配置已保留');
-      if (node.config.provider === 'autodl') return this.executeAutoDlVideo(run, node, state, upstream, graph, workerId, content);
+      if (node.config.provider === 'autodl') return this.executeAutoDlVideo(run, node, state, upstream, graph, workerId, content, onProgress);
       const configId = node.config.comfyUiConfigId;
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');
       const snapshot = this.comfyUiSnapshot(run.inputSnapshot, configId);
@@ -467,6 +488,10 @@ export class RunExecutorService {
         ...(seedDraws.length ? { _comfyUiDraws: seedDraws } : {}),
       });
       if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+      if (assetIds.length) {
+        await this.persistArtifact(run.id, state.id, node, output());
+        await onProgress();
+      }
       let assetBaseName: string | undefined;
       while (completedDraws < generationCount) {
         let taskId = state.providerTaskId;
@@ -554,6 +579,8 @@ export class RunExecutorService {
         }
         completedDraws += 1;
         await this.checkpointMediaProgress(state, output(), completedDraws);
+        await this.persistArtifact(run.id, state.id, node, output());
+        await onProgress();
       }
       return output();
     }
@@ -672,10 +699,17 @@ export class RunExecutorService {
       return { kind: 'text', text, skillVersionId: version.id };
     }
     if (node.type === 'generate.image') {
-      const upstreamAssetIds = uniq(upstream.flatMap((item) => this.outputAssetIds(item.output)));
+      const sources = resolveVideoInputSources(node.id, content, graph, upstream);
+      const upstreamAssetIds = uniq(sources.flatMap((source) => source.assetIds));
       const images = await this.prisma.asset.findMany({ where: { id: { in: upstreamAssetIds }, userId: run.userId, kind: 'IMAGE', status: 'READY', deletedAt: null }, select: { id: true } });
-      const referenceAssetIds = images.map((asset) => asset.id).slice(0, 16);
-      const providerPrompt = stripCanvasReferenceTokens(content);
+      const ready = new Set(images.map((asset) => asset.id));
+      const referenceAssetIds = upstreamAssetIds.filter((id) => ready.has(id)).slice(0, 16);
+      const referenceOrder = referenceAssetIds.map((id, index) => {
+        const source = sources.find((item) => item.assetIds.includes(id));
+        const sourceNode = graph.nodes.find((item) => item.id === source?.nodeId);
+        return `Image ${index + 1}: ${sourceNode?.name ?? 'reference'}`;
+      }).join('\n');
+      const providerPrompt = [referenceOrder ? `Reference image order (each image is only its assigned identity or scene reference):\n${referenceOrder}` : '', stripCanvasReferenceTokens(content)].filter(Boolean).join('\n\n');
       const generationCount = node.config.generationCount ?? 1;
       await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, generationCount, referenceAssetIds });
       const imageReferences = [];
@@ -689,6 +723,10 @@ export class RunExecutorService {
       let completedDraws = progress.completedDraws;
       const output = () => ({ kind: 'assets', assetIds });
       if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+      if (assetIds.length) {
+        await this.persistArtifact(run.id, state.id, node, output());
+        await onProgress();
+      }
       let assetBaseName: string | undefined;
       while (completedDraws < generationCount) {
         let taskId = state.providerTaskId;
@@ -725,6 +763,8 @@ export class RunExecutorService {
         assetIds.push(asset.id);
         completedDraws += 1;
         await this.checkpointMediaProgress(state, output(), completedDraws);
+        await this.persistArtifact(run.id, state.id, node, output());
+        await onProgress();
       }
       return output();
     }
@@ -739,6 +779,7 @@ export class RunExecutorService {
     graph: CanvasGraph,
     workerId: string,
     content: string,
+    onProgress: () => Promise<void>,
   ): Promise<Record<string, unknown>> {
     if (!this.autoDlConfig || !this.autoDl) throw new DomainError('AUTODL_PROVIDER_UNAVAILABLE', 'Worker 尚未加载 AutoDL Provider', HttpStatus.SERVICE_UNAVAILABLE);
     const autoDlModel = node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL;
@@ -755,6 +796,10 @@ export class RunExecutorService {
     }
     const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
     const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    for (const source of inputSources) {
+      const sourceNode = graph.nodes.find((item) => item.id === source.nodeId);
+      if ((node.config.mv || node.config.promptOptimization) && sourceNode?.type === 'generate.image' && source.assetIds.length > 1) throw new DomainError('REFERENCE_SELECTION_REQUIRED', `${sourceNode.name} 有多个候选，请先采纳一张再生成视频`);
+    }
     const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
     const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
       where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
@@ -766,6 +811,8 @@ export class RunExecutorService {
     const groupedIds = { image: [] as string[], audio: [] as string[], video: [] as string[] };
     const kinds = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const;
     for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
+    const manualMvReview = (run.inputSnapshot as { production?: { project?: { mvReviewMode?: string } } } | null)?.production?.project?.mvReviewMode !== 'agent';
+    if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, manualMvReview);
     const references = buildPromptReferenceManifest(graph, node.id, inputSources.map((source) => ({
       nodeId: source.nodeId,
       mediaKinds: uniq(source.assetIds.map((assetId) => kinds[byId.get(assetId)!.kind])),
@@ -782,11 +829,8 @@ export class RunExecutorService {
         );
       }
     }
-    const providerPrompt = this.renderVideoProviderContent(
-      node,
-      upstream,
-      graph,
-      reboundPrompt,
+    let providerPrompt = this.renderVideoProviderContent(
+      node, upstream, graph, reboundPrompt,
     );
     if (!providerPrompt.trim()) throw new DomainError('AUTODL_PROMPT_REQUIRED', 'AutoDL 视频节点必须填写提示词', HttpStatus.UNPROCESSABLE_ENTITY);
     if (groupedIds.video.length) throw new DomainError('AUTODL_VIDEO_REFERENCE_UNSUPPORTED', '这三个 AutoDL 工作流不支持视频参考输入', HttpStatus.UNPROCESSABLE_ENTITY);
@@ -797,12 +841,40 @@ export class RunExecutorService {
         ? `当前 AutoDL 模型最多支持 ${capability.maxAudio} 段参考音频`
         : '当前 AutoDL 模型不支持参考音频', HttpStatus.UNPROCESSABLE_ENTITY);
     }
+    let audioSliceSnapshot: Record<string, unknown> | undefined;
+    if (node.config.audioSlice) {
+      if (!capability.maxAudio) throw new DomainError('AUTODL_AUDIO_INPUT_LIMIT_EXCEEDED', '当前工作流不支持原曲参考，请选择 H3 多图多音频工作流');
+      if (!this.media) throw new DomainError('MEDIA_PROCESSING_UNAVAILABLE', 'Worker 未加载媒体切片服务');
+      if (node.config.audioSlice.endMs - node.config.audioSlice.startMs !== node.config.durationSeconds * 1000) throw new DomainError('AUDIO_TAKE_DURATION_MISMATCH', '参考音频长度必须覆盖完整生成母片');
+      const slice = await this.media.slice(run.userId, run.projectId, node.config.audioSlice);
+      if (groupedIds.audio.length && groupedIds.audio.some((id) => id !== node.config.audioSlice!.assetId)) throw new DomainError('AUDIO_REFERENCE_AMBIGUOUS', '原曲选区与其他音频参考冲突');
+      groupedIds.audio = [slice.asset.id];
+      byId.set(slice.asset.id, slice.asset);
+      audioSliceSnapshot = { ...node.config.audioSlice, sourceHash: slice.sourceHash, derivedAssetId: slice.asset.id };
+    }
+    const parsedH3 = parseH3Sections(providerPrompt);
+    if (parsedH3) providerPrompt = serializeH3Sections(parsedH3);
+    const promptAudit = auditH3Prompt(providerPrompt, { imageCount: groupedIds.image.length, audioCount: groupedIds.audio.length, videoCount: groupedIds.video.length, durationSeconds: node.config.durationSeconds, performance: node.config.mv?.mode === 'performance' });
+    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v1', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
+    const generationInputSnapshot = { ...snapshotBody, inputHash: createHash('sha256').update(canonicalJsonStringify(snapshotBody)).digest('hex') };
+    await this.recordInput(state.id, { providerPrompt, generationInputSnapshot });
+    if ((node.config.mv || node.config.promptOptimization) && !promptAudit.passed) throw new DomainError('H3_PROMPT_AUDIT_FAILED', promptAudit.errors.join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
+    let semanticReview: { pass: boolean; issues: string[]; notes: string[] } | undefined;
+    if (node.config.mv && !manualMvReview) {
+      if (!this.quality) throw new DomainError('H3_REVIEW_UNAVAILABLE', '最终提示词审核服务未加载');
+      const review = semanticReview = await this.quality.review(run.userId, generationInputSnapshot.inputHash, { ...snapshotBody, shot: node.config.mv, continuity: node.productionContext }, groupedIds.image);
+      await this.recordInput(state.id, { providerPrompt, generationInputSnapshot, semanticReview: review });
+      if (!review.pass) throw new DomainError('H3_SEMANTIC_REVIEW_FAILED', `最终提示词审核未通过：${review.issues.join('；')}`, HttpStatus.UNPROCESSABLE_ENTITY);
+    }
+    if (await this.controlState(run.id, workerId) !== 'run') throw new Error('RUN_INTERRUPTED');
     const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
     const generationCount = node.config.generationCount ?? 1;
     const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
     await this.recordInput(state.id, {
       prompt: content,
       ...(providerPrompt !== content ? { providerPrompt } : {}),
+      generationInputSnapshot,
+      ...(semanticReview ? { semanticReview } : {}),
       provider: 'autodl',
       model: autoDlModel,
       durationSeconds: node.config.durationSeconds,
@@ -821,6 +893,10 @@ export class RunExecutorService {
       dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
     });
     if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+    if (assetIds.length) {
+      await this.persistArtifact(run.id, state.id, node, output());
+      await onProgress();
+    }
     let assetBaseName: string | undefined;
     while (completedDraws < generationCount) {
       const connection = await this.autoDlConfig.resolve(run.userId);
@@ -837,6 +913,8 @@ export class RunExecutorService {
             providerReferences(groupedIds.audio),
           ]);
           assertAutoDlInlineReferenceLimit([...imageReferences, ...audioReferences]);
+          // Review and reference preparation may take minutes. Recheck before a paid submission.
+          if (await this.controlState(run.id, workerId) !== 'run') throw new Error('RUN_INTERRUPTED');
           await this.markSubmitting(state.id, 'autodl');
           const submitted = await this.submitAutoDlWithFailover(connection, {
             model: autoDlModel,
@@ -909,6 +987,8 @@ export class RunExecutorService {
         }
         completedDraws += 1;
         await this.checkpointMediaProgress(state, output(), completedDraws);
+        await this.persistArtifact(run.id, state.id, node, output());
+        await onProgress();
       } finally {
         connection.release?.();
       }
@@ -1035,22 +1115,47 @@ export class RunExecutorService {
   private async persistArtifact(runId: string, nodeRunId: string, node: CanvasNode, output: Record<string, unknown>): Promise<void> {
     if (output.kind === 'assets') {
       for (const assetId of this.outputAssetIds(output)) {
+        const artifactIdentity = { nodeRunId, assetId };
+        if (await this.artifactExists(artifactIdentity)) continue;
         const asset = await this.prisma.asset.findUnique({ where: { id: assetId } });
-        if (asset?.sourceRunId === runId) {
+        if (asset && (asset.sourceRunId === runId || (node.type === 'asset.reference' && node.config.videoFrame))) {
           const videoMetadata = comfyUiVideoAssetMetadataSchema.safeParse(asset.metadata);
           await this.prisma.artifact.create({ data: {
             runId, nodeRunId, assetId, kind: asset.kind, name: asset.originalName, mimeType: asset.mimeType,
             ...(videoMetadata.success ? { jsonContent: { comfyUiGeneration: videoMetadata.data.comfyUiGeneration } as Prisma.InputJsonValue } : {}),
           } });
+          this.persistedArtifactKeys.add(this.artifactIdentityKey(artifactIdentity));
         }
       }
       return;
     }
     if (output.kind === 'text') {
+      const artifactIdentity = { nodeRunId, kind: 'TEXT' as const, name: `${node.name}.txt` };
+      if (await this.artifactExists(artifactIdentity)) return;
       await this.prisma.artifact.create({ data: { runId, nodeRunId, kind: 'TEXT', name: `${node.name}.txt`, mimeType: 'text/plain', textContent: String(output.text ?? '') } });
+      this.persistedArtifactKeys.add(this.artifactIdentityKey(artifactIdentity));
       return;
     }
+    const artifactIdentity = { nodeRunId, kind: 'JSON' as const, name: `${node.name}.json` };
+    if (await this.artifactExists(artifactIdentity)) return;
     await this.prisma.artifact.create({ data: { runId, nodeRunId, kind: 'JSON', name: `${node.name}.json`, mimeType: 'application/json', jsonContent: output as Prisma.InputJsonValue } });
+    this.persistedArtifactKeys.add(this.artifactIdentityKey(artifactIdentity));
+  }
+
+  private async artifactExists(where: Prisma.ArtifactWhereInput): Promise<boolean> {
+    const key = this.artifactIdentityKey(where);
+    if (this.persistedArtifactKeys.has(key)) return true;
+    const artifactDelegate = this.prisma.artifact as unknown as {
+      findFirst?: (args: unknown) => Promise<{ id: string } | null>;
+    } | undefined;
+    if (!artifactDelegate?.findFirst) return false;
+    const exists = Boolean(await artifactDelegate.findFirst({ where, select: { id: true } }));
+    if (exists) this.persistedArtifactKeys.add(key);
+    return exists;
+  }
+
+  private artifactIdentityKey(where: Prisma.ArtifactWhereInput): string {
+    return [where.nodeRunId ?? '', where.assetId ?? '', where.kind ?? '', where.name ?? ''].join('\u0000');
   }
 
   private async persistCompletedMediaArtifacts(runId: string, state: ExecutionNodeState, node: CanvasNode): Promise<void> {

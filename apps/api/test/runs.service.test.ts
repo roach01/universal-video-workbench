@@ -51,6 +51,31 @@ const copiedImageGraph = {
 };
 
 describe('RunsService detail', () => {
+  it('recomputes a derived frame from the existing paid take instead of replaying its stale image cache', async () => {
+    const now = new Date();
+    const graph = { nodes: [
+      { id: 'previous', type: 'generate.video', name: 'previous', position: { x: 0, y: 0 }, config: { provider: 'autodl', prompt: 'walk' }, selectedOutputAssetId: 'chosen' },
+      { id: 'frame', type: 'asset.reference', name: 'tail', position: { x: 300, y: 0 }, config: { assetIds: [], videoFrame: { sourceNodeId: 'previous', selection: { position: 'last' } } } },
+      { id: 'out', type: 'output', name: 'out', position: { x: 600, y: 0 }, config: {} },
+    ], edges: [{ id: 'a', source: 'previous', target: 'frame' }, { id: 'b', source: 'frame', target: 'out' }], viewport: { x: 0, y: 0, zoom: 1 } };
+    const candidates = [
+      { id: 'old-video', nodeId: 'previous', status: 'SUCCEEDED', input: null, output: { kind: 'assets', assetIds: ['chosen'] }, finishedAt: now, artifacts: [] },
+      { id: 'old-frame', nodeId: 'frame', status: 'SUCCEEDED', input: null, output: { kind: 'assets', assetIds: ['stale-tail'] }, finishedAt: now, artifacts: [] },
+    ];
+    const tx = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version' }) },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'chosen', kind: 'VIDEO' }]) },
+      assetReference: { createMany: vi.fn() },
+      run: { create: vi.fn().mockResolvedValue({ id: 'run', projectId: 'project', mode: 'NODE', targetNodeId: 'out', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'p', nodeId: 'previous' }, { id: 'f', nodeId: 'frame' }, { id: 'o', nodeId: 'out' }] }) },
+    };
+    const prisma = { agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) }, canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas', revision: 2, graph, project: { id: 'project' } }) }, nodeRun: { findMany: vi.fn().mockResolvedValue(candidates) }, $transaction: (work: (client: typeof tx) => unknown) => work(tx) };
+    await new RunsService(prisma as never, {} as never).create('user', { projectId: 'project', mode: 'NODE', targetNodeId: 'out' });
+    expect(tx.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
+      expect.objectContaining({ nodeId: 'previous', provider: 'cache', output: { kind: 'assets', assetIds: ['chosen'] } }),
+      { nodeId: 'frame', nodeType: 'asset.reference' }, { nodeId: 'out', nodeType: 'output' },
+    ]);
+    expect(JSON.stringify(tx.assetReference.createMany.mock.calls)).not.toContain('stale-tail');
+  });
   it('rejects run creation while an Agent owns the project', async () => {
     const prisma = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
@@ -90,6 +115,27 @@ describe('RunsService detail', () => {
       id: 'run-1', targetNodeId: 'image-1', status: 'QUEUED',
     });
     expect(transaction.run.create).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a duplicate active run for the same target node', async () => {
+    const graph = {
+      nodes: [{
+        id: 'image-1', type: 'generate.image', name: '镜头关键帧', position: { x: 0, y: 0 },
+        config: { prompt: '白白站在客厅门口', size: '9:16', resolution: '2k', imageAssetIds: [] },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 7, graph, project: { id: 'project-1' } }) },
+      run: { findFirst: vi.fn().mockResolvedValue({ id: 'run-active' }) },
+      $transaction: vi.fn(),
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).create('user-1', {
+      projectId: 'project-1', mode: 'NODE', targetNodeId: 'image-1',
+    })).rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE', status: 409, details: { runId: 'run-active' } });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('keeps non-media node runs blocked while an Agent owns the project', async () => {
@@ -351,7 +397,7 @@ describe('RunsService detail', () => {
       expect.objectContaining({ nodeId: 'image-success', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-success'] } }),
       { nodeId: 'image-failed', nodeType: 'generate.image' },
     ]);
-    expect(transaction.run.create.mock.calls[0]![0].data.progress).toBe(50);
+    expect(transaction.run.create.mock.calls[0]![0].data.progress).toBe(0);
     expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ nodeRunId: 'cached-success', assetId: 'asset-success' })] });
   });
 
@@ -404,7 +450,7 @@ describe('RunsService detail', () => {
       expect.objectContaining({ nodeId: 'prompt-node', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'text', text: '电影感街景' } }),
       { nodeId: 'image-node', nodeType: 'generate.image' },
     ]);
-    expect(createInput.data.progress).toBe(50);
+    expect(createInput.data.progress).toBe(0);
     expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ runId: 'run-2', nodeRunId: 'new-prompt-run', textContent: '电影感街景' })] });
   });
 
@@ -521,6 +567,7 @@ describe('RunsService detail', () => {
     await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-node' });
 
     expect(transaction.run.create.mock.calls[0]![0].data.nodeRuns.create).toEqual([
+      { nodeId: 'input-node', nodeType: 'input.text' },
       expect.objectContaining({ nodeId: 'prompt-node', provider: 'cache', status: 'SUCCEEDED', output: { kind: 'text', text: '最近一次成功提示词' } }),
       { nodeId: 'video-node', nodeType: 'generate.video' },
     ]);
@@ -575,7 +622,7 @@ describe('RunsService detail', () => {
       expect.objectContaining({ nodeId: 'video-node', status: 'SUCCEEDED', provider: 'cache', output: { kind: 'assets', assetIds: ['asset-video'], durationSeconds: 15 } }),
       { nodeId: 'output-node', nodeType: 'output' },
     ]);
-    expect(transaction.run.create.mock.calls[0]![0].data.progress).toBe(75);
+    expect(transaction.run.create.mock.calls[0]![0].data.progress).toBe(0);
     expect(transaction.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: { in: ['asset-image', 'asset-video'] }, status: 'READY' }) }));
   });
 
@@ -641,7 +688,7 @@ describe('RunsService detail', () => {
           errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置', createdAt, updatedAt: createdAt,
           nodeRuns: [{
             id: 'node-run-1', nodeId: 'image-node', nodeType: 'generate.image', status: 'FAILED', attempt: 1, provider: 'apimart',
-            input: { prompt: '西装定妆照' }, output: null, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置',
+            input: { prompt: '西装定妆照', generationCount: 4 }, output: { kind: 'assets', assetIds: ['asset-1'], _completedDraws: 1 }, errorCategory: 'APIMART_NOT_CONFIGURED', errorMessage: 'APIMart 尚未配置',
             startedAt: createdAt, finishedAt: createdAt, updatedAt: createdAt,
           }],
           artifacts: [{
@@ -657,8 +704,114 @@ describe('RunsService detail', () => {
     const detail = await service.detail('user-1', 'run-1');
 
     expect(detail.nodeRuns[0]?.diagnostic).toMatchObject({ reason: 'APIMart 尚未配置', retryable: true });
+    expect(detail.nodeRuns[0]?.mediaProgress).toEqual({ completed: 1, requested: 4, remaining: 3 });
     expect(detail.artifacts[0]).toMatchObject({ name: '定妆图.png', url: 'https://r2.test/output' });
     expect(assets.createAccessUrl).toHaveBeenCalledWith('user-1', 'asset-1');
+  });
+
+  it('retries from the previous attempt while preserving completed nodes and partial media draws', async () => {
+    const createdAt = new Date('2026-09-05T01:00:00.000Z');
+    const graph = {
+      nodes: [
+        { id: 'prompt-node', type: 'input.text', name: '提示词', position: { x: 0, y: 0 }, config: { text: '镜头推进' } },
+        {
+          id: 'video-node', type: 'generate.video', name: '三连抽', position: { x: 240, y: 0 },
+          config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '{{node:prompt-node}}', generationCount: 3 },
+        },
+      ],
+      edges: [{ id: 'prompt-video', source: 'prompt-node', target: 'video-node' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const previousNodes = [
+      {
+        id: 'prompt-attempt-1', nodeId: 'prompt-node', nodeType: 'input.text', status: 'SUCCEEDED', attempt: 1,
+        provider: null, providerTaskId: null, input: { text: '镜头推进' }, output: { kind: 'text', text: '镜头推进' },
+        errorCategory: null, errorMessage: null, startedAt: createdAt, finishedAt: createdAt, artifacts: [],
+      },
+      {
+        id: 'video-attempt-1', nodeId: 'video-node', nodeType: 'generate.video', status: 'FAILED', attempt: 1,
+        provider: 'comfyui', providerTaskId: 'comfy-draw-2', input: { generationCount: 3 },
+        output: { kind: 'assets', assetIds: ['video-1'], generationCount: 3, _completedDraws: 1 },
+        errorCategory: 'COMFYUI_STATUS_QUERY_FAILED', errorMessage: '第二抽查询失败', startedAt: createdAt, finishedAt: createdAt,
+        artifacts: [{
+          id: 'artifact-1', assetId: 'video-1', kind: 'VIDEO', name: '三连抽-01.mp4', mimeType: 'video/mp4',
+          textContent: null, jsonContent: null,
+        }],
+      },
+    ];
+    const queuedDetail = {
+      id: 'run-retry', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'video-node',
+      status: 'QUEUED', progress: 0, attempt: 2, errorCategory: null, errorMessage: null, createdAt, updatedAt: createdAt,
+      nodeRuns: [], artifacts: [],
+    };
+    const transaction = {
+      run: { update: vi.fn().mockResolvedValue({}) },
+      nodeRun: { create: vi.fn(({ data }: { data: { nodeId: string } }) => Promise.resolve({ id: `${data.nodeId}-attempt-2` })) },
+      artifact: { createMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValueOnce({
+        id: 'run-retry', status: 'FAILED', attempt: 1, mode: 'NODE', targetNodeId: 'video-node', canvasVersion: { graph }, nodeRuns: previousNodes,
+      }).mockResolvedValueOnce(queuedDetail) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await service.retry('user-1', 'run-retry');
+
+    expect(transaction.run.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'run-retry' }, data: expect.objectContaining({ status: 'QUEUED', attempt: 2, progress: 0 }),
+    }));
+    expect(transaction.nodeRun.create).toHaveBeenNthCalledWith(1, { data: expect.objectContaining({
+      nodeId: 'prompt-node', attempt: 2, status: 'SUCCEEDED', provider: 'cache', output: { kind: 'text', text: '镜头推进' },
+    }) });
+    expect(transaction.nodeRun.create).toHaveBeenNthCalledWith(2, { data: expect.objectContaining({
+      nodeId: 'video-node', attempt: 2, status: 'WAITING', provider: 'comfyui', providerTaskId: 'comfy-draw-2',
+      output: { kind: 'assets', assetIds: ['video-1'], generationCount: 3, _completedDraws: 1 },
+    }) });
+    expect(transaction.artifact.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
+      nodeRunId: 'video-node-attempt-2', assetId: 'video-1', kind: 'VIDEO',
+    })] });
+  });
+
+  it('does not retry a provider submission that requires manual review', async () => {
+    const graph = {
+      nodes: [{ id: 'video-node', type: 'generate.video', name: '视频', position: { x: 0, y: 0 }, config: { provider: 'comfyui', comfyUiConfigId: 'cfg-1', prompt: '' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue({ id: 'run-review', status: 'NEEDS_REVIEW', attempt: 1, canvasVersion: { graph }, nodeRuns: [] }) },
+      $transaction: vi.fn(),
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).retry('user-1', 'run-review')).rejects.toMatchObject({
+      code: 'RUN_RETRY_REQUIRES_REVIEW', status: 409,
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('does not repeat a deterministic H3 binding failure with the unchanged run snapshot', async () => {
+    const graph = {
+      nodes: [{ id: 'video-node', type: 'generate.video', name: '视频', position: { x: 0, y: 0 }, config: { provider: 'autodl', prompt: '<Picture 5>' } }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const prisma = {
+      run: { findFirst: vi.fn().mockResolvedValue({
+        id: 'run-invalid-binding', status: 'FAILED', attempt: 1, canvasVersion: { graph },
+        nodeRuns: [{
+          id: 'node-run-invalid-binding', nodeId: 'video-node', nodeType: 'generate.video', status: 'FAILED', attempt: 1,
+          provider: null, providerTaskId: null, input: null, output: null,
+          errorCategory: 'MINIMAX_H3_REFERENCE_BINDING_INVALID', errorMessage: '缺少 <Picture 5>', artifacts: [],
+        }],
+      }) },
+      $transaction: vi.fn(),
+    };
+
+    await expect(new RunsService(prisma as never, {} as never).retry('user-1', 'run-invalid-binding')).rejects.toMatchObject({
+      code: 'RUN_RETRY_REQUIRES_REVIEW', status: 409,
+      message: expect.stringContaining('发起一次新运行'),
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('returns the latest durable runtime for every canvas node beyond the run-list preview window', async () => {
@@ -673,13 +826,13 @@ describe('RunsService detail', () => {
         textContent: null, jsonContent: null, createdAt,
       }],
     };
-    const prisma = { nodeRun: { findMany: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([successful]) } };
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-new', sourceNodeRun: { nodeId: 'image-node' } }, { id: 'asset-old', sourceNodeRun: { nodeId: 'image-node' } }]) }, nodeRun: { findMany: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([successful]) } };
     const service = new RunsService(prisma as never, {} as never);
 
     const runtimes = await (service as unknown as { listNodeRuntimes: (userId: string, canvasId: string) => Promise<unknown[]> }).listNodeRuntimes('user-1', 'canvas-1');
 
     expect(runtimes).toEqual([expect.objectContaining({
-      id: 'node-run-old', nodeId: 'image-node', status: 'SUCCEEDED', output: { assetIds: ['asset-old'] },
+      id: 'node-run-old', nodeId: 'image-node', status: 'SUCCEEDED', output: { assetIds: ['asset-old'] }, candidateAssetIds: ['asset-old', 'asset-new'],
       artifacts: [expect.objectContaining({ id: 'artifact-old', assetId: 'asset-old', name: '已生成图片.png' })],
     })]);
   });
@@ -698,7 +851,7 @@ describe('RunsService detail', () => {
       id: 'node-run-success', status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['video-new'] },
       startedAt: newCreatedAt, finishedAt: newCreatedAt, updatedAt: newCreatedAt, createdAt: newCreatedAt,
     };
-    const prisma = { nodeRun: { findMany: vi.fn().mockResolvedValueOnce([stale]).mockResolvedValueOnce([successful]) } };
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([]) }, nodeRun: { findMany: vi.fn().mockResolvedValueOnce([stale]).mockResolvedValueOnce([successful]) } };
     const service = new RunsService(prisma as never, {} as never);
 
     const runtimes = await service.listNodeRuntimes('user-1', 'canvas-1');

@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, runDetailSchema } from '@uvb/contracts';
+import { canvasGraphSchema, runDetailSchema, summarizeProductionScript } from '@uvb/contracts';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowCanvas';
@@ -8,6 +9,31 @@ import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowC
 afterEach(cleanup);
 
 describe('WorkflowCanvas node reference context', () => {
+  it('locates a specific video at overlapping coordinates while the Agent runs without changing the graph or generating', async () => {
+    const graph = canvasGraphSchema.parse({ nodes: [
+      { id: 'later', name: '镜头 02 · 视频', type: 'generate.video', position: { x: 1360, y: 80 }, config: { editMapping: { timelineStartMs: 5000, timelineEndMs: 10000, sourceStartMs: 0, sourceEndMs: 5000 } } },
+      { id: 'first', name: '镜头 01 · 视频', type: 'generate.video', position: { x: 1360, y: 80 }, config: { editMapping: { timelineStartMs: 0, timelineEndMs: 5000, sourceStartMs: 0, sourceEndMs: 5000 } } },
+    ], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const onGraphChange = vi.fn();
+    const onRun = vi.fn();
+    const { container } = render(<ReactFlowProvider><div style={{ width: 1200, height: 800 }}>
+      <WorkflowCanvas assets={[]} initialGraph={graph} readOnly onGraphChange={onGraphChange} onRun={onRun}
+        productionSummary={{ ...summarizeProductionScript([]), plannedSegments: 3, writtenSegments: 3 }}
+        onUpload={vi.fn(async () => [])} onRenameAsset={vi.fn(async () => undefined)} onToast={vi.fn()} />
+    </div></ReactFlowProvider>);
+    const locator = screen.getByRole('combobox', { name: '定位视频节点' });
+    expect(locator).toBeEnabled();
+    expect(within(locator).getAllByRole('option').map(option => option.textContent)).toEqual([
+      '视频节点 2/3', '镜头 01 · 视频 · 待生成', '镜头 02 · 视频 · 待生成',
+    ]);
+    expect(within(screen.getByRole('status', { name: 'MV 制作进度' })).getByText('已生成 0')).toBeVisible();
+    fireEvent.change(locator, { target: { value: 'first' } });
+    await waitFor(() => expect(container.querySelector('.react-flow__node[data-id="first"]')).toHaveClass('selected'));
+    expect(container.querySelector('.react-flow__node[data-id="later"]')).not.toHaveClass('selected');
+    expect(onGraphChange).not.toHaveBeenCalled();
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
   it('gives unnamed clipboard blobs an upload-safe media filename', () => {
     const blob = new File(['image-bytes'], '', { type: 'image/png' });
     const files = mediaFilesFromClipboard({ files: [blob], items: [] } as unknown as DataTransfer);
@@ -421,3 +447,5 @@ describe('WorkflowCanvas node reference context', () => {
     await waitFor(() => expect(within(container).getByText('5%')).toBeVisible());
   });
 });
+
+function render(ui: Parameters<typeof rtlRender>[0]) { return rtlRender(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>); }

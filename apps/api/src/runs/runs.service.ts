@@ -39,6 +39,45 @@ function outputAssetIds(output: unknown): string[] {
   return Array.isArray(assetIds) ? assetIds.filter((assetId): assetId is string => typeof assetId === 'string') : [];
 }
 
+function jsonRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function positiveInteger(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function nonnegativeInteger(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function mediaDrawProgress(
+  nodeType: string,
+  status: string,
+  input: unknown,
+  output: unknown,
+): { completed: number; requested: number; remaining: number } | null {
+  if (nodeType !== 'generate.image' && nodeType !== 'generate.video') return null;
+  const inputRecord = jsonRecord(input);
+  const outputRecord = jsonRecord(output);
+  const requested = positiveInteger(outputRecord?.generationCount)
+    ?? positiveInteger(inputRecord?.generationCount)
+    ?? 1;
+  const completed = Math.min(
+    requested,
+    status === 'SUCCEEDED'
+      ? requested
+      : nonnegativeInteger(outputRecord?._completedDraws) ?? Math.min(outputAssetIds(output).length, requested),
+  );
+  return { completed, requested, remaining: requested - completed };
+}
+
+function canResumeProviderTask(errorCategory: string | null, status: string): boolean {
+  if (status === 'CANCELLED') return true;
+  if (!errorCategory) return false;
+  return !/(?:TASK_FAILED|SUBMISSION_REJECTED|WORKFLOW_REJECTED|RESPONSE_INVALID|STATUS_UNKNOWN|TASK_INVALID)$/.test(errorCategory);
+}
+
 interface ReusableNodeResult {
   nodeId: string;
   input: Prisma.JsonValue | null;
@@ -114,6 +153,11 @@ function uniqueArchivePath(folder: string, fileName: string, used: Set<string>):
   return candidate;
 }
 
+function publicNodeOutput(value: Prisma.JsonValue | null): Prisma.JsonValue | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('_')));
+}
+
 @Injectable()
 export class RunsService {
   constructor(
@@ -157,11 +201,39 @@ export class RunsService {
       throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
+    if (input.mode !== 'BATCH') {
+      const runDelegate = this.prisma.run as unknown as {
+        findFirst?: (args: unknown) => Promise<{ id: string } | null>;
+      } | undefined;
+      const activeDuplicate = await runDelegate?.findFirst?.({
+        where: {
+          userId,
+          canvasId: canvas.id,
+          status: { in: ['QUEUED', 'RUNNING', 'PAUSED'] },
+          targetNodeId: input.targetNodeId ?? null,
+          ...(input.targetNodeId ? { mode: { in: ['NODE', 'THROUGH'] } } : { mode: input.mode }),
+        },
+        select: { id: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (activeDuplicate) {
+        throw new DomainError(
+          'RUN_ALREADY_ACTIVE',
+          input.targetNodeId ? '该节点已有任务在运行或排队，请等待完成后再生成' : '画布已有整图任务在运行或排队',
+          HttpStatus.CONFLICT,
+          { runId: activeDuplicate.id },
+        );
+      }
+    }
     const reusableIds = input.mode === 'ALL'
       ? selectedIds
       : input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
         ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
         : [];
+    selectedIds = uniq([...selectedIds, ...reusableIds.filter(id => {
+      const node = parsed.data.nodes.find(item => item.id === id);
+      return node?.type === 'asset.reference' || node?.type === 'input.text';
+    })]);
     const latestCandidates = reusableIds.length ? await this.prisma.nodeRun.findMany({
       where: {
         nodeId: { in: reusableIds },
@@ -177,6 +249,10 @@ export class RunsService {
     for (const candidate of latestCandidates) {
       if (latestCandidateIds.has(candidate.nodeId)) continue;
       latestCandidateIds.add(candidate.nodeId);
+      // Static references and derived frames must resolve the current selection.
+      // Reusing their old output can silently feed an earlier take to the next shot.
+      const sourceNode = parsed.data.nodes.find(node => node.id === candidate.nodeId);
+      if (sourceNode?.type === 'asset.reference' || sourceNode?.type === 'input.text') continue;
       if (activeNodeRunStatuses.has(candidate.status) && activeRunStatuses.has(candidate.run?.status)) {
         activeByNode.set(candidate.nodeId, { nodeId: candidate.nodeId, nodeRunId: candidate.id });
         continue;
@@ -193,7 +269,9 @@ export class RunsService {
     }
     for (const nodeId of reusableIds) {
       if (latestCandidateIds.has(nodeId)) continue;
-      const snapshot = parsed.data.nodes.find((node) => node.id === nodeId)?.resultSnapshot;
+      const sourceNode = parsed.data.nodes.find((node) => node.id === nodeId);
+      if (sourceNode?.type === 'asset.reference' || sourceNode?.type === 'input.text') continue;
+      const snapshot = sourceNode?.resultSnapshot;
       if (!snapshot) continue;
       const capturedAt = new Date(snapshot.capturedAt);
       cachedByNode.set(nodeId, {
@@ -359,7 +437,6 @@ export class RunsService {
         this.assertComfyUiInputLimits(parsed.data, selectedVideoNodes, comfyUiConfigSnapshots, reusableAssetKinds, cachedByNode);
       }
       const executionIds = new Set([...selectedIds.filter((nodeId) => !activeByNode.has(nodeId)), ...cachedByNode.keys()]);
-      const reusedCount = cachedByNode.size;
       const upstreamRunDependencies = [...activeByNode.values()];
       const created = await transaction.run.create({
         data: {
@@ -370,7 +447,7 @@ export class RunsService {
           batchId: batchId ?? null,
           mode: input.mode,
           targetNodeId: input.targetNodeId ?? null,
-          progress: Math.round(reusedCount / (executionIds.size + activeByNode.size) * 100),
+          progress: 0,
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
           inputSnapshot: {
             graph: compiled.graph,
@@ -473,6 +550,18 @@ export class RunsService {
   }
 
   async listNodeRuntimes(userId: string, canvasId: string) {
+    const generated = await this.prisma.asset.findMany({
+      where: { userId, status: 'READY', deletedAt: null, kind: { in: ['IMAGE', 'VIDEO'] }, sourceNodeRun: { run: { canvasId, userId } } },
+      select: { id: true, sourceNodeRun: { select: { nodeId: true } } },
+      orderBy: { createdAt: 'desc' }, take: 5000,
+    });
+    const candidatesByNode = new Map<string, string[]>();
+    for (const asset of generated.reverse()) {
+      if (!asset.sourceNodeRun) continue;
+      const ids = candidatesByNode.get(asset.sourceNodeRun.nodeId) ?? [];
+      if (!ids.includes(asset.id)) ids.push(asset.id);
+      candidatesByNode.set(asset.sourceNodeRun.nodeId, ids);
+    }
     return Promise.all((await this.latestNodeRuns(userId, canvasId)).map(async (nodeRun) => ({
       id: nodeRun.id,
       nodeId: nodeRun.nodeId,
@@ -481,10 +570,11 @@ export class RunsService {
       attempt: nodeRun.attempt,
       provider: nodeRun.provider,
       input: nodeRun.input,
-      output: nodeRun.output,
+      output: publicNodeOutput(nodeRun.output),
       errorCategory: nodeRun.errorCategory,
       errorMessage: nodeRun.errorMessage,
       diagnostic: resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage),
+      mediaProgress: mediaDrawProgress(nodeRun.nodeType, nodeRun.status, nodeRun.input, nodeRun.output),
       startedAt: nodeRun.startedAt?.toISOString() ?? null,
       finishedAt: nodeRun.finishedAt?.toISOString() ?? null,
       updatedAt: nodeRun.updatedAt.toISOString(),
@@ -506,6 +596,7 @@ export class RunsService {
           createdAt: artifact.createdAt.toISOString(),
         };
       })),
+      candidateAssetIds: candidatesByNode.get(nodeRun.nodeId) ?? [],
     })));
   }
 
@@ -662,10 +753,11 @@ export class RunsService {
         attempt: nodeRun.attempt,
         provider: nodeRun.provider,
         input: nodeRun.input,
-        output: nodeRun.output,
+        output: publicNodeOutput(nodeRun.output),
         errorCategory: nodeRun.errorCategory,
         errorMessage: nodeRun.errorMessage,
         diagnostic: resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage),
+        mediaProgress: mediaDrawProgress(nodeRun.nodeType, nodeRun.status, nodeRun.input, nodeRun.output),
         startedAt: nodeRun.startedAt?.toISOString() ?? null,
         finishedAt: nodeRun.finishedAt?.toISOString() ?? null,
         updatedAt: nodeRun.updatedAt.toISOString(),
@@ -700,21 +792,69 @@ export class RunsService {
   }
 
   async retry(userId: string, runId: string) {
-    const run = await this.prisma.run.findFirst({ where: { id: runId, userId }, include: { canvasVersion: true } });
+    const run = await this.prisma.run.findFirst({
+      where: { id: runId, userId },
+      include: { canvasVersion: true, nodeRuns: { include: { artifacts: true }, orderBy: { createdAt: 'asc' } } },
+    });
     if (!run) throw new DomainError('RUN_NOT_FOUND', '运行不存在', HttpStatus.NOT_FOUND);
-    if (!['FAILED', 'NEEDS_REVIEW', 'CANCELLED'].includes(run.status)) throw new DomainError('RUN_NOT_RETRYABLE', '当前运行无法重试', HttpStatus.CONFLICT);
+    if (!['FAILED', 'CANCELLED', 'NEEDS_REVIEW'].includes(run.status)) throw new DomainError('RUN_NOT_RETRYABLE', '当前运行无法重试', HttpStatus.CONFLICT);
+    if (run.status === 'NEEDS_REVIEW') {
+      throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', 'Provider 提交状态不确定，请先在 Provider 控制台确认，避免重复扣费', HttpStatus.CONFLICT);
+    }
     const graph = canvasGraphSchema.parse(run.canvasVersion.graph);
-    const nodeIds = selectNodeIds(graph, run.mode, run.targetNodeId ?? undefined);
+    const previousNodes = run.nodeRuns.filter((nodeRun) => nodeRun.attempt === run.attempt);
+    if (!previousNodes.length) throw new DomainError('RUN_NOT_RETRYABLE', '找不到上一轮节点记录，无法安全续跑', HttpStatus.CONFLICT);
+    const unsafeFailure = previousNodes.find((nodeRun) => (
+      ['FAILED', 'NEEDS_REVIEW'].includes(nodeRun.status)
+      && resolveRunDiagnostic(nodeRun.errorCategory, nodeRun.errorMessage)?.retryable === false
+    ));
+    if (unsafeFailure) {
+      throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', resolveRunDiagnostic(unsafeFailure.errorCategory, unsafeFailure.errorMessage)?.suggestion ?? '请先人工确认 Provider 任务状态', HttpStatus.CONFLICT);
+    }
     const nextAttempt = run.attempt + 1;
-    await this.prisma.$transaction([
-      this.prisma.run.update({
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.run.update({
         where: { id: run.id },
         data: { status: 'QUEUED', attempt: nextAttempt, progress: 0, workerId: null, heartbeatAt: null, cancelRequestedAt: null, startedAt: null, finishedAt: null, errorCategory: null, errorMessage: null },
-      }),
-      this.prisma.nodeRun.createMany({
-        data: graph.nodes.filter((node) => nodeIds.includes(node.id)).map((node) => ({ runId: run.id, nodeId: node.id, nodeType: node.type, attempt: nextAttempt })),
-      }),
-    ]);
+      });
+      const graphNodes = new Map(graph.nodes.map((node) => [node.id, node]));
+      for (const previous of previousNodes) {
+        const node = graphNodes.get(previous.nodeId);
+        if (!node) continue;
+        const succeeded = previous.status === 'SUCCEEDED';
+        const partialMedia = (node.type === 'generate.image' || node.type === 'generate.video') && outputAssetIds(previous.output).length > 0;
+        const resumeProviderTask = Boolean(previous.providerTaskId && canResumeProviderTask(previous.errorCategory, previous.status));
+        const created = await transaction.nodeRun.create({
+          data: {
+            runId: run.id,
+            nodeId: previous.nodeId,
+            nodeType: previous.nodeType,
+            attempt: nextAttempt,
+            status: succeeded ? 'SUCCEEDED' : 'WAITING',
+            provider: succeeded ? 'cache' : resumeProviderTask ? previous.provider : null,
+            providerTaskId: resumeProviderTask ? previous.providerTaskId : null,
+            ...(previous.input === null ? {} : { input: previous.input as Prisma.InputJsonValue }),
+            ...((succeeded || partialMedia) && previous.output !== null ? { output: previous.output as Prisma.InputJsonValue } : {}),
+            startedAt: succeeded ? previous.startedAt ?? previous.finishedAt ?? new Date() : null,
+            finishedAt: succeeded ? previous.finishedAt ?? new Date() : null,
+          },
+        });
+        if (previous.artifacts.length) {
+          await transaction.artifact.createMany({
+            data: previous.artifacts.map((artifact) => ({
+              runId: run.id,
+              nodeRunId: created.id,
+              assetId: artifact.assetId,
+              kind: artifact.kind,
+              name: artifact.name,
+              mimeType: artifact.mimeType,
+              textContent: artifact.textContent,
+              jsonContent: artifact.jsonContent === null ? Prisma.JsonNull : artifact.jsonContent as Prisma.InputJsonValue,
+            })),
+          });
+        }
+      }
+    });
     return this.detail(userId, runId);
   }
 

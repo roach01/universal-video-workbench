@@ -3,6 +3,18 @@ import { productionUpdateInputSchema } from '@uvb/contracts';
 import { AgentSessionStore } from '../src/agent-sessions/agent-session.store.js';
 
 describe('AgentSessionStore', () => {
+  it('marks orphaned specialist tasks interrupted even when a previous boot already closed their session', async () => {
+    const prisma = {
+      agentSession: { findMany: vi.fn().mockResolvedValue([]) },
+      agentRoleAssignment: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+    };
+    expect(await new AgentSessionStore(prisma as never).recoverInterruptedSessions()).toBe(0);
+    expect(prisma.agentRoleAssignment.updateMany).toHaveBeenCalledWith({
+      where: { status: { in: ['PENDING', 'RUNNING'] }, session: { status: { in: ['STOPPED', 'FAILED', 'SUCCEEDED'] } } },
+      data: expect.objectContaining({ status: 'INTERRUPTED', errorCode: 'SESSION_ENDED' }),
+    });
+  });
+
   it('lists only the current canvas conversations newest first', async () => {
     const now = new Date('2026-08-28T02:00:00.000Z');
     const sessions = [{
@@ -151,6 +163,51 @@ describe('AgentSessionStore', () => {
     expect(events).toEqual([{
       seq: 4, type: 'agent.completed', payload: { role: 'subagent' }, createdAt: createdAt.toISOString(),
     }]);
+  });
+
+  it('restores paginated discovery checkpoints and legacy specialist asset IDs only from the owned session', async () => {
+    const firstPage = Array.from({ length: 200 }, (_, index) => ({ seq: index + 1, type: 'assets.discovered', payload: { assetIds: ['original-x'] } }));
+    const prisma = {
+      agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 'session' }) },
+      agentEvent: { findMany: vi.fn().mockResolvedValueOnce(firstPage).mockResolvedValueOnce([
+        { seq: 201, type: 'agent.started', payload: { role: 'subagent', input: { availableAssetIds: ['original-n', 'original-y'], taskPrompt: 'unrelated-asset' } } },
+        { seq: 202, type: 'agent.started', payload: { role: 'director', input: { availableAssetIds: ['unrelated-global-list'] } } },
+        { seq: 203, type: 'assets.discovered', payload: { assetIds: ['original-x', 'song', null, 'not an id'] } },
+      ]) },
+    };
+    const store = new AgentSessionStore(prisma as never);
+    expect([...(await store.restoreDiscoveredAssetIds('owner', 'session'))]).toEqual(['original-x', 'original-n', 'original-y', 'song']);
+    expect(prisma.agentSession.findFirst).toHaveBeenCalledWith({ where: { id: 'session', userId: 'owner' }, select: { id: true } });
+    expect(prisma.agentEvent.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { sessionId: 'session', type: { in: ['assets.discovered', 'agent.started'] }, seq: { gt: 200 } }, take: 200 }));
+    prisma.agentSession.findFirst.mockResolvedValue(null as never);
+    prisma.agentEvent.findMany.mockClear();
+    await expect(store.restoreDiscoveredAssetIds('foreign', 'session')).rejects.toMatchObject({ code: 'AGENT_SESSION_NOT_FOUND' });
+    expect(prisma.agentEvent.findMany).not.toHaveBeenCalled();
+  });
+
+  it('restores a completed lyrics lookup checkpoint without claiming aligned lyrics', async () => {
+    const found = { seq: 11, type: 'tool.completed', payload: { name: 'lyrics.lookup', result: { status: 'plain_only', confidence: 'low', cueCount: 0, match: { duration: 213.45 } } } };
+    const findMany = vi.fn().mockResolvedValue([
+      { seq: 13, type: 'agent.message', payload: { role: 'user', text: '维护完成，保留原曲母版，只修共享图。' } },
+      { seq: 12, type: 'tool.completed', payload: { name: 'canvas.inspect', result: { revision: 12 } } }, found,
+    ]);
+    const prisma = { agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 's' }) }, agentEvent: { findMany } };
+    const store = new AgentSessionStore(prisma as never);
+    expect(await store.latestLyricsLookupEvidence('u', 's')).toMatchObject({ status: 'plain_only', confidence: 'low', sourceEventSeq: 11, restoredFromHistory: true, lyricsTextAvailable: false });
+    findMany.mockResolvedValue([{ seq: 14, type: 'agent.message', payload: { role: 'user', text: '把原曲换成《另一首》。' } }, found]);
+    expect(await store.latestLyricsLookupEvidence('u', 's')).toBeNull();
+    findMany.mockResolvedValue([{ seq: 11, type: 'tool.completed', payload: { name: 'lyrics.lookup', result: { status: 'invalid' } } }]);
+    expect(await store.latestLyricsLookupEvidence('u', 's')).toBeNull();
+    prisma.agentSession.findFirst.mockResolvedValue(null as never);
+    await expect(store.latestLyricsLookupEvidence('another-user', 's')).rejects.toMatchObject({ code: 'AGENT_SESSION_NOT_FOUND' });
+  });
+
+  it('pages through tool history until it finds a completed lyrics lookup', async () => {
+    const findMany = vi.fn().mockResolvedValueOnce(Array.from({ length: 100 }, (_, i) => ({ seq: 200 - i, type: 'tool.completed', payload: { name: 'canvas.inspect' } })))
+      .mockResolvedValueOnce([{ seq: 100, type: 'tool.completed', payload: { name: 'lyrics.lookup', result: { status: 'not_found' } } }]);
+    const prisma = { agentSession: { findFirst: vi.fn().mockResolvedValue({ id: 's' }) }, agentEvent: { findMany } };
+    expect(await new AgentSessionStore(prisma as never).latestLyricsLookupEvidence('u', 's')).toMatchObject({ status: 'not_found' });
+    expect(findMany.mock.calls[1]?.[0].where).toMatchObject({ sessionId: 's', seq: { lt: 101 } });
   });
 
   it('reads the latest Director context usage for compaction decisions', async () => {

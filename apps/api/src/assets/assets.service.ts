@@ -223,8 +223,8 @@ export class AssetsService {
         userId: input.userId,
         folderId,
         sourceProjectId: input.projectId,
-        sourceRunId: input.runId,
-        sourceNodeRunId: input.nodeRunId,
+        sourceRunId: input.runId ?? null,
+        sourceNodeRunId: input.nodeRunId ?? null,
         sourceType: 'GENERATED',
         kind: prismaKinds[kind],
         status: 'READY',
@@ -238,7 +238,7 @@ export class AssetsService {
     return asset;
   }
 
-  async storeGeneratedFile(input: { userId: string; projectId: string; runId: string; nodeRunId: string; name: string; mimeType: string; filePath: string; metadata?: Prisma.InputJsonValue }) {
+  async storeGeneratedFile(input: { userId: string; projectId: string; runId?: string; nodeRunId?: string; name: string; mimeType: string; filePath: string; metadata?: Prisma.InputJsonValue }) {
     const stats = await fsPromises.stat(input.filePath);
     const kind = this.kindForMime(input.mimeType);
     if (stats.size > this.limitFor(kind)) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
@@ -252,8 +252,8 @@ export class AssetsService {
         userId: input.userId,
         folderId,
         sourceProjectId: input.projectId,
-        sourceRunId: input.runId,
-        sourceNodeRunId: input.nodeRunId,
+        sourceRunId: input.runId ?? null,
+        sourceNodeRunId: input.nodeRunId ?? null,
         sourceType: 'GENERATED',
         kind: prismaKinds[kind],
         status: 'READY',

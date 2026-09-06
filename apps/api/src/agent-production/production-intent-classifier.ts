@@ -58,7 +58,10 @@ export class ProductionIntentClassifier {
     const prompt = input.prompt.normalize('NFKC');
     const targetDurationMs = input.targetDurationMs ?? this.targetDurationMs(prompt);
     const mediaReview = /(?:(?:质检|检查|审片|验片|review).{0,24}(?:成片|生成结果|实际(?:图片|视频)|render|video|image)|(?:成片|生成结果|实际(?:图片|视频)).{0,24}(?:质检|检查|审片|验片|review)|media\s*(?:qc|review))/iu.test(prompt);
-    if (mediaReview) {
+    const primaryRequest = prompt.split(/[。\n]/u)[0] ?? prompt;
+    const primaryReview = /^(?:请|帮我|麻烦)?(?:质检|检查|审片|验片|审查|review)/iu.test(primaryRequest.trim());
+    const fullProduction = !primaryReview && /(?:完整(?:制作|生成|合成)(?!的)|制作并交付).{0,40}(?:MV|音乐视频|视频|短剧|成片)|(?:制作|创作).{0,24}(?:MV|音乐视频|短剧).{0,24}(?:生成|交付|导出)/iu.test(primaryRequest);
+    if (mediaReview && !fullProduction) {
       return roleAssignmentPlanSchema.parse({
         profile: 'MEDIA_REVIEW',
         reasonCodes: ['GENERATED_MEDIA_REVIEW_REQUESTED'],
@@ -88,6 +91,7 @@ export class ProductionIntentClassifier {
         profile: 'STORY_TO_PRODUCTION',
         reasonCodes: [
           'STORY_CREATION_REQUESTED',
+          ...(input.workflowKind === 'music-video' ? ['MUSIC_VIDEO_WORKFLOW'] : []),
           ...(multiShot ? ['MULTIPLE_SHOTS_REQUIRED'] : []),
           ...(input.referencedNodeIds.length ? ['REFERENCED_MEDIA_PRESENT'] : []),
         ],
@@ -103,7 +107,7 @@ export class ProductionIntentClassifier {
     }
 
     if (multiShot) {
-      const needsStoryStructuring = /(?:剧本|故事|剧情|短剧|情节|叙事|script|story|narrative)/iu.test(prompt);
+      const needsStoryStructuring = input.workflowKind === 'music-video' || /(?:剧本|故事|剧情|短剧|情节|叙事|script|story|narrative)/iu.test(prompt);
       return roleAssignmentPlanSchema.parse({
         profile: 'MULTI_SHOT',
         reasonCodes: [
@@ -145,14 +149,31 @@ export class ProductionIntentClassifier {
   }
 
   targetDurationMs(prompt: string): number | null {
-    const normalized = prompt.normalize('NFKC');
+    const explicit = this.explicitTargetDurationMs(prompt);
+    if (explicit !== null) return explicit;
+    // A provider range describes an individual clip, not the duration of the film.
+    const normalized = prompt.normalize('NFKC').replace(/\d+(?:\.\d+)?\s*[–—~～至到-]\s*\d+(?:\.\d+)?\s*(?:秒|seconds?|s\b)/giu, '');
     const minuteMatch = normalized.match(/(?:约|大约|总共|总时长)?\s*(\d+(?:\.\d+)?)\s*(?:分钟|分|min(?:ute)?s?)/iu);
     if (minuteMatch) return Math.round(Number(minuteMatch[1]) * 60_000);
     const secondMatch = normalized.match(/(?:约|大约|总共|总时长)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s(?:ec(?:ond)?)?s?\b)/iu);
     return secondMatch ? Math.round(Number(secondMatch[1]) * 1_000) : null;
   }
 
+  explicitTargetDurationMs(prompt: string): number | null {
+    const matches = [...prompt.normalize('NFKC').matchAll(/(?:总时长|全片时长|母版(?:时长)?|原曲(?:时长)?|整曲(?:时长)?|实测|核实)(?:\s|[:：=]|已|确认|实测|核实|测得|为|是|约|共)*(\d+(?:\.\d+)?)\s*(毫秒|ms|分钟|minutes?|秒|seconds?)/giu)];
+    const match = matches.at(-1);
+    if (!match) return null;
+    const factor = /^(?:毫秒|ms)$/iu.test(match[2]!) ? 1 : /^(?:分钟|minutes?)$/iu.test(match[2]!) ? 60_000 : 1_000;
+    const duration = Math.round(Number(match[1]) * factor);
+    return duration >= 5_000 && duration <= 3_600_000 ? duration : null;
+  }
+
   private isDirectEdit(prompt: string, input: ProductionIntentInput): boolean {
+    // Negative mentions of scripts/generation must not turn reference-only setup
+    // into a production job, including when the canvas is still empty.
+    const referenceSetupOnly = /(?:只|仅)(?:整理|添加|放置|导入|摆放).{0,24}(?:素材|参考节点)/u.test(prompt)
+      && /(?:不|不要)(?:创建|运行|调用|生成|制作).{0,16}(?:生成节点|生成服务|图片|视频|剧本|分镜)/u.test(prompt);
+    if (referenceSetupOnly) return true;
     const strongEditVerb = /(?:改名|重命名|移动|删除|移除|连线|断开|rename|move|delete|remove|connect|disconnect)/iu.test(prompt);
     const editVerb = strongEditVerb || /(?:调整|修改|替换|设置|改成|change|update|set)/iu.test(prompt);
     const existingTarget = input.referencedNodeIds.length > 0

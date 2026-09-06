@@ -298,7 +298,7 @@ export class RunWorkerService implements OnApplicationBootstrap {
         }
         const claim = await this.prisma.run.updateMany({
           where: { id: run.id, status: 'QUEUED', user: { queuePausedAt: null } },
-          data: { status: 'RUNNING', workerId: this.workerId, heartbeatAt: new Date(), startedAt: new Date() },
+          data: { status: 'RUNNING', progress: 0, workerId: this.workerId, heartbeatAt: new Date(), startedAt: new Date() },
         });
         if (claim.count !== 1) continue;
         if (readiness.dependencies.length) {

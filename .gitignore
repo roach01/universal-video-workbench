@@ -16,3 +16,5 @@ data/
 apps/api/generated/
 apps/api/src/codex/generated/
 apps/api/prisma/providers/*/schema.prisma
+
+.venv-mv/

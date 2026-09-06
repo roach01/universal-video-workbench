@@ -7,6 +7,7 @@ import {
   productionArtifactV1Schema,
   productionGateResultSchema,
   productionPlanV1Schema,
+  productionPilotShotIdsSchema,
   productionProviderCapabilitySchema,
   reviewReportSchema,
   type CanvasGraph,
@@ -46,6 +47,9 @@ export interface ProductionGateInput {
   capabilities: ProductionProviderCapability[];
   compiled?: { mutation: CanvasMutationPlanV1; graph: CanvasGraph };
   requireDestructiveApproval?: boolean;
+  pilotShotIds?: string[];
+  referenceOnly?: boolean;
+  manualMvReview?: boolean;
 }
 
 function storyApprovalRequired(plan: ProductionPlanV1): boolean {
@@ -127,6 +131,18 @@ export class ProductionGateEngine {
       .filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => artifact.kind === 'SHOT_PLAN')
       .sort((left, right) => left.content.order - right.content.order || left.id.localeCompare(right.id));
     const prompts = selected.filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'PROMPT_PACKAGE' }> => artifact.kind === 'PROMPT_PACKAGE');
+    const pilot = input.pilotShotIds ? productionPilotShotIdsSchema.safeParse(input.pilotShotIds) : null;
+    const pilotIds = new Set(pilot?.success ? pilot.data : []);
+    const referenceOnly = input.referenceOnly === true;
+    if (referenceOnly && (!pilot?.success || !prompts.length || prompts.length > 6 || prompts.some(prompt => prompt.content.mediaType !== 'IMAGE' || prompt.content.shotId !== null || !prompt.content.nodeStableKey.startsWith('asset:')))) {
+      add('PROMPT', 'PRODUCTION_REFERENCE_PHASE_INVALID', '参考图阶段须指定pilotShotIds，仅采纳1–6份asset:锚点IMAGE稿及已审核上游，不包含VIDEO或镜头关键帧稿');
+    }
+    if (pilot && (!pilot.success || shots.length !== pilotIds.size || shots.some(shot => !pilotIds.has(shot.content.shotId)))) {
+      add('TEMPORAL', 'PRODUCTION_PILOT_SCOPE_INVALID', '试拍必须指定1–3个不同镜头，采纳计划仅包含这些镜头、所需提示词及全片Story/Edit/AssetBible；其他已接受产物保留。');
+    }
+    if (pilot && prompts.some(prompt => prompt.content.shotId && !pilotIds.has(prompt.content.shotId))) {
+      add('PROMPT', 'PRODUCTION_PILOT_PROMPT_OUT_OF_SCOPE', '试拍计划包含范围外镜头的提示词');
+    }
     const logicalContinuityKeys = new Set([
       ...(bible?.content.characters.map((entry) => entry.continuityKey) ?? []),
       ...(bible?.content.costumes.map((entry) => entry.continuityKey) ?? []),
@@ -171,7 +187,7 @@ export class ProductionGateEngine {
       }
     }
 
-    for (const route of plan.routing.assignments.filter((assignment) => assignment.required)) {
+    for (const route of plan.routing.assignments.filter((assignment) => assignment.required && !(input.manualMvReview && ['CRITIC', 'MEDIA_QC'].includes(assignment.role)))) {
       const completed = route.outputKind
         ? selected.some((artifact) => artifact.kind === route.outputKind
           && Boolean(artifact.assignmentId)
@@ -202,14 +218,16 @@ export class ProductionGateEngine {
         add('TEMPORAL', 'PRODUCTION_REQUEST_DURATION_MISMATCH', 'EditPlan 总时长与用户请求不一致', { artifactId: edit.id, targetPath: 'content.totalDurationMs' });
       }
       const shotById = new Map(shots.map((shot) => [shot.content.shotId, shot]));
-      if (edit.content.shots.length !== shots.length) add('TEMPORAL', 'PRODUCTION_SHOT_COUNT_MISMATCH', 'EditPlan 镜头槽位与 ShotPlan 数量不一致', { artifactId: edit.id });
+      if (!pilot && edit.content.shots.length !== shots.length) add('TEMPORAL', 'PRODUCTION_SHOT_COUNT_MISMATCH', 'EditPlan 镜头槽位与 ShotPlan 数量不一致', { artifactId: edit.id });
       for (const [index, slot] of edit.content.shots.entries()) {
+        if (pilot && !pilotIds.has(slot.shotId)) continue;
         const shot = shotById.get(slot.shotId);
         if (!shot) add('TEMPORAL', 'PRODUCTION_SHOT_SLOT_MISSING', `EditPlan 的镜头 ${slot.shotId} 缺少 ShotPlan`, { artifactId: edit.id, targetPath: `content.shots[${index}]` });
         else if (slot.range.startMs !== shot.content.editRange.startMs || slot.range.endMs !== shot.content.editRange.endMs) {
           add('TEMPORAL', 'PRODUCTION_SHOT_RANGE_MISMATCH', `镜头 ${slot.shotId} 的成片时间范围与 EditPlan 不一致`, { artifactId: shot.id, targetPath: 'content.editRange' });
         }
       }
+      if (pilot && [...pilotIds].some(id => !edit.content.shots.some(slot => slot.shotId === id))) add('TEMPORAL', 'PRODUCTION_PILOT_SHOT_UNKNOWN', '试拍镜头必须来自完整 EditPlan');
     }
     for (const shot of shots) {
       if (shot.content.generationDurationMs % 1_000 !== 0) {
@@ -322,12 +340,18 @@ export class ProductionGateEngine {
         const previous = shots[index - 1]!;
         const current = shots[index]!;
         if (previous.content.editRange.endMs !== current.content.editRange.startMs) continue;
+        const mvTransition = current.content.mv?.transition;
+        if (mvTransition === 'flashback' || mvTransition === 'montage') continue;
+        if (current.content.mv && previous.content.mv && (
+          current.content.mv.storyTime !== previous.content.mv.storyTime
+          || current.content.locationId !== previous.content.locationId
+        ) && mvTransition !== 'continuous') continue;
         const previousState = stateMap(previous.content.endState);
         const currentState = stateMap(current.content.startState);
         for (const [key, value] of previousState) {
           if (currentState.has(key) && currentState.get(key) !== value) {
-            add('CONTINUITY', 'PRODUCTION_SHOT_STATE_DISCONTINUITY', `${previous.content.shotId} → ${current.content.shotId} 的 ${key} 状态不连续`, {
-              artifactId: current.id, targetPath: 'content.startState', suggestedFix: '修正前镜 END_STATE 或本镜 START_STATE，或在 EditPlan 中明确可见转场。',
+            add('CONTINUITY', 'PRODUCTION_SHOT_STATE_DESCRIPTION_DIFFERS', `${previous.content.shotId} → ${current.content.shotId} 的 ${key} 状态描述不同，需要语义核对`, {
+              severity: 'WARNING', artifactId: current.id, targetPath: 'content.startState', suggestedFix: '由独立 Critic 比较前镜 END_STATE 与本镜 START_STATE 的实际物理含义；同义改写无需重做，真实位置、归属或结构变化必须修正或建立可见转场。文本不完全相同本身不能证明穿帮。',
             });
           }
         }
@@ -343,8 +367,9 @@ export class ProductionGateEngine {
     for (const shot of shots) {
       const videoPrompts = videoPromptsByShot.get(shot.content.shotId) ?? [];
       const imagePrompts = imagePromptsByShot.get(shot.content.shotId) ?? [];
-      if (videoPrompts.length !== 1) add('PROMPT', 'PRODUCTION_VIDEO_PROMPT_CARDINALITY', `镜头 ${shot.content.shotId} 必须且只能有一个 VIDEO PromptPackage`, { artifactId: shot.id });
-      if (!imagePrompts.length) add('PROMPT', 'PRODUCTION_KEYFRAME_PROMPT_REQUIRED', `镜头 ${shot.content.shotId} 缺少 IMAGE PromptPackage`, { artifactId: shot.id });
+      if (!referenceOnly && videoPrompts.length !== 1) add('PROMPT', 'PRODUCTION_VIDEO_PROMPT_CARDINALITY', `镜头 ${shot.content.shotId} 必须且只能有一个 VIDEO PromptPackage`, { artifactId: shot.id });
+      const needsKeyframe = shot.content.keyframe?.required ?? Boolean(imagePrompts.length || !shot.content.mv);
+      if (!referenceOnly && needsKeyframe && !imagePrompts.length) add('PROMPT', 'PRODUCTION_KEYFRAME_PROMPT_REQUIRED', `镜头 ${shot.content.shotId} 缺少 IMAGE PromptPackage`, { artifactId: shot.id });
     }
     for (const prompt of prompts) {
       for (const [referenceIndex, reference] of prompt.content.references.entries()) {
@@ -391,7 +416,7 @@ export class ProductionGateEngine {
       const authoredFields = [videoPrompt.authoredPrompt, ...Object.values(videoPrompt.sections)];
       if (authoredFields.some((value) => /\{\{node:|<(?:Subject|Picture|Video|Audio)\s+\d+>/iu.test(value))) {
         add('PROMPT', 'PRODUCTION_PROMPT_BINDING_PRECOMPILED', 'Prompt Author 只能提交 authored fields；节点 mention 和 Provider 编号由编译器生成', {
-          artifactId: prompt.id, targetPath: 'content.sections', suggestedFix: '移除 {{node:...}} 与 Subject/Picture/Video/Audio 编号后重新提交。',
+          artifactId: prompt.id, targetPath: 'content.sections', suggestedFix: '将主体定义和动作中的 {{node:...}} 与 Subject/Picture/Video/Audio 编号替换为 references 对应的 {{ref:sourceId}}，保留动作的明确主语；实际媒体编号由编译器生成。',
         });
       }
       const capability = capabilities.find((candidate) => candidate.provider === videoPrompt.provider
@@ -435,7 +460,7 @@ export class ProductionGateEngine {
       }
     }
 
-    for (const artifact of selected) {
+    for (const artifact of input.manualMvReview ? [] : selected) {
       const currentReviews = reviews.filter((review) => review.targetArtifactId === artifact.id
         && review.targetContentHash === artifact.contentHash && plan.reviewIds.includes(review.id));
       if (!currentReviews.length) add('REVIEW', 'PRODUCTION_FRESH_REVIEW_REQUIRED', `Artifact ${artifact.id} 缺少当前 Hash 的采纳 Review`, { artifactId: artifact.id });

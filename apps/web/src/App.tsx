@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { apiJson, restoreSession } from './lib/api';
 import { useSessionStore } from './store/session';
+import PageErrorBoundary from './components/PageErrorBoundary';
 
 const AuthScreen = lazy(() => import('./components/AuthScreen'));
 const CanvasPage = lazy(() => import('./pages/CanvasPage'));
@@ -59,6 +60,7 @@ export default function App() {
 
   return (
     <div className="route-frame">
+      <PageErrorBoundary>
         <Suspense fallback={<div className="loading-screen"><span className="loading-mark">F</span><p>正在打开页面</p></div>}>
           <Routes>
             <Route path="/auth/login" element={<AuthRoute><AuthScreen mode="login" /></AuthRoute>} />
@@ -73,6 +75,7 @@ export default function App() {
             <Route path="*" element={<Navigate to={token ? '/projects' : '/auth/login'} replace />} />
           </Routes>
         </Suspense>
+      </PageErrorBoundary>
     </div>
   );
 }

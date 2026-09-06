@@ -1,5 +1,8 @@
 import { CircleAlert } from 'lucide-react';
+import { useState } from 'react';
 import type { ProductionPanelState } from '../lib/production-plan-events';
+import ProductionArtifactViewer from './ProductionArtifactViewer';
+import ProductionShotLibrary from './ProductionShotLibrary';
 
 const roleLabels: Record<string, string> = {
   STORY_EDITOR: '剧本编辑',
@@ -22,19 +25,26 @@ const gateOwners: Record<string, string> = {
   COMPILE: '画布编译器', COMMIT_SAFETY: '主导演',
 };
 
-export default function ProductionPlanPanel({ state }: { state: ProductionPanelState }) {
+export default function ProductionPlanPanel({ state, sessionId }: { state: ProductionPanelState; sessionId?: string }) {
+  const [selected, setSelected] = useState<ProductionPanelState['artifacts'][number] | null>(null);
+  const [showAllShots, setShowAllShots] = useState(false);
   const failedRole = state.roles.some((role) => role.status === 'FAILED');
+  const interruptedRole = state.roles.some((role) => role.status === 'INTERRUPTED');
   const runningRole = state.roles.some((role) => role.status === 'RUNNING');
   const overall = state.committedRevision !== null ? '已写入画布'
     : state.gate?.valid === false ? '门禁阻塞'
       : state.preview?.requiresApproval ? '等待风险确认'
         : state.preview ? '编译预览就绪'
           : failedRole ? '专业任务需重试'
-            : runningRole ? '专业制作中' : '已完成分工';
+            : runningRole ? '专业制作中' : interruptedRole ? '专业任务已中断' : state.roles.some(role => role.required && role.status === 'PENDING') ? '等待专业任务' : '专业任务已完成';
   const summary = state.preview?.summary;
+  const wholeFilmArtifacts = state.artifacts.filter(artifact => ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN'].includes(artifact.kind));
+  const shotArtifacts = state.artifacts.filter(artifact => !wholeFilmArtifacts.includes(artifact));
+  const artifactLabel = (artifact: ProductionPanelState['artifacts'][number]) => `${artifact.shotId ? `${artifact.shotId} · ` : ''}${artifactLabels[artifact.kind] ?? artifact.kind}`;
+  const artifactBadge = (artifact: ProductionPanelState['artifacts'][number]) => <button type="button" id={`production-artifact-${artifact.id}`} key={artifact.id} title="查看完整制片产物" disabled={!sessionId} onClick={() => setSelected(artifact)}>{artifactLabel(artifact)}<b>v{artifact.version}</b></button>;
   const totalChanges = summary ? summary.createNodes + summary.updateNodes + summary.deleteNodes
     + summary.createGroups + summary.updateGroups + summary.deleteGroups + summary.connectEdges + summary.disconnectEdges : 0;
-  return <details className={`agent-production-plan${state.gate?.valid === false || failedRole ? ' blocked' : state.committedRevision !== null ? ' committed' : ''}`} aria-label="制片计划进度" open>
+  return <><details className={`agent-production-plan${state.gate?.valid === false || failedRole ? ' blocked' : state.committedRevision !== null ? ' committed' : ''}`} aria-label="制片计划进度" open>
     <summary>
       <div><small>Production Plan</small><strong>{profileLabels[state.profile] ?? state.profile}</strong></div>
       <span>{overall}</span>
@@ -43,22 +53,28 @@ export default function ProductionPlanPanel({ state }: { state: ProductionPanelS
       <ol className="agent-production-roles">
         {state.roles.map((role) => <li key={role.role} className={`state-${role.status.toLowerCase()}`}>
           <i />
-          <span><strong>{roleLabels[role.role] ?? role.role}</strong><small>{role.required ? '必需' : '按需'}</small></span>
-          <em>{role.status === 'PENDING' ? '等待' : role.status === 'RUNNING' ? '进行中' : role.status === 'SUCCEEDED' ? '完成' : '失败'}</em>
+          <span><strong>{roleLabels[role.role] ?? role.role}</strong><small>{role.progress ? `${role.progress.completed}/${role.progress.total} 镜` : role.required ? '必需' : '按需'}</small></span>
+          <em>{role.status === 'PENDING' ? '等待' : role.status === 'RUNNING' ? '进行中' : role.status === 'SUCCEEDED' ? role.role === 'CRITIC' ? state.reviewBlocking ? '需修订' : '本批已审' : '完成' : role.status === 'INTERRUPTED' ? '已中断' : '失败'}</em>
         </li>)}
       </ol>
       {(state.artifacts.length > 0 || state.reviewCount > 0) && <div className="agent-production-evidence" aria-label="制片产物与评审">
-        {state.artifacts.map((artifact) => <span id={`production-artifact-${artifact.id}`} key={artifact.id} title={artifact.id}>{artifactLabels[artifact.kind] ?? artifact.kind}<b>v{artifact.version}</b></span>)}
+        {sessionId && <button type="button" onClick={() => setShowAllShots(true)}>查看全部分镜</button>}
+        {wholeFilmArtifacts.map(artifactBadge)}
         {state.reviewCount > 0 && <span className={state.reviewBlocking ? 'blocked' : ''}>独立评审<b>{state.reviewCount}</b></span>}
       </div>}
+      {shotArtifacts.length > 0 && <details className="agent-production-artifact-details">
+        <summary>分镜与生成稿 · {shotArtifacts.length}</summary>
+        <div className="agent-production-evidence">{shotArtifacts.map(artifactBadge)}</div>
+      </details>}
       {summary && <div className="agent-production-preview" aria-label="编译预览摘要">
-        <div><span>确定性预览</span><code>{state.preview!.receipt.compileHash.slice(0, 10)}</code></div>
+        <div><span>{summary.referenceOnly ? '参考图预览' : summary.pilotShotIds ? '试拍预览' : '确定性预览'}</span><code>{state.preview!.receipt.compileHash.slice(0, 10)}</code></div>
+        {summary.pilotShotIds && <small>{summary.referenceOnly ? '准备参考图' : '仅试拍'} {summary.pilotShotIds.join('、')}，完整 MV 尚未完成</small>}
         {summary.timeline.length > 0 && <div className="agent-production-timeline" aria-label="镜头时长覆盖">
           {summary.timeline.map((shot, index) => <span key={shot.shotId} style={{ flexGrow: shot.editDurationMs }} title={`${shot.shotId} · 成片 ${shot.editDurationMs / 1_000}s · 生成 ${shot.generationDurationMs / 1_000}s · 取用 ${shot.sourceStartMs / 1_000}-${shot.sourceEndMs / 1_000}s`}><b>{index + 1}</b><small>{Number((shot.editDurationMs / 1_000).toFixed(1))}s / 母片 {Number((shot.generationDurationMs / 1_000).toFixed(1))}s</small></span>)}
         </div>}
         <dl>
           <div><dt>镜头</dt><dd>{summary.shotCount}</dd></div>
-          <div><dt>时长</dt><dd>{Number((summary.totalDurationMs / 1_000).toFixed(1))}s</dd></div>
+          <div><dt>{summary.pilotShotIds ? '全曲' : '时长'}</dt><dd>{Number((summary.totalDurationMs / 1_000).toFixed(1))}s</dd></div>
           <div><dt>变更</dt><dd>{totalChanges}</dd></div>
           <div><dt>风险</dt><dd>{state.preview!.requiresApproval ? '需确认' : '纯新增'}</dd></div>
         </dl>
@@ -75,5 +91,5 @@ export default function ProductionPlanPanel({ state }: { state: ProductionPanelS
         </li>)}</ul>
       </details>}
     </div>
-  </details>;
+  </details>{selected && sessionId && <ProductionArtifactViewer key={`${sessionId}:${selected.id}`} sessionId={sessionId} artifactId={selected.id} title={artifactLabel(selected)} reviewVerdict={state.artifacts.find(artifact => artifact.id === selected.id)?.reviewVerdict} onClose={() => setSelected(null)} />}{showAllShots && sessionId && <ProductionShotLibrary sessionId={sessionId} reviewVerdicts={Object.fromEntries(state.artifacts.map(artifact => [artifact.id, artifact.reviewVerdict]))} onClose={() => setShowAllShots(false)} />}</>;
 }

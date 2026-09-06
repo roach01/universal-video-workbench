@@ -1,3 +1,4 @@
+import AudioRangeEditor from './AudioRangeEditor';
 import {
   AUTO_DL_DEFAULT_MODEL,
   AUTO_DL_MODEL_CAPABILITIES,
@@ -55,6 +56,7 @@ const videoAspectRatioOptions: Array<{ value: VideoAspectRatio; label: string; d
 const mediaGenerationCountOptions = Array.from({ length: 10 }, (_, index) => ({
   value: String(index + 1),
   label: index === 0 ? '单张 / 单条' : `${index + 1} 连抽`,
+  description: index === 0 ? '完成后立即显示' : '逐抽返回；续跑只补未完成项',
 }));
 
 function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: string) => void }) {
@@ -72,6 +74,7 @@ interface NodeInspectorProps {
   assets: MediaAsset[];
   onChange: (patch: Partial<WorkflowNodeData>) => void;
   onRun: () => void;
+  onReview?: (nodeId: string, assetId: string, status: 'selected' | 'accepted' | 'rejected', note: string) => Promise<void>;
   onDuplicate: () => void;
   onRemoveFromGroup: () => void;
   onDelete: () => void;
@@ -167,7 +170,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt, projectContext, sceneContext, groupContext, compiledProduction }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onReview, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt, projectContext, sceneContext, groupContext, compiledProduction }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
@@ -180,6 +183,17 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const [optimizationSettingsOverride, setOptimizationSettingsOverride] = useState<boolean | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
   const [clearingImageAnalysis, setClearingImageAnalysis] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  async function saveReview(assetId: string, status: 'selected' | 'accepted' | 'rejected') {
+    if (!node || !assetId) return;
+    const note = status === 'accepted' ? '用户初审通过' : status === 'rejected' ? '用户标记需调整' : '';
+    if (!onReview) { onChange({ ...(status === 'rejected' ? {} : { selectedOutputAssetId: assetId }), mediaReview: status === 'selected' ? undefined : { assetId, status, findings: [], note, reviewedAt: new Date().toISOString() } }); return; }
+    setReviewBusy(true); setReviewError('');
+    try { await onReview(node.id, assetId, status, note); }
+    catch (error) { setReviewError(error instanceof Error ? error.message : '初审保存失败'); }
+    finally { setReviewBusy(false); }
+  }
   useEffect(() => {
     setOptimizingPrompt(false);
     setOptimizationError('');
@@ -386,6 +400,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind
       ?? (item.data.nodeType === 'generate.image' ? 'image' : item.data.nodeType === 'generate.video' ? 'video' : undefined);
     if (item.data.nodeType === 'asset.reference' && Array.isArray(item.data.config.assetIds)) {
+      if (item.data.config.videoFrame) { counts.image += 1; return counts; }
       let unresolved = item.data.config.assetIds.length;
       for (const assetId of item.data.config.assetIds) {
         const asset = assets.find((candidate) => candidate.id === assetId);
@@ -447,7 +462,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         <details className="inspector-section" open key={`${node.id}-base`}>
           <summary><span>基础配置</span><small>内容、素材与引用</small><ChevronDown size={14} /></summary>
           <div className="inspector-section-body">
-        {isMedia && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
+        {isMedia && !node.data.config.videoFrame && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容
             {node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}
@@ -455,6 +470,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </span>
           <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} externalRevision={editorRevision} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
+        {node.data.nodeType === 'asset.reference' && Boolean(node.data.config.videoFrame) && <section className="field"><span>视频抽帧衔接</span><small>来源：{directUpstream.find(item => item.id === (node.data.config.videoFrame as { sourceNodeId: string }).sourceNodeId)?.data.name ?? (node.data.config.videoFrame as { sourceNodeId: string }).sourceNodeId}</small><small>{(node.data.config.videoFrame as { selection: { position: string; timeMs?: number } }).selection.position === 'last' ? '取来源视频的实际尾帧' : '取来源视频的指定画面'} · 生成时自动提取，不另收生图费用</small><small>连接下一镜作首帧参考；当前 H3 多参考不保证严格首帧锁定。</small></section>}
         {imageAnalysis && (node.data.nodeType === 'asset.reference' || node.data.nodeType === 'generate.image') && <section className="image-analysis-card">
           <header><span><Sparkles size={13} />识图结果</span><button type="button" aria-label="删除识图结果" title="删除识图结果" disabled={clearingImageAnalysis} onClick={() => void clearImageAnalysis()}>{clearingImageAnalysis ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}</button></header>
           <p>{imageAnalysis.text}</p>
@@ -479,16 +495,18 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </div>
         </details>
         <details className="inspector-section" open={Boolean(compiledProduction)} key={`${node.id}-compiled`}>
-          <summary><span>编译预览</span><small>运行时冻结的最终提示词</small><ChevronDown size={14} /></summary>
+          <summary><span>编译预览</span><small>创作编译预览 · 最终提交见运行快照</small><ChevronDown size={14} /></summary>
           <div className="inspector-section-body compiled-production-preview">
             {compiledProduction ? <><div className="production-source-map">{Object.entries(compiledProduction.sources).map(([field, source]) => <span key={field}><code>{field.replace(/^variables\./, '')}</code><small>{source === 'project' ? '项目' : source === 'scene' ? '场景' : source === 'group' ? '组' : '节点'}</small></span>)}</div>
             <NodeReferenceText value={compiledProduction.prompt} mentionNames={node.data.mentionNames} mentionSources={node.data.mentionSources} preformatted /></> : <p className="inspector-section-empty">保存画布后显示完整编译结果和字段来源。</p>}
           </div>
         </details>
+        {node.data.runtime?.input != null && <details className="inspector-section"><summary>上次实际提交快照</summary><pre className="mv-frozen-input">{JSON.stringify(node.data.runtime.input, null, 2)}</pre></details>}
         {isAigc && <details className="inspector-section" open key={`${node.id}-generation`}>
           <summary><span>生成设置</span><small>模型、参数与优化</small><ChevronDown size={14} /></summary>
           <div className="inspector-section-body inspector-generation-settings">
         {node.data.nodeType === 'generate.video' && <>
+        <AudioRangeEditor assets={assets} value={node.data.config.audioSlice as import('@uvb/contracts').AudioSliceSpec | undefined} durationSeconds={videoDurationSeconds} disabled={readOnly} onChange={(audioSlice) => updateConfig({ audioSlice, ...(audioSlice ? { autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' } : {}) })} />
         <section className="video-prompt-optimizer">
           <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅改写提示词，不改变视频模型</small></header>
           <div className="video-prompt-optimizer-actions">
@@ -572,15 +590,24 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         </div>}
           </div>
         </details>}
+      </fieldset>
+      <div className="inspector-fields">
         <details className="inspector-section" open={Boolean(node.data.runtime)} key={`${node.id}-runtime`}>
           <summary><span>运行与产物</span><small>{node.data.runtime?.status ?? '尚未运行'}</small><ChevronDown size={14} /></summary>
           <div className="inspector-section-body inspector-runtime-content">
         {node.data.runtime && <section className="inspector-runtime-summary">
           <header><span>运行状态</span><code>{node.data.runtime.status}</code></header>
-          {node.data.runtime.diagnostic && <div className="detail-diagnostic" role="alert"><header><CircleAlert size={15} /><strong>{node.data.runtime.diagnostic.reason}</strong><code>{node.data.runtime.errorCategory}</code></header><p>{node.data.runtime.diagnostic.suggestion}</p><small>{node.data.runtime.diagnostic.retryable ? '修复后可从最近运行中重试' : '请先人工确认，不要直接重新提交'}</small></div>}
+          {node.data.runtime.diagnostic && <div className="detail-diagnostic" role="alert"><header><CircleAlert size={15} /><strong>{node.data.runtime.diagnostic.reason}</strong><code>{node.data.runtime.errorCategory}</code></header><p>{node.data.runtime.diagnostic.suggestion}</p><small>{node.data.runtime.diagnostic.retryable ? '修复后可从最近运行中继续未完成项' : '请先人工确认，不要直接重新提交'}</small></div>}
+          {node.data.runtime.mediaProgress && <small>候选进度：{node.data.runtime.mediaProgress.completed} / {node.data.runtime.mediaProgress.requested}{node.data.runtime.mediaProgress.remaining > 0 ? `，剩余 ${node.data.runtime.mediaProgress.remaining}` : '，已全部完成'}</small>}
           {!node.data.runtime.diagnostic && <small>Provider：{node.data.runtime.provider || '未调用'}</small>}
         </section>}
-        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} {...(node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' ? { replaySelection: {
+        {['generate.image', 'generate.video'].includes(node.data.nodeType) && Boolean(node.data.runtime?.artifacts.some((item) => item.assetId)) && <label className="field"><span>采纳候选（下游只使用这一份）</span><select disabled={reviewBusy || (readOnly && !onReview)} value={node.data.selectedOutputAssetId ?? ''} onChange={(event) => void saveReview(event.target.value, 'selected')}><option value="">尚未采纳</option>{node.data.runtime!.artifacts.filter((item) => item.assetId).map((item, index) => <option key={item.id} value={item.assetId!}>候选 {index + 1}</option>)}</select></label>}
+        {['generate.image', 'generate.video'].includes(node.data.nodeType) && Boolean(node.data.runtime?.artifacts.some(item => item.assetId)) && <div className="mv-review-actions">
+          <button className="button secondary" disabled={reviewBusy || (readOnly && !onReview)} onClick={() => void saveReview(node.data.selectedOutputAssetId ?? node.data.runtime?.artifacts.find(item => item.assetId)?.assetId ?? '', 'accepted')}>初审通过</button>
+          <button className="button secondary" disabled={reviewBusy || (readOnly && !onReview)} onClick={() => void saveReview(node.data.selectedOutputAssetId ?? node.data.runtime?.artifacts.find(item => item.assetId)?.assetId ?? '', 'rejected')}>需调整</button>
+          {reviewError && <small role="alert">{reviewError}</small>}
+        </div>}
+        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} {...(!readOnly && node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' ? { replaySelection: {
           ...(replaySourceAssetId ? { selectedAssetId: replaySourceAssetId } : {}),
           onSelect: (artifact: { assetId: string | null }) => {
             if (!artifact.assetId) return;
@@ -591,7 +618,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         {!node.data.runtime && <p className="inspector-section-empty">运行后在这里查看状态、失败诊断和本次产物。</p>}
           </div>
         </details>
-      </fieldset>
+      </div>
       </div>
       <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
     </aside>

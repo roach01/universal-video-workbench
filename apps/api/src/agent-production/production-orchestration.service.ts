@@ -1,8 +1,12 @@
+import { PRODUCTION_SHOT_BATCH_SIZE, adjacentShotIds, selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, type AssignmentScope } from './assignment-scope.js';
+import { materializeArtifactReuse, reuseSourceCode, type RevisionSourceRef } from './artifact-reuse.js';
+import { unchangedUpstreamRecovery } from './artifact-recovery.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   productionGateResultSchema,
   productionHashSchema,
   productionRoleSchema,
+  agentStoryProposalSchema,
   type GenerationDefaults,
   type AgentStoryProposal,
   type CanvasGraph,
@@ -31,6 +35,7 @@ import { canonicalSpecialistArtifactKey, ProductionPlanRepository } from './prod
 import {
   ProductionRoleProfileRegistry,
   type ProductionGenerationTargets,
+  type SpecialistOutput,
 } from './roles/role-profile.registry.js';
 
 const specialistRoleSchema = productionRoleSchema.exclude(['DIRECTOR']);
@@ -45,10 +50,23 @@ function latestSemanticArtifacts<T extends ProductionArtifactV1>(artifacts: T[])
 
 export const prepareProductionAssignmentInputSchema = z.object({
   role: specialistRoleSchema,
+  shotIds: z.array(z.string().min(1).max(128)).min(1).max(PRODUCTION_SHOT_BATCH_SIZE).optional()
+    .describe('CINEMATOGRAPHER或PROMPT_AUTHOR的镜头范围；摄影修订只用此字段指定原镜头，不传revisionArtifactIds。'),
+  reviewArtifactIds: z.array(z.string().min(1).max(128)).min(1).max(6).optional()
+    .describe('仅CRITIC使用；当前已采纳的待审产物ID，每批最多6份，更多目标分批审核。'),
+  revisionArtifactIds: z.array(z.string().min(1).max(128)).min(1).max(6).optional()
+    .describe('仅PROMPT_AUTHOR定向修订提示词原稿时使用，并同时指定对应shotIds；不是摄影或其他角色的通用修订参数。'),
+  promptTask: z.literal('REFERENCE_IMAGES').optional()
+    .describe('仅PROMPT_AUTHOR使用的独立参考图阶段，指定关联shotIds，不传视频revisionArtifactIds。'),
+}).strict();
+
+export const inspectProductionPlanInputSchema = z.object({
+  artifactIds: z.array(z.string().trim().min(1).max(128)).min(1).max(3).optional(),
 }).strict();
 
 export const acceptProductionArtifactInputSchema = z.object({
   artifactId: z.string().trim().min(1).max(128),
+  restoreInvalidated: z.boolean().optional().describe('明确恢复原稿。支持用户保留的USER_DIRECTIVE_CHANGED；已采纳稿的UPSTREAM_SUPERSEDED仅在上游已采纳且内容哈希完全一致时恢复，先恢复依赖，不改正文或作者。'),
 }).strict();
 
 export const adoptProductionPlanInputSchema = z.object({
@@ -67,6 +85,8 @@ const productionCommitToolBase = {
   planId: z.string().trim().min(1).max(128),
   planHash: productionHashSchema,
   baseRevision: z.number().int().nonnegative(),
+  pilotShotIds: z.array(z.string().trim().min(1).max(128)).min(1).max(3).optional(),
+  referenceOnly: z.boolean().optional(),
 } as const;
 
 export const productionCommitToolInputSchema = z.discriminatedUnion('mode', [
@@ -89,8 +109,13 @@ export interface BeginProductionPlanInput {
 }
 
 export interface ProductionScopedContext {
+  manualMvReview?: boolean;
   focusedNodeIds: string[];
-  availableAssetFacts: Array<{ id: string; name: string; kind: string; imageAnalysis?: string }>;
+  musicEvidence?: unknown;
+  executionBudget?: { maxVideoSeconds: number; maxImageCount: number } | undefined;
+  userFeedback?: string[] | undefined;
+  mediaReviewEvidence?: Array<{ nodeId: string; artifactIds: string[]; assetId: string; status: string; findings: unknown; note: string }>;
+  availableAssetFacts: Array<{ id: string; name: string; kind: string; imageAnalysis?: string; mediaProbe?: { durationMs: number; sourceHash: string } }>;
   generationDefaults: GenerationDefaults;
 }
 
@@ -99,7 +124,9 @@ export interface ProductionCollaborationResult {
   assignmentId?: string;
   status?: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'INTERRUPTED';
   artifactIds?: string[];
+  scope?: AssignmentScope;
   reviewIds?: string[];
+  revalidatedSourceIds?: string[];
   errorCode?: string;
   errorMessage?: string;
 }
@@ -113,6 +140,12 @@ export interface PreparedProductionAssignment {
   outputJsonSchema: Record<string, unknown>;
   generationTargets: ProductionGenerationTargets;
   instruction: string;
+  taskSummary?: string;
+  inputArtifactIds?: string[];
+  availableAssetIds?: string[];
+  minimumSegmentDurationMs?: number;
+  scope?: AssignmentScope;
+  revisionSourceRefs?: RevisionSourceRef[];
 }
 
 export interface PrepareCanvasMutationInput {
@@ -125,6 +158,8 @@ export interface PrepareCanvasMutationInput {
   settingsRevision: number;
   projectContext: ProjectProductionContext;
   sceneContext: SceneProductionContext;
+  pilotShotIds?: string[];
+  referenceOnly?: boolean;
 }
 
 export interface PreparedCanvasMutation {
@@ -176,6 +211,19 @@ export class ProductionOrchestrationService {
       capabilityRevision: this.capabilities.revision(),
     };
     const existing = await this.plans.getLatestPlan(input.userId, input.sessionId);
+    if (existing && !input.invalidateExistingArtifacts) {
+      const explicitDuration = this.classifier.explicitTargetDurationMs(existing.request.originalPrompt);
+      if (explicitDuration !== null && explicitDuration !== existing.request.targetDurationMs) {
+        // Repair old parser metadata from the original instruction. Preserve the
+        // actual creative work and its reviews; this is not a new creative brief.
+        return this.plans.createPlanRevision(input.userId, input.sessionId, {
+          state: 'ANALYZING', request: { ...existing.request, targetDurationMs: explicitDuration },
+          baseline, routing: existing.routing, artifacts: existing.artifacts,
+          approvalIds: existing.approvalIds, reviewIds: existing.reviewIds,
+          issueDispositions: existing.issueDispositions,
+        });
+      }
+    }
     if (existing
       && existing.request.userDirectiveHash === request.userDirectiveHash
       && existing.baseline.canvasRevision === baseline.canvasRevision
@@ -231,8 +279,40 @@ export class ProductionOrchestrationService {
       this.plans.listReviews(userId, sessionId),
       this.plans.latestFailedGateIssues(userId, sessionId, planId),
     ]);
-    const inputArtifacts = latestSemanticArtifacts(allArtifacts
-      .filter((artifact) => artifact.status === 'ACCEPTED' && profile.inputKinds.includes(artifact.kind)));
+    const acceptedArtifacts = latestSemanticArtifacts(allArtifacts.filter((artifact) => artifact.status === 'ACCEPTED'));
+    const scope = selectAssignmentScope(input.role, acceptedArtifacts, contextSummary.manualMvReview ? [] : reviews, input);
+    if (input.promptTask) {
+      if (input.role !== 'PROMPT_AUTHOR' || !input.shotIds?.length || !scope || input.revisionArtifactIds) {
+        throw new DomainError('PRODUCTION_SCOPE_INVALID', '补参考图请使用 PROMPT_AUTHOR、关联 shotIds 和 promptTask=REFERENCE_IMAGES，不指定视频 revisionArtifactIds');
+      }
+      scope.promptTask = input.promptTask;
+    }
+    if (input.revisionArtifactIds) {
+      if (input.role !== 'PROMPT_AUTHOR' || !input.shotIds?.length || !scope) throw new DomainError('PRODUCTION_SCOPE_INVALID', '指定提示词原稿修订须使用PROMPT_AUTHOR及对应shotIds');
+      const latest = latestSemanticArtifacts(allArtifacts);
+      if (new Set(input.revisionArtifactIds).size !== input.revisionArtifactIds.length || input.revisionArtifactIds.some(id => !latest.some(artifact => artifact.id === id && artifact.kind === 'PROMPT_PACKAGE' && (artifact.content.shotId === null || scope.shotIds.includes(artifact.content.shotId))))) throw new DomainError('PRODUCTION_SCOPE_INVALID', '修订目标必须是本范围内的最新提示词原稿');
+      scope.revisionArtifactIds = input.revisionArtifactIds;
+    }
+    const inputArtifacts = input.role === 'PROMPT_AUTHOR' && scope ? scopePromptAuthorInputs(acceptedArtifacts, scope)
+      : scopeInputArtifacts(acceptedArtifacts.filter((artifact) => profile.inputKinds.includes(artifact.kind)), scope);
+    if (input.role === 'CINEMATOGRAPHER' && scope) {
+      const boundary = adjacentShotIds(acceptedArtifacts, new Set(scope.shotIds));
+      inputArtifacts.push(...acceptedArtifacts.filter((artifact) => artifact.kind === 'SHOT_PLAN' && boundary.has(artifact.content.shotId)));
+    }
+    const continuityKeys = new Set(inputArtifacts.flatMap(artifact => artifact.kind === 'SHOT_PLAN' ? artifact.content.continuityKeys ?? [] : []));
+    const revisionSources = latestSemanticArtifacts(allArtifacts).filter(artifact => artifact.kind === route.outputKind
+      && (scope?.promptTask !== 'REFERENCE_IMAGES' || artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE')
+      && (artifact.status === 'ACCEPTED' || artifact.status === 'DRAFT' || (artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED'))
+      && (scope?.revisionArtifactIds ? scope.revisionArtifactIds.includes(artifact.id) : (!scope?.shotIds.length || ('shotId' in artifact.content && artifact.content.shotId && scope.shotIds.includes(artifact.content.shotId))
+        || (input.role === 'PROMPT_AUTHOR' && artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE' && artifact.content.shotId === null
+          && !inputArtifacts.some(inputArtifact => inputArtifact.id === artifact.id)
+          && [...continuityKeys].some(key => artifact.content.nodeStableKey.endsWith(`:${key}`))))));
+    if (scope?.revisionArtifactIds) {
+      if (revisionSources.length !== scope.revisionArtifactIds.length) throw new DomainError('PRODUCTION_SCOPE_INVALID', '该原稿状态不可用于修订');
+      for (let i = inputArtifacts.length - 1; i >= 0; i--) if (scope.revisionArtifactIds.includes(inputArtifacts[i]!.id)) inputArtifacts.splice(i, 1);
+    }
+    const revisionSourceRefs = revisionSources.map(artifact => ({ sourceArtifactId: artifact.id, sourceContentHash: artifact.contentHash }));
+    const batchReason = scope ? `BATCH:${hashProductionValue({ shotIds: scope.shotIds, reviewArtifactIds: scope.reviewArtifactIds, ...(scope.revisionArtifactIds ? { revisionArtifactIds: scope.revisionArtifactIds } : {}), ...(scope.promptTask ? { promptTask: scope.promptTask } : {}) })}` : undefined;
     const inputArtifactIds = inputArtifacts.map((artifact) => artifact.id);
     if (input.role === 'CRITIC' && !inputArtifacts.length) {
       throw new DomainError('PRODUCTION_REVIEW_TARGET_REQUIRED', 'Critic 任务必须明确指定至少一个已采纳 Artifact', HttpStatus.UNPROCESSABLE_ENTITY);
@@ -255,17 +335,22 @@ export class ProductionOrchestrationService {
     const previousFailure = [...priorAssignments].reverse().find((assignment) => assignment.planId === planId
       && assignment.role === input.role
       && assignment.status === 'FAILED'
+      && (!batchReason || Array.isArray(assignment.reasonCodes) && assignment.reasonCodes.includes(batchReason))
       && JSON.stringify(assignment.inputArtifactIds) === JSON.stringify(inputArtifactIds)
       && assignment.errorMessage);
-    const currentRoleArtifacts = new Map(allArtifacts
-      .filter((artifact) => artifact.authorRole === input.role && (
-        artifact.status === 'ACCEPTED'
-        || (artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED')
-      ))
-      .map((artifact) => [artifact.id, artifact]));
-    const revisionFeedback = reviews.flatMap((review) => {
+    // Revision feedback belongs to the exact originals being replaced, not every
+    // historic version by this role (nor another media type sharing the shot).
+    const currentRoleArtifacts = new Map(revisionSources.map(artifact => [artifact.id, artifact]));
+    const latestReviews = new Map<string, (typeof reviews)[number]>();
+    for (const review of reviews) {
       const target = currentRoleArtifacts.get(review.targetArtifactId);
+      if (target?.contentHash === review.targetContentHash) latestReviews.set(review.targetArtifactId, review);
+    }
+    const revisionFeedback = [...latestReviews.values()].flatMap((review) => {
+      const target = currentRoleArtifacts.get(review.targetArtifactId);
+      if (scope?.promptTask === 'REFERENCE_IMAGES' && (target?.kind !== 'PROMPT_PACKAGE' || target.content.mediaType !== 'IMAGE')) return [];
       if (!target || target.contentHash !== review.targetContentHash || (!review.issues.length && review.verdict === 'PASS')) return [];
+      if (scope?.shotIds.length && 'shotId' in target.content && target.content.shotId && !scope.shotIds.includes(target.content.shotId)) return [];
       return [{
         targetArtifactId: review.targetArtifactId,
         verdict: review.verdict,
@@ -278,18 +363,32 @@ export class ProductionOrchestrationService {
         })),
       }];
     });
-    const artifactById = new Map(allArtifacts.map((artifact) => [artifact.id, artifact]));
     const gateFeedback = failedGateIssues.filter((issue) => (
-      issue.artifactId && artifactById.get(issue.artifactId)?.authorRole === input.role
+      issue.artifactId && currentRoleArtifacts.has(issue.artifactId)
     ));
     const assignmentId = nanoid(24);
     const generationTargets = this.generationTargets(contextSummary.generationDefaults, plan.request.aspectRatio);
+    if (plan.routing.reasonCodes?.includes('MUSIC_VIDEO_WORKFLOW') && generationTargets.video?.provider === 'autodl') {
+      const modelId = 'minimax_h3_image_audio_to_video_v2_15s';
+      const capability = this.capabilities.find('autodl', modelId);
+      generationTargets.video = { provider: 'autodl', modelId, capability: capability ? { ...capability, resolutions: ['768p'] } : null };
+    }
+    const scopedPrompts = [...inputArtifacts, ...revisionSources].filter(artifact => artifact.kind === 'PROMPT_PACKAGE');
+    const directlyReferencedAssets = new Set(scopedPrompts.flatMap(artifact => artifact.content.references?.filter(reference => reference.sourceKind === 'ASSET').map(reference => reference.sourceId) ?? []));
+    const mediaReviewEvidence = contextSummary.mediaReviewEvidence?.filter(evidence => directlyReferencedAssets.has(evidence.assetId)
+      || allArtifacts.some(source => source.kind === 'PROMPT_PACKAGE' && evidence.artifactIds.includes(source.id)
+        && scopedPrompts.some(artifact => artifact.content.nodeStableKey === source.content.nodeStableKey)));
     const taskPrompt = this.roles.buildPrompt({
       assignmentId,
       role: input.role,
       plan,
+      ...(scope ? { scope } : {}),
       inputArtifacts,
-      contextSummary,
+      ...(input.role === 'PROMPT_AUTHOR' ? { authorBatchArtifacts: { accepted: acceptedArtifacts,
+        revisionSources: latestSemanticArtifacts(allArtifacts).filter(artifact => artifact.kind === route.outputKind
+          && (artifact.status === 'ACCEPTED' || artifact.status === 'DRAFT' || artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED')) } } : {}),
+      ...(revisionSources.length ? { revisionSources } : {}),
+      contextSummary: { ...contextSummary, mediaReviewEvidence },
       generationTargets,
       ...(previousFailure?.errorMessage ? { retryFeedback: previousFailure.errorMessage } : {}),
       ...(revisionFeedback.length ? { revisionFeedback } : {}),
@@ -299,19 +398,29 @@ export class ProductionOrchestrationService {
       id: assignmentId,
       role: input.role,
       required: route.required,
-      reasonCodes: route.reasonCodes,
+      reasonCodes: [...route.reasonCodes, ...(batchReason ? [batchReason] : []), ...revisionSourceRefs.map(reuseSourceCode), `CONTEXT:${hashProductionValue({
+        executionBudget: contextSummary.executionBudget ?? null,
+        userFeedback: contextSummary.userFeedback ?? [],
+        revisionFeedback, gateFeedback, generationTargets, revisionSourceRefs, mediaReviewEvidence: contextSummary.mediaReviewEvidence ?? [],
+      })}`],
       inputArtifactIds,
       outputKind: route.outputKind,
       profileVersion: route.profileVersion,
       taskPrompt,
     });
     return {
+      ...(scope ? { scope } : {}),
       assignmentId: created.assignment.id,
       role: specialistRoleSchema.parse(created.assignment.role),
       visibleName: profile.visibleName,
       attempt: created.assignment.attempt,
       taskPrompt: created.taskPrompt,
-      outputJsonSchema: this.roles.outputJsonSchema(input.role, generationTargets),
+      taskSummary: scope?.promptTask === 'REFERENCE_IMAGES' ? '仅为本批镜头补齐实际需要的服装、场景和道具参考图提示词，复用已有身份素材；不改写视频。' : profile.goal,
+      ...(plan.routing.reasonCodes?.includes('MUSIC_VIDEO_WORKFLOW') ? { minimumSegmentDurationMs: 5_000 } : {}),
+      inputArtifactIds: [...new Set([...inputArtifactIds, ...revisionSources.map(artifact => artifact.id)])],
+      availableAssetIds: contextSummary.availableAssetFacts.map(asset => asset.id),
+      outputJsonSchema: this.roles.outputJsonSchema(input.role, generationTargets, revisionSources.length > 0, scope?.promptTask),
+      ...(revisionSourceRefs.length ? { revisionSourceRefs } : {}),
       generationTargets,
       instruction: '该任务由应用层启动隔离的只读专家线程并强制校验 JSON Schema；Root Director 不得再调用原生 spawnAgent。',
     };
@@ -340,6 +449,45 @@ export class ProductionOrchestrationService {
     );
   }
 
+  private assertAssignmentMinimumDuration(assignment: PreparedProductionAssignment, output: SpecialistOutput) {
+    if (!assignment.minimumSegmentDurationMs || !('artifacts' in output)) return;
+    for (const artifact of output.artifacts) {
+      const content = artifact.content;
+      if ('shots' in content && content.shots.some(shot => shot.range.endMs - shot.range.startMs < assignment.minimumSegmentDurationMs!)) {
+        throw new DomainError('MV_SEGMENT_TOO_SHORT', `EDIT_PLAN 中每个独立视频槽位至少 ${assignment.minimumSegmentDurationMs}ms；请合并短段后重新校验时间轴`);
+      }
+      if ('editDurationMs' in content && content.editDurationMs < assignment.minimumSegmentDurationMs) {
+        throw new DomainError('MV_SEGMENT_TOO_SHORT', `SHOT_PLAN 的独立取用段至少 ${assignment.minimumSegmentDurationMs}ms`);
+      }
+    }
+  }
+
+  private assertPromptTask(assignment: PreparedProductionAssignment, parsed: SpecialistOutput): void {
+    if (assignment.scope?.promptTask !== 'REFERENCE_IMAGES') return;
+    if (!('artifacts' in parsed) || parsed.artifacts.length > 6 || parsed.artifacts.some(({ content }) => !('mediaType' in content) || content.mediaType !== 'IMAGE')) {
+      throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '参考图任务只能提交本批需要的 1–6 份 IMAGE PromptPackage，不能用 VIDEO 稿替代或重写已有视频');
+    }
+  }
+
+  async validateAssignmentDraft(userId: string, sessionId: string, assignment: PreparedProductionAssignment, output: string) {
+    try {
+      const originals = await this.plans.listArtifacts(userId, sessionId);
+      const materialized = materializeArtifactReuse(output, assignment.revisionSourceRefs ?? [], originals, this.roles.get(assignment.role).outputKind);
+      const parsed = this.roles.parseOutput(assignment.role, materialized.raw, assignment.generationTargets);
+      this.assertAssignmentMinimumDuration(assignment, parsed);
+      this.assertPromptTask(assignment, parsed);
+      if (assignment.scope && 'artifacts' in parsed && parsed.artifacts.some(({ content }) => 'shotId' in content && content.shotId && !assignment.scope!.shotIds.includes(content.shotId))) {
+        throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '输出含有未分配的镜头');
+      }
+      if (assignment.scope && 'reviews' in parsed && parsed.reviews.some(review => !assignment.scope!.reviewArtifactIds.includes(review.targetArtifactId))) {
+        throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '输出含有未分配的审核目标');
+      }
+      return { valid: true, instruction: '结构校验通过；最终返回同一份 JSON。保存时仍检查完整范围、依赖和独立审核。' };
+    } catch (error) {
+      return { valid: false, code: error instanceof DomainError ? error.code : 'PRODUCTION_ROLE_OUTPUT_INVALID', message: error instanceof Error ? error.message : 'JSON 校验失败' };
+    }
+  }
+
   async completeAssignmentWorker(
     userId: string,
     sessionId: string,
@@ -348,7 +496,23 @@ export class ProductionOrchestrationService {
     output: string,
   ): Promise<ProductionCollaborationResult> {
     try {
-      const parsed = this.roles.parseOutput(assignment.role, output, assignment.generationTargets);
+      const materialized = await this.plans.listArtifacts(userId, sessionId).then(artifacts => materializeArtifactReuse(
+        output, assignment.revisionSourceRefs ?? [], artifacts, this.roles.get(assignment.role).outputKind,
+      ));
+      const parsed = this.roles.parseOutput(assignment.role, materialized.raw, assignment.generationTargets);
+      this.assertAssignmentMinimumDuration(assignment, parsed);
+      this.assertPromptTask(assignment, parsed);
+      if (assignment.scope && 'artifacts' in parsed) {
+        const outOfScope = parsed.artifacts.some(({ content }) => 'shotId' in content && content.shotId && !assignment.scope!.shotIds.includes(content.shotId));
+        if (outOfScope) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '专家输出了未分配的镜头，拒绝覆盖其他批次');
+        if (assignment.scope.revisionArtifactIds) {
+          const originals = await this.plans.listArtifacts(userId, sessionId);
+          const keys = new Set(originals.filter(artifact => assignment.scope!.revisionArtifactIds!.includes(artifact.id)).map(artifact => canonicalSpecialistArtifactKey(artifact.kind, artifact.content)));
+          const outputKeys = parsed.artifacts.map(item => canonicalSpecialistArtifactKey('PROMPT_PACKAGE', item.content));
+          if (outputKeys.length !== keys.size || outputKeys.some(key => !keys.has(key))) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '定向原稿修订必须且只能提交指定提示词，不重写其他视频或共享锚点');
+        }
+      }
+      if (assignment.scope && 'reviews' in parsed && parsed.reviews.some((review) => !assignment.scope!.reviewArtifactIds.includes(review.targetArtifactId))) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', 'Critic 输出了未分配目标的审核');
       if ('findings' in parsed) {
         throw new DomainError('PRODUCTION_MEDIA_QC_NOT_IMPLEMENTED', '真实媒体质检写入属于 P1', HttpStatus.CONFLICT);
       }
@@ -358,13 +522,16 @@ export class ProductionOrchestrationService {
         assignment.assignmentId,
         workerThreadId,
         parsed,
+        ...(materialized.reused.length ? [materialized.reused] : []),
       );
       return {
         handled: true,
         assignmentId: assignment.assignmentId,
         status: 'SUCCEEDED',
+        ...(assignment.scope ? { scope: assignment.scope } : {}),
         artifactIds: ingested.artifacts.map((artifact) => artifact.id),
         reviewIds: ingested.reviews.map((review) => review.id),
+        ...(materialized.reused.length ? { revalidatedSourceIds: materialized.reused.map(item => item.sourceArtifactId) } : {}),
       };
     } catch (error) {
       const code = error instanceof DomainError ? error.code : 'PRODUCTION_ROLE_OUTPUT_INVALID';
@@ -400,7 +567,8 @@ export class ProductionOrchestrationService {
     });
   }
 
-  async inspect(userId: string, sessionId: string) {
+  async inspect(userId: string, sessionId: string, rawInput: unknown = {}, compact = false) {
+    const input = inspectProductionPlanInputSchema.parse(rawInput);
     const [plan, assignments, artifacts, reviews, approvals] = await Promise.all([
       this.plans.getLatestPlan(userId, sessionId),
       this.plans.listAssignments(userId, sessionId),
@@ -409,6 +577,11 @@ export class ProductionOrchestrationService {
       this.plans.listApprovals(userId, sessionId),
     ]);
     const currentArtifacts = latestSemanticArtifacts(artifacts.filter((artifact) => artifact.status !== 'INVALIDATED'));
+    const requestedArtifacts = (input.artifactIds ?? []).map(id => {
+      const artifact = artifacts.find(candidate => candidate.id === id);
+      if (!artifact) throw new DomainError('PRODUCTION_ARTIFACT_NOT_FOUND', '指定产物不属于当前会话', HttpStatus.NOT_FOUND);
+      return { id: artifact.id, kind: artifact.kind, status: artifact.status, contentHash: artifact.contentHash, content: artifact.content };
+    });
     const currentArtifactIds = new Set(currentArtifacts.map((artifact) => artifact.id));
     const currentAssignmentIds = new Set(currentArtifacts.flatMap((artifact) => artifact.assignmentId ? [artifact.assignmentId] : []));
     const currentReviews = [...reviews].reverse().filter((review, index, all) => (
@@ -417,44 +590,58 @@ export class ProductionOrchestrationService {
       && all.findIndex((candidate) => candidate.targetArtifactId === review.targetArtifactId
         && candidate.targetContentHash === review.targetContentHash) === index
     )).reverse();
+    // Exact reads should not repeat the entire catalog alongside the requested
+    // scripts. Hashes and dependency records remain authoritative in storage.
+    const visibleArtifacts = compact && input.artifactIds ? currentArtifacts.filter(artifact => input.artifactIds!.includes(artifact.id)) : currentArtifacts;
+    const visibleReviews = compact && input.artifactIds ? currentReviews.filter(review => input.artifactIds!.includes(review.targetArtifactId)) : currentReviews;
+    const recoveryRecords = artifacts.map(artifact => ({ ...artifact, artifactKey: canonicalSpecialistArtifactKey(artifact.kind, artifact.content) }));
+    const upstreamRecovery = input.artifactIds ? [] : latestSemanticArtifacts(artifacts)
+      .filter(artifact => artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED' && artifact.acceptedAt)
+      .map(artifact => {
+        const proof = unchangedUpstreamRecovery(recoveryRecords.find(record => record.id === artifact.id)!, recoveryRecords);
+        return { artifactId: artifact.id, kind: artifact.kind, contentHash: artifact.contentHash,
+          summary: this.artifactSummary(artifact), ready: proof.ready,
+          ...(proof.ready ? { dependencyReplacements: proof.replacements, restore: { artifactId: artifact.id, restoreInvalidated: true } }
+            : { code: proof.code, dependencyIds: proof.dependencyIds }) };
+      });
     return {
       plan,
-      assignments: assignments.filter((assignment) => assignment.planId === plan?.id || currentAssignmentIds.has(assignment.id)).map((assignment) => ({
+      snapshotScope: compact && input.artifactIds ? 'partial' as const : 'full' as const,
+      ...(input.artifactIds ? { requestedArtifacts } : {}),
+      ...(upstreamRecovery.length ? { upstreamRecovery } : {}),
+      assignments: assignments.filter((assignment) => !(compact && input.artifactIds) && (assignment.planId === plan?.id || currentAssignmentIds.has(assignment.id))).map((assignment) => ({
         id: assignment.id,
         planId: assignment.planId,
         role: assignment.role,
         required: assignment.required,
         status: assignment.status,
         outputKind: assignment.outputKind,
-        profileVersion: assignment.profileVersion,
-        inputArtifactIds: assignment.inputArtifactIds,
-        inputHash: assignment.inputHash,
+        ...(!compact ? { profileVersion: assignment.profileVersion, inputArtifactIds: assignment.inputArtifactIds, inputHash: assignment.inputHash } : {}),
         attempt: assignment.attempt,
-        childThreadId: assignment.childThreadId,
+        ...(!compact ? { childThreadId: assignment.childThreadId } : {}),
         errorCode: assignment.errorCode,
         errorMessage: assignment.errorMessage,
       })),
-      artifacts: currentArtifacts.map((artifact) => ({
+      artifacts: visibleArtifacts.map((artifact) => ({
         id: artifact.id,
         kind: artifact.kind,
         artifactVersion: artifact.artifactVersion,
         status: artifact.status,
         contentHash: artifact.contentHash,
         authorRole: artifact.authorRole,
-        authorThreadId: artifact.authorThreadId,
-        basedOn: artifact.basedOn,
+        ...(!compact ? { authorThreadId: artifact.authorThreadId, basedOn: artifact.basedOn } : {}),
         summary: this.artifactSummary(artifact),
       })),
-      reviews: currentReviews,
+      reviews: visibleReviews,
       approvals,
     };
   }
 
-  async acceptArtifact(userId: string, sessionId: string, artifactId: string, directorThreadId: string) {
+  async acceptArtifact(userId: string, sessionId: string, artifactId: string, directorThreadId: string, restoreInvalidated = false) {
     if (this.featureMode() !== 'on') {
       throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
     }
-    const artifact = await this.plans.acceptArtifact(userId, sessionId, artifactId, directorThreadId);
+    const artifact = await this.plans.acceptArtifact(userId, sessionId, artifactId, directorThreadId, restoreInvalidated);
     return {
       id: artifact.id,
       kind: artifact.kind,
@@ -468,11 +655,10 @@ export class ProductionOrchestrationService {
     if (artifact.kind === 'STORY') {
       return {
         title: artifact.content.title,
-        logline: artifact.content.logline.slice(0, 500),
         durationMs: artifact.content.durationMs,
         aspectRatio: artifact.content.aspectRatio,
         characterNames: artifact.content.characters.map((character) => character.name),
-        beats: artifact.content.beats.map((beat) => ({ id: beat.id, range: beat.range, purpose: beat.purpose })),
+        beatCount: artifact.content.beats.length,
       };
     }
     if (artifact.kind === 'ASSET_BIBLE') {
@@ -487,9 +673,9 @@ export class ProductionOrchestrationService {
     if (artifact.kind === 'EDIT_PLAN') {
       return {
         totalDurationMs: artifact.content.totalDurationMs,
-        beats: artifact.content.beats.map((beat) => ({ id: beat.id, range: beat.range, purpose: beat.narrativePurpose })),
-        shots: artifact.content.shots.map((shot) => ({ shotId: shot.shotId, range: shot.range, durationReason: shot.durationReason })),
-        rhythmNotes: artifact.content.rhythmNotes.slice(0, 500),
+        beatCount: artifact.content.beats.length,
+        shots: artifact.content.shots.map((shot) => ({ shotId: shot.shotId, range: shot.range })),
+        minGenerationDurationMs: 5000,
         masterMusicPolicy: artifact.content.masterMusicPolicy,
       };
     }
@@ -501,8 +687,6 @@ export class ProductionOrchestrationService {
         editDurationMs: artifact.content.editDurationMs,
         generationDurationMs: artifact.content.generationDurationMs,
         sourceRange: artifact.content.sourceRange,
-        narrativePurpose: artifact.content.narrativePurpose.slice(0, 500),
-        camera: artifact.content.camera,
         stableEndingMs: artifact.content.stableEndingMs,
         referenceKeys: artifact.content.continuityKeys,
       };
@@ -531,7 +715,18 @@ export class ProductionOrchestrationService {
       };
   }
 
-  adoptPlan(userId: string, sessionId: string, planId: string, directorThreadId: string, rawInput: unknown) {
+  async reopenCommittedPlan(userId: string, sessionId: string, plan: ProductionPlanV1, context: { canvasRevision: number; settingsRevision: number; graph: CanvasGraph }) {
+    if (plan.state !== 'COMMITTED') return plan;
+    const latest = await this.plans.getLatestPlan(userId, sessionId);
+    if (latest?.id !== plan.id) throw new DomainError('PRODUCTION_PLAN_STALE', '修订前请读取最新制片计划');
+    return this.plans.createPlanRevision(userId, sessionId, {
+      state: 'ANALYZING', request: plan.request, routing: plan.routing, artifacts: plan.artifacts,
+      approvalIds: plan.approvalIds, reviewIds: plan.reviewIds, issueDispositions: plan.issueDispositions,
+      baseline: { canvasRevision: context.canvasRevision, settingsRevision: context.settingsRevision, graphHash: hashProductionValue(context.graph), capabilityRevision: this.capabilities.revision() },
+    });
+  }
+
+  adoptPlan(userId: string, sessionId: string, planId: string, directorThreadId: string, rawInput: unknown, context?: { canvasRevision: number; settingsRevision: number; graph: CanvasGraph }) {
     if (this.featureMode() !== 'on') {
       throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
     }
@@ -541,6 +736,7 @@ export class ProductionOrchestrationService {
       planId,
       directorThreadId,
       adoptProductionPlanInputSchema.parse(rawInput),
+      ...(context ? [{ canvasRevision: context.canvasRevision, settingsRevision: context.settingsRevision, graphHash: hashProductionValue(context.graph), capabilityRevision: this.capabilities.revision() }] : []),
     );
   }
 
@@ -568,6 +764,7 @@ export class ProductionOrchestrationService {
       outputKind: assignment.outputKind as ProductionGateAssignment['outputKind'],
     }));
     const gateInput = {
+      manualMvReview: plan.routing.reasonCodes.includes('MUSIC_VIDEO_WORKFLOW') && input.projectContext.mvReviewMode !== 'agent',
       plan,
       artifacts,
       reviews,
@@ -578,6 +775,8 @@ export class ProductionOrchestrationService {
       settingsRevision: input.settingsRevision,
       capabilityRevision: this.capabilities.revision(),
       capabilities: this.capabilities.list(),
+      ...(input.pilotShotIds ? { pilotShotIds: input.pilotShotIds } : {}),
+      ...(input.referenceOnly ? { referenceOnly: true } : {}),
     };
     const preflight = this.gates.evaluate(gateInput);
     if (!preflight.valid) return { mutation: null, graph: null, gateResult: preflight, approvals, reviews };
@@ -589,6 +788,8 @@ export class ProductionOrchestrationService {
         capabilities: this.capabilities.list(),
         projectContext: input.projectContext,
         sceneContext: input.sceneContext,
+        ...(input.pilotShotIds ? { pilotShotIds: input.pilotShotIds } : {}),
+        ...(input.referenceOnly ? { referenceOnly: true } : {}),
       });
       const gateResult = this.gates.evaluate({ ...gateInput, compiled });
       return { mutation: compiled.mutation, graph: compiled.graph, gateResult, approvals, reviews };
@@ -622,6 +823,25 @@ export class ProductionOrchestrationService {
     }
   }
 
+  async storyApprovalProposal(userId: string, sessionId: string, artifactId: string): Promise<AgentStoryProposal> {
+    if (this.featureMode() !== 'on') throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
+    const artifacts = await this.plans.listArtifacts(userId, sessionId);
+    const story = [...artifacts].reverse().find((artifact) => artifact.kind === 'STORY' && artifact.status === 'ACCEPTED');
+    if (!story || story.kind !== 'STORY' || story.id !== artifactId) {
+      throw new DomainError('PRODUCTION_STORY_ARTIFACT_REQUIRED', '确认必须引用当前会话最新采纳的 StoryPlan 原稿', HttpStatus.CONFLICT);
+    }
+    const content = story.content;
+    return agentStoryProposalSchema.parse({
+      title: content.title, logline: content.logline, durationSeconds: content.durationMs / 1_000,
+      aspectRatio: content.aspectRatio,
+      characters: content.characters.map(({ name, role, goal }) => ({ name, role, goal })),
+      conflict: content.conflict, stakes: content.stakes, ending: content.ending,
+      beats: content.beats.map(({ range, action, purpose }) => ({ timecode: `${range.startMs / 1_000}s–${range.endMs / 1_000}s`, action, purpose })),
+      dialogueNotes: content.dialogueNotes,
+      productionNotes: [...content.productionNotes, `视觉风格基线：${content.visualStyleBaseline}`, `镜头语言基线：${content.cameraLanguageBaseline}`, ...(content.audioBaseline ? [`声音基线：${content.audioBaseline}`] : [])],
+    });
+  }
+
   async assertStoryApprovalReady(
     userId: string,
     sessionId: string,
@@ -639,7 +859,7 @@ export class ProductionOrchestrationService {
     const mismatches = [
       story.content.title === proposal.title ? null : 'title',
       story.content.logline === proposal.logline ? null : 'logline',
-      story.content.durationMs === proposal.durationSeconds * 1_000 ? null : 'durationSeconds',
+      story.content.durationMs === Math.round(proposal.durationSeconds * 1_000) ? null : 'durationSeconds',
       story.content.aspectRatio === proposal.aspectRatio ? null : 'aspectRatio',
       story.content.conflict === proposal.conflict ? null : 'conflict',
       story.content.stakes === proposal.stakes ? null : 'stakes',

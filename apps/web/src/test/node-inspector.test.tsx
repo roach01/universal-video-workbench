@@ -1,6 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
 import NodeInspector from '../components/NodeInspector';
 import type { WorkflowNode } from '../types';
 
@@ -29,6 +31,25 @@ const textProviderConfig = {
 afterEach(cleanup);
 
 describe('NodeInspector', () => {
+  it('keeps initial review available through the scoped endpoint while creative settings are locked', async () => {
+    const candidate = { ...node, data: { ...node.data, nodeType: 'generate.image', config: { prompt: 'person' }, runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'artifact', assetId: 'asset', kind: 'IMAGE', name: 'candidate' }] } } } as unknown as WorkflowNode;
+    const onChange = vi.fn(); const onReview = vi.fn().mockResolvedValue(undefined);
+    render(<MemoryRouter><NodeInspector readOnly onReview={onReview} node={candidate} upstream={[]} assets={[]} onChange={onChange} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    expect(screen.getByRole('button', { name: '删除节点' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '初审通过' }));
+    await waitFor(() => expect(onReview).toHaveBeenCalledWith('node-1', 'asset', 'accepted', '用户初审通过'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+  it.each(['generate.image', 'generate.video'])('lets the user accept an actual %s candidate without running an Agent reviewer', nodeType => {
+    const onChange = vi.fn();
+    const candidate = { ...node, data: { ...node.data, nodeType, config: { prompt: 'test', provider: 'autodl', durationSeconds: 5 }, runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'artifact', assetId: 'asset', kind: nodeType === 'generate.image' ? 'IMAGE' : 'VIDEO', name: 'candidate' }] } } } as unknown as WorkflowNode;
+    render(<MemoryRouter><NodeInspector node={candidate} upstream={[]} assets={[]} onChange={onChange} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '初审通过' }));
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ selectedOutputAssetId: 'asset', mediaReview: expect.objectContaining({ assetId: 'asset', status: 'accepted', note: '用户初审通过' }) }));
+    fireEvent.click(screen.getByRole('button', { name: '需调整' }));
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ mediaReview: expect.objectContaining({ assetId: 'asset', status: 'rejected' }) }));
+  });
+
   it('keeps a keyboard-scrollable body and groups large settings into collapsible sections', () => {
     render(<NodeInspector
       node={node}
@@ -677,3 +698,5 @@ describe('NodeInspector', () => {
     expect(screen.queryByText('@已删除节点')).not.toBeInTheDocument();
   });
 });
+
+function render(ui: Parameters<typeof rtlRender>[0]) { return rtlRender(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>); }

@@ -21,6 +21,16 @@ const projectContext = projectProductionContextSchema.parse({
 const sceneContext = sceneProductionContextSchema.parse({ location: '旧车库', characterIds: ['bai'] });
 
 describe('production settings', () => {
+  it('defaults MV to user review and persists an explicit policy without changing the budget', async () => {
+    const onSaveProject = vi.fn(async () => undefined);
+    render(<ProductionSettingsModal open projectContext={{ ...projectContext, mvExecution: { enabled: true, maxVideoSeconds: 700, maxImageCount: 65 } }} sceneContext={sceneContext} onClose={vi.fn()} onSaveProject={onSaveProject} onSaveScene={vi.fn()} />);
+    fireEvent.click(screen.getByText('MV 制作与生成'));
+    expect(screen.getByRole('combobox', { name: '质量把关' })).toHaveValue('manual');
+    fireEvent.change(screen.getByRole('combobox', { name: '质量把关' }), { target: { value: 'agent' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存项目设置' }));
+    await waitFor(() => expect(onSaveProject).toHaveBeenCalledWith(expect.objectContaining({ mvReviewMode: 'agent', mvExecution: { enabled: true, maxVideoSeconds: 700, maxImageCount: 65 } })));
+  });
+
   it('switches between project and canvas tabs and saves only the visible scope', async () => {
     const onSaveProject = vi.fn(async () => undefined);
     const onSaveScene = vi.fn(async (_context: SceneProductionContext) => undefined);
@@ -169,7 +179,7 @@ describe('scene selector', () => {
     await waitFor(() => expect(onRename).toHaveBeenCalledWith('车库追逐'));
 
     fireEvent.click(screen.getByRole('button', { name: '选择场景' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '天台' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '天台' }));
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith('scene-2'));
 
     fireEvent.click(screen.getByRole('button', { name: '选择场景' }));

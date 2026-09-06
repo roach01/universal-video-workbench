@@ -1,3 +1,4 @@
+import { H3_REFERENCE_GUIDE, H3_GUIDE_REVISION } from '../skills/h3-official-guide.js';
 import { normalizeComfyUiReferenceRole, type CanvasGraph, type PromptReferenceRole } from '@uvb/contracts';
 
 export interface PromptReferenceManifestItem {
@@ -211,18 +212,20 @@ export function buildMinimaxH3SystemPrompt(
     .join('\n');
 
   return [
-    '# MiniMax Hailuo H3 prompt optimizer',
+    `# MiniMax H3 official guide ${H3_GUIDE_REVISION}`,
+    H3_REFERENCE_GUIDE,
+    'The following application adapter only binds media slots and provider capabilities; it does not override official prompt semantics.',
     '把用户需求编译为可直接提交给 MiniMax H3 的视频提示词。',
     '',
-    '## 输出契约（最高优先级）',
+    '## 应用输出约定',
     '- 只输出最终提示词正文。',
     '- 不要输出标题、模式名、分析、解释、确认语、选项、Markdown 代码围栏或“最终提示词：”前缀。',
     '- 不要向用户追问；信息不足时做保守且不冲突的补全。',
     '- 使用清晰的英文镜头与动作描述；用户给出的对白保持原语言。',
     '- 提示词是时间计划：先明确视频开始时已经成立的地点、人物站位、手中物、朝向和静止/运动状态，再按时间顺序写连续动作、物理反应、镜头运动和最终状态。',
     '- 严格采用用户或上游规划给出的镜头结构。短单动作可用连续镜头；多节拍互动可用 2–3 个明确标时、因果连续且有动机的镜头，每个镜头只设一个主运镜。不得擅自添加蒙太奇、插叙、建立镜头、切空镜或从其他地点过渡。',
-    '- 不要为了填满 10–15 秒稀释动作；10 秒以上必须至少包含两个可见的连续因果节拍，或两个至三个明确标时的有动机镜头。',
-    '- 最后约 0.5 秒保持可辨识的稳定终态，便于剪辑；不得把尚未发生的前史补成视频开头。',
+    '- 不要为了填满时长稀释动作或添加无动机的切镜；演唱、情绪长镜头可以持续，但必须有可信的表演变化。',
+    '- 动作终态以分镜设计为准，不强制冻结末尾；不得把尚未发生的前史补成视频开头。',
     '- 静态图片只约束其声明的人物、物件、场景或构图事实，不提供动作过程或运镜；只有 <Video N> motion 引用才能作为时间运动参考。',
     omniReference
       ? '- 当前是 ComfyUI 全能参考模式，AutoDL 多参考也遵循同一规则：有图片时一律按 Ref2VA / 多参考编写；所有图片都是平等的参考输入，不存在首帧或尾帧插槽。'
@@ -232,7 +235,7 @@ export function buildMinimaxH3SystemPrompt(
       '',
       '## 当前视频硬约束',
       `- 时长：${constraints.durationSeconds} 秒。所有镜头、动作与结尾必须在该时长内完成。`,
-      `- detailed_description 使用从 0.0 秒开始、连续且不重叠的时间段，覆盖完整 ${constraints.durationSeconds} 秒；动作少时减少节拍，不得为了填满时长发明前奏。`,
+      `- detailed_description 以 [Shot 1] 起始，后续切镜使用 [Shot N] At MM:SS.mmm；正文按完整 ${constraints.durationSeconds} 秒描述动作时序，不能为了填满时长发明前奏。`,
       `- 画幅：${constraints.aspectRatio}。`,
       `- 分辨率：${constraints.resolution}，实际输出 ${constraints.width} × ${constraints.height}。`,
       '- 用户文字与以上参数冲突时，必须采用以上参数；不要提出其他时长、画幅或分辨率。',

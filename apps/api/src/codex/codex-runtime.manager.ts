@@ -100,7 +100,7 @@ export function createCodexAppServerLaunch(
       '-c', 'apps._default.enabled=false',
       '-c', 'agents.enabled=true',
       '-c', 'agents.max_concurrent_threads_per_session=3',
-      '-c', 'agents.default_subagent_reasoning_effort="low"',
+      '-c', 'agents.default_subagent_reasoning_effort="high"',
       '-c', 'orchestrator.skills.enabled=false',
       '-c', 'orchestrator.mcp.enabled=false',
       '-c', 'tools.update_plan.enabled=false',

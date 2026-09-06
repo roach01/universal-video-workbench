@@ -1,3 +1,4 @@
+import { resolveVideoInputSources } from '../worker/video-inputs.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { canvasGraphSchema, videoDimensions, type OptimizeVideoPromptInput, type PromptOptimizerTarget, type TextProviderKind } from '@uvb/contracts';
@@ -119,14 +120,15 @@ export class PromptOptimizationsService {
     }) : [];
     const kindByAssetId = new Map(assets.map((asset) => [asset.id, asset.kind]));
     const kindMap = { IMAGE: 'image', VIDEO: 'video', AUDIO: 'audio' } as const;
-    const sources = ancestors.map((node) => {
-      const ids = node.type === 'asset.reference' ? node.config.assetIds : assetIdsFromOutput(latestOutput.get(node.id) ?? null);
+    const resolvedSources = resolveVideoInputSources(target.id, input.content.template, graph, ancestors.map((node) => ({ nodeId: node.id, output: latestOutput.get(node.id) ?? null })));
+    const sources = resolvedSources.map((source) => {
+      const ids = source.assetIds;
       const media = ids.flatMap((assetId) => {
         const kind = kindByAssetId.get(assetId);
         return kind ? [{ assetId, kind: kindMap[kind] }] : [];
       });
       return {
-        nodeId: node.id,
+        nodeId: source.nodeId,
         mediaKinds: uniq(media.map((item) => item.kind)),
         media,
       };

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ImagePromptPackageV1 } from '@uvb/contracts';
 import {
   canonicalSpecialistArtifactKey,
   ProductionPlanRepository,
 } from '../src/agent-production/production-plan.repository.js';
 import { hashProductionValue } from '../src/agent-production/production-hash.js';
+import { reuseSourceCode } from '../src/agent-production/artifact-reuse.js';
 
 const sha = (character: string) => character.repeat(64);
 const now = new Date('2026-09-04T00:00:00.000Z');
@@ -58,12 +60,134 @@ function transactionHarness(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ProductionPlanRepository', () => {
+  it.each([false, true])('keeps image context peers out of dependencies unless a live node is referenced (live=%s)', async live => {
+    const image = (key: string): ImagePromptPackageV1 => ({
+      schemaVersion: 'prompt-package.image.v1', mediaType: 'IMAGE', shotId: null, nodeStableKey: key,
+      providerConfigId: 'image-provider', modelId: 'gpt-image-2', purpose: '场景参考', scene: '教室', subjects: '空场',
+      details: '木桌', composition: '横向全景', camera: '平视', lighting: '日光', color: '中性色', constraints: ['无人'],
+      references: live ? [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:costume:person', role: 'subject', continuityKey: 'person', description: '人物' }]
+        : [{ sourceKind: 'ASSET', sourceId: 'immutable-image', role: 'scene', continuityKey: 'room', description: '原始场景' }],
+      size: '16:9', resolution: '2k', generationCount: 1, authoredPrompt: '自然日光下的无人教室。',
+    });
+    const assignment = { id: 'assignment-1', planId: 'plan-1', role: 'PROMPT_AUTHOR', outputKind: 'PROMPT_PACKAGE', status: 'RUNNING', childThreadId: 'author', inputArtifactIds: ['story', 'peer'] };
+    const records: Array<Record<string, any>> = [
+      { id: 'story', kind: 'STORY', status: 'ACCEPTED', contentHash: sha('a'), basedOn: [] },
+      { id: 'old-hall', kind: 'PROMPT_PACKAGE', artifactKey: 'prompt:asset:location:hall', artifactVersion: 1, status: 'ACCEPTED', contentHash: sha('b'), basedOn: [] },
+      { id: 'old-work', kind: 'PROMPT_PACKAGE', artifactKey: 'prompt:asset:location:work', artifactVersion: 1, status: 'ACCEPTED', contentHash: sha('c'), basedOn: [] },
+      { id: 'peer', kind: 'PROMPT_PACKAGE', status: 'ACCEPTED', contentHash: sha('d'), content: image('asset:costume:person'), basedOn: [{ artifactId: 'old-hall', contentHash: sha('b') }] },
+    ];
+    const matches = (record: Record<string, any>, where: Record<string, any>) => (!where.id || where.id.in.includes(record.id))
+      && (!where.artifactKey || record.artifactKey === where.artifactKey)
+      && (!where.status || (typeof where.status === 'string' ? record.status === where.status : where.status.in.includes(record.status)));
+    const transaction = transactionHarness();
+    transaction.agentRoleAssignment.findFirst.mockResolvedValue(assignment);
+    transaction.agentRoleAssignment.update.mockResolvedValue({ ...assignment, status: 'SUCCEEDED' });
+    transaction.agentArtifact.findMany.mockImplementation(({ where }) => Promise.resolve(records.filter(record => matches(record, where)).map(record => ({ ...record }))));
+    transaction.agentArtifact.findFirst.mockImplementation(({ where }) => Promise.resolve(records.filter(record => matches(record, where)).sort((a, b) => b.artifactVersion - a.artifactVersion)[0] ?? null));
+    transaction.agentArtifact.updateMany.mockImplementation(({ where, data }) => {
+      records.filter(record => matches(record, where)).forEach(record => Object.assign(record, data));
+      return Promise.resolve({ count: 1 });
+    });
+    transaction.agentArtifact.create.mockImplementation(({ data }) => {
+      const record = { ...data, createdAt: now, acceptedAt: null, invalidatedAt: null, invalidationReason: null };
+      records.push(record);
+      return Promise.resolve({ ...record });
+    });
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const result = new ProductionPlanRepository(prisma as never).ingestAssignmentOutput('user-1', 'session-1', 'assignment-1', 'author', {
+      artifacts: [{ content: image('asset:location:hall') }, { content: image('asset:location:work') }],
+    });
+    if (live) {
+      await expect(result).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_DEPENDENCY_STALE' });
+    } else {
+      const saved = await result;
+      expect(saved.artifacts).toHaveLength(2);
+      for (const artifact of saved.artifacts) {
+        expect(artifact.basedOn).toEqual([{ artifactId: 'story', contentHash: sha('a') }]);
+        expect(records.find(record => record.id === artifact.id)?.status).toBe('DRAFT');
+      }
+      expect(records.find(record => record.id === 'peer')?.status).toBe('INVALIDATED');
+    }
+  });
+
+  it.each(['valid', 'unassigned', 'newer', 'directive', 'changed', 'duplicate', 'stale-input'] as const)('atomically revalidates original content with fresh authorship and dependencies: %s', async mode => {
+    const source = { id: 'source', sessionId: 'session-1', artifactKey: 'story:main', kind: 'STORY', authorRole: 'STORY_EDITOR', artifactVersion: 2, status: 'INVALIDATED', invalidationReason: mode === 'directive' ? 'USER_DIRECTIVE_CHANGED' : 'UPSTREAM_SUPERSEDED', content: story, contentHash: hashProductionValue(story) };
+    const reuse = { sourceArtifactId: source.id, sourceContentHash: source.contentHash, reason: 'Rechecked all story beats against the updated input; the original remains valid.' };
+    const assignment = { id: 'assignment-1', planId: 'plan-1', role: 'STORY_EDITOR', outputKind: 'STORY', status: 'RUNNING', childThreadId: 'new-author', reasonCodes: mode === 'unassigned' ? [] : [reuseSourceCode(reuse)], inputArtifactIds: ['new-upstream'] };
+    const upstream = { id: 'new-upstream', status: 'ACCEPTED', contentHash: sha('d') };
+    const transaction = transactionHarness();
+    transaction.agentRoleAssignment.findFirst.mockResolvedValue(assignment);
+    transaction.agentRoleAssignment.update.mockResolvedValue({ ...assignment, status: 'SUCCEEDED' });
+    transaction.agentArtifact.findFirst.mockImplementation(({ where }) => Promise.resolve(where.id ? source : mode === 'newer' ? { ...source, id: 'newer' } : source));
+    transaction.agentArtifact.findMany.mockImplementation(({ where }) => Promise.resolve(where.id ? mode === 'stale-input' ? [] : [upstream] : []));
+    transaction.agentArtifact.create.mockImplementation(({ data }) => Promise.resolve({ ...data, createdAt: now, updatedAt: now, acceptedAt: null, invalidatedAt: null, invalidationReason: null }));
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const content = mode === 'changed' ? { ...story, ending: 'Different ending' } : story;
+    const result = new ProductionPlanRepository(prisma as never).ingestAssignmentOutput('user-1', 'session-1', 'assignment-1', 'new-author', { artifacts: mode === 'duplicate' ? [{ content }, { content }] : [{ content }] }, [reuse]);
+    if (mode === 'valid') {
+      await expect(result).resolves.toMatchObject({ reviews: [], artifacts: [{ status: 'DRAFT', artifactVersion: 3, contentHash: source.contentHash, authorThreadId: 'new-author', basedOn: [{ artifactId: upstream.id, contentHash: upstream.contentHash }] }] });
+      expect(transaction.agentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'production.artifact.revalidated', payload: expect.objectContaining({ sourceArtifactId: source.id, reason: reuse.reason }) }) }));
+      expect(transaction.agentArtifactReview.create).not.toHaveBeenCalled();
+    } else {
+      await expect(result).rejects.toBeDefined();
+      expect(transaction.agentArtifact.create).not.toHaveBeenCalled();
+    }
+  });
+  it.each(['none', 'newer', 'dependency', 'superseded'] as const)('restores an explicitly retained artifact only with current dependencies: %s', async (conflict) => {
+    const artifact = {
+      id: 'story-1', sessionId: 'session-1', originPlanId: 'plan-1', artifactKey: 'story:main', kind: 'STORY',
+      schemaVersion: 'story-plan.v1', artifactVersion: 2, status: 'INVALIDATED', content: story, contentHash: hashProductionValue(story),
+      authorRole: 'STORY_EDITOR', authorThreadId: 'story-thread', assignmentId: 'assignment-1',
+      basedOn: conflict === 'dependency' ? [{ artifactId: 'upstream-1', contentHash: sha('d') }] : [],
+      createdAt: now, updatedAt: now, acceptedAt: now, invalidatedAt: now,
+      invalidationReason: conflict === 'superseded' ? 'SUPERSEDED_BY_NEW_VERSION' : 'USER_DIRECTIVE_CHANGED',
+    };
+    const transaction = transactionHarness();
+    transaction.agentArtifact.findFirst.mockResolvedValueOnce(artifact).mockResolvedValueOnce(conflict === 'newer' ? { id: 'story-2' } : null);
+    transaction.agentArtifact.update.mockImplementation(({ data }) => Promise.resolve({ ...artifact, ...data }));
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const result = new ProductionPlanRepository(prisma as never).acceptArtifact('user-1', 'session-1', 'story-1', 'director-1', true);
+    if (conflict === 'none') {
+      await expect(result).resolves.toMatchObject({ id: 'story-1', status: 'ACCEPTED', contentHash: artifact.contentHash });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: conflict === 'newer' ? 'PRODUCTION_RESTORE_VERSION_CONFLICT' : conflict === 'dependency' ? 'PRODUCTION_RESTORE_DEPENDENCY_STALE' : 'PRODUCTION_ARTIFACT_NOT_DRAFT' });
+      expect(transaction.agentArtifact.update).not.toHaveBeenCalled();
+    }
+  });
+
   it('derives stable specialist artifact keys from semantic content instead of model output', () => {
     expect(canonicalSpecialistArtifactKey('STORY', story)).toBe('story:main');
     expect(canonicalSpecialistArtifactKey('SHOT_PLAN', { shotId: 'shot-1' })).toBe('shot:shot-1');
     expect(canonicalSpecialistArtifactKey('PROMPT_PACKAGE', { nodeStableKey: 'shot:shot-1:keyframe' }))
       .toBe('prompt:shot:shot-1:keyframe');
     expect(canonicalSpecialistArtifactKey('PROMPT_PACKAGE', { nodeStableKey: 'x'.repeat(200) })).toHaveLength(112);
+  });
+
+  it.each([false, true])('restores identical upstream versions only explicitly, retaining author and auditing dependency changes (%s)', async explicit => {
+    const upstream = { id: 'old', sessionId: 'session-1', artifactKey: 'upstream', kind: 'STORY', status: 'INVALIDATED',
+      content: story, contentHash: hashProductionValue(story), acceptedAt: now, invalidationReason: 'SUPERSEDED_BY_NEW_VERSION', basedOn: [] };
+    const artifact = { ...upstream, id: 'story-1', originPlanId: 'plan-1', artifactKey: 'story:main',
+      schemaVersion: 'story-plan.v1', artifactVersion: 2, authorRole: 'STORY_EDITOR', authorThreadId: 'original-author', assignmentId: 'original-assignment',
+      createdAt: now, updatedAt: now, invalidatedAt: now, invalidationReason: 'UPSTREAM_SUPERSEDED', basedOn: [{ artifactId: 'old', contentHash: upstream.contentHash }] };
+    const transaction = transactionHarness();
+    transaction.agentArtifact.findFirst.mockResolvedValue(artifact);
+    transaction.agentArtifact.findMany.mockResolvedValue([upstream, { ...upstream, id: 'current', status: 'ACCEPTED' }, artifact]);
+    transaction.agentArtifact.update.mockImplementation(({ data }) => Promise.resolve({ ...artifact, ...data }));
+    const prisma = { $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)) };
+    const result = new ProductionPlanRepository(prisma as never).acceptArtifact('user-1', 'session-1', artifact.id, 'director-1', explicit);
+    if (!explicit) {
+      await expect(result).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_NOT_DRAFT' });
+      expect(transaction.agentArtifact.update).not.toHaveBeenCalled();
+      return;
+    }
+    await expect(result).resolves.toMatchObject({ id: artifact.id, status: 'ACCEPTED', content: story,
+      contentHash: artifact.contentHash, authorThreadId: 'original-author', assignmentId: 'original-assignment',
+      basedOn: [{ artifactId: 'current', contentHash: upstream.contentHash }] });
+    expect(transaction.agentArtifact.update.mock.calls[0]![0].data).not.toHaveProperty('content');
+    expect(transaction.agentArtifact.update.mock.calls[0]![0].data).not.toHaveProperty('authorThreadId');
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'production.artifact.accepted', payload: expect.objectContaining({
+      restored: true, recoveryReason: 'IDENTICAL_UPSTREAM_CONTENT', dependencyReplacements: [{ fromArtifactId: 'old', toArtifactId: 'current', contentHash: upstream.contentHash }],
+    }) }) }));
   });
 
   it('returns only the newest failed compile gate issues for the requested plan', async () => {

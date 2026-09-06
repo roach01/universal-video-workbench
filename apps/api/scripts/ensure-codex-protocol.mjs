@@ -23,6 +23,8 @@ if (configuredVersion !== installedVersion) {
   throw new Error(`Codex runtime version mismatch: package.json=${configuredVersion}, installed=${installedVersion}`);
 }
 
+await writeFile(path.join(apiDirectory, 'src', 'codex', 'protocol-version.ts'), `// Generated from the pinned Codex package.\nexport const CODEX_APP_SERVER_PROTOCOL_VERSION = '${installedVersion}' as const;\n`, 'utf8');
+
 const force = process.argv.includes('--force');
 const currentVersion = await readFile(markerPath, 'utf8').catch(() => '');
 const complete = (await Promise.all(requiredFiles.map((file) => access(file).then(() => true, () => false)))).every(Boolean);

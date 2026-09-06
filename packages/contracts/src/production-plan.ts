@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { audioSliceSpecSchema, mvShotSchema, videoFrameSelectionSchema } from './mv.js';
 
 const productionIdSchema = z.string().trim().min(1).max(128);
 const productionTextSchema = z.string().trim().min(1).max(20_000);
@@ -72,6 +73,8 @@ export const productionReferenceAssignmentSchema = z.object({
   role: productionReferenceRoleSchema,
   continuityKey: z.string().trim().min(1).max(120).nullable(),
   description: z.string().trim().max(1_000).default(''),
+  frameAnchor: z.enum(['first', 'last']).optional(),
+  videoFrame: videoFrameSelectionSchema.optional(),
 }).strict();
 export type ProductionReferenceAssignment = z.infer<typeof productionReferenceAssignmentSchema>;
 
@@ -338,7 +341,10 @@ export const shotPlanV1Schema = z.object({
   audio: z.string().trim().max(2_000).default(''),
   startState: shotStateSchema,
   endState: shotStateSchema,
-  stableEndingMs: z.number().int().min(400).max(1_000),
+  stableEndingMs: z.number().int().min(0).max(1_000).default(0),
+  mv: mvShotSchema.optional(),
+  audioSlice: audioSliceSpecSchema.optional(),
+  keyframe: z.object({ required: z.boolean(), reason: z.string().trim().max(1_000) }).strict().optional(),
   cameraPreview: z.object({ required: z.boolean(), reason: z.string().trim().max(1_000) }).strict(),
 }).strict().superRefine((shot, context) => {
   if (shot.editRange.endMs - shot.editRange.startMs !== shot.editDurationMs) {
@@ -353,6 +359,8 @@ export const shotPlanV1Schema = z.object({
   if (shot.stableEndingMs > shot.editDurationMs) {
     context.addIssue({ code: 'custom', message: '稳定终态不能长于成片镜头', path: ['stableEndingMs'] });
   }
+  if (shot.audioSlice && shot.audioSlice.endMs - shot.audioSlice.startMs !== shot.generationDurationMs) context.addIssue({ code: 'custom', message: '音频参考必须覆盖生成母片', path: ['audioSlice'] });
+  if (shot.mv?.mode === 'performance' && !shot.audioSlice) context.addIssue({ code: 'custom', message: '演唱镜头必须指定真实原曲切片', path: ['audioSlice'] });
   const relativeRanges = shot.generationTiming.map((entry) => entry.range);
   addCoverageIssues(relativeRanges, shot.generationDurationMs, 'generationTiming', context);
   if (shot.camera.mode === 'LOCKED' && !/固定|静止|locked|static/iu.test(shot.camera.primaryMove)) {
@@ -361,6 +369,7 @@ export const shotPlanV1Schema = z.object({
   if (shot.cameraPreview.required && !shot.cameraPreview.reason) {
     context.addIssue({ code: 'custom', message: '需要 camera preview 时必须说明原因', path: ['cameraPreview', 'reason'] });
   }
+  if (shot.keyframe?.required && !shot.keyframe.reason) context.addIssue({ code: 'custom', message: '需要关键帧时必须说明构图或连续性原因', path: ['keyframe', 'reason'] });
 });
 export type ShotPlanV1 = z.infer<typeof shotPlanV1Schema>;
 

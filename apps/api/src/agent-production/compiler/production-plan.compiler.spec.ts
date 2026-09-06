@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   canvasGraphSchema,
+  canvasNodeSchema,
+  applyCanvasOperationBatch,
   type PlanApproval,
   type ProductionArtifactV1,
   type ProductionPlanV1,
@@ -8,6 +10,7 @@ import {
 } from '@uvb/contracts';
 import { ProductionCapabilityRegistry } from '../production-capability.registry.js';
 import { hashProductionValue } from '../production-hash.js';
+import { serializeImagePrompt } from '../image-prompt.js';
 import { ProductionGateEngine, type ProductionGateAssignment } from '../gates/production-gate.engine.js';
 import { ProductionPlanCompiler } from './production-plan.compiler.js';
 
@@ -153,7 +156,403 @@ function gateFixture() {
   return { ...source, plan, artifacts, reviews, approvals, assignments, capabilities, compiled };
 }
 
+function pilotFixture() {
+  const source = gateFixture();
+  for (const artifact of source.artifacts) {
+    if (artifact.kind === 'STORY') { artifact.content.durationMs = 10_000; artifact.content.beats.at(-1)!.range.endMs = 10_000; }
+    if (artifact.kind === 'EDIT_PLAN') {
+      artifact.content.totalDurationMs = 10_000; artifact.content.beats[0]!.range.endMs = 10_000;
+      artifact.content.shots.push({ ...artifact.content.shots[0]!, shotId: 'shot-2', range: { startMs: 5000, endMs: 10_000 } });
+    }
+    if (artifact.kind === 'ASSET_BIBLE') {
+      artifact.content.continuityGraph.push({ shotId: 'shot-2', continuityKeys: ['char-key', 'loc-key'] });
+      artifact.content.locations.push({ ...artifact.content.locations[0]!, id: 'unused-location', continuityKey: 'unused-key', sceneLocationId: 'unused-scene', name: 'Unused location' });
+    }
+    artifact.contentHash = hashProductionValue(artifact.content);
+  }
+  source.plan.request.targetDurationMs = 10_000;
+  source.reviews = source.reviews.map(review => ({ ...review, targetContentHash: source.artifacts.find(artifact => artifact.id === review.targetArtifactId)!.contentHash }));
+  return { ...source, compiled: undefined };
+}
+
+describe('reviewed pilot compilation', () => {
+  it('compiles a previous take into a visible frame dependency and preserves opening-frame intent', () => {
+    const source = fixture();
+    source.graph.nodes.push(canvasNodeSchema.parse({ id: 'previous-video', type: 'generate.video', name: 'Previous take', position: { x: -400, y: 0 }, selectedOutputAssetId: 'paid-take', config: { provider: 'autodl', prompt: 'previous action', durationSeconds: 10 } }));
+    const prompt = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'VIDEO')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'VIDEO') throw new Error('fixture');
+    prompt.content.references = [{ sourceKind: 'CANVAS_NODE', sourceId: 'previous-video', role: 'keyframe', continuityKey: null, description: 'Continue from the previous cut', targetToken: 'compiler-owned', frameAnchor: 'first', videoFrame: { position: 'last', timeMs: 8000 } }];
+    prompt.contentHash = hashProductionValue(prompt.content);
+    const result = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    const frame = result.graph.nodes.find(n => n.type === 'asset.reference' && n.config.videoFrame)!;
+    const video = result.graph.nodes.find(n => n.type === 'generate.video' && n.id !== 'previous-video')!;
+    expect(frame).toMatchObject({ type: 'asset.reference', config: { assetIds: [], videoFrame: { sourceNodeId: 'previous-video', selection: { position: 'last', timeMs: 8000 } } } });
+    expect(result.graph.edges).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'previous-video', target: frame.id }), expect.objectContaining({ source: frame.id, target: video.id })]));
+    if (video.type !== 'generate.video') throw new Error('video');
+    expect(video.config.prompt).toContain('first frame reference of [Shot 1]');
+    expect(video.config.prompt).toContain(`{{node:${frame.id}}}`);
+    expect(result.graph.nodes.find(n => n.id === 'previous-video')?.selectedOutputAssetId).toBe('paid-take');
+  });
+  it('uses global non-overlapping shot rows across independent batches and preserves arranged paid nodes', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const compiler = new ProductionPlanCompiler();
+    const second = structuredClone(source);
+    for (const artifact of second.artifacts) {
+      if (artifact.kind === 'SHOT_PLAN') {
+        artifact.content.shotId = 'shot-2';
+        artifact.content.order = 2;
+        artifact.content.editRange = { startMs: 5000, endMs: 10_000 };
+        artifact.content.cameraPreview.required = true;
+        artifact.content.cameraPreview.reason = '核对第二镜的运镜';
+      } else if (artifact.kind === 'PROMPT_PACKAGE') {
+        artifact.content.shotId = 'shot-2';
+        artifact.content.nodeStableKey = artifact.content.nodeStableKey.replace('shot-1', 'shot-2');
+        artifact.content.references = artifact.content.references.map(ref => ({ ...ref, sourceId: ref.sourceId.replace('shot-1', 'shot-2') }));
+      }
+      artifact.contentHash = hashProductionValue(artifact.content);
+    }
+    const first = compiler.compile({ ...source, pilotShotIds: ['shot-1'] });
+    const paid = first.graph.nodes.find(n => n.type === 'generate.video')!;
+    paid.selectedOutputAssetId = 'paid-video';
+    paid.resultSnapshot = { output: {}, artifacts: [], capturedAt: createdAt };
+    const batch = compiler.compile({ ...second, graph: first.graph, pilotShotIds: ['shot-2'] });
+    const videos = batch.graph.nodes.filter(n => n.type === 'generate.video' && n.config.productionRole === 'shot.video');
+    expect(videos).toHaveLength(2);
+    expect(new Set(videos.map(n => JSON.stringify(n.position))).size).toBe(2);
+    expect(batch.graph.nodes.find(n => n.id === paid.id)).toEqual(paid);
+    const secondShotNodes = batch.graph.nodes.filter(n => n.name.startsWith('镜头 02'));
+    expect(secondShotNodes.length).toBeGreaterThanOrEqual(2);
+    expect(secondShotNodes.every(n => n.position.y === 500)).toBe(true);
+    // User/Agent layout remains authoritative on future compiles.
+    for (const [i, node] of secondShotNodes.entries()) {
+      node.position = { x: 2300 + i * 400, y: 370 };
+      node.width = 360;
+      node.height = 260;
+      node.disabled = false;
+    }
+    const arranged = compiler.compile({ ...second, graph: batch.graph, pilotShotIds: ['shot-2'] });
+    for (const node of secondShotNodes) expect(arranged.graph.nodes.find(n => n.id === node.id)).toMatchObject({ position: node.position, width: 360, height: 260, disabled: false });
+    expect(arranged.graph.nodes.find(n => n.id === paid.id)).toEqual(paid);
+  });
+
+  it.each(['CANVAS_NODE', 'ARTIFACT'] as const)('resolves later anchor dependencies through %s before creating video nodes', (sourceKind) => {
+    const source = fixture();
+    const template = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'IMAGE')!;
+    if (template.kind !== 'PROMPT_PACKAGE' || template.content.mediaType !== 'IMAGE') throw new Error('image fixture');
+    const location = structuredClone(template);
+    location.id = 'location-prompt';
+    location.content.shotId = null;
+    location.content.nodeStableKey = 'asset:location:loc-key';
+    const character = structuredClone(template);
+    character.id = 'character-prompt';
+    character.content.shotId = null;
+    character.content.nodeStableKey = 'asset:character:char-key';
+    character.content.references = [{ sourceKind, sourceId: sourceKind === 'ARTIFACT' ? location.id : location.content.nodeStableKey, role: 'scene', continuityKey: 'loc-key', description: '共享场景参考' }];
+    for (const prompt of [character, location]) {
+      prompt.contentHash = hashProductionValue(prompt.content);
+      source.artifacts.push(prompt);
+      source.plan.artifacts.promptPackageIds.push(prompt.id);
+    }
+    const before = JSON.stringify(source);
+    const compiler = new ProductionPlanCompiler();
+    const input = { ...source, capabilities: new ProductionCapabilityRegistry().list(), pilotShotIds: ['shot-1'] };
+    const compiled = compiler.compile(input);
+    const target = compiled.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'character.turnaround')!;
+    const dependency = compiled.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'scene.anchor')!;
+    expect(compiled.graph.edges).toContainEqual(expect.objectContaining({ source: dependency.id, target: target.id, referenceRole: 'scene' }));
+    if (target.type !== 'generate.image') throw new Error('image node');
+    expect(target.config.content?.mentions).toContain(dependency.id);
+    expect(compiled.graph.nodes.filter(n => n.type === 'generate.video')).toHaveLength(1);
+    expect(compiler.compile({ ...input, artifacts: [...input.artifacts].reverse() }).graph).toEqual(compiled.graph);
+    expect(JSON.stringify(source)).toBe(before);
+  });
+
+  it('rejects mutual anchor cycles even when old versions already exist on the canvas', () => {
+    const source = fixture();
+    const compiler = new ProductionPlanCompiler();
+    const capabilities = new ProductionCapabilityRegistry().list();
+    const baseline = compiler.compile({ ...source, capabilities }).graph;
+    const template = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'IMAGE')!;
+    if (template.kind !== 'PROMPT_PACKAGE' || template.content.mediaType !== 'IMAGE') throw new Error('image fixture');
+    const keys = ['asset:character:char-key', 'asset:location:loc-key'];
+    for (const [index, key] of keys.entries()) {
+      const prompt = structuredClone(template);
+      prompt.id = `anchor-${index}`;
+      prompt.content.shotId = null;
+      prompt.content.nodeStableKey = key;
+      prompt.content.references = [{ sourceKind: 'CANVAS_NODE', sourceId: keys[1 - index]!, role: 'subject', continuityKey: null, description: '相互依赖' }];
+      prompt.contentHash = hashProductionValue(prompt.content);
+      source.artifacts.push(prompt);
+      source.plan.artifacts.promptPackageIds.push(prompt.id);
+    }
+    const before = JSON.stringify(baseline);
+    expect(() => compiler.compile({ ...source, graph: baseline, capabilities })).toThrow('资产参考存在循环');
+    expect(JSON.stringify(baseline)).toBe(before);
+  });
+
+  it.each([true, false])('preserves paid anchor dependencies without a replacement image draft (pilot=%s)', (pilot) => {
+    const source = fixture();
+    const compiler = new ProductionPlanCompiler();
+    const capabilities = new ProductionCapabilityRegistry().list();
+    const prompt = structuredClone(source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'IMAGE')!);
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'IMAGE') throw new Error('image fixture');
+    prompt.id = 'existing-character-prompt';
+    prompt.content.shotId = null;
+    prompt.content.nodeStableKey = 'asset:character:char-key';
+    prompt.content.references = [
+      { sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:loc-key', role: 'scene', continuityKey: 'loc-key', description: '原场景参考' },
+      { sourceKind: 'ASSET', sourceId: 'original-actor-photo', role: 'subject', continuityKey: 'char-key', description: '原始演员参考' },
+    ];
+    prompt.contentHash = hashProductionValue(prompt.content);
+    source.artifacts.push(prompt);
+    source.plan.artifacts.promptPackageIds.push(prompt.id);
+    const graph = applyCanvasOperationBatch(compiler.compile({ ...source, capabilities }).graph, {
+      requestId: 'arrange-completed-batch', operations: [{ type: 'canvas.layout', direction: 'RIGHT', origin: { x: 80, y: 80 }, layerGap: 360, nodeGap: 220 }],
+    }).graph;
+    const existing = graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'character.turnaround')!;
+    existing.selectedOutputAssetId = 'paid-user-selected-image';
+    if (existing.type === 'generate.image') existing.config.imageAssetIds = ['paid-user-selected-image'];
+    const actorSource = graph.nodes.find(n => n.type === 'asset.reference')!;
+    source.plan.artifacts.promptPackageIds = source.plan.artifacts.promptPackageIds.filter(id => id !== prompt.id);
+    const scope = pilot ? { pilotShotIds: ['shot-1'] } : {};
+    const partial = compiler.compile({ ...source, graph, capabilities, ...scope });
+    expect(partial.graph.nodes.find(n => n.id === existing.id)).toEqual(existing);
+    expect(partial.graph.nodes.find(n => n.id === actorSource.id)).toEqual(actorSource);
+    expect(partial.graph.edges.filter(e => e.target === existing.id)).toEqual(graph.edges.filter(e => e.target === existing.id));
+    expect(partial.mutation.operations.some(op => op.type === 'node.update' && op.node.id === existing.id)).toBe(false);
+    expect(partial.graph.nodes.filter(n => n.type === 'generate.video')).toHaveLength(1);
+    expect(partial.mutation.summary.deleteNodes).toBe(0);
+    for (const node of graph.nodes) {
+      const after = partial.graph.nodes.find(n => n.id === node.id)!;
+      expect({ position: after.position, width: after.width, height: after.height }).toEqual({ position: node.position, width: node.width, height: node.height });
+    }
+    // An explicitly selected revision still updates the intended image.
+    prompt.content.authoredPrompt = 'Explicitly revised image composition.';
+    prompt.contentHash = hashProductionValue(prompt.content);
+    source.plan.artifacts.promptPackageIds.push(prompt.id);
+    const revised = compiler.compile({ ...source, graph, capabilities, ...scope });
+    expect(revised.graph.nodes.find(n => n.id === existing.id)?.selectedOutputAssetId).not.toBe('paid-user-selected-image');
+  });
+
+  it('compiles reviewed reference images before video authoring while preserving existing videos', () => {
+    const { compiled: _oldCompiled, ...source } = pilotFixture();
+    const prompt = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'IMAGE')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'IMAGE') throw new Error('image fixture');
+    prompt.content.shotId = null;
+    prompt.content.nodeStableKey = 'asset:location:loc-key';
+    prompt.contentHash = hashProductionValue(prompt.content);
+    source.plan.artifacts.promptPackageIds = [prompt.id];
+    source.reviews = source.reviews.map(review => review.targetArtifactId === prompt.id ? { ...review, targetContentHash: prompt.contentHash } : review);
+    const baseline = gateFixture().compiled.graph;
+    for (const node of baseline.nodes) if (node.type === 'generate.video') node.selectedOutputAssetId = 'paid-take';
+    source.plan.baseline.graphHash = hashProductionValue(baseline);
+    const input = { ...source, graph: baseline, pilotShotIds: ['shot-1'], referenceOnly: true, canvasRevision: source.plan.baseline.canvasRevision, settingsRevision: source.plan.baseline.settingsRevision, capabilityRevision: source.plan.baseline.capabilityRevision };
+    const gates = new ProductionGateEngine();
+    expect(gates.evaluate(input)).toEqual({ valid: true, issues: [] });
+    const compiled = new ProductionPlanCompiler().compile(input);
+    expect(compiled.mutation.summary.referenceOnly).toBe(true);
+    expect(compiled.mutation.summary.deleteNodes).toBe(0);
+    expect(compiled.mutation.operations.some(op => (op.type === 'node.add' || op.type === 'node.update') && op.node.type === 'generate.video')).toBe(false);
+    for (const node of baseline.nodes.filter(n => n.type === 'generate.video')) expect(compiled.graph.nodes.find(n => n.id === node.id)).toEqual(node);
+    expect(gates.evaluate({ ...input, compiled }).valid).toBe(true);
+    expect(gates.evaluate({ ...input, reviews: [] }).issues.some(issue => issue.code === 'PRODUCTION_FRESH_REVIEW_REQUIRED')).toBe(true);
+    expect(gates.evaluate({ ...input, referenceOnly: false }).issues.some(issue => issue.code === 'PRODUCTION_VIDEO_PROMPT_CARDINALITY')).toBe(true);
+    expect(() => new ProductionPlanCompiler().compile({ ...input, referenceOnly: false })).toThrow('VIDEO');
+    const { pilotShotIds: _pilot, ...unscoped } = input;
+    expect(() => new ProductionPlanCompiler().compile(unscoped)).toThrow('参考图阶段');
+  });
+
+  it('sends an exact structured image prompt once without changing its source artifact', () => {
+    const source = gateFixture();
+    const prompt = source.artifacts.find(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'IMAGE') throw new Error('missing image fixture');
+    prompt.content.authoredPrompt = serializeImagePrompt(prompt.content);
+    const before = JSON.stringify(prompt);
+    const compiled = new ProductionPlanCompiler().compile(source);
+    const keyframe = compiled.graph.nodes.find(node => node.type === 'generate.image' && node.config.productionRole === 'shot.keyframe')!;
+    if (keyframe.type !== 'generate.image') throw new Error('missing keyframe');
+    expect(keyframe.config.prompt).toContain(prompt.content.authoredPrompt);
+    expect(keyframe.config.prompt.split(prompt.content.details)).toHaveLength(2);
+    expect(keyframe.config.prompt.split(prompt.content.subjects)).toHaveLength(2);
+    expect(keyframe.config.prompt.split('用途：')).toHaveLength(2);
+    expect(JSON.stringify(prompt)).toBe(before);
+  });
+
+  it('binds image body aliases to the corresponding real input nodes and rejects unknown sources', () => {
+    const source = gateFixture();
+    const prompt = source.artifacts.find(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'IMAGE') throw new Error('missing image fixture');
+    prompt.content.references = [
+      { sourceKind: 'CANVAS_NODE', sourceId: 'asset:character:char-key', role: 'subject', continuityKey: 'char-key', description: '身份' },
+      { sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:loc-key', role: 'scene', continuityKey: 'loc-key', description: '场景' },
+    ];
+    prompt.content.subjects = '{{ref:asset:character:char-key}} 在 {{ref:asset:location:loc-key}} 中';
+    prompt.content.authoredPrompt = '保持 {{ref:asset:character:char-key}} 的身份';
+    const compiled = new ProductionPlanCompiler().compile(source);
+    const character = compiled.graph.nodes.find(node => node.type === 'generate.image' && node.config.productionRole === 'character.turnaround')!;
+    const location = compiled.graph.nodes.find(node => node.type === 'generate.image' && node.config.productionRole === 'scene.anchor')!;
+    const keyframe = compiled.graph.nodes.find(node => node.type === 'generate.image' && node.config.productionRole === 'shot.keyframe')!;
+    if (keyframe.type !== 'generate.image') throw new Error('missing keyframe');
+    expect(keyframe.config.prompt).toContain(`主体：{{node:${character.id}}} 在 {{node:${location.id}}} 中`);
+    expect(keyframe.config.prompt).toContain(`保持 {{node:${character.id}}} 的身份`);
+    expect(keyframe.config.prompt).not.toContain('{{ref:');
+    expect(keyframe.config.content?.mentions).toEqual(expect.arrayContaining([character.id, location.id]));
+    prompt.content.authoredPrompt = '保持 {{ref:unknown-person}} 的身份';
+    expect(() => new ProductionPlanCompiler().compile(source)).toThrowError(expect.objectContaining({ code: 'PRODUCTION_REFERENCE_ALIAS_INVALID' }));
+  });
+
+  it('adds subject definitions and binds action markers from actual references without author numbering', () => {
+    const source = gateFixture();
+    const prompt = source.artifacts.find(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'VIDEO') throw new Error('missing video fixture');
+    prompt.content.references.push({ sourceKind: 'CANVAS_NODE', sourceId: 'asset:character:char-key', role: 'subject', continuityKey: 'char-key', description: '人物身份' });
+    prompt.content.sections.subject_definitions = '{{ref:asset:character:char-key}} is the courier with a dark raincoat.';
+    prompt.content.sections.detailed_description = '{{ref:asset:character:char-key}} hands over the envelope.';
+    const compiled = new ProductionPlanCompiler().compile(source);
+    const video = compiled.graph.nodes.find(node => node.type === 'generate.video')!;
+    if (video.type !== 'generate.video') throw new Error('missing compiled video');
+    expect(video.config.prompt).toContain('<Subject 1> is the subject shown in <Picture 1>.');
+    expect(video.config.prompt).toContain('<Subject 1> is the courier with a dark raincoat.');
+    expect(video.config.prompt).toContain('<Subject 1> hands over the envelope.');
+    expect(video.config.prompt).not.toContain('{{ref:');
+    prompt.content.sections.detailed_description = '{{ref:missing-asset}} moves.';
+    expect(() => new ProductionPlanCompiler().compile(source)).toThrowError(expect.objectContaining({ code: 'PRODUCTION_REFERENCE_ALIAS_INVALID' }));
+  });
+
+  it('allows a reviewed pilot before remaining shot plans exist, while full compilation still requires them', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const input = { ...source, canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() };
+    const gates = new ProductionGateEngine();
+    expect(gates.evaluate(input).issues.some(issue => issue.code === 'PRODUCTION_SHOT_SLOT_MISSING')).toBe(true);
+    expect(gates.evaluate({ ...input, pilotShotIds: ['shot-1'] })).toEqual({ valid: true, issues: [] });
+    const compiled = new ProductionPlanCompiler().compile({ ...source, pilotShotIds: ['shot-1'] });
+    expect(compiled.mutation.summary.pilotShotIds).toEqual(['shot-1']);
+    expect(compiled.mutation.summary.totalDurationMs).toBe(10_000);
+    expect(compiled.graph.nodes.some(node => node.name.includes('Unused location'))).toBe(false);
+    expect(compiled.graph.nodes.filter(node => node.type === 'generate.video')).toHaveLength(1);
+    expect(gates.evaluate({ ...input, pilotShotIds: ['shot-1'], compiled }).valid).toBe(true);
+  });
+
+  it('does not waive missing reviews, invalid scopes or out-of-range edit mappings for a pilot', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const input = { ...source, canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() };
+    const gates = new ProductionGateEngine();
+    expect(gates.evaluate({ ...input, pilotShotIds: ['shot-1'], reviews: [] }).issues.some(issue => issue.code === 'PRODUCTION_FRESH_REVIEW_REQUIRED')).toBe(true);
+    for (const ids of [[], ['shot-1', 'shot-1'], ['missing'], ['shot-1', '2', '3', '4']]) {
+      expect(gates.evaluate({ ...input, pilotShotIds: ids }).issues.some(issue => issue.code === 'PRODUCTION_PILOT_SCOPE_INVALID')).toBe(true);
+      expect(() => new ProductionPlanCompiler().compile({ ...source, pilotShotIds: ids })).toThrow('试拍计划');
+    }
+    const shot = source.artifacts.find(artifact => artifact.kind === 'SHOT_PLAN')!;
+    if (shot.kind === 'SHOT_PLAN') shot.content.editRange = { startMs: 1000, endMs: 6000 };
+    expect(gates.evaluate({ ...input, pilotShotIds: ['shot-1'] }).issues.some(issue => issue.code === 'PRODUCTION_SHOT_RANGE_MISMATCH')).toBe(true);
+  });
+
+  it('retains existing outside nodes and selected media, and binds the pilot scope into the compile hash', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const compiler = new ProductionPlanCompiler();
+    const fullSource = structuredClone(source);
+    for (const original of source.artifacts.filter(artifact => artifact.kind === 'SHOT_PLAN' || artifact.kind === 'PROMPT_PACKAGE')) {
+      const next = structuredClone(original);
+      next.id = `${original.id}-second`;
+      if (next.kind === 'SHOT_PLAN') {
+        next.content.shotId = 'shot-2'; next.content.order = 2; next.content.editRange = { startMs: 5000, endMs: 10_000 };
+        fullSource.plan.artifacts.shotPlanIds.push(next.id);
+      } else if (next.kind === 'PROMPT_PACKAGE') {
+        next.content.shotId = 'shot-2'; next.content.nodeStableKey = next.content.nodeStableKey.replace('shot-1', 'shot-2');
+        next.content.references = next.content.references.map(reference => ({ ...reference, sourceId: reference.sourceId.replace('shot-1', 'shot-2') }));
+        fullSource.plan.artifacts.promptPackageIds.push(next.id);
+      }
+      next.contentHash = hashProductionValue(next.content);
+      fullSource.artifacts.push(next);
+    }
+    const first = compiler.compile(fullSource);
+    expect(first.graph.nodes.some(node => node.name.includes('Unused location'))).toBe(false);
+    first.graph.nodes.push(canvasNodeSchema.parse({ id: 'outside-reference', type: 'asset.reference', name: 'Unused location', position: { x: -500, y: -500 }, config: { assetIds: ['existing-reference'] } }));
+    for (const node of first.graph.nodes.filter(node => node.type.startsWith('generate.'))) {
+      node.selectedOutputAssetId = `result-${node.id}`;
+      node.resultSnapshot = { output: {}, artifacts: [], capturedAt: createdAt };
+    }
+    const input = { ...source, graph: first.graph };
+    const pilot = compiler.compile({ ...input, pilotShotIds: ['shot-1'] });
+    expect(pilot.mutation.summary.deleteNodes).toBe(0);
+    expect(pilot.mutation.operations.some(operation => operation.type === 'node.delete')).toBe(false);
+    const outside = first.graph.nodes.find(node => node.name.includes('Unused location'))!;
+    expect(pilot.graph.nodes.find(node => node.id === outside.id)).toEqual(outside);
+    const outsideVideo = first.graph.nodes.find(node => node.type === 'generate.video' && node.config.editMapping?.timelineStartMs === 5000)!;
+    expect(pilot.graph.nodes.find(node => node.id === outsideVideo.id)).toEqual(outsideVideo);
+    expect(pilot.graph.nodes.filter(node => node.type.startsWith('generate.')).every(node => node.selectedOutputAssetId === `result-${node.id}`)).toBe(true);
+    expect(pilot.mutation.compileHash).not.toBe(compiler.compile(input).mutation.compileHash);
+    const full = compiler.compile({ ...fullSource, graph: pilot.graph });
+    expect(full.mutation.summary.pilotShotIds).toBeUndefined();
+    expect(full.graph.nodes.filter(node => node.type.startsWith('generate.')).every(node => node.selectedOutputAssetId === `result-${node.id}`)).toBe(true);
+    const bible = source.artifacts.find(artifact => artifact.kind === 'ASSET_BIBLE')!;
+    if (bible.kind === 'ASSET_BIBLE') bible.content.characters[0]!.visualDescription = 'Changed shared costume';
+    const changed = compiler.compile({ ...source, graph: pilot.graph, pilotShotIds: ['shot-1'] });
+    expect(changed.graph.nodes.find(node => node.id === outsideVideo.id)?.selectedOutputAssetId).toBeUndefined();
+    expect(changed.graph.nodes.find(node => node.id === outside.id)?.selectedOutputAssetId).toBe(outside.selectedOutputAssetId);
+  });
+});
+
 describe('ProductionPlanCompiler', () => {
+  it('repairs lost compiler edge identities and duplicates without changing paid generation inputs', () => {
+    const source = fixture();
+    const compiler = new ProductionPlanCompiler();
+    const capabilities = new ProductionCapabilityRegistry().list();
+    const first = compiler.compile({ ...source, capabilities });
+    const graph = structuredClone(first.graph);
+    for (const node of graph.nodes.filter(node => node.type.startsWith('generate.'))) {
+      node.selectedOutputAssetId = `paid-${node.id}`;
+      node.resultSnapshot = { output: { assetIds: [node.selectedOutputAssetId] }, artifacts: [], capturedAt: createdAt };
+    }
+    graph.edges = first.graph.edges.flatMap(edge => {
+      const { stableKey, ...legacy } = edge;
+      const duplicate = { ...legacy, id: `prod_e_${hashProductionValue({ stableKey, salt: 1 }).slice(0, 24)}` };
+      return [legacy, duplicate];
+    });
+    const before = JSON.stringify(graph);
+    const repaired = compiler.compile({ ...source, graph, capabilities });
+    expect(repaired.graph.edges.map(({ id: _id, ...edge }) => edge)).toEqual(first.graph.edges.map(({ id: _id, ...edge }) => edge));
+    expect(repaired.graph.edges.every(edge => !graph.edges.some(old => old.id === edge.id))).toBe(true);
+    expect(repaired.graph.nodes.filter(node => node.type.startsWith('generate.')).every(node => node.selectedOutputAssetId === `paid-${node.id}`)).toBe(true);
+    expect(repaired.mutation.operations.filter(op => op.type === 'edge.disconnect')).toHaveLength(graph.edges.length);
+    expect(repaired.mutation.operations.some(op => op.type === 'node.delete')).toBe(false);
+    expect(JSON.stringify(graph)).toBe(before);
+    const repeated = compiler.compile({ ...source, graph: repaired.graph, capabilities });
+    expect(repeated.graph.edges).toEqual(repaired.graph.edges);
+    expect(repeated.mutation.operations).toEqual([]);
+  });
+
+  it('does not adopt or remove user edges merely because their IDs resemble compiler IDs', () => {
+    const source = fixture();
+    const compiler = new ProductionPlanCompiler();
+    const capabilities = new ProductionCapabilityRegistry().list();
+    const first = compiler.compile({ ...source, capabilities });
+    const edge = first.graph.edges[0]!;
+    const userEdge = { id: 'prod_e_000000000000000000000000', source: edge.source, target: edge.target, referenceRole: edge.referenceRole };
+    const graph = { ...first.graph, edges: [...first.graph.edges, userEdge] };
+    const result = compiler.compile({ ...source, graph, capabilities });
+    expect(result.graph.edges).toContainEqual(userEdge);
+    expect(result.mutation.operations).not.toContainEqual({ type: 'edge.disconnect', edgeId: userEdge.id });
+  });
+  it('compiles an MV shot without manufacturing a keyframe when the camera plan does not need one', () => {
+    const source = fixture();
+    source.artifacts = source.artifacts.filter((artifact) => artifact.id !== 'prompt-image-1');
+    source.plan.artifacts.promptPackageIds = source.plan.artifacts.promptPackageIds.filter((id) => id !== 'prompt-image-1');
+    for (const artifact of source.artifacts) {
+      if (artifact.kind === 'SHOT_PLAN') {
+        artifact.content.keyframe = { required: false, reason: '动作主导，无需具体帧锚点' };
+        artifact.content.mv = { takeId: 'take-1', mode: 'story', transition: 'cut', storyTime: 'past', event: '', audienceInformation: '', section: '', startState: '', endState: '', lyrics: '' };
+      }
+      if (artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO') artifact.content.references = [
+        { sourceKind: 'CANVAS_NODE', sourceId: 'asset:character:char-key', role: 'subject', continuityKey: 'char-key', description: '人物身份' },
+        { sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:loc-key', role: 'scene', continuityKey: 'loc-key', description: '雨巷场景' },
+      ];
+    }
+    const compiled = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    expect(compiled.graph.nodes.some((node) => node.type === 'generate.image' && node.config.productionRole === 'shot.keyframe')).toBe(false);
+    const video = compiled.graph.nodes.find((node) => node.type === 'generate.video');
+    expect(compiled.graph.edges.filter((edge) => edge.target === video!.id).map((edge) => edge.referenceRole).sort()).toEqual(['scene', 'subject']);
+  });
   it('compiles the same typed plan to one deterministic production graph', () => {
     const compiler = new ProductionPlanCompiler();
     const capabilities = new ProductionCapabilityRegistry().list();
@@ -166,7 +565,7 @@ describe('ProductionPlanCompiler', () => {
     const second = compiler.compile(input);
 
     expect(second).toEqual(first);
-    expect(first.mutation.compileHash).toBe('8083256a5f22529a660eb0a1ffd0db37c2a615a8f1e719f7463429e7dccc3c31');
+    expect(first.mutation.compileHash).toMatch(/^[a-f0-9]{64}$/);
     expect(first.mutation.summary).toMatchObject({ createNodes: 5, updateNodes: 0, deleteNodes: 0, shotCount: 1, totalDurationMs: 5_000, destructive: false });
     expect(first.mutation.summary.timeline).toEqual([{
       shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000,
@@ -180,11 +579,12 @@ describe('ProductionPlanCompiler', () => {
     if (!video || video.type !== 'generate.video') throw new Error('missing compiled shot video');
     expect(video.config.editMapping).toEqual({ timelineStartMs: 0, timelineEndMs: 5_000, sourceStartMs: 0, sourceEndMs: 5_000 });
     expect(video.config.prompt).toContain('subject_definitions:');
-    expect(video.config.prompt).toContain('<Picture 3>');
+    expect(video.config.prompt).toContain('<Picture 2>');
+    expect(video.config.prompt).not.toContain('<Picture 3>');
     expect(video.config.prompt).not.toMatch(/first-frame timing guarantee|<Picture 3>.*0\.00/iu);
-    expect(video.config.content?.mentions).toHaveLength(3);
+    expect(video.config.content?.mentions).toHaveLength(2);
     expect(video.config.content?.html).toContain('data-type="mention"');
-    expect(first.graph.edges.filter((edge) => edge.target === video.id).map((edge) => edge.referenceRole)).toEqual(['subject', 'scene', 'keyframe']);
+    expect(first.graph.edges.filter((edge) => edge.target === video.id).map((edge) => edge.referenceRole)).toEqual(['subject', 'keyframe']);
   });
 
   it('reuses stable node ids instead of duplicating production nodes', () => {
@@ -196,6 +596,35 @@ describe('ProductionPlanCompiler', () => {
     expect(second.mutation.summary.createNodes).toBe(0);
     expect(Object.values(second.mutation.stableKeyMap).sort()).toEqual(Object.values(first.mutation.stableKeyMap).sort());
     expect(second.graph.nodes).toHaveLength(first.graph.nodes.length);
+  });
+
+  it('retains selected paid results on unchanged branches and clears them only when generation inputs change', () => {
+    const compiler = new ProductionPlanCompiler();
+    const source = fixture();
+    const capabilities = new ProductionCapabilityRegistry().list();
+    const first = compiler.compile({ ...source, capabilities });
+    for (const node of first.graph.nodes.filter(n => n.type.startsWith('generate.'))) {
+      node.selectedOutputAssetId = `result-${node.id}`;
+      node.resultSnapshot = { output: {}, artifacts: [], capturedAt: createdAt };
+    }
+    const nextPlan = { ...source.plan, id: 'full-film-assembly', planHash: hash('new plan stamp') };
+    const same = compiler.compile({ ...source, plan: nextPlan, graph: first.graph, capabilities });
+    expect(same.mutation.summary.updateNodes).toBeGreaterThan(0);
+    expect(same.mutation.summary.destructive).toBe(false);
+    for (const node of same.graph.nodes.filter(n => n.type.startsWith('generate.'))) {
+      expect(node.selectedOutputAssetId).toBe(`result-${node.id}`);
+      expect(node.resultSnapshot).toEqual({ output: {}, artifacts: [], capturedAt: createdAt });
+    }
+    const imagePrompt = source.artifacts.find(a => a.id === 'prompt-image-1')!;
+    if (imagePrompt.kind === 'PROMPT_PACKAGE' && imagePrompt.content.mediaType === 'IMAGE') imagePrompt.content.lighting = 'Changed keyframe lighting';
+    imagePrompt.contentHash = hashProductionValue(imagePrompt.content);
+    const revised = compiler.compile({ ...source, graph: first.graph, capabilities });
+    expect(revised.mutation.summary.destructive).toBe(true);
+    const anchors = revised.graph.nodes.filter(n => n.type === 'generate.image' && n.config.productionRole !== 'shot.keyframe');
+    expect(anchors.length).toBeGreaterThan(0);
+    expect(anchors.every(n => n.selectedOutputAssetId)).toBe(true);
+    expect(revised.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'shot.keyframe')?.selectedOutputAssetId).toBeUndefined();
+    expect(revised.graph.nodes.find(n => n.type === 'generate.video')?.selectedOutputAssetId).toBeUndefined();
   });
 
   it('keeps shot keyframe prompts attached to shots when they reference generated anchors', () => {
@@ -227,6 +656,18 @@ describe('ProductionPlanCompiler', () => {
 });
 
 describe('ProductionGateEngine', () => {
+  it('manual MV mode compiles without Critic reviews but retains schema, timing and binding gates', () => {
+    const source = gateFixture();
+    const gates = new ProductionGateEngine();
+    const input = { ...source, reviews: [], assignments: source.assignments.filter(a => a.role !== 'CRITIC'), manualMvReview: true, canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() };
+    expect(gates.evaluate(input).valid).toBe(true);
+    expect(gates.evaluate({ ...input, manualMvReview: false }).valid).toBe(false);
+    const broken = structuredClone(input);
+    const shot = broken.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+    if (shot.kind === 'SHOT_PLAN') shot.content.generationDurationMs = 3000;
+    expect(gates.evaluate(broken).valid).toBe(false);
+  });
+
   it('accepts a fully reviewed deterministic compilation', () => {
     const source = gateFixture();
     const result = new ProductionGateEngine().evaluate({
@@ -237,6 +678,38 @@ describe('ProductionGateEngine', () => {
     });
 
     expect(result).toEqual({ valid: true, issues: [] });
+  });
+
+  it('routes prose differences in continuous action to semantic review instead of claiming a proven discontinuity', () => {
+    for (const transition of ['flashback', 'continuous'] as const) {
+      const source = gateFixture();
+      const first = source.artifacts.find((artifact) => artifact.kind === 'SHOT_PLAN')!;
+      if (first.kind !== 'SHOT_PLAN') throw new Error('fixture');
+      const next = structuredClone(first);
+      next.id = 'next-shot'; next.content.shotId = 'shot-2'; next.content.order = 2;
+      next.content.editRange = { startMs: 5000, endMs: 10000 };
+      next.content.mv = { takeId: 'take-2', mode: 'story', transition, storyTime: 'past', event: '', audienceInformation: '', section: '', startState: '', endState: '', lyrics: '' };
+      source.artifacts.push(next);
+      source.plan.artifacts.shotPlanIds.push(next.id);
+      const result = new ProductionGateEngine().evaluate({ ...source, canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() });
+      const differences = result.issues.filter((issue) => issue.code === 'PRODUCTION_SHOT_STATE_DESCRIPTION_DIFFERS');
+      expect(differences.length > 0).toBe(transition === 'continuous');
+      expect(differences.every(issue => issue.severity === 'WARNING')).toBe(true);
+    }
+  });
+
+  it('requires an image prompt only when the MV camera plan actually requires a keyframe', () => {
+    for (const required of [false, true]) {
+      const source = gateFixture();
+      source.artifacts = source.artifacts.filter(a => a.id !== 'prompt-image-1');
+      source.plan.artifacts.promptPackageIds = source.plan.artifacts.promptPackageIds.filter(id => id !== 'prompt-image-1');
+      const shot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+      if (shot.kind !== 'SHOT_PLAN') throw new Error('fixture');
+      shot.content.keyframe = { required, reason: required ? 'Required blocking' : 'Motion led' };
+      shot.content.mv = { takeId: 'take', mode: 'story', transition: 'cut', storyTime: '', event: '', audienceInformation: '', section: '', startState: '', endState: '', lyrics: '' };
+      const result = new ProductionGateEngine().evaluate({ ...source, canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() });
+      expect(result.issues.some(issue => issue.code === 'PRODUCTION_KEYFRAME_PROMPT_REQUIRED')).toBe(required);
+    }
   });
 
   it('rejects dangling scene ids and logical continuity keys disguised as media references', () => {

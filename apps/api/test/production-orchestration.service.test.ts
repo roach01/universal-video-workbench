@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ProductionCapabilityRegistry } from '../src/agent-production/production-capability.registry.js';
 import { ProductionOrchestrationService } from '../src/agent-production/production-orchestration.service.js';
 import { ProductionRoleProfileRegistry } from '../src/agent-production/roles/role-profile.registry.js';
+import { ProductionIntentClassifier } from '../src/agent-production/production-intent-classifier.js';
 
 function serviceWith(overrides: Record<string, unknown> = {}) {
   const plans = {
@@ -42,6 +43,46 @@ const story = {
 const prompt = '[UVB_ASSIGNMENT:assignment-1]\n只输出 JSON';
 
 describe('ProductionOrchestrationService collaboration reconciliation', () => {
+  it('builds an exact story confirmation from the current owned artifact, including millisecond duration', async () => {
+    const content = { ...structuredClone(story), durationMs: 217574, dialogueNotes: '', beats: story.beats.map((beat, index) => ({ ...beat, range: index === 2 ? { startMs: 20000, endMs: 217574 } : beat.range })) };
+    const artifact = { id: 'accepted-story', kind: 'STORY', status: 'ACCEPTED', content };
+    const { service, plans } = serviceWith({ listArtifacts: vi.fn().mockResolvedValue([artifact]) });
+    const proposal = await service.storyApprovalProposal('owner', 'session', artifact.id);
+    expect(plans.listArtifacts).toHaveBeenCalledWith('owner', 'session');
+    expect(proposal).toMatchObject({ title: content.title, logline: content.logline, durationSeconds: 217.574, dialogueNotes: '', ending: content.ending });
+    expect(proposal.beats.map(({ action, purpose }) => ({ action, purpose }))).toEqual(content.beats.map(({ action, purpose }) => ({ action, purpose })));
+    expect(proposal.beats.at(-1)?.timecode).toBe('20s–217.574s');
+    expect(proposal.productionNotes).toContain(`视觉风格基线：${content.visualStyleBaseline}`);
+    await expect(service.assertStoryApprovalReady('owner', 'session', proposal)).resolves.toEqual(artifact);
+    await expect(service.assertStoryApprovalReady('owner', 'session', { ...proposal, durationSeconds: 218 })).rejects.toMatchObject({ code: 'PRODUCTION_STORY_PROPOSAL_MISMATCH' });
+    await expect(service.assertStoryApprovalReady('owner', 'session', { ...proposal, ending: '改写结局' })).rejects.toMatchObject({ code: 'PRODUCTION_STORY_PROPOSAL_MISMATCH' });
+    for (const id of ['foreign-story', 'old-story']) await expect(service.storyApprovalProposal('owner', 'session', id)).rejects.toMatchObject({ code: 'PRODUCTION_STORY_ARTIFACT_REQUIRED' });
+    plans.listArtifacts.mockResolvedValue([{ ...artifact, status: 'DRAFT' }]);
+    await expect(service.storyApprovalProposal('owner', 'session', artifact.id)).rejects.toMatchObject({ code: 'PRODUCTION_STORY_ARTIFACT_REQUIRED' });
+  });
+  it('repairs an old clip-range duration interpretation while retaining creative artifacts and reviews', async () => {
+    const oldPlan = { request: { originalPrompt: '制作完整 MV，母版实测217574ms，每段5–15秒', targetDurationMs: 15000 }, routing: { profile: 'MULTI_SHOT' }, artifacts: { storyId: 'story', editPlanId: 'edit' }, approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [] };
+    const plans = { getLatestPlan: vi.fn().mockResolvedValue(oldPlan), createPlanRevision: vi.fn().mockResolvedValue({ id: 'repaired' }), invalidateActiveArtifacts: vi.fn() };
+    const service = new ProductionOrchestrationService({ getFeatureFlags: () => ({ agentProductionPlanV1: 'on' }) } as never, plans as never, new ProductionIntentClassifier(), new ProductionRoleProfileRegistry(), new ProductionCapabilityRegistry());
+    const input = { userId: 'u', sessionId: 's', prompt: oldPlan.request.originalPrompt, workflowKind: 'music-video' as const, referencedNodeIds: [], canvasRevision: 1, settingsRevision: 1, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
+    await expect(service.begin(input)).resolves.toEqual({ id: 'repaired' });
+    expect(plans.createPlanRevision).toHaveBeenCalledWith('u', 's', expect.objectContaining({ request: { ...oldPlan.request, targetDurationMs: 217574 }, artifacts: oldPlan.artifacts, reviewIds: oldPlan.reviewIds }));
+    expect(plans.invalidateActiveArtifacts).not.toHaveBeenCalled();
+    plans.createPlanRevision.mockClear();
+    plans.getLatestPlan.mockResolvedValue({ ...oldPlan, request: { ...oldPlan.request, targetDurationMs: 217574 } });
+    await service.begin(input);
+    expect(plans.createPlanRevision).not.toHaveBeenCalled();
+  });
+  it('opens a new working revision after a committed pilot without invalidating source artifacts', async () => {
+    const plan = { id: 'committed', state: 'COMMITTED', request: { originalPrompt: '保留全片' }, routing: {}, artifacts: { shotPlanIds: ['saved-shot'] }, approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [] };
+    const createPlanRevision = vi.fn().mockResolvedValue({ ...plan, id: 'working', state: 'ANALYZING' });
+    const { service } = serviceWith({ getLatestPlan: vi.fn().mockResolvedValue(plan), createPlanRevision });
+    await expect(service.reopenCommittedPlan('u', 's', plan as never, { canvasRevision: 12, settingsRevision: 2, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } })).resolves.toMatchObject({ id: 'working', state: 'ANALYZING' });
+    expect(createPlanRevision).toHaveBeenCalledWith('u', 's', expect.objectContaining({ state: 'ANALYZING', artifacts: plan.artifacts, reviewIds: plan.reviewIds, baseline: expect.objectContaining({ canvasRevision: 12, settingsRevision: 2 }) }));
+    createPlanRevision.mockClear();
+    await service.reopenCommittedPlan('u', 's', { ...plan, state: 'ANALYZING' } as never, { canvasRevision: 12, settingsRevision: 2, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
+    expect(createPlanRevision).not.toHaveBeenCalled();
+  });
   it('exposes bounded artifact summaries instead of full specialist payloads', async () => {
     const artifact = {
       id: 'story-1', planId: 'plan-1', sessionId: 'session-1', kind: 'STORY', schemaVersion: 'story-plan.v1',
@@ -64,6 +105,11 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       summary: { title: '夜班车', durationMs: 30_000, characterNames: ['林'] },
     });
     expect(result.artifacts[0]).not.toHaveProperty('content');
+    expect(result.artifacts[0]?.summary).not.toHaveProperty('logline');
+    expect(result.artifacts[0]?.summary).not.toHaveProperty('beats');
+    const detailed = await service.inspect('user-1', 'session-1', { artifactIds: ['story-1'] });
+    expect(detailed.requestedArtifacts).toEqual([{ id: 'story-1', kind: 'STORY', status: 'DRAFT', contentHash: artifact.contentHash, content: story }]);
+    await expect(service.inspect('user-1', 'session-1', { artifactIds: ['other-session-artifact'] })).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_NOT_FOUND' });
   });
 
   it('returns a compact current snapshot instead of repeating superseded artifacts and reviews', async () => {
@@ -98,6 +144,52 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(result.artifacts.map((artifact) => artifact.id)).toEqual(['story-current']);
     expect(result.reviews.map((review) => review.id)).toEqual(['review-current']);
     expect(result.assignments.map((assignment) => assignment.id)).toEqual(['assignment-2']);
+  });
+
+  it('discovers unchanged upstream recovery without exposing old script bodies on catalog reads', async () => {
+    const old = { id: 'old', sessionId: 'session-1', kind: 'STORY', content: story, contentHash: hashProductionValue(story),
+      status: 'INVALIDATED', invalidationReason: 'SUPERSEDED_BY_NEW_VERSION', acceptedAt: 'date', basedOn: [] };
+    const current = { ...old, id: 'current', status: 'ACCEPTED', invalidationReason: null };
+    const imageContent = { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'image:room', purpose: 'Room reference', scene: 'Exact deferred image prose', references: [] };
+    const image = { ...old, id: 'image', kind: 'PROMPT_PACKAGE', content: imageContent, contentHash: hashProductionValue(imageContent),
+      invalidationReason: 'UPSTREAM_SUPERSEDED', basedOn: [{ artifactId: old.id, contentHash: old.contentHash }] };
+    const { service } = serviceWith({ getLatestPlan: vi.fn().mockResolvedValue(null), listArtifacts: vi.fn().mockResolvedValue([old, current, image]),
+      listAssignments: vi.fn().mockResolvedValue([]), listReviews: vi.fn().mockResolvedValue([]), listApprovals: vi.fn().mockResolvedValue([]) });
+    const catalog = await service.inspect('user-1', 'session-1', {}, true);
+    expect(catalog.upstreamRecovery).toEqual([expect.objectContaining({ artifactId: 'image', ready: true, restore: { artifactId: 'image', restoreInvalidated: true },
+      dependencyReplacements: [{ fromArtifactId: 'old', toArtifactId: 'current', contentHash: old.contentHash }] })]);
+    expect(JSON.stringify(catalog)).not.toContain('Exact deferred image prose');
+    const exact = await service.inspect('user-1', 'session-1', { artifactIds: ['image'] }, true);
+    expect(exact).not.toHaveProperty('upstreamRecovery');
+    expect(exact.requestedArtifacts?.[0]?.content).toEqual(imageContent);
+  });
+
+  it('keeps exact director reads scoped while preserving full hashes, reviews and source records', async () => {
+    const artifacts = Array.from({ length: 34 }, (_, index) => ({
+      id: `shot-${index}`, planId: 'plan', assignmentId: 'writer', kind: 'SHOT_PLAN', status: 'ACCEPTED',
+      artifactVersion: 1, authorRole: 'CINEMATOGRAPHER', authorThreadId: 'child', contentHash: String(index).padStart(64, '0'),
+      basedOn: Array.from({ length: 6 }, (_, i) => ({ artifactId: `source-${i}`, contentHash: 'a'.repeat(64) })),
+      content: { shotId: `S${index}`, order: index, editRange: { startMs: index * 6000, endMs: (index + 1) * 6000 }, editDurationMs: 6000, generationDurationMs: 7000, sourceRange: { startMs: 500, endMs: 6500 }, stableEndingMs: 500, continuityKeys: ['actor'], action: `original action ${index}` },
+    }));
+    const reviews = artifacts.map(artifact => ({ id: `review-${artifact.id}`, targetArtifactId: artifact.id, targetContentHash: artifact.contentHash, verdict: 'CHANGES_REQUIRED', issues: [{ message: 'Keep the concrete review available' }] }));
+    const { service } = serviceWith({
+      getLatestPlan: vi.fn().mockResolvedValue({ id: 'plan', planHash: 'p'.repeat(64) }),
+      listArtifacts: vi.fn().mockResolvedValue(artifacts), listAssignments: vi.fn().mockResolvedValue([{ id: 'writer', planId: 'plan' }]),
+      listReviews: vi.fn().mockResolvedValue(reviews), listApprovals: vi.fn().mockResolvedValue([]),
+    });
+    const full = await service.inspect('owner', 'session', { artifactIds: ['shot-3'] });
+    const compact = await service.inspect('owner', 'session', { artifactIds: ['shot-3'] }, true);
+    expect(compact.requestedArtifacts).toEqual(full.requestedArtifacts);
+    expect(compact.artifacts.map(a => a.id)).toEqual(['shot-3']);
+    expect(compact.reviews).toEqual([reviews[3]]);
+    expect(compact.assignments).toEqual([]);
+    expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length / 10);
+    const catalog = await service.inspect('owner', 'session', {}, true);
+    expect(catalog.artifacts).toHaveLength(34);
+    expect(catalog.artifacts[3]).toMatchObject({ id: 'shot-3', contentHash: artifacts[3]!.contentHash });
+    expect(catalog.artifacts[3]).not.toHaveProperty('basedOn');
+    expect((await service.inspect('owner', 'session')).artifacts[3]?.basedOn).toEqual(artifacts[3]!.basedOn);
+    await expect(service.inspect('owner', 'session', { artifactIds: ['foreign'] }, true)).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_NOT_FOUND' });
   });
 
   it('rejects a downstream specialist until every required input kind is accepted', async () => {
@@ -178,6 +270,149 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       role: 'CINEMATOGRAPHER',
       inputArtifactIds: [],
     }));
+  });
+
+  it('gives a cinematographer the accepted neighboring cut states without depending on its own replacement', async () => {
+    const createAssignment = vi.fn().mockImplementation(async (_u, _s, _p, input) => ({ assignment: { id: input.id, role: input.role, attempt: 1 }, taskPrompt: input.taskPrompt }));
+    const artifacts = [
+      { id: 'edit', kind: 'EDIT_PLAN', status: 'ACCEPTED', contentHash: 'a'.repeat(64), content: { shots: ['opening', 'reaction', 'exit'].map(shotId => ({ shotId })) } },
+      ...['opening', 'reaction', 'exit'].map(shotId => ({ id: `shot-${shotId}`, kind: 'SHOT_PLAN', status: 'ACCEPTED', contentHash: 'b'.repeat(64), content: { shotId, endState: `${shotId} actual hand position` } })),
+    ];
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({ id: 'plan-1', revision: 1, planHash: 'a'.repeat(64), request: { originalPrompt: '继续镜头', targetDurationMs: 9_000, aspectRatio: '16:9', requestedProvider: null }, routing: { profile: 'MULTI_SHOT', assignments: [{ role: 'CINEMATOGRAPHER', required: true, outputKind: 'SHOT_PLAN', profileVersion: 'cinematographer.v2', reasonCodes: [] }] } }),
+      listArtifacts: vi.fn().mockResolvedValue(artifacts), createAssignment,
+    });
+    const result = await service.prepareAssignment('u', 's', 'plan-1', { role: 'CINEMATOGRAPHER', shotIds: ['reaction'] }, { focusedNodeIds: [], availableAssetFacts: [], generationDefaults: { text: null, image: null, video: null } });
+    expect(result.scope?.shotIds).toEqual(['reaction']);
+    expect(result.taskPrompt).toContain('opening actual hand position');
+    expect(result.taskPrompt).toContain('exit actual hand position');
+    const scoped = JSON.parse(result.taskPrompt.split('SCOPED_CONTEXT=')[1]!);
+    expect(scoped.revisionSources).toEqual([expect.objectContaining({ id: 'shot-reaction', content: { shotId: 'reaction', endState: 'reaction actual hand position' } })]);
+    expect(scoped.inputArtifacts.map((artifact: { id: string }) => artifact.id)).not.toContain('shot-reaction');
+    expect(createAssignment).toHaveBeenCalledWith('u', 's', 'plan-1', expect.objectContaining({ inputArtifactIds: ['edit', 'shot-opening', 'shot-exit'] }));
+  });
+
+  it.each(['accepted', 'invalidated', 'image-only'])('gives a prompt revision original sources and current dependencies: %s', async (mode) => {
+    const invalidated = mode === 'invalidated';
+    const imageOnly = mode === 'image-only';
+    const createAssignment = vi.fn().mockImplementation(async (_u, _s, _p, input) => ({ assignment: { id: input.id, role: input.role, attempt: 1 }, taskPrompt: input.taskPrompt }));
+    const previous = { id: 'old-prompt', kind: 'PROMPT_PACKAGE', status: 'ACCEPTED', contentHash: 'd'.repeat(64), content: { mediaType: 'VIDEO', shotId: 'reaction', nodeStableKey: 'shot:reaction:video', sections: { retention_analysis: 'fully_preserved; keep this verified classification' }, references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:room' }] } };
+    const artifacts = [
+      { id: 'edit', kind: 'EDIT_PLAN', status: 'ACCEPTED', contentHash: 'a'.repeat(64), content: { shots: [{ shotId: 'reaction' }] } },
+      { id: 'shot', kind: 'SHOT_PLAN', status: 'ACCEPTED', contentHash: 'b'.repeat(64), content: { shotId: 'reaction', continuityKeys: ['room'] } },
+      { id: 'scene', kind: 'PROMPT_PACKAGE', status: 'ACCEPTED', contentHash: 'c'.repeat(64), content: { schemaVersion: 'prompt-package.image.v1', mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:location:room', providerConfigId: 'image-provider', modelId: 'gpt-image-2', purpose: '场景参考', scene: '房间', subjects: '无人', details: '木桌', composition: '全景', camera: '平视', lighting: '日光', color: '中性色', constraints: ['无文字'], size: '16:9', resolution: '2k', generationCount: 1, references: [], authoredPrompt: 'existing shared room design' } }, previous,
+    ];
+    if (invalidated) for (const artifact of artifacts.filter(item => item.kind === 'PROMPT_PACKAGE')) Object.assign(artifact, { status: 'INVALIDATED', invalidationReason: 'UPSTREAM_SUPERSEDED' });
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({ id: 'plan-1', revision: 1, planHash: 'a'.repeat(64), request: { originalPrompt: '定向修订', targetDurationMs: 5_000, aspectRatio: '16:9', requestedProvider: null }, routing: { profile: 'MULTI_SHOT', assignments: [{ role: 'PROMPT_AUTHOR', required: true, outputKind: 'PROMPT_PACKAGE', profileVersion: 'prompt-author.v2', reasonCodes: [] }] } }),
+      listArtifacts: vi.fn().mockResolvedValue(artifacts), createAssignment,
+    });
+    const mediaReviewEvidence = [{ nodeId: 'compiled-scene', artifactIds: ['scene'], assetId: 'generated-scene', status: 'rejected', findings: [{ issue: 'two straps instead of one' }], note: 'Actual image was reviewed.' }, { nodeId: 'unrelated', artifactIds: ['other-prompt'], assetId: 'other', status: 'rejected', findings: [], note: 'not this shot' }];
+    const result = await service.prepareAssignment('u', 's', 'plan-1', { role: 'PROMPT_AUTHOR', shotIds: ['reaction'], ...(imageOnly ? { revisionArtifactIds: ['scene'] } : {}) }, { focusedNodeIds: [], availableAssetFacts: [], generationDefaults: { text: null, image: null, video: null }, mediaReviewEvidence });
+    const scoped = JSON.parse(result.taskPrompt.split('SCOPED_CONTEXT=')[1]!);
+    expect(scoped.revisionSources.map((artifact: { id: string }) => artifact.id)).toEqual(imageOnly ? ['scene'] : invalidated ? ['scene', previous.id] : [previous.id]);
+    if (!imageOnly) expect(scoped.revisionSources.at(-1)).toMatchObject({ id: previous.id, content: previous.content });
+    expect(scoped.mediaReviewEvidence).toEqual([mediaReviewEvidence[0]]);
+    expect(result.taskPrompt.includes('H3 official source')).toBe(!imageOnly);
+    const dependencies = invalidated || imageOnly ? ['edit', 'shot'] : ['edit', 'shot', 'scene'];
+    expect(scoped.inputArtifacts.map((artifact: { id: string }) => artifact.id)).toEqual(dependencies);
+    expect(result.revisionSourceRefs).toContainEqual(imageOnly ? { sourceArtifactId: 'scene', sourceContentHash: 'c'.repeat(64) } : { sourceArtifactId: previous.id, sourceContentHash: previous.contentHash });
+    expect(result.outputJsonSchema.required).toEqual(['artifacts', 'reuseArtifacts']);
+    expect(createAssignment).toHaveBeenCalledWith('u', 's', 'plan-1', expect.objectContaining({ inputArtifactIds: dependencies, reasonCodes: expect.arrayContaining([imageOnly ? `REUSE:scene:${'c'.repeat(64)}` : `REUSE:${previous.id}:${previous.contentHash}`]) }));
+  });
+
+  it.each(['PROMPT_AUTHOR', 'CRITIC'] as const)('retains failed media evidence for direct asset references used by %s', async role => {
+    const createAssignment = vi.fn().mockImplementation(async (_u, _s, _p, input) => ({ assignment: { id: input.id, role: input.role, attempt: 1 }, taskPrompt: input.taskPrompt }));
+    const artifacts = [
+      { id: 'edit', kind: 'EDIT_PLAN', status: 'ACCEPTED', content: { shots: [{ shotId: 'reaction' }] } },
+      { id: 'shot', kind: 'SHOT_PLAN', status: 'ACCEPTED', content: { shotId: 'reaction' } },
+      { id: 'video', kind: 'PROMPT_PACKAGE', status: 'ACCEPTED', contentHash: 'a'.repeat(64), content: { mediaType: 'VIDEO', shotId: 'reaction', nodeStableKey: 'shot:reaction:video', references: [{ sourceKind: 'ASSET', sourceId: 'failed-scene' }] } },
+    ];
+    const profile = new ProductionRoleProfileRegistry().get(role);
+    const { service } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({ id: 'plan-1', request: { originalPrompt: '继续制作', aspectRatio: '16:9' }, routing: { profile: 'MULTI_SHOT', assignments: [{ role, required: true, outputKind: profile.outputKind, profileVersion: profile.version, reasonCodes: [] }] } }),
+      listArtifacts: vi.fn().mockResolvedValue(artifacts), createAssignment,
+    });
+    const evidence = { nodeId: 'old-scene-node', artifactIds: ['no-longer-an-input'], assetId: 'failed-scene', status: 'rejected', findings: [{ issue: 'exit on the wrong wall' }], note: 'Candidate was not accepted.' };
+    const result = await service.prepareAssignment('u', 's', 'plan-1', { role, ...(role === 'CRITIC' ? { reviewArtifactIds: ['video'] } : { shotIds: ['reaction'] }) }, {
+      focusedNodeIds: [], availableAssetFacts: [], generationDefaults: { text: null, image: null, video: null },
+      mediaReviewEvidence: [evidence, { ...evidence, assetId: 'unrelated-candidate' }],
+    });
+    const scoped = JSON.parse(result.taskPrompt.split('SCOPED_CONTEXT=')[1]!);
+    expect(scoped.mediaReviewEvidence).toEqual([evidence]);
+  });
+
+  it('routes only the latest review of exact revision sources and excludes obsolete or unrelated gate feedback', async () => {
+    const artifacts = [
+      { id: 'edit', kind: 'EDIT_PLAN', status: 'ACCEPTED', content: { shots: [{ shotId: 'reaction' }] } },
+      { id: 'scene-old', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', artifactVersion: 1, status: 'INVALIDATED', invalidationReason: 'UPSTREAM_SUPERSEDED', contentHash: 'old-hash', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'room' } },
+      { id: 'scene', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', artifactVersion: 2, status: 'ACCEPTED', contentHash: 'current-hash', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'room' } },
+      { id: 'video', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', status: 'ACCEPTED', contentHash: 'video-hash', content: { mediaType: 'VIDEO', shotId: 'reaction', nodeStableKey: 'video' } },
+    ];
+    const review = (targetArtifactId: string, targetContentHash: string, code: string, verdict = 'CHANGES_REQUIRED') => ({ targetArtifactId, targetContentHash, verdict, issues: [{ code, message: code, severity: 'MINOR', targetPath: '$.scene', suggestedFix: 'Check the current source.' }] });
+    const createAssignment = vi.fn().mockImplementation(async (_u, _s, _p, input) => ({ assignment: { id: input.id, role: input.role, attempt: 1 }, taskPrompt: input.taskPrompt }));
+    const { service } = serviceWith({ getPlan: vi.fn().mockResolvedValue({ id: 'plan', revision: 1, request: { originalPrompt: '修图', aspectRatio: '16:9' }, routing: { profile: 'MULTI_SHOT', assignments: [{ role: 'PROMPT_AUTHOR', outputKind: 'PROMPT_PACKAGE', profileVersion: 'prompt-author.v2', reasonCodes: [] }] } }),
+      listArtifacts: vi.fn().mockResolvedValue(artifacts), createAssignment,
+      listReviews: vi.fn().mockResolvedValue([review('scene-old', 'old-hash', 'OBSOLETE'), review('video', 'video-hash', 'WRONG_MEDIA'), review('scene', 'current-hash', 'EARLIER_REVIEW'), review('scene', 'current-hash', 'CURRENT_WARNING', 'PASS_WITH_WARNINGS'), review('scene', 'wrong-hash', 'WRONG_HASH')]),
+      latestFailedGateIssues: vi.fn().mockResolvedValue([{ artifactId: 'scene-old', code: 'OLD_GATE' }, { artifactId: 'video', code: 'VIDEO_GATE' }, { artifactId: 'scene', code: 'CURRENT_GATE' }]),
+    });
+    const result = await service.prepareAssignment('u', 's', 'plan', { role: 'PROMPT_AUTHOR', shotIds: ['reaction'], revisionArtifactIds: ['scene'] }, { focusedNodeIds: [], availableAssetFacts: [], generationDefaults: { text: null, image: null, video: null } });
+    for (const code of ['OBSOLETE', 'WRONG_MEDIA', 'EARLIER_REVIEW', 'WRONG_HASH', 'OLD_GATE', 'VIDEO_GATE']) expect(result.taskPrompt).not.toContain(code);
+    expect(result.taskPrompt).toContain('CURRENT_WARNING');
+    expect(result.taskPrompt).toContain('CURRENT_GATE');
+    expect(result.inputArtifactIds).toContain('scene');
+  });
+
+  it('creates an image-only assignment without video revision feedback and enforces its output scope', async () => {
+    const video = {
+      schemaVersion: 'prompt-package.video.v1', mediaType: 'VIDEO', shotId: 'reaction', nodeStableKey: 'shot:reaction:video',
+      provider: 'autodl', modelId: 'minimax_h3_lightx2v_v5_15s', aspectRatio: '16:9', resolution: '768p', generationDurationMs: 5000, generationCount: 1,
+      references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:room', role: 'scene', continuityKey: 'room', description: 'Room reference' }], authoredPrompt: 'An existing video draft.',
+      sections: { subject_definitions: 'A courier.', summary: 'The courier enters.', retention_analysis: 'Keep the costume.', detailed_description: 'The courier crosses the room in five seconds.', overall_soundscape: 'Footsteps.', non_diegetic_music: 'Music added in post.' },
+    };
+    const image = {
+      schemaVersion: 'prompt-package.image.v1', mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:location:room',
+      providerConfigId: null, modelId: null, purpose: '房间空间参考', scene: '旧教室', subjects: '木桌与门窗', details: '木桌在南侧',
+      composition: '全景', camera: '平视', lighting: '日光', color: '灰蓝', constraints: ['无文字'], references: [], size: '16:9', resolution: '2k', generationCount: 1, authoredPrompt: '旧教室，木桌在南侧，日光从北窗照入。',
+    };
+    const createAssignment = vi.fn().mockImplementation(async (_u, _s, _p, input) => ({ assignment: { id: input.id, role: input.role, attempt: 1 }, taskPrompt: input.taskPrompt }));
+    const artifacts = [
+      { id: 'edit', kind: 'EDIT_PLAN', status: 'ACCEPTED', contentHash: 'a', content: { shots: [{ shotId: 'reaction' }] } },
+      { id: 'shot', kind: 'SHOT_PLAN', status: 'ACCEPTED', contentHash: 'b', content: { shotId: 'reaction', continuityKeys: ['room'] } },
+      { id: 'video', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', status: 'ACCEPTED', contentHash: 'c', content: video },
+    ];
+    const { service, plans } = serviceWith({
+      getPlan: vi.fn().mockResolvedValue({ id: 'plan-1', revision: 1, planHash: 'a'.repeat(64), request: { originalPrompt: '补齐参考图', targetDurationMs: 5000, aspectRatio: '16:9', requestedProvider: null }, routing: { profile: 'MULTI_SHOT', assignments: [{ role: 'PROMPT_AUTHOR', required: true, outputKind: 'PROMPT_PACKAGE', profileVersion: 'prompt-author.v2', reasonCodes: [] }] } }),
+      listArtifacts: vi.fn().mockResolvedValue(artifacts), createAssignment,
+      listReviews: vi.fn().mockResolvedValue([{ targetArtifactId: 'video', targetContentHash: 'c', verdict: 'CHANGES_REQUIRED', issues: [{ code: 'OLD_VIDEO_TAG_ISSUE', message: 'Handwrite tags' }] }]),
+    });
+    const input = { role: 'PROMPT_AUTHOR' as const, shotIds: ['reaction'], promptTask: 'REFERENCE_IMAGES' as const };
+    const context = { focusedNodeIds: [], availableAssetFacts: [], generationDefaults: { text: null, image: null, video: null } };
+    const assignment = await service.prepareAssignment('u', 's', 'plan-1', input, context);
+    expect(assignment.scope?.promptTask).toBe('REFERENCE_IMAGES');
+    expect(assignment.taskSummary).toContain('参考图');
+    expect(assignment.revisionSourceRefs).toBeUndefined();
+    expect(assignment.taskPrompt).not.toContain('OLD_VIDEO_TAG_ISSUE');
+    expect(assignment.taskPrompt).not.toContain('H3 official source');
+    expect(JSON.stringify(assignment.outputJsonSchema)).toContain('"const":"IMAGE"');
+    expect(JSON.stringify(assignment.outputJsonSchema)).not.toContain('"const":"VIDEO"');
+    expect(JSON.parse(assignment.taskPrompt.split('SCOPED_CONTEXT=')[1]!).inputArtifacts.map((a: { id: string }) => a.id)).toEqual(['edit', 'shot']);
+    const rawImage = JSON.stringify({ artifacts: [{ content: image }] });
+    const rawVideo = JSON.stringify({ artifacts: [{ content: video }] });
+    await expect(service.validateAssignmentDraft('u', 's', assignment, rawImage)).resolves.toMatchObject({ valid: true });
+    await expect(service.validateAssignmentDraft('u', 's', assignment, rawVideo)).resolves.toMatchObject({ valid: false, code: 'PRODUCTION_OUTPUT_OUT_OF_SCOPE' });
+    await expect(service.completeAssignmentWorker('u', 's', assignment, 'worker', rawVideo)).resolves.toMatchObject({ status: 'FAILED' });
+    expect(plans.ingestAssignmentOutput).not.toHaveBeenCalled();
+    await expect(service.prepareAssignment('u', 's', 'plan-1', { ...input, revisionArtifactIds: ['video'] }, context)).rejects.toMatchObject({ code: 'PRODUCTION_SCOPE_INVALID' });
+  });
+
+  it('materializes an explicitly reaffirmed source before normal schema validation and records the proof at ingestion', async () => {
+    const ref = { sourceArtifactId: 'original-story', sourceContentHash: 'a'.repeat(64) };
+    const reuse = { ...ref, reason: 'Only upstream costing changed; all original story facts remain valid.' };
+    const { service, plans } = serviceWith({ listArtifacts: vi.fn().mockResolvedValue([{ id: ref.sourceArtifactId, contentHash: ref.sourceContentHash, kind: 'STORY', content: story }]) });
+    const result = await service.completeAssignmentWorker('u', 's', { assignmentId: 'revalidate', role: 'STORY_EDITOR', visibleName: 'Story', attempt: 1, taskPrompt: 'read originals', outputJsonSchema: {}, generationTargets: { image: null, video: null, aspectRatio: '9:16' }, instruction: 'recheck', revisionSourceRefs: [ref] }, 'new-author', JSON.stringify({ artifacts: null, reuseArtifacts: [reuse] }));
+    expect(result).toMatchObject({ status: 'SUCCEEDED', revalidatedSourceIds: [ref.sourceArtifactId] });
+    expect(plans.ingestAssignmentOutput).toHaveBeenCalledWith('u', 's', 'revalidate', 'new-author', { artifacts: [{ content: story }] }, [reuse]);
   });
 
   it('selects the exact accepted dependencies for a role instead of asking the Director to wire artifact ids', async () => {
@@ -388,7 +623,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
       listArtifacts: vi.fn().mockResolvedValue([
         { id: 'story-1', kind: 'STORY', status: 'ACCEPTED', content: story, contentHash: 'b'.repeat(64) },
         { id: 'bible-1', kind: 'ASSET_BIBLE', status: 'ACCEPTED', content: {}, contentHash: 'c'.repeat(64) },
-        { id: 'edit-1', kind: 'EDIT_PLAN', status: 'ACCEPTED', content: {}, contentHash: 'd'.repeat(64) },
+        { id: 'edit-1', kind: 'EDIT_PLAN', status: 'ACCEPTED', content: { shots: [] }, contentHash: 'd'.repeat(64) },
         currentShot,
       ]),
       latestFailedGateIssues: vi.fn().mockResolvedValue([{
@@ -416,7 +651,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
 
     expect(result.taskPrompt).toContain('确定性编译门禁');
     expect(result.taskPrompt).toContain('PRODUCTION_LOCATION_MISSING');
-    expect(result.taskPrompt).toContain('完全一致');
+    expect(result.taskPrompt).toContain('连续动作须衔接状态');
     expect(result.taskPrompt).not.toContain('OTHER_ROLE_ISSUE');
   });
 
@@ -470,3 +705,4 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     });
   });
 });
+import { hashProductionValue } from '../src/agent-production/production-hash.js';

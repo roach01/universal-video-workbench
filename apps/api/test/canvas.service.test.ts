@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CanvasService } from '../src/projects/canvas.service.js';
+import { CanvasService, mvReviewHash } from '../src/projects/canvas.service.js';
+import { canvasGraphSchema } from '@uvb/contracts';
 
 const graph = {
   nodes: [{ id: 'input-1', type: 'input.text' as const, name: '输入', position: { x: 0, y: 0 }, config: { text: 'hello' } }],
@@ -8,6 +9,43 @@ const graph = {
 };
 
 describe('CanvasService', () => {
+  function reviewFixture() {
+    const reviewGraph = canvasGraphSchema.parse({ nodes: [
+      { id: 'anchor', type: 'generate.image', name: 'anchor', position: { x: 0, y: 0 }, config: { prompt: 'person' }, selectedOutputAssetId: 'old' },
+      { id: 'shot', type: 'generate.video', name: 'shot', position: { x: 400, y: 0 }, config: { prompt: 'walk' }, selectedOutputAssetId: 'video' },
+    ], edges: [{ id: 'e', source: 'anchor', target: 'shot' }], viewport: { x: 0, y: 0, zoom: 1 } });
+    reviewGraph.nodes[1]!.mediaReview = { status: 'accepted', assetId: 'video', findings: [], note: '', graphHash: mvReviewHash(reviewGraph, 'shot', {}, {}) };
+    const canvas = { id: 'canvas', projectId: 'project', name: 'MV', sortOrder: 0, revision: 1, graph: reviewGraph, productionContext: {}, project: { productionContext: {} }, deletedAt: null, updatedAt: new Date() };
+    const transaction = {
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'running-director' }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue(canvas), updateMany: vi.fn().mockImplementation(({ data }) => { canvas.graph = data.graph; canvas.revision++; return { count: 1 }; }), findUniqueOrThrow: vi.fn().mockImplementation(async () => canvas) },
+      asset: { findFirst: vi.fn().mockResolvedValue({ id: 'new' }) },
+      assetReference: { deleteMany: vi.fn(), createMany: vi.fn() }, auditLog: { create: vi.fn() },
+    };
+    const service = new CanvasService({ $transaction: (work: (tx: unknown) => unknown) => work(transaction) } as never);
+    return { service, transaction, canvas, original: structuredClone(reviewGraph) };
+  }
+
+  it('saves only a scoped user review during Agent ownership and invalidates downstream review', async () => {
+    const { service, transaction, original } = reviewFixture();
+    const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'accepted', note: 'identity checked' });
+    expect(result.revision).toBe(2);
+    expect(result.graph.nodes[0]).toMatchObject({ selectedOutputAssetId: 'new', mediaReview: { assetId: 'new', status: 'accepted', note: 'identity checked', graphHash: expect.any(String) } });
+    expect(result.graph.nodes[1]!.mediaReview).toBeUndefined();
+    expect(result.graph.nodes.map(n => n.config)).toEqual(original.nodes.map(n => n.config));
+    expect(result.graph.edges).toEqual(original.edges);
+    expect(transaction.agentProjectLock.findUnique).not.toHaveBeenCalled();
+    expect(transaction.asset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: 'user', kind: 'IMAGE', sourceNodeRun: { nodeId: 'anchor', run: { canvasId: 'canvas', projectId: 'project', userId: 'user' } } }) }));
+  });
+
+  it('rejects stale canvas revisions and foreign candidates without writing', async () => {
+    const { service, transaction } = reviewFixture();
+    const input = { revision: 0, nodeId: 'anchor', assetId: 'foreign', status: 'accepted' as const, note: '' };
+    await expect(service.reviewCandidate('user', 'project', 'canvas', input)).rejects.toMatchObject({ code: 'CANVAS_REVISION_CONFLICT' });
+    transaction.asset.findFirst.mockResolvedValue(null as never);
+    await expect(service.reviewCandidate('user', 'project', 'canvas', { ...input, revision: 1 })).rejects.toMatchObject({ code: 'MV_REVIEW_CANDIDATE_INVALID' });
+    expect(transaction.canvas.updateMany).not.toHaveBeenCalled();
+  });
   it('creates an isolated empty scene after the existing scenes', async () => {
     const now = new Date('2026-09-02T01:00:00.000Z');
     const transaction = {

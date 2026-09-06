@@ -1,3 +1,6 @@
+import { MusicSourceService } from './music-source.service.js';
+import { MediaProcessingService } from './media-processing.service.js';
+import { MediaProcessingController } from './media-processing.controller.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { AssetFoldersController } from './asset-folders.controller.js';
@@ -10,8 +13,8 @@ import { R2StorageService } from './r2-storage.service.js';
 
 @Module({
   imports: [AuthModule],
-  controllers: [AssetsController, AssetFoldersController, LocalStorageController],
-  providers: [AssetsService, AssetStorageService, LocalStorageService, R2StorageService],
-  exports: [AssetsService, AssetStorageService],
+  controllers: [MediaProcessingController, AssetsController, AssetFoldersController, LocalStorageController],
+  providers: [MusicSourceService, MediaProcessingService, AssetsService, AssetStorageService, LocalStorageService, R2StorageService],
+  exports: [MusicSourceService, MediaProcessingService, AssetsService, AssetStorageService],
 })
 export class AssetsModule {}

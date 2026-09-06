@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
-import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes } from '@xyflow/react';
+import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes, type NodeChange } from '@xyflow/react';
+import type { ProductionScriptSummary } from '@uvb/contracts';
+import { productionCanvasProjection, productionPlanningPrefix, type ProductionPlanningNode } from '../lib/production-canvas';
+import ProductionPlanningNodeView from './ProductionPlanningNode';
+import ProductionShotLibrary from './ProductionShotLibrary';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
 import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, compileCanvasProductionContext, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, projectProductionContextSchema, resolveCanvasNodeNameMode, sceneProductionContextSchema, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProductionVariables, type ProjectProductionContext, type PromptReferenceRole, type RunDetailDto, type SceneProductionContext, type TextProviderConfigDto } from '@uvb/contracts';
@@ -17,7 +21,7 @@ import WorkbenchNode from './WorkbenchNode';
 import WorkflowGroupNodeView from './WorkflowGroupNode';
 import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
-const nodeTypes: NodeTypes = { workbench: WorkbenchNode, group: WorkflowGroupNodeView };
+const nodeTypes: NodeTypes = { workbench: WorkbenchNode, group: WorkflowGroupNodeView, productionPlanning: ProductionPlanningNodeView };
 const defaultEdgeOptions = { zIndex: 0 };
 const emptySkills: SkillOption[] = [];
 const emptyComfyUiConfigs: ComfyUiConfigDto[] = [];
@@ -73,6 +77,7 @@ interface WorkflowCanvasProps {
   onClearAssetImageAnalysis?: (assetId: string) => Promise<void>;
   onRun: (mode: 'NODE' | 'THROUGH', targetNodeId: string) => void;
   onToast: (message: string) => void;
+  onReview?: (nodeId: string, assetId: string, status: 'selected' | 'accepted' | 'rejected', note: string) => Promise<void>;
   runs?: RunDetailDto[];
   nodeRuntimes?: NodeRuntimeDto[];
   skills?: SkillOption[];
@@ -88,6 +93,9 @@ interface WorkflowCanvasProps {
   paletteHeader?: ReactNode;
   projectProductionContext?: ProjectProductionContext;
   sceneProductionContext?: SceneProductionContext;
+  productionSessionId?: string;
+  productionSummary?: ProductionScriptSummary;
+  productionActivity?: string;
 }
 
 const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output: OutputKind }> = {
@@ -168,7 +176,7 @@ function normalizeComfyUiVideoConfig(config: Record<string, unknown>): Record<st
   };
 }
 
-const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode => {
+export const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode => {
   const visual = visuals[node.type];
   const configuredAssets = node.type === 'asset.reference' && Array.isArray(node.config.assetIds) ? node.config.assetIds.slice(0, 1) : undefined;
   const legacyTextModelId = (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt') && !node.config.textModelId ? node.config.model : undefined;
@@ -186,12 +194,16 @@ const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode
     position: node.position,
     zIndex: 2,
     width: mediaSize?.width ?? node.width ?? defaultNodeWidth(node, previewAsset),
-    ...(mediaSize ? { height: mediaSize.height } : node.height ? { height: node.height } : {}),
+    ...(mediaSize ? { height: mediaSize.height } : node.height ? { height: node.height } : node.type === 'input.text' ? { height: 164 } : {}),
     ...(node.groupId ? { parentId: node.groupId, extent: 'parent' as const, expandParent: true } : {}),
     data: {
       name: node.name,
       nameMode: resolveCanvasNodeNameMode(node),
       ...(node.resultSnapshot ? { resultSnapshot: node.resultSnapshot } : {}),
+      ...(node.selectedOutputAssetId ? { selectedOutputAssetId: node.selectedOutputAssetId } : {}),
+      ...(node.mediaReview ? { mediaReview: node.mediaReview } : {}),
+      ...(node.stableKey ? { stableKey: node.stableKey } : {}),
+      ...(node.productionSource ? { productionSource: node.productionSource } : {}),
       ...(node.productionContext ? { productionContext: node.productionContext } : {}),
       kind: visual.kind,
       glyph: visual.glyph,
@@ -226,6 +238,10 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
         name: node.data.name,
         ...(node.data.nameMode ? { nameMode: node.data.nameMode } : {}),
         ...(node.data.resultSnapshot ? { resultSnapshot: node.data.resultSnapshot } : {}),
+        ...(node.data.selectedOutputAssetId ? { selectedOutputAssetId: node.data.selectedOutputAssetId } : {}),
+        ...(node.data.mediaReview ? { mediaReview: node.data.mediaReview } : {}),
+        ...(node.data.stableKey ? { stableKey: node.data.stableKey } : {}),
+        ...(node.data.productionSource ? { productionSource: node.data.productionSource } : {}),
         ...(node.data.productionContext ? { productionContext: node.data.productionContext } : {}),
         type: node.data.nodeType,
         position: node.position,
@@ -237,9 +253,10 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
       };
     }),
     edges: edges.map((edge) => {
+      const stableKey = (edge as Edge & { stableKey?: string }).stableKey;
       const referenceRole = (edge.data as { referenceRole?: PromptReferenceRole } | undefined)?.referenceRole;
       const normalizedRole = referenceRole && comfyUiVideoIds.has(edge.target) ? normalizeComfyUiReferenceRole(referenceRole) : referenceRole;
-      return { id: edge.id, source: edge.source, target: edge.target, ...(normalizedRole ? { referenceRole: normalizedRole } : {}) };
+      return { id: edge.id, source: edge.source, target: edge.target, ...(stableKey ? { stableKey } : {}), ...(normalizedRole ? { referenceRole: normalizedRole } : {}) };
     }),
     groups: groups.map((group) => {
       const size = canvasNodeSize(group);
@@ -249,7 +266,7 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
   });
 };
 
-export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, agentPanel, paletteHeader, projectProductionContext = emptyProjectProductionContext, sceneProductionContext = emptySceneProductionContext }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, onReview, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, agentPanel, paletteHeader, projectProductionContext = emptyProjectProductionContext, sceneProductionContext = emptySceneProductionContext, productionSessionId, productionSummary, productionActivity }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -262,6 +279,8 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const [canvasViewport, setCanvasViewport] = useState(initialGraph.viewport);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [scriptOpen, setScriptOpen] = useState(false);
+  const planningNodes = useMemo(() => productionCanvasProjection(initialGraph, productionSummary).map(node => ({ ...node, data: { ...node.data, onOpen: () => setScriptOpen(true) } })), [initialGraph, productionSummary]);
   const [panMode, setPanMode] = useState(false);
   const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [context, setContext] = useState<CanvasContextMenu | null>(null);
@@ -462,6 +481,16 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     }) as CanvasFlowNode);
   }, [agentChangedIds, assetUrls, mentionNames, mentionSources, nodes, readOnly, renameEntity, runThroughNode, runtimeByNode]);
   const renderedContentNodes = useMemo(() => renderNodes.filter(isWorkflowNode), [renderNodes]);
+  const overviewIds = useMemo(() => new Set(planningNodes.length ? renderNodes.filter(node => isWorkflowNode(node) && node.data.stableKey?.startsWith('production:overview:')).map(node => node.id) : []), [renderNodes, planningNodes.length]);
+  const flowNodes = useMemo(() => [...renderNodes.filter(node => !overviewIds.has(node.id)), ...planningNodes], [renderNodes, planningNodes, overviewIds]);
+  const flowEdges = useMemo(() => renderEdges.map(edge => ({ ...edge, source: overviewIds.has(edge.source) ? `${productionPlanningPrefix}script` : edge.source, target: overviewIds.has(edge.target) ? `${productionPlanningPrefix}script` : edge.target })), [renderEdges, overviewIds]);
+  const productionMedia = renderedContentNodes.filter(node => ['generate.image', 'generate.video'].includes(node.data.nodeType));
+  const productionVideos = productionMedia.filter(node => node.data.nodeType === 'generate.video').sort((a, b) =>
+    Number((a.data.config.editMapping as { timelineStartMs?: number } | undefined)?.timelineStartMs ?? Infinity)
+      - Number((b.data.config.editMapping as { timelineStartMs?: number } | undefined)?.timelineStartMs ?? Infinity)
+      || a.data.name.localeCompare(b.data.name, 'zh-CN', { numeric: true }));
+  const producedVideos = productionMedia.filter(node => node.data.nodeType === 'generate.video' && node.data.runtime?.artifacts.some(artifact => artifact.kind === 'VIDEO')).length;
+  const reviewedVideos = productionMedia.filter(node => node.data.nodeType === 'generate.video' && node.data.mediaReview?.status === 'accepted' && node.data.runtime?.artifacts.some(artifact => artifact.assetId === node.data.mediaReview?.assetId)).length;
   const selectedRuntimeNodes = useStableNodeList(renderedContentNodes.filter((node) => node.id === selectedId));
   const selectedRuntimeNode = selectedRuntimeNodes[0] ?? null;
   const outlineNodes = useStableNodeList(contentNodes);
@@ -916,26 +945,26 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         onDragLeave={() => { dragDepthRef.current = Math.max(0, dragDepthRef.current - 1); if (!dragDepthRef.current) setCanvasDropActive(false); }}
         onDrop={(event) => { if (!readOnly) void handleCanvasDrop(event); }}
       >
-        <ReactFlow
-          nodes={renderNodes}
-          edges={renderEdges}
+        <ReactFlow<CanvasFlowNode | ProductionPlanningNode, Edge>
+          nodes={flowNodes}
+          edges={flowEdges}
           nodeTypes={nodeTypes}
           defaultViewport={initialGraph.viewport}
           onMoveEnd={(_, viewport) => setCanvasViewport(viewport)}
-          onNodesChange={onNodesChange}
+          onNodesChange={changes => onNodesChange(changes.filter(change => change.type !== 'add' && !('id' in change && change.id.startsWith(productionPlanningPrefix))) as NodeChange<CanvasFlowNode>[])}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
-          onNodeClick={(_, node) => setSelectedId(node.id)}
+          onNodeClick={(_, node) => { if (node.type === 'productionPlanning') setScriptOpen(true); else setSelectedId(node.id); }}
           onEdgeClick={(_, edge) => {
             setSelectedId(null);
             setSelectedIds([]);
             setEdges((items) => items.map((item) => ({ ...item, selected: item.id === edge.id })));
           }}
           onPaneClick={() => { setSelectedId(null); setSelectedIds([]); setEdges((items) => items.map((item) => item.selected ? { ...item, selected: false } : item)); }}
-          onNodeContextMenu={(event, node) => openContext(event, node)}
+          onNodeContextMenu={(event, node) => { if (node.type === 'productionPlanning') event.preventDefault(); else openContext(event, node); }}
           onEdgeContextMenu={(event, edge) => openContext(event, null, edge)}
           onPaneContextMenu={(event) => openContext(event)}
-          onSelectionChange={handleSelectionChange}
+          onSelectionChange={({ nodes: selected, edges: selectedEdges }) => handleSelectionChange({ nodes: selected.filter((node): node is CanvasFlowNode => node.type !== 'productionPlanning'), edges: selectedEdges })}
           nodesDraggable={!panMode && !readOnly}
           nodesConnectable={!readOnly}
           edgesReconnectable={!readOnly}
@@ -948,12 +977,22 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           minZoom={CANVAS_MIN_ZOOM}
           maxZoom={2}
           fitView={initialGraph.nodes.length > 0}
-          fitViewOptions={{ padding: 0.18, maxZoom: 1.2 }}
+          fitViewOptions={{ nodes: initialGraph.nodes.map(node => ({ id: node.id })), padding: 0.18, maxZoom: 1.2 }}
           defaultEdgeOptions={defaultEdgeOptions}
         >
           <Background gap={18} size={1} color="var(--border)" />
           <MiniMap nodeColor={(node) => node.type === 'group' ? 'rgba(72, 169, 131, .13)' : 'var(--surface)'} nodeStrokeColor="var(--muted)" maskColor="color-mix(in oklch, var(--bg) 68%, transparent)" />
         </ReactFlow>
+        {productionSummary && <div className="canvas-production-status" aria-label="MV 制作进度" role="status">
+          <strong>{productionActivity || '制作进度'}</strong><span>分镜 {productionSummary.writtenSegments}/{productionSummary.plannedSegments}</span>
+          <select aria-label="定位视频节点" value="" disabled={!productionVideos.length} onChange={event => { if (event.target.value) selectOutlineNode(event.target.value); }}>
+            <option value="">视频节点 {productionVideos.length}/{productionSummary.plannedSegments}</option>
+            {productionVideos.map(node => <option key={node.id} value={node.id}>{node.data.name} · {node.data.runtime?.artifacts.some(artifact => artifact.kind === 'VIDEO') ? '已生成' : '待生成'}</option>)}
+          </select>
+          <span>已生成 {producedVideos}</span><span>审片 {reviewedVideos}/{productionSummary.plannedSegments}</span>
+          <button type="button" onClick={() => fitView({ nodes: planningNodes.map(node => ({ id: node.id })), padding: .4, maxZoom: 1, duration: 220 })}>MV 剧本</button>
+          <button type="button" onClick={() => fitView({ nodes: productionMedia.map(node => ({ id: node.id })), padding: .2, maxZoom: 1, duration: 220 })} disabled={!productionMedia.length}>资产图与视频</button>
+        </div>}
         <div className="canvas-topbar">
           <div className="tool-group canvas-organize-tools">
             <button onClick={autoLayout} disabled={readOnly || !contentNodes.length} title="自动整理节点"><LayoutTemplate size={14} />自动整理</button>
@@ -971,9 +1010,10 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         <nav className="canvas-side-tabs"><button className={rightTab === 'node' ? 'active' : ''} onClick={() => setRightTab('node')}>配置</button><button className={rightTab === 'agent' ? 'active' : ''} disabled={!agentPanel} onClick={() => setRightTab('agent')}>Agent</button></nav>
         <div className="canvas-side-content" hidden={rightTab !== 'node'} inert={rightTab !== 'node'}>{selectedGroup
           ? <GroupInspector group={selectedGroup} projectContext={projectProductionContext} sceneContext={sceneProductionContext} readOnly={readOnly} onChange={updateSelectedGroupContext} onUngroup={() => ungroup(selectedGroup.id)} />
-          : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} projectContext={projectProductionContext} sceneContext={sceneProductionContext} {...(selectedNodeGroup?.data.productionContext ? { groupContext: selectedNodeGroup.data.productionContext } : {})} {...(selectedCompiledProduction ? { compiledProduction: selectedCompiledProduction } : {})} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
+          : <NodeInspector {...(onReview ? { onReview } : {})} readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} projectContext={projectProductionContext} sceneContext={sceneProductionContext} {...(selectedNodeGroup?.data.productionContext ? { groupContext: selectedNodeGroup.data.productionContext } : {})} {...(selectedCompiledProduction ? { compiledProduction: selectedCompiledProduction } : {})} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
         <div className="canvas-side-content" hidden={rightTab !== 'agent'}>{agentPanel}</div>
       </aside>
+      {scriptOpen && productionSessionId && <ProductionShotLibrary sessionId={productionSessionId} reviewVerdicts={{}} onClose={() => setScriptOpen(false)} />}
       {!readOnly && context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextEdge ? <><span>连线操作</span><button onClick={() => contextAction('delete-edge')}>删除连线 <kbd>Delete</kbd></button></> : contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button>{contextNode.parentId && <button onClick={() => contextAction('remove-from-group')}>移出分组</button>}<button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
       {pendingRun && <div className="modal-backdrop" role="presentation"><div className="modal confirm-dialog rerun-confirm" role="dialog" aria-modal="true" aria-labelledby="rerun-confirm-title"><div className="rerun-mark"><RotateCcw size={18} /></div><h2 id="rerun-confirm-title">重新运行“{pendingRun.nodeName}”？</h2><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p><footer><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); onRun(request.mode, request.nodeId); }}>覆盖并运行</button></footer></div></div>}
       {shortcutsOpen && <div className="modal-backdrop"><div className="modal"><header><div><h2>画布快捷键</h2><p>键盘操作不会改变节点内容。</p></div><button className="icon-button" onClick={() => setShortcutsOpen(false)}>×</button></header><div className="shortcut-grid">{[['运行节点','Ctrl/⌘ Enter'],['运行到此','⇧ Ctrl/⌘ Enter'],['复制','Ctrl/⌘ C'],['粘贴','Ctrl/⌘ V'],['快速创建副本','Ctrl/⌘ D'],['打组','Ctrl/⌘ G'],['解组','⇧ Ctrl/⌘ G'],['选择／平移','V / H'],['适应画布','F'],['指针缩放','滚轮']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div></div></div>}

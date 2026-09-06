@@ -95,15 +95,17 @@ function runtimeValue(value: unknown, key: string): string {
 }
 
 function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) {
-  const sourceOnly = data.nodeType === 'asset.reference';
+  const extractedFrame = data.nodeType === 'asset.reference' && Boolean(data.config.videoFrame);
+  const sourceOnly = data.nodeType === 'asset.reference' && !extractedFrame;
   const targetOnly = data.kind === 'OUTPUT';
   const preview = nodePreview(data);
   const runtime = data.runtime;
   const runtimeLabel = runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
-  const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video';
+  const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video' || extractedFrame;
   const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
-  const imageArtifact = data.nodeType === 'generate.image' ? mediaArtifacts[0] : undefined;
+  const currentMediaReview = data.mediaReview && mediaArtifacts.some(artifact => artifact.assetId === data.mediaReview?.assetId) ? data.mediaReview : undefined;
+  const imageArtifact = data.nodeType === 'generate.image' || extractedFrame ? mediaArtifacts[0] : undefined;
   const videoArtifact = data.nodeType === 'generate.video' ? mediaArtifacts[0] : undefined;
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
@@ -145,6 +147,10 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     '--node-output-lines': Math.max(2, totalTextLines - inputTextLines),
   } as CSSProperties;
   const generationCount = Math.min(10, Math.max(1, Number(data.config.generationCount) || 1));
+  const configuredDraws = data.nodeType === 'generate.video' && data.config.comfyUiMode === 'replay' ? 1 : generationCount;
+  const requestedDraws = runtime?.mediaProgress?.requested ?? configuredDraws;
+  const completedDraws = Math.min(requestedDraws, runtime?.mediaProgress?.completed ?? mediaArtifacts.length);
+  const mediaProgressLabel = `${completedDraws} / ${requestedDraws}`;
   const placeholderMeta = data.nodeType === 'generate.video'
     ? `${videoResolutionLabel(data.config)} · ${String(data.config.durationSeconds ?? 5)}s · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
@@ -189,7 +195,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact hoverPreview /> : <span>{videoArtifact.name}</span>}</div>
         </div> : <div className={`flow-generated-placeholder ${failed ? 'failed' : ''}`}>
           {data.nodeType === 'generate.video' ? <Film size={24} /> : <ImageIcon size={24} />}
-          <strong>{failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'}…` : data.nodeType === 'generate.video' ? '视频占位' : '图片占位'}</strong>
+          <strong>{failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : data.nodeType === 'generate.video' ? '视频占位' : '图片占位'}</strong>
           <span>{placeholderMeta}</span>
           {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
         </div>
@@ -217,7 +223,9 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         </div>
       )}
         {generatedMediaNode && <div className="flow-media-actions">
-          {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />部分完成</span>}
+          <span className={`flow-media-review ${currentMediaReview?.status ?? 'pending'}`} title={currentMediaReview?.note || undefined}>{running ? runtimeLabel : currentMediaReview?.status === 'rejected' ? '需修复' : currentMediaReview?.status === 'accepted' ? '审片通过' : failed ? '生成未完成' : mediaArtifacts.length ? '待初审' : '待生成'}</span>
+          {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />已完成 {mediaProgressLabel}</span>}
+          {running && requestedDraws > 1 && <span className="flow-media-progress" aria-label={`生成进度 ${mediaProgressLabel}`}>{mediaProgressLabel}</span>}
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}
           {runControl}
         </div>}

@@ -9,6 +9,7 @@ describe('lyrics lookup', () => {
   it('converts synchronized LRC into ordered cues and SRT while respecting offset and blank boundaries', () => {
     const result = parseSyncedLyrics([
       '[offset:500]',
+      '[length:[03:34.00]]',
       '[00:01.00]第一句',
       '[00:03.00][00:05.00]重复句',
       '[00:07.00]',
@@ -96,14 +97,99 @@ describe('lyrics lookup', () => {
   });
 
   it('returns a non-blocking not-found result', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('[]', {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    })));
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const payload = url.hostname === 'music.163.com' ? { result: { songs: [] } } : [];
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
 
     await expect(lookupTimedLyrics({ trackName: '不存在的歌' })).resolves.toMatchObject({
       status: 'not_found',
-      source: { provider: 'LRCLIB' },
+      source: { provider: 'multi-source', attemptedProviders: ['LRCLIB', 'LrcAPI', 'NetEase Cloud Music'] },
     });
+  });
+
+  it('falls back to LrcAPI and downloads the matching synchronized LRC', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'lrclib.net') {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.hostname === 'api.lrc.cx') {
+        return new Response(JSON.stringify([
+          {
+            id: 'exact-lrc',
+            title: '十一年',
+            artist: '邱永传',
+            album: '十一年',
+            lrc: '[00:00.60]邱永传 - 十一年\n[00:23.47]第一句\n[03:29.58]最后一句',
+          },
+          {
+            id: 'dj-lrc',
+            title: '十一年(DJ Version)',
+            artist: 'DJ阿圣 & 邱永传',
+            album: 'DJ版',
+            duration: 340,
+            lrc: '[00:30.00]DJ 歌词',
+          },
+        ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      throw new Error(`unexpected provider request: ${url.hostname}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await lookupTimedLyrics({
+      trackName: '十一年',
+      artistName: '邱永传',
+      albumName: '十一年',
+      durationSeconds: 214,
+    });
+
+    expect(result).toMatchObject({
+      status: 'found',
+      source: { provider: 'LrcAPI', attemptedProviders: ['LRCLIB', 'LrcAPI'] },
+      confidence: 'high',
+      match: { id: 'exact-lrc', trackName: '十一年', artistName: '邱永传', durationSeconds: 213.58 },
+      cueCount: 3,
+      download: { formats: ['lrc', 'srt', 'txt'] },
+    });
+    expect(fetchMock.mock.calls.some((call) => new URL(String(call[0])).hostname === 'music.163.com')).toBe(false);
+  });
+
+  it('falls back to NetEase Cloud Music when LRCLIB and LrcAPI miss', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'lrclib.net' || url.hostname === 'api.lrc.cx') {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.pathname === '/api/search/get/web') {
+        return new Response(JSON.stringify({
+          result: {
+            songs: [{
+              id: 2759814293,
+              name: '十一年 (原唱版)',
+              artists: [{ name: '邱永传' }],
+              album: { name: '十一年' },
+              duration: 247_315,
+            }],
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        lrc: { lyric: '[00:01.00]第一句\n[00:05.50]第二句' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await lookupTimedLyrics({ trackName: '十一年', artistName: '邱永传' });
+
+    expect(result).toMatchObject({
+      status: 'found',
+      source: { provider: 'NetEase Cloud Music', attemptedProviders: ['LRCLIB', 'LrcAPI', 'NetEase Cloud Music'] },
+      match: { id: 2759814293, artistName: '邱永传', durationSeconds: 247.315 },
+      cueCount: 2,
+      download: { formats: ['lrc', 'srt', 'txt'] },
+    });
+    expect(fetchMock.mock.calls.some((call) => new URL(String(call[0])).pathname === '/api/song/lyric')).toBe(true);
   });
 });

@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { auditH3Prompt, audioSliceSpecSchema, compileCanvasProductionContext, canvasGraphSchema, parseH3Sections, serializeH3Sections, selectedReferenceAssetIds, projectProductionContextSchema, duplicateCanvasGraph, videoFrameSelectionSchema } from '../src/index.js';
+const prompt = `subject_definitions\n<Subject 1> is the singer in <Picture 1>.\n<Audio 1> is the original recording.\nsummary\n[reference generation + audio reuse] <Subject 1> sings to <Audio 1>.\nretention_analysis\n<Subject 1>: fully_preserved.\n<Audio 1>: fully_copy - reuse the complete recording.\ndetailed_description\n[Shot 1] <Subject 1> (S1) sings <d>[Chinese] 测试.</d> in sync with <Audio 1>.\noverall_soundscape\nN/A\nnon_diegetic_music\n<Audio 1> supplies the complete soundtrack.`;
+describe('MV final input invariants', () => {
+  it('preserves and remaps the actual video dependency when duplicating a frame node', () => {
+    const graph = canvasGraphSchema.parse({ nodes: [{ id: 'frame', type: 'asset.reference', name: 'tail', position: { x: 0, y: 0 }, config: { assetIds: [], videoFrame: { sourceNodeId: 'previous', selection: { position: 'last', timeMs: 8000 } } } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    graph.nodes.push({ id: 'previous', type: 'asset.reference', name: 'source', position: { x: -300, y: 0 }, config: { assetIds: ['take'] } });
+    expect(videoFrameSelectionSchema.safeParse({ position: 'at' }).success).toBe(false);
+    expect(duplicateCanvasGraph(graph, (_kind, id) => `copied-${id}`).graph.nodes[0]).toMatchObject({ config: { videoFrame: { sourceNodeId: 'copied-previous', selection: { position: 'last', timeMs: 8000 } } } });
+  });
+  it('canonicalizes historical headings without falling back to a generic preamble', () => {
+    const sections = parseH3Sections(prompt)!;
+    expect(sections).not.toBeNull();
+    expect(serializeH3Sections(sections).startsWith('subject_definitions:\n')).toBe(true);
+    expect(auditH3Prompt(serializeH3Sections(sections), { imageCount: 1, audioCount: 1, durationSeconds: 5, performance: true }).passed).toBe(true);
+  });
+  it('combines known H3 task relationships in one canonical bracket without changing the prose', () => {
+    const sections = parseH3Sections(prompt)!;
+    sections.summary = '[reference generation] [keyframe completion + reference generation] Retain this framing.';
+    const serialized = serializeH3Sections(sections);
+    expect(parseH3Sections(serialized)!.summary).toBe('[reference generation + keyframe completion] Retain this framing.');
+    expect(serializeH3Sections(parseH3Sections(serialized)!)).toBe(serialized);
+  });
+  it('rejects unbound pictures, missing original audio and unresolved variables', () => {
+    const audit = auditH3Prompt(prompt + '\n<Picture 2> {{missing}}', { imageCount: 1, audioCount: 0, durationSeconds: 5, performance: true });
+    expect(audit.passed).toBe(false);
+    expect(audit.errors.join(' ')).toContain('没有对应的实际输入');
+    expect(audit.errors.join(' ')).toContain('原曲音频');
+    expect(audit.errors.join(' ')).toContain('未解析变量');
+  });
+  it('does not accumulate production instructions when a compiled graph is compiled again', () => {
+    const graph = canvasGraphSchema.parse({ nodes: [{ id: 'shot', type: 'generate.video', name: 'Shot', position: { x: 0, y: 0 }, config: { provider: 'autodl', prompt } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const first = compileCanvasProductionContext({ graph });
+    const second = compileCanvasProductionContext({ graph: first.graph });
+    expect(second.graph).toEqual(first.graph);
+  });
+  it('does not inject global cast counts or Chinese planning notes into an authored two-person shot', () => {
+    const graph = canvasGraphSchema.parse({ nodes: [{ id: 'shot', type: 'generate.video', name: 'Shot', position: { x: 0, y: 0 }, productionContext: { action: '女主坐在右侧' }, config: { provider: 'autodl', prompt } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const project = projectProductionContextSchema.parse({ qualityRules: '保留三位指定素材人物身份' });
+    const result = compileCanvasProductionContext({ graph, project });
+    expect(result.nodes.shot!.prompt).toBe(serializeH3Sections(parseH3Sections(prompt)!));
+    expect(result.nodes.shot!.effective.project.qualityRules).toContain('三位');
+  });
+  it('selects exactly one approved candidate and rejects a stale selection', () => {
+    expect(selectedReferenceAssetIds(['a', 'b', 'c'], 'b')).toEqual(['b']);
+    expect(() => selectedReferenceAssetIds(['a'], 'b')).toThrow();
+  });
+  it('rejects reversed and oversized audio slices', () => {
+    expect(audioSliceSpecSchema.safeParse({ assetId: 'song', startMs: 5000, endMs: 4000 }).success).toBe(false);
+    expect(audioSliceSpecSchema.safeParse({ assetId: 'song', startMs: 0, endMs: 16000 }).success).toBe(false);
+  });
+  it('rejects duplicate cuts, missing timestamps and subjects that are only mentioned in another definition', () => {
+    expect(auditH3Prompt(prompt.replace('[Shot 1]', '[Shot 2]'), { imageCount: 1, audioCount: 1, durationSeconds: 8 }).passed).toBe(false);
+    const broken = prompt.replace('[Shot 1]', '[Shot 1] Still.\n[Shot 2] Cut closer.');
+    expect(auditH3Prompt(broken, { imageCount: 1, audioCount: 1, durationSeconds: 8 }).errors.join(' ')).toContain('切镜时间');
+    const undefinedSubject = prompt.replace('<Audio 1> is the original recording.', '<Audio 1> is the original recording for <Subject 9>.');
+    expect(auditH3Prompt(undefinedSubject, { imageCount: 1, audioCount: 1, durationSeconds: 8 }).errors.join(' ')).toContain('<Subject 9> 未定义');
+  });
+});

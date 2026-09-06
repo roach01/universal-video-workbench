@@ -1,7 +1,7 @@
 FROM node:22.18.0-bookworm-slim AS node-base
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates openssl \
+  && apt-get install -y --no-install-recommends ca-certificates openssl ffmpeg \
   && rm -rf /var/lib/apt/lists/*
 
 FROM node-base AS build

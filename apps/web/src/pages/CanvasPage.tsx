@@ -1,3 +1,4 @@
+import MvWorkbench from '../components/MvWorkbench';
 import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
 import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCanvasOperations, autoDlConfigSchema, canvasGraphSchema, canvasOperationSchema, type AgentEventDto, type AgentSessionAnswerInput, type AgentSessionDto, type AgentSessionMessageInput, type AssetFolderDto, type CanvasDto, type CanvasGraph, type CanvasNode, type CanvasSummaryDto, type CodexProviderStatus, type ComfyUiConfigDto, type CreateAgentSessionInput, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type ProjectProductionContext, type RunDetailDto, type RunDto, type SceneProductionContext, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
@@ -18,6 +19,7 @@ import { ApiClientError, apiJson, apiVoid } from '../lib/api';
 import { fetchMediaAssets, requestCanvasArtifactArchive, uploadMediaFiles, type MediaUploadProgressHandler } from '../lib/assets';
 import { useSessionStore } from '../store/session';
 import type { MediaAsset } from '../types';
+import type { ProductionScriptSummary } from '@uvb/contracts';
 
 const runLabels: Record<string, string> = {
   QUEUED: '等待运行', RUNNING: '运行中', PAUSED: '已暂停', SUCCEEDED: '运行完成',
@@ -35,6 +37,7 @@ export default function CanvasPage() {
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [downloadingArtifacts, setDownloadingArtifacts] = useState(false);
   const [runsOpen, setRunsOpen] = useState(false);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [agentSession, setAgentSession] = useState<AgentSessionDto | null>(null);
   const [agentStartingNew, setAgentStartingNew] = useState(false);
@@ -44,12 +47,16 @@ export default function CanvasPage() {
   const [agentBusy, setAgentBusy] = useState<'start' | 'stop' | 'message' | 'answer' | 'undo' | null>(null);
   const [agentAuthoritativeRevision, setAgentAuthoritativeRevision] = useState<number>();
   const [agentMentionNodes, setAgentMentionNodes] = useState<CanvasNode[]>([]);
+  const [mvView, setMvView] = useState(() => localStorage.getItem(`uvb-view:${projectId}`) ?? 'canvas');
+  useEffect(() => { setMvView(localStorage.getItem(`uvb-view:${projectId}`) ?? 'canvas'); }, [projectId]);
+  const switchMvView = async (view: string) => { const latest = latestGraphRef.current; if (latest && await persistCanvas(latest.graph) === false) return; localStorage.setItem(`uvb-view:${projectId}`, view); setMvView(view); };
   const canvasRef = useRef<CanvasDto | null>(null);
   const latestGraphRef = useRef<{ canvasId: string; graph: CanvasGraph } | null>(null);
   const syncedArtifactRunsRef = useRef(new Set<string>());
   const agentSequenceRef = useRef(0);
   const agentStreamSessionRef = useRef<string | null>(null);
   const agentGapRef = useRef(false);
+  const creatingRunKeysRef = useRef(new Set<string>());
   const notify = useCallback((message: string) => setToast(message), []);
 
   useEffect(() => { if (projectId) setCurrentProjectId(projectId); }, [projectId, setCurrentProjectId]);
@@ -82,6 +89,19 @@ export default function CanvasPage() {
     enabled: Boolean(projectId && canvasId),
     refetchOnWindowFocus: false,
   });
+  const productionEvidence = useQuery({
+    queryKey: ['production-canvas', agentSession?.id],
+    queryFn: ({ signal }) => apiJson<ProductionScriptSummary>(`agent-sessions/${agentSession!.id}/script-summary`, { signal }),
+    enabled: Boolean(agentSession?.id),
+    staleTime: 5_000,
+    refetchInterval: agentSession && activeAgentSessionStatuses.includes(agentSession.status as (typeof activeAgentSessionStatuses)[number]) ? 15_000 : false,
+  });
+  const productionRefreshSequence = agentEvents.reduce((sequence, event) => /^production\.(?:artifact\.|review\.|role\.completed|commit\.completed)/u.test(event.type) ? event.seq : sequence, 0);
+  useEffect(() => {
+    if (!agentSession?.id || !productionRefreshSequence) return;
+    const timer = window.setTimeout(() => { void queryClient.invalidateQueries({ queryKey: ['production-canvas', agentSession.id] }); }, 400);
+    return () => window.clearTimeout(timer);
+  }, [agentSession?.id, productionRefreshSequence, queryClient]);
   const assets = useQuery({ queryKey: ['assets'], queryFn: () => fetchMediaAssets(), staleTime: 30_000, refetchOnWindowFocus: false });
   const assetFolders = useQuery({ queryKey: ['asset-folders'], queryFn: () => apiJson<AssetFolderDto[]>('asset-folders'), staleTime: 30_000, refetchOnWindowFocus: false });
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => apiJson<SkillDto[]>('skills'), staleTime: 30_000 });
@@ -107,14 +127,28 @@ export default function CanvasPage() {
     enabled: Boolean(canvasId),
     refetchInterval: (query) => query.state.data?.some((runtime) => ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status)) ? 2_000 : false,
   });
-  const latestRun = runs.data?.[0];
-  const runtimeRunIds = useMemo(() => (runs.data ?? [])
-    .filter((run, index) => {
-      if (index < 6 || !terminalRunStatuses.has(run.status)) return true;
-      const detail = queryClient.getQueryData<RunDetailDto>(['run', run.id]);
-      return Boolean(detail && !terminalRunStatuses.has(detail.status));
-    })
-    .map((run) => run.id), [queryClient, runs.data]);
+  // Agent submissions do not pass through this page's createRun handler.
+  // Wake the node cache on both new runs and completion, including fast jobs.
+  const runRefreshKey = (runs.data ?? []).map(run => `${run.id}:${run.attempt}:${run.status}:${run.updatedAt}`).join('|');
+  useEffect(() => {
+    if (runRefreshKey) void queryClient.invalidateQueries({ queryKey: ['node-runtimes', canvasId] });
+  }, [canvasId, queryClient, runRefreshKey]);
+  const visibleRuns = useMemo(() => {
+    const all = runs.data ?? [];
+    const active = all.filter((run) => !terminalRunStatuses.has(run.status));
+    const terminal = all.filter((run) => terminalRunStatuses.has(run.status));
+    return [...active, ...terminal.slice(0, Math.max(0, 8 - active.length))];
+  }, [runs.data]);
+  const runningCount = (runs.data ?? []).filter((run) => run.status === 'RUNNING').length;
+  const queuedCount = (runs.data ?? []).filter((run) => run.status === 'QUEUED').length;
+  const headlineRun = (runs.data ?? []).find((run) => run.status === 'RUNNING')
+    ?? (runs.data ?? []).find((run) => run.status === 'QUEUED')
+    ?? runs.data?.[0];
+  const focusedRun = (runs.data ?? []).find((run) => run.id === selectedRunId) ?? headlineRun;
+  const runtimeRunIds = useMemo(() => [...new Set([
+    ...visibleRuns.map((run) => run.id),
+    ...(selectedRunId ? [selectedRunId] : []),
+  ])], [selectedRunId, visibleRuns]);
   const runtimeRuns = useQueries({
     queries: runtimeRunIds.map((runId) => ({
       queryKey: ['run', runId],
@@ -123,7 +157,7 @@ export default function CanvasPage() {
     })),
     combine: combineRunDetails,
   });
-  const latestRunDetail = runtimeRuns.find((run) => run.id === latestRun?.id);
+  const focusedRunDetail = runtimeRuns.find((run) => run.id === focusedRun?.id);
   const agentActive = Boolean(agentSession && activeAgentSessionStatuses.includes(agentSession.status as (typeof activeAgentSessionStatuses)[number]));
 
   useEffect(() => {
@@ -157,6 +191,7 @@ export default function CanvasPage() {
     agentStreamSessionRef.current = null;
     setAgentAuthoritativeRevision(undefined);
     setSettingsOpen(false);
+    setSelectedRunId(null);
   }, [canvasId, projectId]);
   useEffect(() => {
     const completed = runtimeRuns.filter((run) => run.status === 'SUCCEEDED' && !syncedArtifactRunsRef.current.has(run.id));
@@ -306,8 +341,9 @@ export default function CanvasPage() {
       const saved = await apiJson<CanvasDto>(`projects/${current.projectId}/canvases/${current.id}`, {
         method: 'put', json: { revision: current.revision, graph },
       });
-      canvasRef.current = { ...saved, graph };
-      queryClient.setQueryData(['canvas', current.projectId, current.id], { ...saved, graph });
+      canvasRef.current = saved;
+      if (latestGraphRef.current?.graph === graph) latestGraphRef.current = { ...latestGraphRef.current, graph: saved.graph };
+      queryClient.setQueryData(['canvas', current.projectId, current.id], saved);
       setSaveStatus('saved');
       return true;
     } catch (error) {
@@ -501,16 +537,24 @@ export default function CanvasPage() {
         return;
       }
     }
-    if (await saveCanvas.flush() === false) {
-      notify('画布保存失败，未创建运行');
+    const creationKey = `${canvasId}:${mode}:${targetNodeId ?? 'canvas'}`;
+    if (creatingRunKeysRef.current.has(creationKey)) {
+      notify('相同任务正在提交，请勿重复点击');
       return;
     }
+    creatingRunKeysRef.current.add(creationKey);
     try {
+      if (await saveCanvas.flush() === false) {
+        notify('画布保存失败，未创建运行');
+        return;
+      }
       await apiJson<RunDto>('runs', { method: 'post', json: { projectId, canvasId, mode, ...(targetNodeId ? { targetNodeId } : {}) } });
       await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
       notify(mode === 'ALL' ? '整张画布已进入运行队列' : '节点已进入运行队列');
     } catch (error) {
       notify(error instanceof Error ? error.message : '运行创建失败');
+    } finally {
+      creatingRunKeysRef.current.delete(creationKey);
     }
   }, [agentActive, canvasId, nodeRuntimes, notify, projectId, runs, saveCanvas]);
 
@@ -529,7 +573,7 @@ export default function CanvasPage() {
       const retried = await apiJson<RunDetailDto>(`runs/${runId}/retry`, { method: 'post' });
       queryClient.setQueryData(['run', runId], retried);
       await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
-      notify('已重新加入运行队列');
+      notify('已继续未完成项；已完成结果会保留');
     } catch (error) {
       notify(error instanceof Error ? error.message : '重试运行失败');
     }
@@ -639,11 +683,28 @@ export default function CanvasPage() {
   if (canvasId && projectId && scenes.data?.length && !scenes.data.some((scene) => scene.id === canvasId)) return <Navigate to={`/projects/${projectId}/canvases/${scenes.data[0]!.id}`} replace />;
   if (!canvas.data || !project) return <div className="loading-screen error"><CircleAlert size={24} /><p>画布读取失败，请返回项目列表重试。</p><Link className="button secondary" to="/projects">返回项目</Link></div>;
 
-  const latestFailedNode = latestRunDetail?.nodeRuns.find((nodeRun) => nodeRun.attempt === latestRunDetail.attempt && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(nodeRun.status));
-  const latestDiagnostic = latestFailedNode?.diagnostic ?? latestRunDetail?.diagnostic;
-  const latestErrorCategory = latestFailedNode?.errorCategory ?? latestRunDetail?.errorCategory;
+  const focusedFailedNode = focusedRunDetail?.nodeRuns.find((nodeRun) => nodeRun.attempt === focusedRunDetail.attempt && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(nodeRun.status));
+  const focusedDiagnostic = focusedFailedNode?.diagnostic ?? focusedRunDetail?.diagnostic;
+  const focusedErrorCategory = focusedFailedNode?.errorCategory ?? focusedRunDetail?.errorCategory;
   const saveIcon = saveStatus === 'saving' ? <LoaderCircle className="spin" size={14} /> : saveStatus === 'error' ? <CircleAlert size={14} /> : <Check size={14} />;
   const currentScene = scenes.data?.find((scene) => scene.id === canvas.data.id) ?? canvas.data;
+  const nodeNames = new Map(canvasGraphSchema.parse(canvas.data.graph).nodes.map((node) => [node.id, node.name]));
+  const runTargetLabel = (run: RunDto) => run.targetNodeId ? nodeNames.get(run.targetNodeId) ?? '已删除节点' : run.mode === 'ALL' ? '整张画布' : '批量运行';
+  const headlineLabel = runningCount > 0
+    ? `运行中 ${runningCount}${queuedCount > 0 ? ` · 等待 ${queuedCount}` : ''}`
+    : queuedCount > 0 ? `等待运行 ${queuedCount}` : headlineRun ? runLabels[headlineRun.status] ?? headlineRun.status : '暂无运行';
+
+  async function reviewCandidate(nodeId: string, assetId: string, status: 'selected' | 'accepted' | 'rejected', note: string) {
+    if (!agentActive && latestGraphRef.current && !await persistCanvas(latestGraphRef.current.graph)) throw new Error('请先保存当前修改');
+    const current = canvasRef.current!;
+    try {
+      const updated = await apiJson<CanvasDto>(`projects/${projectId}/canvases/${current.id}/review`, { method: 'post', json: { revision: current.revision, nodeId, assetId, status, note }, retry: 0 });
+      canvasRef.current = updated;
+      latestGraphRef.current = { canvasId: updated.id, graph: canvasGraphSchema.parse(updated.graph) };
+      queryClient.setQueryData(['canvas', projectId, current.id], updated);
+      setAgentAuthoritativeRevision(updated.revision);
+    } catch (error) { await canvas.refetch(); throw error; }
+  }
 
   return (
     <main className="canvas-shell">
@@ -652,20 +713,21 @@ export default function CanvasPage() {
           <Link className="icon-button quiet" to="/projects" aria-label="返回项目列表"><ArrowLeft size={18} /></Link>
           <Link className="canvas-mark" to="/projects">F</Link>
           <span className="header-divider" />
-          <div><InlineEdit value={project.name} label="项目名称" disabled={agentActive} onCommit={(name) => void renameProject(name)} /><small>节点画布</small></div>
+          <div><InlineEdit value={project.name} label="项目名称" disabled={agentActive} onCommit={(name) => void renameProject(name)} /><small>{mvView === 'mv' ? 'MV 工作台' : '节点画布'}</small></div>
         </div>
         <div className="canvas-header-actions">
+          <div className="mv-view-switch" role="group" aria-label="项目视图"><button aria-pressed={mvView === 'mv'} onClick={() => void switchMvView('mv')}>MV 工作台</button><button aria-pressed={mvView === 'canvas'} onClick={() => void switchMvView('canvas')}>节点画布</button></div>
           <span className={`save-state ${saveStatus}`}>{saveIcon}{saveStatus === 'saving' ? '保存中' : saveStatus === 'error' ? '保存失败' : '已自动保存'}</span>
           <button type="button" className="save-now-button" disabled={agentActive || saveStatus === 'saving'} onClick={() => void saveNow()}><Save size={13} />立即保存</button>
           <div className="run-history-wrap">
-            <button className={`latest-run ${latestRun?.status.toLowerCase() ?? ''}`} onClick={() => setRunsOpen((value) => !value)}>
-              <span />{latestRun ? runLabels[latestRun.status] ?? latestRun.status : '暂无运行'}<ChevronDown size={14} />
+            <button className={`latest-run ${headlineRun?.status.toLowerCase() ?? ''}`} onClick={() => setRunsOpen((value) => !value)}>
+              <span />{headlineLabel}<ChevronDown size={14} />
             </button>
             {runsOpen && <div className="run-popover">
               <header><strong>最近运行</strong><button className="icon-button quiet" onClick={() => { void runs.refetch(); void queryClient.invalidateQueries({ queryKey: ['run'] }); }} title="刷新"><RotateCcw size={14} /></button></header>
-              {(runs.data ?? []).slice(0, 6).map((run) => <div className="run-popover-row" key={run.id}><span className={`run-dot ${run.status.toLowerCase()}`} /><span><strong>{runLabels[run.status] ?? run.status}</strong><small>{dayjs(run.createdAt).format('MM.DD HH:mm:ss')} / {run.mode}</small></span><code>{run.progress}%</code></div>)}
+              <div className="run-popover-list">{visibleRuns.map((run) => <button type="button" className={`run-popover-row ${focusedRun?.id === run.id ? 'selected' : ''}`} key={run.id} aria-label={`${runTargetLabel(run)} · ${runLabels[run.status] ?? run.status}`} onClick={() => setSelectedRunId(run.id)}><span className={`run-dot ${run.status.toLowerCase()}`} /><span><strong>{runTargetLabel(run)}</strong><small>{runLabels[run.status] ?? run.status} · {dayjs(run.createdAt).format('MM.DD HH:mm:ss')} · 第 {run.attempt} 次</small></span><code>{run.progress}%</code></button>)}</div>
               {!runs.data?.length && <p>运行后会在这里显示状态。</p>}
-              {latestDiagnostic && <div className="run-diagnostic" role="alert"><strong>{latestDiagnostic.reason}</strong><p>{latestDiagnostic.suggestion}</p><footer><code>{latestErrorCategory}</code>{latestDiagnostic.retryable && latestRun && <button type="button" onClick={() => void retryRun(latestRun.id)}>重试运行</button>}</footer></div>}
+              {focusedDiagnostic && <div className="run-diagnostic" role="alert"><strong>{focusedDiagnostic.reason}</strong><p>{focusedDiagnostic.suggestion}</p><small>{focusedDiagnostic.retryable ? '“继续未完成项”沿用原任务参数，保留已完成候选，只补失败或缺失部分。' : '请先按建议修正并发起新运行；原运行不会吸收当前画布修改。'}</small><footer><code>{focusedErrorCategory}</code>{focusedDiagnostic.retryable && focusedRun && <button type="button" onClick={() => void retryRun(focusedRun.id)}>继续未完成项</button>}</footer></div>}
             </div>}
           </div>
           {agentActive && <button className="button danger-button agent-header-stop" aria-label="停止 Agent" disabled={agentBusy === 'stop' || agentSession?.status === 'STOPPING'} onClick={() => void stopAgent()}><Square size={12} fill="currentColor" />{agentSession?.status === 'STOPPING' ? '停止中' : '停止 Agent'}</button>}
@@ -677,10 +739,30 @@ export default function CanvasPage() {
         </div>
       </header>
       <div className="canvas-workbench">
-        <ReactFlowProvider>
+        {mvView === 'mv' ? <MvWorkbench key={canvas.data.id} initialGraph={latestGraphRef.current?.graph ?? canvasGraphSchema.parse(canvas.data.graph)} assets={assets.data ?? []} runtimes={nodeRuntimes.data ?? []} canvasId={canvas.data.id} projectId={project.id} onAssetsChanged={() => void assets.refetch()} onReview={reviewCandidate} readOnly={agentActive} onChange={onGraphChange} onRun={(id) => void createRun('NODE', id)} onSave={async () => { const latest = latestGraphRef.current; if (latest && await persistCanvas(latest.graph) === false) throw new Error('画布保存失败'); }} onUpload={uploadAssets} onToast={notify} directorPanel={<AgentPanel
+              session={agentSession}
+              sessions={agentSessions.data ?? []}
+              events={agentEvents}
+              streamState={agentStreamState}
+              busy={agentBusy}
+              textProviderConfigs={textProviderConfigs.data ?? []}
+              codexStatus={codexStatus.data ?? null}
+              {...(generationDefaults.data ? { generationDefaults: generationDefaults.data } : {})}
+              canvasNodes={agentMentionNodes}
+              onStart={(input) => void startAgent({ ...input, prompt: `MV 制作任务：\n${input.prompt}` })}
+              onStop={() => void stopAgent()}
+              onMessage={(input) => void messageAgent(input)}
+              onAnswer={answerAgent}
+              onUndo={() => void undoAgent()}
+              onSelectSession={selectAgentConversation}
+              onNewConversation={newAgentConversation}
+            />} /> : <ReactFlowProvider>
           <WorkflowCanvas
             key={canvas.data.id}
-            initialGraph={canvasGraphSchema.parse(canvas.data.graph)}
+            {...(agentSession ? { productionSessionId: agentSession.id } : {})}
+            {...(productionEvidence.data ? { productionSummary: productionEvidence.data } : {})}
+            productionActivity={productionEvidence.isError ? '进度同步失败，正在重试' : agentActive ? '智能体制作中' : '制作进度'}
+            initialGraph={latestGraphRef.current?.graph ?? canvasGraphSchema.parse(canvas.data.graph)}
             projectProductionContext={project.productionContext}
             sceneProductionContext={canvas.data.productionContext}
             paletteHeader={<SceneSelector
@@ -708,6 +790,7 @@ export default function CanvasPage() {
             onClearAssetImageAnalysis={clearAssetImageAnalysis}
             onRun={(mode, targetNodeId) => void createRun(mode, targetNodeId)}
             onToast={notify}
+            onReview={reviewCandidate}
             runs={runtimeRuns}
             {...(nodeRuntimes.data ? { nodeRuntimes: nodeRuntimes.data } : {})}
             readOnly={agentActive}
@@ -731,7 +814,7 @@ export default function CanvasPage() {
               onNewConversation={newAgentConversation}
             />}
           />
-        </ReactFlowProvider>
+        </ReactFlowProvider>}
       </div>
       <ProductionSettingsModal
         open={settingsOpen}

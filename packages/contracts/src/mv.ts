@@ -1,0 +1,126 @@
+import { z } from 'zod';
+
+export const videoFrameSelectionSchema = z.object({
+  position: z.enum(['first', 'last', 'at']),
+  timeMs: z.number().int().nonnegative().optional(),
+}).strict().refine(value => value.position !== 'at' || value.timeMs !== undefined, '指定帧需要时间码');
+export type VideoFrameSelection = z.infer<typeof videoFrameSelectionSchema>;
+export const videoFrameSourceSchema = z.object({
+  sourceNodeId: z.string().min(1).max(128),
+  selection: videoFrameSelectionSchema,
+}).strict();
+
+export const reviewCanvasCandidateSchema = z.object({
+  revision: z.number().int().nonnegative(), nodeId: z.string().min(1), assetId: z.string().min(1),
+  status: z.enum(['selected', 'accepted', 'rejected']), note: z.string().max(4000).default(''),
+}).strict();
+export type ReviewCanvasCandidateInput = z.infer<typeof reviewCanvasCandidateSchema>;
+
+export const audioSliceSpecSchema = z.object({
+  assetId: z.string().min(1),
+  startMs: z.number().int().nonnegative(),
+  endMs: z.number().int().positive(),
+  sourceHash: z.string().optional(),
+}).strict().refine((v) => v.endMs > v.startMs && v.endMs - v.startMs <= 15_000, '音频参考选区必须在 0–15 秒内，且结束晚于开始');
+export type AudioSliceSpec = z.infer<typeof audioSliceSpecSchema>;
+
+export const mvShotSchema = z.object({
+  takeId: z.string().min(1),
+  section: z.string().default(''),
+  mode: z.enum(['story', 'performance', 'insert']).default('story'),
+  storyTime: z.string().default('现在'),
+  event: z.string().default(''),
+  audienceInformation: z.string().default(''),
+  startState: z.string().default(''),
+  endState: z.string().default(''),
+  transition: z.enum(['continuous', 'cut', 'flashback', 'montage']).default('cut'),
+  lyrics: z.string().default(''),
+}).strict();
+export type MvShot = z.infer<typeof mvShotSchema>;
+
+export const mediaReviewSchema = z.object({
+  assetId: z.string().min(1),
+  status: z.enum(['pending', 'accepted', 'rejected']),
+  inputHash: z.string().optional(),
+  graphHash: z.string().optional(),
+  // Still-image findings use 0/0; video ranges are checked against the probed take.
+  findings: z.array(z.object({ startMs: z.number().nonnegative(), endMs: z.number().nonnegative(), issue: z.string().min(1) })).default([]),
+  note: z.string().default(''),
+  reviewedAt: z.string().optional(),
+});
+
+export const H3_SECTION_NAMES = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'] as const;
+export type H3Sections = Record<typeof H3_SECTION_NAMES[number], string>;
+
+/** Accept historical headings, but always emit exactly the canonical six fields. */
+export function parseH3Sections(prompt: string): H3Sections | null {
+  const pattern = new RegExp(`^[ \\t]*(?:#{1,3}[ \\t]+)?(${H3_SECTION_NAMES.join('|')})(?=[ \\t:：]|$)[ \\t]*(?::|：)?[ \\t]*(.*)$`, 'gim');
+  const matches = [...prompt.matchAll(pattern)];
+  if (matches.length !== 6 || matches.some((m, i) => m[1]?.toLowerCase() !== H3_SECTION_NAMES[i])) return null;
+  // A preamble cannot silently change reference or temporal semantics.
+  if (prompt.slice(0, matches[0]!.index).trim()) return null;
+  return Object.fromEntries(matches.map((m, i) => [H3_SECTION_NAMES[i], [m[2], prompt.slice(m.index! + m[0].length, matches[i + 1]?.index ?? prompt.length)].filter(Boolean).join('\n').trim()])) as H3Sections;
+}
+
+export function serializeH3Sections(sections: H3Sections): string {
+  const taskTypes = ['keyframe completion', 'reference generation', 'video editing', 'video continuation', 'audio reuse', 'audio reference'];
+  const taskBlock = `\\[(?:${taskTypes.join('|')})(?:\\s*\\+\\s*(?:${taskTypes.join('|')}))*\\]`;
+  const summary = sections.summary.trim().replace(new RegExp(`^(?:${taskBlock}\\s*)+`), (prefix) => {
+    const types = [...new Set([...prefix.matchAll(/\[([^\]]+)\]/g)].flatMap((match) => match[1]!.split('+').map((value) => value.trim())))];
+    return `[${types.join(' + ')}] `;
+  }).trim();
+  return H3_SECTION_NAMES.map((name) => `${name}:\n${name === 'summary' ? summary : sections[name].trim()}`).join('\n\n');
+}
+
+export interface H3PromptAudit {
+  version: 'h3-audit.v1';
+  passed: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export function auditH3Prompt(prompt: string, input: { imageCount: number; audioCount: number; videoCount?: number; durationSeconds: number; performance?: boolean }): H3PromptAudit {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const sections = parseH3Sections(prompt);
+  if (!sections) errors.push('提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀');
+  if (sections) {
+    for (const name of H3_SECTION_NAMES) if (!sections[name]) errors.push(`${name} 不能为空（无内容请明确写 N/A）`);
+    if (!/\[Shot 1\]/.test(sections.detailed_description)) errors.push('detailed_description 缺少 [Shot 1]');
+    for (const [kind, count] of [['Picture', input.imageCount], ['Audio', input.audioCount], ['Video', input.videoCount ?? 0]] as const) {
+      const tags = [...prompt.matchAll(new RegExp(`<${kind} (\\d+)>`, 'g'))].map((m) => Number(m[1]));
+      for (let i = 1; i <= count; i++) if (!tags.includes(i)) errors.push(`缺少实际输入 <${kind} ${i}> 的引用`);
+      for (const n of new Set(tags)) if (n < 1 || n > count) errors.push(`<${kind} ${n}> 没有对应的实际输入`);
+    }
+    const definitions = new Set([...sections.subject_definitions.matchAll(/^\s*<Subject (\d+)>\s+(?:is|are|refers\s+to|represents)\b/gim)].map((m) => m[1]));
+    for (const m of prompt.matchAll(/<Subject (\d+)>/g)) if (!definitions.has(m[1])) errors.push(`<Subject ${m[1]}> 未定义`);
+    for (const id of definitions) if (!sections.detailed_description.includes(`<Subject ${id}>`)) warnings.push(`<Subject ${id}> 未在动作正文中使用，请核实是否多余参考`);
+    let previous = 0;
+    const shots = [...sections.detailed_description.matchAll(/^\s*\[Shot (\d+)\]([^\n]*)/gm)];
+    if (!shots.length) errors.push('镜头段落必须以 [Shot 1] 开头');
+    for (const [index, m] of shots.entries()) {
+      if (Number(m[1]) !== index + 1) errors.push('Shot 编号必须从 1 连续递增，不得重复或跳号');
+      const time = m[2]!.match(/^\s+At (\d{2}):(\d{2}\.\d{3})(?:,|\s)/);
+      if (index === 0) { if (/^\s+At\s+\d/.test(m[2]!)) errors.push('Shot 1 不应附加切镜时间'); continue; }
+      if (!time) { errors.push(`Shot ${m[1]} 缺少 At MM:SS.mmm 切镜时间`); continue; }
+      const t = Number(time[1]) * 60 + Number(time[2]);
+      if (Number(time[2]) >= 60 || t <= previous || t >= input.durationSeconds) errors.push(`Shot ${m[1]} 切镜时间越界或不递增`);
+      previous = t;
+    }
+    if (input.performance) {
+      if (!input.audioCount) errors.push('演唱镜头必须提交原曲音频切片');
+      if (!/<Subject \d+>\s*\(S\d+\)/.test(sections.detailed_description)) errors.push('演唱正文缺少人物与声源绑定');
+      if (!/<d>\[[^\]]+\][\s\S]+?<\/d>/.test(sections.detailed_description)) errors.push('演唱正文缺少原语言歌词');
+      if (!/fully_copy|partially_copy/.test(sections.retention_analysis)) errors.push('原曲演唱需要明确复制音频关系');
+    }
+  }
+  if (/\{\{[^}]*\}\}/.test(prompt)) errors.push('出站提示词残留未解析变量');
+  if (prompt.length > 10_000) errors.push('提示词超过 AutoDL 10000 字符限制');
+  return { version: 'h3-audit.v1', passed: errors.length === 0, errors: [...new Set(errors)], warnings };
+}
+
+export function selectedReferenceAssetIds(ids: string[], selected?: string): string[] {
+  if (!selected) return [...new Set(ids)];
+  if (!ids.includes(selected)) throw new Error('已采纳的候选不在当前结果中，请重新选择');
+  return [selected];
+}

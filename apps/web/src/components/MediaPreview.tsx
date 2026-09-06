@@ -1,5 +1,7 @@
 import { Image, Volume2, Video } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { MediaAsset } from '../types';
+import { refreshAssetAccessUrl } from '../lib/asset-url';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import VideoPlayer from './VideoPlayer';
 
@@ -12,12 +14,44 @@ interface MediaPreviewProps {
   expandable?: boolean;
 }
 
+function AudioPreview({ asset }: { asset: MediaAsset }) {
+  const [source, setSource] = useState(asset.url);
+  const [failed, setFailed] = useState(false);
+  const refreshed = useRef(false);
+  const mounted = useRef(true);
+  const latestSource = useRef(asset.url);
+  useEffect(() => { latestSource.current = asset.url; }, [asset.url]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const refresh = () => {
+    if (latestSource.current && latestSource.current !== source) {
+      setSource(latestSource.current);
+      setFailed(false);
+      return;
+    }
+    if (refreshed.current) { setFailed(true); return; }
+    refreshed.current = true;
+    void refreshAssetAccessUrl(asset.id).then((url) => {
+      if (!mounted.current) return;
+      if (url === source) { setFailed(true); return; }
+      latestSource.current = url;
+      setSource(url);
+    }).catch(() => { if (mounted.current) setFailed(true); });
+  };
+  return <>
+    <audio controls preload="metadata" src={source} aria-label={`${asset.name} 音频预览`} onError={refresh} onLoadedMetadata={() => setFailed(false)} />
+    {failed && <span role="status">音频加载失败，请刷新后重试</span>}
+  </>;
+}
+
 export default function MediaPreview({ asset, compact = false, hoverPreview = false, preserveAspectRatio = false, showLoading = false, expandable = false }: MediaPreviewProps) {
   if (!asset) return <div className="empty-preview">尚未选择素材</div>;
   if (asset.kind === 'audio') {
     return (
       <div className="media-preview sound">
-        {asset.url ? <audio controls preload="metadata" src={asset.url} aria-label={`${asset.name} 音频预览`} /> : <div className="waveform" aria-label="声音波形">{[10, 22, 34, 25, 39, 26, 34, 21, 12].map((height, index) => <i key={index} style={{ height }} />)}</div>}
+        {asset.url ? <AudioPreview key={asset.id} asset={asset} /> : <div className="waveform" aria-label="声音波形">{[10, 22, 34, 25, 39, 26, 34, 21, 12].map((height, index) => <i key={index} style={{ height }} />)}</div>}
         {!compact && <div className="media-filename"><Volume2 size={13} /><span>{asset.name}</span></div>}
       </div>
     );

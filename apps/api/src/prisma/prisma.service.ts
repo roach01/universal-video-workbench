@@ -8,6 +8,7 @@ import { PrismaClient as PostgreSqlPrismaClient } from '../../generated/prisma-p
 import { PrismaClient as SqlitePrismaClient } from '../../generated/prisma-sqlite/index.js';
 import { DomainError } from '../common/domain-error.js';
 import { ServerConfigService } from '../server-config/server-config.service.js';
+import { TransactionQueue } from './transaction-queue.js';
 
 export const toMariaDbAdapterUrl = (databaseUrl: string): string =>
   databaseUrl.startsWith('mysql://') ? `mariadb://${databaseUrl.slice('mysql://'.length)}` : databaseUrl;
@@ -18,6 +19,8 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   private signature = '';
   private issue: string | null = null;
   private connecting: Promise<boolean> | null = null;
+  private readonly transactions = new TransactionQueue();
+  private sqlite = false;
 
   constructor(private readonly serverConfig: ServerConfigService) {}
 
@@ -90,7 +93,14 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get agentPlanApproval(): PrismaClient['agentPlanApproval'] { return this.requireClient().agentPlanApproval; }
   get agentPlanCommit(): PrismaClient['agentPlanCommit'] { return this.requireClient().agentPlanCommit; }
   get auditLog(): PrismaClient['auditLog'] { return this.requireClient().auditLog; }
-  get $transaction(): PrismaClient['$transaction'] { return this.requireClient().$transaction.bind(this.requireClient()) as PrismaClient['$transaction']; }
+  get $transaction(): PrismaClient['$transaction'] {
+    const client = this.requireClient();
+    const execute = client.$transaction.bind(client);
+    if (!this.sqlite) return execute as PrismaClient['$transaction'];
+    return ((work: unknown, options?: unknown) => typeof work === 'function'
+      ? this.transactions.run(() => execute(work as never, options as never))
+      : execute(work as never, options as never)) as PrismaClient['$transaction'];
+  }
 
   private async refreshInternal(): Promise<boolean> {
     await this.serverConfig.load();
@@ -113,6 +123,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
       }
       await this.disconnect();
       this.client = next;
+      this.sqlite = config.database.kind === 'sqlite';
       this.signature = signature;
       this.issue = null;
       this.serverConfig.markReady();
@@ -128,7 +139,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   private createClient(database: ServerDatabaseConfig): PrismaClient {
     const url = this.serverConfig.databaseUrl(database);
     if (database.kind === 'sqlite') {
-      return new SqlitePrismaClient({ adapter: new PrismaBetterSqlite3({ url }) }) as unknown as PrismaClient;
+      return new SqlitePrismaClient({ adapter: new PrismaBetterSqlite3({ url }), transactionOptions: { maxWait: 30_000, timeout: 30_000 } }) as unknown as PrismaClient;
     }
     if (database.kind === 'postgresql') {
       return new PostgreSqlPrismaClient({ adapter: new PrismaPg(url) }) as unknown as PrismaClient;

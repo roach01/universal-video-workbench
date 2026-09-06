@@ -264,6 +264,31 @@ export class AgentSessionStore {
     return events.map((event) => ({ seq: event.seq, type: event.type as AgentEventType, payload: event.payload, createdAt: event.createdAt.toISOString() }));
   }
 
+  async restoreDiscoveredAssetIds(userId: string, sessionId: string): Promise<Set<string>> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    const ids = new Set<string>();
+    let after = 0;
+    while (true) {
+      const events = await this.prisma.agentEvent.findMany({
+        where: { sessionId, type: { in: ['assets.discovered', 'agent.started'] }, seq: { gt: after } },
+        orderBy: { seq: 'asc' }, take: 200, select: { seq: true, type: true, payload: true },
+      });
+      for (const event of events) {
+        const payload = event.payload as { assetIds?: unknown; role?: unknown; input?: { availableAssetIds?: unknown } } | null;
+        // Earlier sessions already recorded each specialist's authorized IDs.
+        // Recover only that structured list, never IDs mentioned in prose.
+        const values = event.type === 'assets.discovered' ? payload?.assetIds : payload?.role === 'subagent' ? payload.input?.availableAssetIds : undefined;
+        if (Array.isArray(values)) for (const id of values) if (typeof id === 'string' && /^[\w-]{1,128}$/u.test(id)) ids.add(id);
+      }
+      if (events.length < 200) break;
+      after = events.at(-1)!.seq;
+    }
+    // These IDs remain candidates: contextSnapshot rechecks current ownership,
+    // READY status and deletion before exposing facts or granting any tool read.
+    return ids;
+  }
+
   async listWorkflowEvents(userId: string, sessionId: string): Promise<AgentEventDto[]> {
     const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true } });
     if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
@@ -280,6 +305,34 @@ export class AgentSessionStore {
       payload: event.payload,
       createdAt: event.createdAt.toISOString(),
     }));
+  }
+
+  async latestLyricsLookupEvidence(userId: string, sessionId: string): Promise<Prisma.JsonValue | null> {
+    const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { id: true } });
+    if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    let before: number | undefined;
+    for (;;) {
+      const events = await this.prisma.agentEvent.findMany({
+        where: { sessionId, type: { in: ['tool.completed', 'agent.message'] }, ...(before === undefined ? {} : { seq: { lt: before } }) },
+        orderBy: { seq: 'desc' }, select: { seq: true, type: true, payload: true }, take: 100,
+      });
+      for (const event of events) {
+        const payload = event.payload as Record<string, unknown> | null;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) continue;
+        // Do not restore a prior song's checkpoint across an explicit replacement.
+        if (event.type === 'agent.message' && payload.role === 'user' && typeof payload.text === 'string'
+          && payload.text.split(/[。；;\n，,]/u).some(clause => !/^\s*(?:不要|无需|勿|不改|保留|沿用)/u.test(clause)
+            && /(?:更换|替换|改用|换成|改成|换为|改为).{0,24}(?:原曲|歌曲|母版|音频|《)|(?:原曲|歌曲|母版|音频).{0,24}(?:更换|替换|改用|换成|改成|换为|改为)/u.test(clause))) return null;
+        const result = payload.result as Record<string, unknown> | null;
+        if (event.type === 'tool.completed' && payload.name === 'lyrics.lookup' && result
+          && ['found', 'not_found', 'plain_only', 'instrumental'].includes(String(result.status))) {
+          return { ...result, restoredFromHistory: true, sourceEventSeq: event.seq, lyricsTextAvailable: false,
+            evidenceLimit: '恢复的是已完成检索的元数据摘要，未恢复歌词正文；候选与当前母版的同步、节拍和口型仍未验证。' } as Prisma.JsonValue;
+        }
+      }
+      if (events.length < 100) return null;
+      before = events[events.length - 1]!.seq;
+    }
   }
 
   async latestContextUsage(
@@ -305,12 +358,12 @@ export class AgentSessionStore {
     return null;
   }
 
-  async inspectCanvas(userId: string, sessionId: string): Promise<{ revision: number; graph: CanvasGraph }> {
+  async inspectCanvas(userId: string, sessionId: string): Promise<{ canvasId: string; revision: number; graph: CanvasGraph }> {
     const session = await this.prisma.agentSession.findFirst({ where: { id: sessionId, userId }, select: { canvasId: true } });
     if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
     const canvas = await this.prisma.canvas.findUnique({ where: { id: session.canvasId }, select: { revision: true, graph: true } });
     if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
-    return { revision: canvas.revision, graph: canvasGraphSchema.parse(canvas.graph) };
+    return { canvasId: session.canvasId, revision: canvas.revision, graph: canvasGraphSchema.parse(canvas.graph) };
   }
 
   async inspectProductionCompilation(binding: AgentToolBinding): Promise<ProductionCompilationContext> {
@@ -862,6 +915,10 @@ export class AgentSessionStore {
         });
       });
     }
+    await this.prisma.agentRoleAssignment.updateMany({
+      where: { status: { in: ['PENDING', 'RUNNING'] }, session: { status: { in: ['STOPPED', 'FAILED', 'SUCCEEDED'] } } },
+      data: { status: 'INTERRUPTED', errorCode: 'SESSION_ENDED', errorMessage: '所属会话已结束，专业任务没有返回可保存结果', finishedAt: new Date() },
+    });
     return sessions.length;
   }
 

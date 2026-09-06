@@ -30,8 +30,9 @@ export function duplicateConnectedEdges(edges: Edge[], originalNodeId: string, d
   return edges.flatMap((edge) => {
     if (edge.source !== originalNodeId && edge.target !== originalNodeId) return [];
     sequence += 1;
+    const { stableKey: _managedKey, ...copy } = edge as Edge & { stableKey?: string };
     return [{
-      ...edge,
+      ...copy,
       id: `e-${duplicateNodeId}-${sequence}`,
       source: edge.source === originalNodeId ? duplicateNodeId : edge.source,
       target: edge.target === originalNodeId ? duplicateNodeId : edge.target,
@@ -92,6 +93,9 @@ export function pasteCanvasSelection(clipboard: CanvasClipboard, createId: () =>
       return value;
     };
     const config = { ...copy.data.config };
+    if (config.videoFrame && typeof config.videoFrame === 'object' && 'sourceNodeId' in config.videoFrame && typeof config.videoFrame.sourceNodeId === 'string') {
+      config.videoFrame = { ...config.videoFrame, sourceNodeId: idMap.get(config.videoFrame.sourceNodeId) ?? config.videoFrame.sourceNodeId };
+    }
     for (const key of ['text', 'prompt', 'input']) if (key in config) config[key] = remapTokenString(config[key]);
     if (config.content && typeof config.content === 'object') {
       const content = { ...(config.content as Record<string, unknown>) };
@@ -112,12 +116,14 @@ export function pasteCanvasSelection(clipboard: CanvasClipboard, createId: () =>
         jsonContent: remapTokenValue(artifact.jsonContent),
       })),
     } : undefined;
-    return { ...copy, data: { ...copy.data, config, ...(resultSnapshot ? { resultSnapshot } : {}) } };
+    const { stableKey: _managedKey, productionSource: _productionSource, ...copiedData } = copy.data;
+    return { ...copy, data: { ...copiedData, config, ...(resultSnapshot ? { resultSnapshot } : {}) } };
   });
   const edges = cloneDeep(clipboard.edges).map((edge, index) => {
+    const { stableKey: _managedKey, ...copy } = edge as Edge & { stableKey?: string };
     const source = idMap.get(edge.source) ?? edge.source;
     const target = idMap.get(edge.target) ?? edge.target;
-    return { ...edge, id: `e-${source}-${target}-${index + 1}`, source, target, selected: false };
+    return { ...copy, id: `e-${source}-${target}-${index + 1}`, source, target, selected: false };
   });
   return { nodes, edges };
 }

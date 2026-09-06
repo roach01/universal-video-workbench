@@ -220,7 +220,7 @@ describe('production context compilation', () => {
     expect(prompt).not.toContain('组级摄像机');
   });
 
-  it('uses a unique upstream location for H3 video and embeds constraints inside its six sections', () => {
+  it('resolves upstream context as metadata without rewriting the final H3 sections', () => {
     const multiLocationScene = sceneProductionContextSchema.parse({
       locations: [
         { id: 'overpass', name: '雨夜高架', location: '湿润高架桥下', geo: '道路向右延伸', lighting: '冷青路灯', axis: '车辆向右', ambience: '雨声', characterIds: [] },
@@ -275,15 +275,15 @@ describe('production context compilation', () => {
     const compiled = compileCanvasProductionContext({ graph, project, scene: multiLocationScene }).nodes.video!;
     expect(compiled.effective.location?.id).toBe('garage');
     expect(compiled.prompt.startsWith('subject_definitions:')).toBe(true);
-    expect(compiled.prompt).toContain('Selected location: 地下车库 — 地下车库深处通道');
-    expect(compiled.prompt).toContain('Start directly in the selected location and initial action state');
+    expect(compiled.prompt).toBe(authored);
+    expect(compiled.prompt).not.toContain('地下车库深处通道');
     expect(compiled.prompt).toContain('[Shot 2] At 00:04.000');
     expect(compiled.prompt).not.toContain('Use one continuous shot');
     expect(compiled.prompt).not.toContain('地点条目：雨夜高架');
     expect(compiled.prompt).not.toMatch(/^视觉风格：/);
   });
 
-  it('moves an unbound master song to post-production for an AutoDL model without audio input', () => {
+  it('preserves authored audio intent for the final input auditor instead of silently rewriting it', () => {
     const musicProject = projectProductionContextSchema.parse({
       ...project,
       audioBaseline: '用户后续导入《哥只是个传说》发行版原曲作为唯一背景音乐，不生成替代歌曲。',
@@ -326,9 +326,8 @@ describe('production context compilation', () => {
 
     const prompt = compileCanvasProductionContext({ graph, project: musicProject, scene }).nodes.video!.prompt;
     expect(prompt).not.toContain('哥只是个传说');
-    expect(prompt).not.toContain('Continue the exact user-specified original track');
-    expect(prompt).toContain('master music will be added in post-production');
-    expect(prompt).toContain('do not generate music or singing');
+    expect(prompt).toContain('Continue the exact user-specified original track');
+    expect(prompt).not.toContain('Inherited sound constraints');
   });
 });
 

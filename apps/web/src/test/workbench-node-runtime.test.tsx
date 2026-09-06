@@ -4,6 +4,7 @@ import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkbenchNode from '../components/WorkbenchNode';
 import VideoPlayer from '../components/VideoPlayer';
+import MediaPreview from '../components/MediaPreview';
 
 const assetUrlMocks = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock('../lib/asset-url', () => ({ refreshAssetAccessUrl: assetUrlMocks.refresh }));
@@ -30,6 +31,32 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it.each(['accepted', 'rejected'])('does not apply an old %s review to a new candidate', (status) => {
+    const data = { name: '试拍', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image', config: {}, summary: 'generate.image',
+      mediaReview: { status, assetId: 'old-candidate', note: '旧图审核' },
+      runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'result', kind: 'IMAGE', assetId: 'new-candidate', name: '新候选', url: '/new.png' }] },
+    };
+    renderNode(data);
+    expect(screen.getByText('待初审')).toBeVisible();
+    expect(screen.queryByText('审片通过')).not.toBeInTheDocument();
+    expect(screen.queryByText('需修复')).not.toBeInTheDocument();
+  });
+  it('refreshes failed audio URLs once without restarting playback when asset URLs rotate', async () => {
+    const asset = { id: 'master-audio', kind: 'audio' as const, name: '原曲', meta: 'audio/mpeg', url: '/expired', sourceType: 'UPLOAD' as const, folderId: null, mimeType: 'audio/mpeg', size: '1000' };
+    assetUrlMocks.refresh.mockResolvedValueOnce('/renewed');
+    const view = render(<MediaPreview asset={asset} />);
+    const player = screen.getByLabelText('原曲 音频预览');
+    fireEvent.error(player);
+    await waitFor(() => expect(player).toHaveAttribute('src', '/renewed'));
+    view.rerender(<MediaPreview asset={{ ...asset, url: '/rotated' }} />);
+    expect(player).toHaveAttribute('src', '/renewed');
+    fireEvent.error(player);
+    expect(player).toHaveAttribute('src', '/rotated');
+    fireEvent.error(player);
+    expect(screen.getByText('音频加载失败，请刷新后重试')).toBeVisible();
+    expect(assetUrlMocks.refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the active video source stable when only its signed URL rotates', () => {
     const { container, rerender } = render(<VideoPlayer src="https://r2.example/first.mp4" resourceKey="asset-1" title="成片" />);
     const initialPlayer = container.querySelector('.video-player-shell');
@@ -211,18 +238,19 @@ describe('WorkbenchNode runtime result', () => {
       config: {
         prompt: '{{node:source-node}} 西装定妆照',
         content: { html: '<p></p>', template: '{{node:source-node}} 西装定妆照', mentions: ['source-node'] },
-        size: '1:1', resolution: '1k', imageAssetIds: [],
+        size: '1:1', resolution: '1k', generationCount: 4, imageAssetIds: [],
       },
       mentionNames: { 'source-node': '人物参考' },
       summary: 'generate.image',
       runtime: {
         status: 'RUNNING', input: { prompt: '{"kind":"assets","assetIds":["private-id"]} 西装定妆照' }, output: null,
-        errorCategory: null, errorMessage: null, diagnostic: null, artifacts: [],
+        errorCategory: null, errorMessage: null, diagnostic: null, mediaProgress: { completed: 0, requested: 4, remaining: 4 }, artifacts: [],
       },
     });
 
-    expect(screen.getByText('运行中…')).toBeInTheDocument();
-    expect(screen.getByText('1:1 · 1k · 1 抽')).toBeInTheDocument();
+    expect(screen.getByText('运行中 · 0 / 4')).toBeInTheDocument();
+    expect(screen.getByLabelText('生成进度 0 / 4')).toBeInTheDocument();
+    expect(screen.getByText('1:1 · 1k · 4 抽')).toBeInTheDocument();
     expect(screen.queryByText('@人物参考')).not.toBeInTheDocument();
     expect(screen.queryByText('西装定妆照')).not.toBeInTheDocument();
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
@@ -238,7 +266,7 @@ describe('WorkbenchNode runtime result', () => {
       },
     });
 
-    expect(screen.getByText('等待中…')).toBeInTheDocument();
+    expect(screen.getByText('等待中 · 0 / 1')).toBeInTheDocument();
     expect(screen.queryByText('生成失败')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
   });
@@ -385,8 +413,8 @@ describe('WorkbenchNode runtime result', () => {
     });
 
     expect(container.querySelector('video.video-player')).toBeInTheDocument();
-    expect(screen.getByText('部分完成')).toBeInTheDocument();
-    expect(screen.getByText('部分完成').closest('[title]')).toHaveAttribute('title', '第二抽状态查询失败');
+    expect(screen.getByText(/已完成 1 \/ 2/)).toBeInTheDocument();
+    expect(screen.getByText(/已完成 1 \/ 2/).closest('[title]')).toHaveAttribute('title', '第二抽状态查询失败');
   });
 
   it('shows the concrete failure reason on the failed node', () => {
