@@ -25,7 +25,7 @@ it('shows the complete edit order, latest retained originals and unwritten slots
   expect(screen.getByRole('button', { name: '查看 S001 分镜' })).toBeVisible();
   expect(screen.getByText('待复核的原稿仍然可见')).toBeVisible();
   expect(screen.queryByText('旧版本')).not.toBeInTheDocument();
-  expect(screen.getByText('文本评审通过')).toBeVisible();
+  expect(screen.getByText('已采纳 · 文本评审通过')).toBeVisible();
   expect(screen.getByText('5s')).toBeVisible();
   expect(screen.getAllByText('2s')).toHaveLength(3);
   expect(screen.getByText('≥5s · 待规划')).toBeVisible();
@@ -33,4 +33,11 @@ it('shows the complete edit order, latest retained originals and unwritten slots
   expect(apiJson).toHaveBeenCalledWith('agent-sessions/session-1/artifacts', expect.objectContaining({ signal: expect.any(AbortSignal) }));
   fireEvent.click(screen.getByRole('button', { name: '关闭全部分镜' }));
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('shows accepted artifacts without requiring an optional text review', async () => {
+  vi.mocked(apiJson).mockImplementation(async path => path.endsWith('/reviews') ? [] : artifacts);
+  render(<ProductionShotLibrary sessionId="session-1" reviewVerdicts={{}} onClose={vi.fn()} />);
+  expect(await screen.findByText('已采纳')).toBeVisible();
+  expect(screen.queryByText(/待评审|未通过独立评审/)).not.toBeInTheDocument();
 });

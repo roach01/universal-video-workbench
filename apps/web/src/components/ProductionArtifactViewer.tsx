@@ -6,6 +6,15 @@ import { apiJson } from '../lib/api';
 
 const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(3))}s`;
 const range = (value: { startMs: number; endMs: number }) => `${seconds(value.startMs)}–${seconds(value.endMs)}`;
+export function productionArtifactStatusLabel(artifact?: ProductionArtifactV1, verdict?: string) {
+  if (!artifact) return '待编写';
+  if (artifact.status === 'INVALIDATED') return '待复核 · 原稿保留';
+  const state = artifact.status === 'ACCEPTED' ? '已采纳' : '草稿';
+  const review = verdict === 'PASS' ? '文本评审通过'
+    : verdict === 'PASS_WITH_WARNINGS' ? '文本评审通过 · 有提醒'
+      : verdict === 'CHANGES_REQUIRED' ? '文本评审要求修订' : '';
+  return review ? `${state} · ${review}` : state;
+}
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return <section><h3>{title}</h3>{children}</section>;
 }
@@ -79,7 +88,7 @@ export default function ProductionArtifactViewer({ sessionId, artifactId, title,
     return () => controller.abort();
   }, [sessionId, artifactId, attempt]);
   return createPortal(<dialog ref={dialog} className="production-artifact-dialog" aria-labelledby="production-artifact-title" onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="production-artifact-sheet"><header><div><h2 id="production-artifact-title">{title}</h2><small>{artifact ? `v${artifact.artifactVersion} · ${{ ACCEPTED: '已采纳', DRAFT: '草案', INVALIDATED: '已失效' }[artifact.status] ?? artifact.status} · ${reviewVerdict === 'CHANGES_REQUIRED' ? '评审要求修订' : reviewVerdict === 'PASS' ? '当前版本评审通过' : '当前版本未通过独立评审'}` : '正在读取完整正文'}</small></div><button type="button" className="icon-button" aria-label="关闭制片产物" onClick={onClose}><X size={17} /></button></header>
+    <div className="production-artifact-sheet"><header><div><h2 id="production-artifact-title">{title}</h2><small>{artifact ? `v${artifact.artifactVersion} · ${productionArtifactStatusLabel(artifact, reviewVerdict)}` : '正在读取完整正文'}</small></div><button type="button" className="icon-button" aria-label="关闭制片产物" onClick={onClose}><X size={17} /></button></header>
       <div className="production-artifact-body">{error ? <div role="alert"><p>{error}</p><button type="button" className="button secondary" onClick={() => setAttempt(value => value + 1)}>重新加载</button></div> : artifact ? <><ProductionArtifactContent artifact={artifact} /><details className="production-artifact-raw"><summary>完整结构化原文</summary><pre>{JSON.stringify(artifact, null, 2)}</pre></details></> : <p role="status">加载中…</p>}</div>
     </div>
   </dialog>, document.body);

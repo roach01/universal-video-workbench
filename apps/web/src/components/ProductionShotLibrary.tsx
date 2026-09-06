@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ProductionArtifactV1, ReviewReport } from '@uvb/contracts';
 import { apiJson } from '../lib/api';
-import { ProductionArtifactContent } from './ProductionArtifactViewer';
+import { ProductionArtifactContent, productionArtifactStatusLabel as statusLabel } from './ProductionArtifactViewer';
 
 export function productionShotRows(artifacts: ProductionArtifactV1[]) {
   const latest = new Map<string, ProductionArtifactV1>();
@@ -17,9 +17,6 @@ export function productionShotRows(artifacts: ProductionArtifactV1[]) {
   return slots.map(slot => ({ ...slot, artifact: latest.get(slot.id) }));
 }
 
-const statusLabel = (artifact?: ProductionArtifactV1, verdict?: string) => !artifact ? '待编写'
-  : artifact.status === 'INVALIDATED' ? '待复核 · 原稿保留'
-    : artifact.status === 'DRAFT' ? '草稿' : verdict === 'PASS' ? '文本评审通过' : '已登记 · 待评审';
 const seconds = (ms: number) => `${Number((ms / 1000).toFixed(3))}s`;
 
 export default function ProductionShotLibrary({ sessionId, reviewVerdicts, onClose }: { sessionId: string; reviewVerdicts: Record<string, string | undefined>; onClose: () => void }) {

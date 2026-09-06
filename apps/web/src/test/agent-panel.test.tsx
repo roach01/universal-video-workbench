@@ -1030,7 +1030,7 @@ describe('AgentPanel', () => {
     expect(plan).toHaveTextContent('生成提示词必需完成');
     expect(within(screen.getByLabelText('制片产物与评审')).getByText('剧本')).toBeInTheDocument();
     expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent(pilot ? '镜头1全曲5s变更9风险纯新增' : '镜头1时长5s变更9风险纯新增');
-    if (pilot) { expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('试拍预览'); expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('完整 MV 尚未完成'); }
+    if (pilot) { expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('本批节点预览'); expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('完整 MV 尚未完成'); }
     expect(screen.getByLabelText('镜头时长覆盖')).toHaveTextContent('15s');
     expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('已原子写入 revision 1');
   });

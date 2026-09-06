@@ -67,8 +67,8 @@ export default function ProductionPlanPanel({ state, sessionId }: { state: Produ
         <div className="agent-production-evidence">{shotArtifacts.map(artifactBadge)}</div>
       </details>}
       {summary && <div className="agent-production-preview" aria-label="编译预览摘要">
-        <div><span>{summary.referenceOnly ? '参考图预览' : summary.pilotShotIds ? '试拍预览' : '确定性预览'}</span><code>{state.preview!.receipt.compileHash.slice(0, 10)}</code></div>
-        {summary.pilotShotIds && <small>{summary.referenceOnly ? '准备参考图' : '仅试拍'} {summary.pilotShotIds.join('、')}，完整 MV 尚未完成</small>}
+        <div><span>{summary.referenceOnly ? '参考图预览' : summary.pilotShotIds ? '本批节点预览' : '全片节点预览'}</span><code>{state.preview!.receipt.compileHash.slice(0, 10)}</code></div>
+        {summary.pilotShotIds && <small>{summary.referenceOnly ? '准备参考图' : '本批镜头'} {summary.pilotShotIds.join('、')}，完整 MV 尚未完成</small>}
         {summary.timeline.length > 0 && <div className="agent-production-timeline" aria-label="镜头时长覆盖">
           {summary.timeline.map((shot, index) => <span key={shot.shotId} style={{ flexGrow: shot.editDurationMs }} title={`${shot.shotId} · 成片 ${shot.editDurationMs / 1_000}s · 生成 ${shot.generationDurationMs / 1_000}s · 取用 ${shot.sourceStartMs / 1_000}-${shot.sourceEndMs / 1_000}s`}><b>{index + 1}</b><small>{Number((shot.editDurationMs / 1_000).toFixed(1))}s / 母片 {Number((shot.generationDurationMs / 1_000).toFixed(1))}s</small></span>)}
         </div>}
