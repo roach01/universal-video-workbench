@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ImagePromptPackageV1 } from '@uvb/contracts';
+import { canvasGraphSchema, type ImagePromptPackageV1 } from '@uvb/contracts';
 import {
   canonicalSpecialistArtifactKey,
   ProductionPlanRepository,
@@ -59,7 +59,107 @@ function transactionHarness(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function lifecycleHarness() {
+  const original = { id: 'accepted-story', sessionId: 'session-1', originPlanId: 'plan-1', artifactKey: 'story:main', kind: 'STORY',
+    schemaVersion: 'story-plan.v1', artifactVersion: 1, status: 'ACCEPTED', content: story, contentHash: hashProductionValue(story),
+    authorRole: 'STORY_EDITOR', authorThreadId: 'original-author', assignmentId: 'original-assignment', basedOn: [],
+    createdAt: now, acceptedAt: now, invalidatedAt: null, invalidationReason: null };
+  const records: Array<Record<string, any>> = [{ ...original }, { ...original, id: 'dependent-shot', artifactKey: 'shot:one', kind: 'SHOT_PLAN',
+    contentHash: sha('b'), basedOn: [{ artifactId: original.id, contentHash: original.contentHash }] }];
+  const matches = (record: Record<string, any>, where: Record<string, any>) => Object.entries(where).every(([key, condition]) => {
+    if (condition && typeof condition === 'object') {
+      const filter = condition as { in?: unknown[]; not?: unknown };
+      return (!filter.in || filter.in.includes(record[key])) && (filter.not === undefined || record[key] !== filter.not);
+    }
+    return record[key] === condition;
+  });
+  const transaction = transactionHarness();
+  transaction.agentProductionPlan.findFirst.mockResolvedValue({ id: 'plan-1' });
+  transaction.agentArtifact.findMany.mockImplementation(({ where }) => Promise.resolve(records.filter(record => matches(record, where)).map(record => ({ ...record }))));
+  transaction.agentArtifact.findFirst.mockImplementation(({ where }) => Promise.resolve(records.filter(record => matches(record, where)).sort((a, b) => b.artifactVersion - a.artifactVersion).map(record => ({ ...record }))[0] ?? null));
+  transaction.agentArtifact.create.mockImplementation(({ data }) => {
+    const record = { ...data, createdAt: now, acceptedAt: null, invalidatedAt: null, invalidationReason: null }; records.push(record); return Promise.resolve({ ...record });
+  });
+  transaction.agentArtifact.update.mockImplementation(({ where, data }) => {
+    const record = records.find(item => matches(item, where))!; Object.assign(record, data); return Promise.resolve({ ...record });
+  });
+  transaction.agentArtifact.updateMany.mockImplementation(({ where, data }) => {
+    const targets = records.filter(record => matches(record, where)); targets.forEach(record => Object.assign(record, data)); return Promise.resolve({ count: targets.length });
+  });
+  const repository = new ProductionPlanRepository({ $transaction: vi.fn(callback => callback(transaction)) } as never);
+  const draft = (content = { ...story, ending: '林带着空箱离开' }, basedOn: Array<{ artifactId: string; contentHash: string }> = []) => repository.createArtifact('user-1', 'session-1', {
+    originPlanId: 'plan-1', artifactKey: 'story:main', kind: 'STORY', authorRole: 'DIRECTOR', authorThreadId: 'director-1', basedOn, content,
+  });
+  return { repository, transaction, records, original, draft };
+}
+
 describe('ProductionPlanRepository', () => {
+  it('projects all edit slots in the acceptance transaction and streams the non-executable nodes', async () => {
+    const { repository, records, transaction } = lifecycleHarness();
+    records.splice(0);
+    const edit = { schemaVersion: 'edit-plan.v1', totalDurationMs: 12000, timebase: { unit: 'MILLISECOND', ticksPerSecond: 1000 },
+      beats: [{ id: 'b1', range: { startMs: 0, endMs: 12000 }, narrativePurpose: '建立人物行动', emotionalIntensity: 0.5, informationDensity: 0.5, audioEvents: [] }],
+      shots: [0, 1].map(index => ({ shotId: `S0${index + 1}`, range: { startMs: index * 6000, endMs: (index + 1) * 6000 }, beatIds: ['b1'], entryReason: '人物走近', exitReason: '人物转向', transitionIntent: '', durationReason: '完整动作' })),
+      energyCurveNotes: '情绪渐进', masterMusicPolicy: 'ADD_IN_POST', rhythmNotes: '按动作剪辑' };
+    const plan = { schemaVersion: 'production-plan.v1', id: 'plan-1', revision: 1, sessionId: 'session-1', projectId: 'project-1', canvasId: 'canvas-1', state: 'ANALYZING', request, baseline,
+      routing: { ...routing, reasonCodes: ['MUSIC_VIDEO_WORKFLOW'] }, artifacts: { storyId: null, editPlanId: null, assetBibleId: null, shotPlanIds: [], promptPackageIds: [] }, approvalIds: [], reviewIds: [], issueDispositions: [] };
+    transaction.agentProductionPlan.findFirst.mockResolvedValue({ ...plan, planHash: hashProductionValue(plan), artifactRefs: plan.artifacts });
+    const canvas = { id: 'canvas-1', revision: 0, graph: canvasGraphSchema.parse({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }), productionContext: {} };
+    const canvasDelegate = { findUnique: vi.fn().mockImplementation(async () => ({ ...canvas })), updateMany: vi.fn().mockImplementation(async ({ data }) => { canvas.graph = data.graph; canvas.revision++; return { count: 1 }; }) };
+    const canvasVersion = { create: vi.fn().mockResolvedValue({}) };
+    Object.assign(transaction, { canvas: canvasDelegate, canvasVersion, agentOperation: { create: vi.fn().mockResolvedValue({}) } });
+    const create = () => repository.createArtifact('user-1', 'session-1', { originPlanId: 'plan-1', artifactKey: 'edit-plan:main', kind: 'EDIT_PLAN', authorRole: 'DIRECTOR', authorThreadId: 'director-1', basedOn: [], content: edit });
+    const candidate = await create();
+    expect(canvas.graph.nodes).toHaveLength(0);
+    await repository.acceptArtifact('user-1', 'session-1', candidate.id, 'director-1');
+    expect(canvas.revision).toBe(1);
+    expect(canvas.graph.nodes).toHaveLength(2);
+    for (const node of canvas.graph.nodes) expect(node).toMatchObject({ disabled: true, type: 'generate.video', config: { prompt: '', productionReadiness: { status: 'PLANNED' } } });
+    expect(canvasVersion.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ canvasId: 'canvas-1', version: 1 }) }));
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'canvas.operations', payload: expect.objectContaining({ revision: 1, operations: expect.arrayContaining([expect.objectContaining({ type: 'node.add' })]) }) }) }));
+    const identical = await create();
+    await repository.acceptArtifact('user-1', 'session-1', identical.id, 'director-1');
+    expect(canvasDelegate.updateMany).toHaveBeenCalledTimes(1);
+  });
+  it('keeps accepted work and all dependents usable while a replacement is only a draft', async () => {
+    const { draft, records, original } = lifecycleHarness();
+    const candidate = await draft();
+    expect(records.find(record => record.id === original.id)?.status).toBe('ACCEPTED');
+    expect(records.find(record => record.id === 'dependent-shot')?.status).toBe('ACCEPTED');
+    expect(candidate.status).toBe('DRAFT');
+    const revision = await draft({ ...story, ending: '林将空箱放下' });
+    expect(records.find(record => record.id === candidate.id)?.status).toBe('INVALIDATED');
+    expect(records.find(record => record.id === original.id)?.status).toBe('ACCEPTED');
+    expect(revision.status).toBe('DRAFT');
+  });
+
+  it('replaces the accepted baseline and invalidates dependents only on explicit acceptance', async () => {
+    const { draft, repository, records, original } = lifecycleHarness();
+    const candidate = await draft();
+    await expect(repository.acceptArtifact('user-1', 'session-1', candidate.id, 'director-1')).resolves.toMatchObject({ id: candidate.id, status: 'ACCEPTED' });
+    expect(records.find(record => record.id === original.id)).toMatchObject({ status: 'INVALIDATED', invalidationReason: 'SUPERSEDED_BY_NEW_VERSION' });
+    expect(records.find(record => record.id === 'dependent-shot')).toMatchObject({ status: 'INVALIDATED', invalidationReason: 'UPSTREAM_SUPERSEDED' });
+    await expect(repository.acceptArtifact('user-1', 'session-1', candidate.id, 'director-1')).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_NOT_DRAFT' });
+  });
+
+  it('retains the accepted canonical ID and direct dependencies for identical content', async () => {
+    const { draft, repository, records, original, transaction } = lifecycleHarness();
+    const candidate = await draft(story);
+    await expect(repository.acceptArtifact('user-1', 'session-1', candidate.id, 'director-1')).resolves.toMatchObject({ id: original.id, status: 'ACCEPTED', contentHash: original.contentHash });
+    expect(records.find(record => record.id === 'dependent-shot')).toMatchObject({ status: 'ACCEPTED', basedOn: [{ artifactId: original.id, contentHash: original.contentHash }] });
+    expect(records.find(record => record.id === candidate.id)).toMatchObject({ status: 'INVALIDATED', invalidationReason: 'IDENTICAL_ACCEPTED_CONTENT' });
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'production.artifact.revalidated', payload: expect.objectContaining({ artifactId: original.id, sourceArtifactId: candidate.id }) }) }));
+  });
+
+  it('rechecks dependencies before accepting a draft and leaves the baseline intact on failure', async () => {
+    const { draft, repository, records, original } = lifecycleHarness();
+    const candidate = await draft(undefined, [{ artifactId: 'dependent-shot', contentHash: sha('b') }]);
+    records.find(record => record.id === 'dependent-shot')!.status = 'INVALIDATED';
+    await expect(repository.acceptArtifact('user-1', 'session-1', candidate.id, 'director-1')).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_DEPENDENCY_STALE' });
+    expect(records.find(record => record.id === original.id)?.status).toBe('ACCEPTED');
+    expect(records.find(record => record.id === candidate.id)?.status).toBe('DRAFT');
+  });
+
   it.each(['shared-scene', 'shot-keyframe', 'referenced-shot'] as const)('records actual image dependencies without coupling shared scenes to shot batches: %s', async mode => {
     const content: ImagePromptPackageV1 = {
       schemaVersion: 'prompt-package.image.v1', mediaType: 'IMAGE', shotId: mode === 'shot-keyframe' ? 'S06' : null,
@@ -122,17 +222,14 @@ describe('ProductionPlanRepository', () => {
     const result = new ProductionPlanRepository(prisma as never).ingestAssignmentOutput('user-1', 'session-1', 'assignment-1', 'author', {
       artifacts: [{ content: image('asset:location:hall') }, { content: image('asset:location:work') }],
     });
-    if (live) {
-      await expect(result).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_DEPENDENCY_STALE' });
-    } else {
-      const saved = await result;
-      expect(saved.artifacts).toHaveLength(2);
-      for (const artifact of saved.artifacts) {
-        expect(artifact.basedOn).toEqual([{ artifactId: 'story', contentHash: sha('a') }]);
-        expect(records.find(record => record.id === artifact.id)?.status).toBe('DRAFT');
-      }
-      expect(records.find(record => record.id === 'peer')?.status).toBe('INVALIDATED');
+    const saved = await result;
+    expect(saved.artifacts).toHaveLength(2);
+    for (const artifact of saved.artifacts) {
+      expect(artifact.basedOn).toEqual([{ artifactId: 'story', contentHash: sha('a') }, ...(live ? [{ artifactId: 'peer', contentHash: sha('d') }] : [])]);
+      expect(records.find(record => record.id === artifact.id)?.status).toBe('DRAFT');
     }
+    expect(records.find(record => record.id === 'peer')?.status).toBe('ACCEPTED');
+    expect(records.find(record => record.id === 'old-hall')?.status).toBe('ACCEPTED');
   });
 
   it.each(['valid', 'unassigned', 'newer', 'directive', 'changed', 'duplicate', 'stale-input'] as const)('atomically revalidates original content with fresh authorship and dependencies: %s', async mode => {

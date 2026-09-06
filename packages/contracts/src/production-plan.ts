@@ -180,6 +180,8 @@ export const assetBibleV1Schema = z.object({
   costumes: z.array(z.object({
     id: productionIdSchema,
     continuityKey: continuityKeySchema,
+    name: z.string().trim().min(1).max(120).optional(),
+    eraLabel: z.string().trim().min(1).max(80).optional(),
     characterId: productionIdSchema,
     sceneIds: z.array(productionIdSchema).min(1).max(48),
     description: productionShortTextSchema,

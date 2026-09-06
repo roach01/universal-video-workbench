@@ -1,6 +1,7 @@
 import { PRODUCTION_SHOT_BATCH_SIZE, adjacentShotIds, selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, type AssignmentScope } from './assignment-scope.js';
 import { materializeArtifactReuse, reuseSourceCode, type RevisionSourceRef } from './artifact-reuse.js';
 import { unchangedUpstreamRecovery } from './artifact-recovery.js';
+import { splitProductionDirectives, type ProductionDirectiveContext } from './production-directives.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   productionGateResultSchema,
@@ -43,7 +44,12 @@ const specialistRoleSchema = productionRoleSchema.exclude(['DIRECTOR']);
 function latestSemanticArtifacts<T extends ProductionArtifactV1>(artifacts: T[]): T[] {
   const latest = new Map<string, T>();
   for (const artifact of artifacts) {
-    latest.set(canonicalSpecialistArtifactKey(artifact.kind, artifact.content), artifact);
+    const key = canonicalSpecialistArtifactKey(artifact.kind, artifact.content);
+    const existing = latest.get(key);
+    const active = (item: T) => item.status === 'DRAFT' || item.status === 'ACCEPTED';
+    // A rejected/redundant newer candidate must not hide its accepted baseline.
+    if (!existing || active(artifact) && !active(existing)
+      || active(artifact) === active(existing) && (artifact.artifactVersion ?? 0) >= (existing.artifactVersion ?? 0)) latest.set(key, artifact);
   }
   return [...latest.values()];
 }
@@ -108,7 +114,7 @@ export interface BeginProductionPlanInput {
   renewExistingPlan?: boolean;
 }
 
-export interface ProductionScopedContext {
+export interface ProductionScopedContext extends ProductionDirectiveContext {
   manualMvReview?: boolean;
   focusedNodeIds: string[];
   musicEvidence?: unknown;
@@ -253,11 +259,11 @@ export class ProductionOrchestrationService {
       });
     }
     if (existing && !input.invalidateExistingArtifacts) return existing;
-    if (existing && input.invalidateExistingArtifacts) {
-      await this.plans.invalidateActiveArtifacts(input.userId, input.sessionId, 'USER_DIRECTIVE_CHANGED');
-    }
+    // Follow-up wording may revise the brief, but cannot revoke already
+    // accepted creative work. Explicit artifact acceptance owns replacement.
     return this.plans.createPlanRevision(input.userId, input.sessionId, {
       state: 'ANALYZING', request, baseline, routing,
+      ...(existing ? { artifacts: existing.artifacts, approvalIds: existing.approvalIds, reviewIds: existing.reviewIds, issueDispositions: existing.issueDispositions } : {}),
     });
   }
 
@@ -268,6 +274,9 @@ export class ProductionOrchestrationService {
     rawInput: unknown,
     contextSummary: ProductionScopedContext,
   ): Promise<PreparedProductionAssignment> {
+    const directives = splitProductionDirectives(contextSummary.creativeDirectives ?? contextSummary.userFeedback ?? []);
+    contextSummary = { ...contextSummary, creativeDirectives: directives.creativeDirectives, userFeedback: directives.creativeDirectives,
+      executionControl: { instructions: [...(contextSummary.executionControl?.instructions ?? []), ...directives.executionControl.instructions].slice(-12) } };
     if (this.featureMode() !== 'on') {
       throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用写入模式', HttpStatus.CONFLICT);
     }

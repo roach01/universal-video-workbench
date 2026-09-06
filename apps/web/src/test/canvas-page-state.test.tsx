@@ -142,9 +142,13 @@ describe('CanvasPage state continuity', () => {
     const now = '2026-08-25T00:00:00.000Z';
     const summaries = [
       { id: 'run-new', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-2', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: '2026-08-25T00:01:00.000Z', updatedAt: '2026-08-25T00:01:00.000Z' },
-      { id: 'run-old', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
+      { id: 'run-old', projectId: 'project-1', canvasId: 'canvas-1', mode: 'NODE', targetNodeId: 'node-1', status: 'RUNNING', stopScheduling: false, progress: 40, attempt: 1, errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now },
     ];
     apiJsonMock.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === 'runs/run-old/stop-scheduling' && options?.method === 'post') {
+        summaries[1] = { ...summaries[1]!, stopScheduling: true };
+        return Promise.resolve({ ...summaries[1], nodeRuns: [], artifacts: [] });
+      }
       if (['runs/run-new/pause', 'runs/run-new/resume'].includes(path) && options?.method === 'post') {
         summaries[0] = { ...summaries[0]!, status: path.endsWith('/pause') ? 'PAUSED' : 'QUEUED' };
         return Promise.resolve({ ...summaries[0], nodeRuns: [], artifacts: [] });
@@ -182,6 +186,10 @@ describe('CanvasPage state continuity', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '暂停排队' })).toBeEnabled());
     expect(apiJsonMock).toHaveBeenCalledWith('runs/run-new/resume', { method: 'post' });
     expect(apiJsonMock.mock.calls.some(([path]) => path === 'runs/run-old/pause' || path === 'runs/run-old/resume')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /· 运行中$/ }));
+    fireEvent.click(screen.getByRole('button', { name: '停止后续提交' }));
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('runs/run-old/stop-scheduling', { method: 'post' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止后续提交' })).toBeDisabled());
   });
 
   it('refreshes the durable node runtime when retry starts a new attempt', async () => {

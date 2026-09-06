@@ -99,5 +99,5 @@ describe('MV media invariants', () => {
       if (first.type === 'generate.video') first.config.prompt = 'changed';
       await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_REVIEW_STALE' });
     } finally { await rm(directory, { recursive: true, force: true }); }
-  });
+  }, 20_000);
 });

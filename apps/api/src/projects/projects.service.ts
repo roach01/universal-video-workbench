@@ -46,11 +46,20 @@ export class ProjectsService {
     const updated = await this.prisma.$transaction(async (transaction) => {
       const lock = await transaction.agentProjectLock.findUnique({ where: { projectId } });
       if (lock) throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 正在修改该项目，请先停止 Agent', HttpStatus.CONFLICT);
+      let productionContext = input.productionContext;
+      let contextUpdatedAt: Date | undefined;
+      if (productionContext) {
+        const current = await transaction.project.findUniqueOrThrow({ where: { id: projectId } });
+        contextUpdatedAt = current.updatedAt;
+        const saved = projectProductionContextSchema.parse(current.productionContext ?? {});
+        const { mvLipSyncPilotNodeIds: _clientSelection, ...editable } = productionContext;
+        productionContext = { ...editable, ...(saved.mvLipSyncPilotNodeIds ? { mvLipSyncPilotNodeIds: saved.mvLipSyncPilotNodeIds } : {}) };
+      }
       const claimed = await transaction.project.updateMany({
-        where: { id: projectId, userId, deletedAt: null, settingsRevision: input.settingsRevision },
+        where: { id: projectId, userId, deletedAt: null, settingsRevision: input.settingsRevision, ...(contextUpdatedAt ? { updatedAt: contextUpdatedAt } : {}) },
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.productionContext !== undefined ? { productionContext: input.productionContext as Prisma.InputJsonValue } : {}),
+          ...(productionContext !== undefined ? { productionContext: productionContext as Prisma.InputJsonValue } : {}),
           settingsRevision: { increment: 1 },
         },
       });

@@ -15,6 +15,10 @@ import {
 const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
 const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
 
+function transactional<T extends object>(prisma: T): T {
+  return Object.assign(prisma, { $transaction: vi.fn(async (work: ((tx: T) => unknown) | Promise<unknown>[]) => typeof work === 'function' ? work(prisma) : Promise.all(work)) });
+}
+
 describe('RunExecutorService diagnostics', () => {
   it('turns the selected previous take into an image input and rejects missing or ambiguous sources', async () => {
     const graph = canvasGraphSchema.parse({ nodes: [
@@ -24,7 +28,7 @@ describe('RunExecutorService diagnostics', () => {
     ], edges: [{ id: 'a', source: 'previous', target: 'frame' }, { id: 'b', source: 'frame', target: 'next' }], viewport: { x: 0, y: 0, zoom: 1 } });
     const media = { extractVideoFrame: vi.fn().mockResolvedValue({ asset: { id: 'tail-image' }, frame: { sourceAssetId: 'chosen', timeMs: 4960 } }) };
     const prisma = { nodeRun: { update: vi.fn() } };
-    const service = new RunExecutorService(prisma as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never, undefined, undefined, undefined, media as never);
+    const service = new RunExecutorService(transactional(prisma) as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never, undefined, undefined, undefined, media as never);
     const execute = (upstream: unknown[], inputGraph = graph) => (service as unknown as { executeNode: (...args: unknown[]) => Promise<Record<string, unknown>> }).executeNode({ id: 'run', userId: 'user', projectId: 'project' }, graph.nodes[1], { id: 'nr', nodeId: 'frame' }, upstream, inputGraph, 'worker', async () => undefined);
     const output = await execute([{ nodeId: 'previous', output: { assetIds: ['older', 'chosen'] } }]);
     expect(media.extractVideoFrame).toHaveBeenCalledWith('user', 'project', 'chosen', { position: 'last', timeMs: 5000 });
@@ -100,7 +104,7 @@ describe('RunExecutorService diagnostics', () => {
     const resolvers = new Map<string, (value: string) => void>();
     const generate = vi.fn((input: { prompt: string }) => new Promise<ReturnType<typeof textResult>>((resolve) => resolvers.set(input.prompt, (value) => resolve(textResult(value)))));
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       { generate } as never,
       {} as never,
       {} as never,
@@ -159,7 +163,7 @@ describe('RunExecutorService diagnostics', () => {
       submit: vi.fn().mockRejectedValue(new DomainError('APIMART_NOT_CONFIGURED', 'APIMart 尚未配置', HttpStatus.SERVICE_UNAVAILABLE)),
     };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       { generate: vi.fn() } as never,
       apiMart as never,
       {} as never,
@@ -209,7 +213,7 @@ describe('RunExecutorService diagnostics', () => {
     const imageProviders = { submit: vi.fn().mockResolvedValue({ body: new Uint8Array([1]), mimeType: 'image/png' }) };
     const assets = { storeGenerated: vi.fn().mockResolvedValue({ id: 'generated-image' }) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       textProviders as never,
       imageProviders as never,
       assets as never,
@@ -260,7 +264,7 @@ describe('RunExecutorService diagnostics', () => {
       .mockResolvedValueOnce({ id: generatedIds[1] })
       .mockResolvedValueOnce({ id: generatedIds[2] }) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       {} as never,
       imageProviders as never,
       assets as never,
@@ -319,7 +323,7 @@ describe('RunExecutorService diagnostics', () => {
       .mockResolvedValueOnce({ id: 'generated-2' })
       .mockResolvedValueOnce({ id: 'generated-3' }) };
     const service = new RunExecutorService(
-      prisma as never, {} as never, imageProviders as never, assets as never,
+      transactional(prisma) as never, {} as never, imageProviders as never, assets as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
       {} as never,
     );
@@ -444,7 +448,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const textProviders = { generate: vi.fn().mockResolvedValue(textResult('### I2VA 最终提示词\n\n```text\n{{node:image-node}} <Subject 1> 在篮球场运球。\n```')) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       textProviders as never,
       {} as never,
       {} as never,
@@ -513,7 +517,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const textProviders = { generate: vi.fn().mockResolvedValue(textResult('### MV 结构\n\n保留标题')) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       textProviders as never,
       {} as never,
       {} as never,
@@ -579,7 +583,7 @@ describe('RunExecutorService diagnostics', () => {
       provider: 'deepseek',
     }) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       { generate: vi.fn() } as never,
       {} as never,
       {} as never,
@@ -654,7 +658,7 @@ describe('RunExecutorService diagnostics', () => {
       storeGenerated: vi.fn().mockResolvedValue({ id: 'generated-1' }),
     };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       { generate: vi.fn() } as never,
       apiMart as never,
       assets as never,
@@ -711,7 +715,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const textProviders = { generate: vi.fn().mockResolvedValue(textResult('优化结果')) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       textProviders as never,
       {} as never,
       {} as never,
@@ -765,7 +769,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const assets = { storeGeneratedFile: vi.fn().mockResolvedValueOnce({ id: 'video-asset-1' }).mockResolvedValueOnce({ id: 'video-asset-2' }) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       {} as never,
       {} as never,
       assets as never,
@@ -827,7 +831,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const assets = { storeGeneratedFile: vi.fn().mockResolvedValueOnce({ id: 'video-asset-1' }) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       {} as never,
       {} as never,
       assets as never,
@@ -927,7 +931,7 @@ describe('RunExecutorService diagnostics', () => {
       downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 42 }),
     };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       {} as never,
       {} as never,
       assets as never,
@@ -971,6 +975,7 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it('attaches a reconciled AutoDL result without submitting or polling that task again', async () => {
+    const frozenInput = { compilerVersion: 'historical-h3', providerPrompt: 'Original paid submission', inputHash: 'immutable-input', audioSlice: { assetId: 'master', derivedAssetId: 'submitted-wav', startMs: 36_000, endMs: 41_000 } };
     const videoConfig = {
       provider: 'autodl' as const,
       autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' as const,
@@ -982,7 +987,7 @@ describe('RunExecutorService diagnostics', () => {
     const graph = {
       nodes: [
         { id: 'video-ambiguous', type: 'generate.video', name: '提交超时', nameMode: 'manual', position: { x: 0, y: 0 }, config: { ...videoConfig, prompt: '雨夜站台上的人物' } },
-        { id: 'video-submitted', type: 'generate.video', name: '已经提交', nameMode: 'manual', position: { x: 0, y: 120 }, config: { ...videoConfig, prompt: '人物缓慢抬头看钟' } },
+        { id: 'video-submitted', type: 'generate.video', name: '已经提交', nameMode: 'manual', position: { x: 0, y: 120 }, config: { ...videoConfig, mv: { takeId: 'legacy', mode: 'performance' }, prompt: 'PLANNING ONLY - obsolete prose must not prevent recovery of the paid task.' } },
       ],
       edges: [],
       viewport: { x: 0, y: 0, zoom: 1 },
@@ -1007,7 +1012,7 @@ describe('RunExecutorService diagnostics', () => {
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
             { id: 'node-ambiguous', nodeId: 'video-ambiguous', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
-            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1', _autoDlCompletedAt: '2026-09-04T09:25:25.668Z', _autoDlResultUrl: 'https://cdn.example.com/result.mp4' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
+            { id: 'node-submitted', nodeId: 'video-submitted', nodeType: 'generate.video', attempt: 1, status: 'RUNNING', input: { generationInputSnapshot: frozenInput }, output: { kind: 'assets', assetIds: [], _completedDraws: 0, _autoDlToken: 'token-1', _autoDlCompletedAt: '2026-09-04T09:25:25.668Z', _autoDlResultUrl: 'https://cdn.example.com/result.mp4' }, providerTaskId: 'task-submitted', errorCategory: null, errorMessage: null },
           ],
         }),
         findUnique: vi.fn(async () => ({ status: runStatus, workerId: runWorkerId, cancelRequestedAt: null })),
@@ -1032,7 +1037,7 @@ describe('RunExecutorService diagnostics', () => {
       downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 42 }),
     };
     const service = new RunExecutorService(
-      prisma as never, {} as never, {} as never, assets as never,
+      transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 2 : 10_000 } as never,
       {} as never, undefined, autoDlConfig as never, autoDl as never,
     );
@@ -1042,6 +1047,8 @@ describe('RunExecutorService diagnostics', () => {
     expect(autoDl.submit).toHaveBeenCalledOnce();
     expect(autoDl.waitForResult).not.toHaveBeenCalled();
     expect(assets.storeGeneratedFile).toHaveBeenCalledOnce();
+    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ generationInputSnapshot: frozenInput }) }));
+    expect(nodeRunUpdate.mock.calls.some(([args]) => args.where.id === 'node-submitted' && 'input' in args.data)).toBe(false);
     expect(nodeRunUpdate).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'node-submitted' }, data: expect.objectContaining({ status: 'SUCCEEDED' }),
     }));
@@ -1109,7 +1116,7 @@ describe('RunExecutorService diagnostics', () => {
       downloadToFile: vi.fn().mockResolvedValue({ mimeType: 'video/mp4', sizeBytes: 5000 }),
     };
     const service = new RunExecutorService(
-      prisma as never, {} as never, {} as never, assets as never,
+      transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (k: string) => k === 'WORKER_NODE_CONCURRENCY' ? 6 : 5_000 } as never,
       {} as never, undefined,
       autoDlConfig as never, autoDl as never,
@@ -1186,7 +1193,7 @@ describe('RunExecutorService diagnostics', () => {
         .mockResolvedValueOnce({ mimeType: 'video/mp4', sizeBytes: 6000 }),
     };
     const service = new RunExecutorService(
-      prisma as never, {} as never, {} as never, assets as never,
+      transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (k: string) => k === 'WORKER_NODE_CONCURRENCY' ? 6 : 5_000 } as never,
       {} as never, undefined,
       autoDlConfig as never, autoDl as never,
@@ -1241,7 +1248,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-hd' }) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       {} as never,
       {} as never,
       assets as never,
@@ -1297,7 +1304,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const assets = { storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-resumed' }) };
     const service = new RunExecutorService(
-      prisma as never, {} as never, {} as never, assets as never,
+      transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : key === 'ASSET_VIDEO_MAX_BYTES' ? 1_000 : 10_000 } as never,
       comfyUi as never,
     );
@@ -1382,7 +1389,7 @@ describe('RunExecutorService diagnostics', () => {
     };
     const textProviders = { generate: vi.fn().mockResolvedValue(textResult('双人篮球对决')) };
     const service = new RunExecutorService(
-      prisma as never,
+      transactional(prisma) as never,
       textProviders as never,
       {} as never,
       assets as never,

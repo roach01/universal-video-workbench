@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { canvasGraphSchema } from '@uvb/contracts';
 import MvWorkbench from '../components/MvWorkbench';
 
+const apiJsonMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+vi.mock('../lib/api', () => ({ apiJson: apiJsonMock }));
+
 vi.mock('../components/AudioRangeEditor', () => ({ default: () => <div>音频选区</div> }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); apiJsonMock.mockReset().mockResolvedValue(null); });
 const graph = canvasGraphSchema.parse({ nodes: [{ id: 'T1', name: '开场', type: 'generate.video', position: { x: 0, y: 0 }, disabled: true, config: { provider: 'autodl', prompt: '', mv: { takeId: 'T1', event: '女主来到长凳旁' }, editMapping: { timelineStartMs: 0, timelineEndMs: 5000, sourceStartMs: 0, sourceEndMs: 5000 } } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
 function setup(initialGraph = graph) {
   const props = { initialGraph, assets: [], runtimes: [], canvasId: 'canvas', projectId: 'project', onAssetsChanged: vi.fn(), readOnly: false, onChange: vi.fn(), onRun: vi.fn(), onSave: vi.fn(), onUpload: vi.fn(), onToast: vi.fn(), directorPanel: <div>导演对话</div> };
@@ -19,6 +22,32 @@ describe('MV shared-graph workbench', () => {
     expect(screen.getByLabelText('发生的事件')).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '审片通过' }));
     await waitFor(() => expect(onReview).toHaveBeenCalledWith('T1', 'video-candidate', 'accepted', ''));
+    expect(props.onChange).not.toHaveBeenCalled();
+  });
+  it('loads candidate-specific frozen audio and ignores later node edits or latest-run inputs', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    const candidateGraph = structuredClone(graph);
+    candidateGraph.nodes[0]!.selectedOutputAssetId = 'candidate-a';
+    const first = candidateGraph.nodes[0]!;
+    if (first.type === 'generate.video') first.config.audioSlice = { assetId: 'current-master', startMs: 1000, endMs: 6000 };
+    apiJsonMock.mockImplementation(async (url: string) => {
+      const id = url.includes('candidate-b') ? 'candidate-b' : 'candidate-a';
+      return { assetId: id, nodeRunId: `run-${id}`, generationInputSnapshot: { providerPrompt: `prompt-${id}`, inputHash: `hash-${id}`, promptAudit: { passed: true } },
+        audioPreview: { assetId: `wav-${id}`, url: `/frozen-${id}.wav`, sourceAssetId: 'original', sourceStartMs: id === 'candidate-a' ? 97000 : 104000, sourceEndMs: id === 'candidate-a' ? 105000 : 112000, durationMs: 8000 }, audioUnavailableReason: null };
+    });
+    const { props, rerender, container } = setup(candidateGraph);
+    const assets = ['candidate-a', 'candidate-b'].map(id => ({ id, name: id, kind: 'video', url: `/${id}.mp4` })) as never;
+    const runtimes = [{ nodeId: first.id, artifacts: [], candidateAssetIds: ['candidate-a', 'candidate-b'], input: { generationInputSnapshot: { providerPrompt: 'wrong latest prompt', audioSlice: { startMs: 0 } } } }] as never;
+    rerender(<MvWorkbench {...props} initialGraph={candidateGraph} assets={assets} runtimes={runtimes} />);
+    await waitFor(() => expect(container.querySelector('audio[aria-label]')).toHaveAttribute('src', '/frozen-candidate-a.wav'));
+    const edited = structuredClone(candidateGraph);
+    if (edited.nodes[0]!.type === 'generate.video') edited.nodes[0]!.config.audioSlice = { assetId: 'new-master', startMs: 15000, endMs: 20000 };
+    rerender(<MvWorkbench {...props} initialGraph={edited} assets={assets} runtimes={runtimes} />);
+    expect(container.querySelector('audio[aria-label]')).toHaveAttribute('src', '/frozen-candidate-a.wav');
+    expect(screen.queryByText('wrong latest prompt')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('查看候选'), { target: { value: 'candidate-b' } });
+    await waitFor(() => expect(container.querySelector('audio[aria-label]')).toHaveAttribute('src', '/frozen-candidate-b.wav'));
+    expect(screen.getByText('prompt-candidate-b')).toBeInTheDocument();
     expect(props.onChange).not.toHaveBeenCalled();
   });
   it('keeps disabled drafts visible and blocks enabling incomplete prompts', () => {

@@ -1,10 +1,14 @@
 import { PRODUCTION_TASK_MAX_CHARS } from './assignment-scope.js';
 import { reuseSourceCode, type ArtifactReuse } from './artifact-reuse.js';
 import { unchangedUpstreamRecovery } from './artifact-recovery.js';
+import { assertCreativeProductionContent } from './production-directives.js';
+import { projectProductionVideoSlots } from './production-video-projection.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { Prisma, type AgentArtifact, type AgentArtifactReview, type AgentProductionPlan, type AgentRoleAssignment } from '@prisma/client';
+import { Prisma, type AgentArtifact, type AgentArtifactReview, type AgentProductionPlan, type AgentRoleAssignment, type AgentSession } from '@prisma/client';
 import {
   assetBibleV1Schema,
+  canvasGraphSchema,
+  type CanvasOperation,
   editPlanV1Schema,
   imagePromptPackageV1Schema,
   issueDispositionSchema,
@@ -358,7 +362,8 @@ export class ProductionPlanRepository {
             || !(source.status === 'ACCEPTED' || source.status === 'DRAFT' || (source.status === 'INVALIDATED' && source.invalidationReason === 'UPSTREAM_SUPERSEDED'))) {
             throw new DomainError('PRODUCTION_REUSE_SOURCE_STALE', '原稿版本或状态已变化', HttpStatus.CONFLICT);
           }
-          const latest = await transaction.agentArtifact.findFirst({ where: { sessionId, artifactKey: source.artifactKey }, orderBy: { artifactVersion: 'desc' } });
+          const latest = await transaction.agentArtifact.findFirst({ where: { sessionId, artifactKey: source.artifactKey,
+            OR: [{ status: { in: ['ACCEPTED', 'DRAFT'] } }, { status: 'INVALIDATED', invalidationReason: 'UPSTREAM_SUPERSEDED' }] }, orderBy: { artifactVersion: 'desc' } });
           if (latest?.id !== source.id) throw new DomainError('PRODUCTION_REUSE_SOURCE_STALE', '已有更新的原稿，不能复用旧版本', HttpStatus.CONFLICT);
           const content = contents[keys.indexOf(source.artifactKey)];
           if (!content || hashProductionValue(content) !== source.contentHash) throw new DomainError('PRODUCTION_REUSE_CONTENT_CHANGED', '重新核验必须逐字保留原稿；有改动须提交完整新稿', HttpStatus.CONFLICT);
@@ -486,6 +491,8 @@ export class ProductionPlanRepository {
     return this.prisma.$transaction(async (transaction) => {
       const session = await this.requireSessionInTransaction(transaction, userId, sessionId);
       if (session.directorThreadId !== directorThreadId) throw new DomainError('AGENT_TOOL_FORBIDDEN', '只有当前根 Director 可以采纳 Artifact', HttpStatus.FORBIDDEN);
+      // Serialize competing acceptances before reading their shared baseline.
+      await transaction.agentSession.update({ where: { id: sessionId }, data: { nextEventSeq: { increment: 0 } } });
       const artifact = await transaction.agentArtifact.findFirst({ where: { id: artifactId, sessionId } });
       if (!artifact) throw new DomainError('PRODUCTION_ARTIFACT_NOT_FOUND', 'Artifact 不存在', HttpStatus.NOT_FOUND);
       const restoreUpstream = restoreInvalidated && artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED';
@@ -516,7 +523,33 @@ export class ProductionPlanRepository {
         await transaction.agentArtifact.updateMany({ where: { sessionId, id: { in: replacedDraftIds }, status: 'DRAFT' }, data: { status: 'INVALIDATED', invalidatedAt: new Date(), invalidationReason: 'DIRECTOR_RESTORED_PRIOR_VERSION' } });
         await this.appendEvent(transaction, sessionId, 'production.artifact.invalidated', { artifactIds: replacedDraftIds, reason: 'DIRECTOR_RESTORED_PRIOR_VERSION', restoredArtifactId: artifact.id });
       }
+      if (!restoring) {
+        // Authoring a candidate never revokes the accepted baseline. Only the
+        // Director's explicit acceptance may replace it, atomically with the
+        // dependency check and downstream invalidation.
+        const basedOn = Array.isArray(artifact.basedOn) ? artifact.basedOn as Array<{ artifactId: string; contentHash: string }> : [];
+        const dependencies = basedOn.length ? await transaction.agentArtifact.findMany({ where: { sessionId, id: { in: basedOn.map(ref => ref.artifactId) }, status: 'ACCEPTED' } }) : [];
+        if (basedOn.some(ref => !dependencies.some(source => source.id === ref.artifactId && source.contentHash === ref.contentHash))) {
+          throw new DomainError('PRODUCTION_ARTIFACT_DEPENDENCY_STALE', '采纳前上游稿件已变化，请按当前已采纳版本定向修订', HttpStatus.CONFLICT);
+        }
+        const accepted = await transaction.agentArtifact.findMany({ where: { sessionId, artifactKey: artifact.artifactKey, status: 'ACCEPTED' } });
+        const identical = accepted.find(source => source.contentHash === artifact.contentHash);
+        if (identical) {
+          // Retain the canonical ID as well as its hash. Explicit ARTIFACT refs,
+          // in-flight assignments, reviews and paid canvas outputs stay valid.
+          await transaction.agentArtifact.update({ where: { id: artifact.id }, data: { status: 'INVALIDATED', invalidatedAt: new Date(), invalidationReason: 'IDENTICAL_ACCEPTED_CONTENT' } });
+          await this.appendEvent(transaction, sessionId, 'production.artifact.revalidated', { artifactId: identical.id, sourceArtifactId: artifact.id, contentHash: identical.contentHash, reason: 'IDENTICAL_ACCEPTED_CONTENT', directorThreadId });
+          await this.projectAcceptedVideoSlots(transaction, session, identical);
+          return this.toArtifact(identical);
+        }
+        if (accepted.length) {
+          await transaction.agentArtifact.updateMany({ where: { sessionId, id: { in: accepted.map(source => source.id) }, status: 'ACCEPTED' }, data: { status: 'INVALIDATED', invalidatedAt: new Date(), invalidationReason: 'SUPERSEDED_BY_NEW_VERSION' } });
+          const cascaded = await this.invalidateDependents(transaction, sessionId, accepted.map(source => ({ id: source.id, contentHash: source.contentHash })), 'UPSTREAM_SUPERSEDED');
+          await this.appendEvent(transaction, sessionId, 'production.artifact.invalidated', { artifactIds: [...accepted.map(source => source.id), ...cascaded], reason: 'SUPERSEDED_BY_NEW_VERSION', replacementArtifactId: artifact.id });
+        }
+      }
       const updated = await transaction.agentArtifact.update({ where: { id: artifactId }, data: { status: 'ACCEPTED', acceptedAt: new Date(), invalidatedAt: null, invalidationReason: null, ...(recovery ? { basedOn: recovery.basedOn as Prisma.InputJsonValue } : {}) } });
+      await this.projectAcceptedVideoSlots(transaction, session, updated);
       await this.appendEvent(transaction, sessionId, 'production.artifact.accepted', {
         artifactId, kind: updated.kind, version: updated.artifactVersion, contentHash: updated.contentHash, ...(restoring ? { restored: true } : {}),
         ...(recovery ? { recoveryReason: 'IDENTICAL_UPSTREAM_CONTENT', dependencyReplacements: recovery.replacements } : {}),
@@ -529,6 +562,34 @@ export class ProductionPlanRepository {
     await this.requireSession(userId, sessionId);
     const records = await this.prisma.agentArtifact.findMany({ where: { sessionId }, orderBy: [{ createdAt: 'asc' }, { artifactVersion: 'asc' }] });
     return records.map((record) => this.toArtifact(record));
+  }
+
+  private async projectAcceptedVideoSlots(transaction: Prisma.TransactionClient, session: AgentSession, artifact: AgentArtifact): Promise<void> {
+    if (!['EDIT_PLAN', 'SHOT_PLAN'].includes(artifact.kind)) return;
+    const planRecord = await transaction.agentProductionPlan.findFirst({ where: { sessionId: session.id }, orderBy: { revision: 'desc' } });
+    if (!planRecord) throw new DomainError('PRODUCTION_PLAN_NOT_FOUND', '采纳镜头前制片计划已不存在', HttpStatus.CONFLICT);
+    const plan = this.toPlan(planRecord);
+    if (!plan.routing.reasonCodes.includes('MUSIC_VIDEO_WORKFLOW')) return;
+    const accepted = (await transaction.agentArtifact.findMany({ where: { sessionId: session.id, status: 'ACCEPTED', kind: { in: ['EDIT_PLAN', 'SHOT_PLAN'] } } })).map(record => this.toArtifact(record));
+    const edit = accepted.find((item): item is Extract<ProductionArtifactV1, { kind: 'EDIT_PLAN' }> => item.kind === 'EDIT_PLAN');
+    if (!edit) return;
+    const canvas = await transaction.canvas.findUnique({ where: { id: session.canvasId } });
+    if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '项目画布不存在', HttpStatus.NOT_FOUND);
+    const graph = canvasGraphSchema.parse(canvas.graph);
+    const projected = projectProductionVideoSlots({ graph, plan, edit, shots: accepted.filter((item): item is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => item.kind === 'SHOT_PLAN') });
+    const operations: CanvasOperation[] = projected.nodes.flatMap<CanvasOperation>(node => {
+      const previous = graph.nodes.find(item => item.id === node.id);
+      return !previous ? [{ type: 'node.add' as const, node }] : hashProductionValue(previous) !== hashProductionValue(node) ? [{ type: 'node.update' as const, node }] : [];
+    });
+    if (!operations.length) return;
+    const claimed = await transaction.canvas.updateMany({ where: { id: canvas.id, revision: canvas.revision }, data: { graph: projected as Prisma.InputJsonValue, revision: { increment: 1 } } });
+    if (claimed.count !== 1) throw new DomainError('PRODUCTION_STALE_CANVAS_REVISION', '画布在展示制作槽位前已变化，请重试采纳', HttpStatus.CONFLICT);
+    const resultRevision = canvas.revision + 1;
+    const requestId = `projection:${artifact.id}`;
+    await transaction.canvasVersion.create({ data: { canvasId: canvas.id, version: resultRevision, graph: projected as Prisma.InputJsonValue, productionContext: canvas.productionContext ?? Prisma.DbNull } });
+    await transaction.agentOperation.create({ data: { sessionId: session.id, userId: session.userId, projectId: session.projectId, canvasId: canvas.id,
+      requestId, lease: session.lease, baseRevision: canvas.revision, resultRevision, operations: operations as Prisma.InputJsonValue, idMap: {} } });
+    await this.appendEvent(transaction, session.id, 'canvas.operations', { requestId, revision: resultRevision, operations: operations as Prisma.InputJsonValue, idMap: {}, reason: 'PRODUCTION_PLAN_VISIBILITY' });
   }
 
   async scriptSummary(userId: string, sessionId: string) {
@@ -950,6 +1011,7 @@ export class ProductionPlanRepository {
     input: CreateArtifactInput & { sessionId: string; content: unknown },
   ): Promise<AgentArtifact> {
     const content = contentSchemas[input.kind].parse(input.content);
+    assertCreativeProductionContent(content);
     const contentHash = hashProductionValue(content);
     const dependencies = input.basedOn.length
       ? await transaction.agentArtifact.findMany({
@@ -970,7 +1032,7 @@ export class ProductionPlanRepository {
     });
     const now = new Date();
     const stale = await transaction.agentArtifact.findMany({
-      where: { sessionId: input.sessionId, artifactKey: input.artifactKey, status: { in: ['DRAFT', 'ACCEPTED'] } },
+      where: { sessionId: input.sessionId, artifactKey: input.artifactKey, status: 'DRAFT' },
       select: { id: true, contentHash: true },
     });
     if (stale.length) {
@@ -990,14 +1052,8 @@ export class ProductionPlanRepository {
       },
     });
     if (stale.length) {
-      const cascaded = await this.invalidateDependents(
-        transaction,
-        input.sessionId,
-        stale.map((entry) => ({ id: entry.id, contentHash: entry.contentHash })),
-        'UPSTREAM_SUPERSEDED',
-      );
       await this.appendEvent(transaction, input.sessionId, 'production.artifact.invalidated', {
-        artifactIds: [...stale.map((entry) => entry.id), ...cascaded],
+        artifactIds: stale.map((entry) => entry.id),
         reason: 'SUPERSEDED_BY_NEW_VERSION',
       });
     }

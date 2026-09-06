@@ -153,7 +153,7 @@ describe('AgentSessionsService', () => {
     const mv = JSON.parse(directorPrompt('制作一支剧情与演唱交错的 MV', context, [], 'codex', 'music-video', false, true, undefined));
     const general = JSON.parse(directorPrompt('整理画布', context, [], 'codex', 'general', false, true, undefined));
 
-    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '2.3.0' });
+    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '2.4.0' });
     expect(mv.productionSkill.instructions).toContain('编辑镜头');
     expect(mv.productionSkill.instructions).toContain('剧情 × 表演穿插型');
     expect(mv.productionSkill.instructions).toContain('purpose=lyrics-lookup');

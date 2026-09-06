@@ -252,6 +252,8 @@ const mvExecutionSchema = z.object({ enabled: z.boolean(), maxVideoSeconds: z.nu
 const projectProductionContextObjectSchema = z.object({
   mvExecution: mvExecutionSchema.optional(),
   mvReviewMode: z.enum(['manual', 'agent']).optional(),
+  /** Server-owned selection, locked once before the first lip-sync submission. */
+  mvLipSyncPilotNodeIds: z.array(z.string().trim().min(1).max(128)).length(2).refine(ids => new Set(ids).size === 2, '口型试片节点不能重复').optional(),
   visualStyle: productionText,
   cameraLanguage: productionText,
   audioBaseline: productionText,
@@ -509,6 +511,10 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
         sourceEndMs: z.number().int().positive(),
       }).strict().optional(),
       productionRole: canvasVideoProductionRoleSchema.optional(),
+      productionReadiness: z.object({
+        status: z.enum(['PLANNED', 'AWAITING_PROMPT', 'AWAITING_REFERENCE', 'NEEDS_REPAIR', 'READY']),
+        missing: z.array(z.string().min(1).max(300)).max(32),
+      }).strict().optional(),
       promptOptimization: z.object({
         targetModel: promptOptimizerTargetSchema.default('minimax-h3'),
         textProviderConfigId: idSchema.optional(),
@@ -1916,6 +1922,7 @@ export const createRunInputSchema = z.object({
 export type CreateRunInput = z.infer<typeof createRunInputSchema>;
 
 export const runSchema = z.object({
+  stopScheduling: z.boolean().optional(),
   id: idSchema,
   projectId: idSchema,
   canvasId: idSchema,
@@ -1970,6 +1977,22 @@ export const runDetailSchema = runSchema.extend({
   artifacts: z.array(runArtifactSchema),
 });
 export type RunDetailDto = z.infer<typeof runDetailSchema>;
+
+export const candidateProvenanceSchema = z.object({
+  assetId: idSchema,
+  nodeRunId: idSchema.nullable(),
+  generationInputSnapshot: z.record(z.string(), z.unknown()).nullable(),
+  audioPreview: z.object({
+    assetId: idSchema,
+    url: z.string(),
+    sourceAssetId: idSchema,
+    sourceStartMs: z.number().nonnegative(),
+    sourceEndMs: z.number().positive(),
+    durationMs: z.number().positive(),
+  }).nullable(),
+  audioUnavailableReason: z.string().nullable(),
+});
+export type CandidateProvenanceDto = z.infer<typeof candidateProvenanceSchema>;
 
 export const nodeRuntimeSchema = nodeRunSchema.extend({
   artifacts: z.array(runArtifactSchema),

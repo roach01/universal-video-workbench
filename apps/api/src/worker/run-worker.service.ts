@@ -283,14 +283,14 @@ export class RunWorkerService implements OnApplicationBootstrap {
     try {
       const queued = await this.prisma.run.findMany({
         where: { status: 'QUEUED', user: { queuePausedAt: null } },
-        select: { id: true, batchId: true, attempt: true, inputSnapshot: true },
+        select: { id: true, batchId: true, attempt: true, inputSnapshot: true, stopScheduling: true },
         orderBy: { createdAt: 'asc' },
         take: Math.max(available * 10, 100),
       });
       let claimed = 0;
       for (const run of queued) {
         if (claimed >= available) break;
-        const readiness = await this.inspectDependencies(run.inputSnapshot);
+        const readiness: DependencyReadiness = run.stopScheduling ? { state: 'ready', dependencies: [] } : await this.inspectDependencies(run.inputSnapshot);
         if (readiness.state === 'waiting') continue;
         if (readiness.state === 'failed') {
           await this.failWaitingRun(run.id, run.attempt, readiness.category, readiness.message);
@@ -344,6 +344,7 @@ export class RunWorkerService implements OnApplicationBootstrap {
             where: { id: run.id },
             data: {
               status: 'QUEUED',
+              stopScheduling: true,
               workerId: null,
               heartbeatAt: null,
               startedAt: null,

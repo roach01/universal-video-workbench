@@ -88,6 +88,16 @@ const videoPrompt = {
 };
 
 describe('ProductionRoleProfileRegistry', () => {
+  it('gives authors only creative follow-up clauses and rejects workflow controls in their output', () => {
+    const context: RolePromptContext = { role: 'STORY_EDITOR', assignmentId: 'lanes', plan: { request: { originalPrompt: '做十一年双线MV。程序已修复，恢复生成。' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
+      inputArtifacts: [], contextSummary: { focusedNodeIds: [], availableAssetFacts: [], userFeedback: ['女主穿蓝色。暂停生成，等待程序修复。'], executionControl: { instructions: ['HOLD: pending validator repair'] } }, generationTargets };
+    const scoped = JSON.parse(registry.buildPrompt(context).split('SCOPED_CONTEXT=')[1]!);
+    expect(scoped.userRequest).toBe('做十一年双线MV。');
+    expect(scoped.creativeDirectives).toEqual(['女主穿蓝色。']);
+    expect(scoped).not.toHaveProperty('executionControl');
+    expect(scoped).not.toHaveProperty('userFeedback');
+    expect(() => registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: { ...story, audioBaseline: '演唱生成暂停' } }] }))).toThrowError(expect.objectContaining({ code: 'PRODUCTION_OPERATIONAL_CONTENT' }));
+  });
   it('defers image prose for video writing but retains exact video targets, image revision targets and read access', () => {
     const image: RolePromptContext['inputArtifacts'][number] = { ...promptEnvelope, id: 'scene', kind: 'PROMPT_PACKAGE', status: 'INVALIDATED', contentHash: 'image-hash', content: { ...imagePrompt, shotId: null, scene: 'Exact image detail. '.repeat(1800) } };
     const video = { id: 'video', kind: 'PROMPT_PACKAGE', contentHash: 'video-hash', content: videoPrompt } as RolePromptContext['inputArtifacts'][number];

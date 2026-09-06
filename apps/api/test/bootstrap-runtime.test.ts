@@ -92,6 +92,7 @@ describe('runtime database migrations', () => {
     const prisma = new SqlitePrismaClient({ adapter: new PrismaBetterSqlite3({ url: `file:${databasePath.replaceAll('\\', '/')}` }) });
     try {
       await expect(prisma.user.findMany()).resolves.toEqual([]);
+      await expect(prisma.run.findMany({ select: { stopScheduling: true } })).resolves.toEqual([]);
     } finally {
       await prisma.$disconnect();
     }

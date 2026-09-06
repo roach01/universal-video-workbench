@@ -1,0 +1,1 @@
+ALTER TABLE `Run` ADD COLUMN `stopScheduling` BOOLEAN NOT NULL DEFAULT false;

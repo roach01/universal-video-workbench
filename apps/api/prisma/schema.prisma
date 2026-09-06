@@ -348,6 +348,7 @@ model Run {
   heartbeatAt       DateTime?
   attempt           Int              @default(1)
   cancelRequestedAt DateTime?
+  stopScheduling    Boolean          @default(false)
   startedAt         DateTime?
   finishedAt        DateTime?
   errorCategory     String?          @db.VarChar(100)

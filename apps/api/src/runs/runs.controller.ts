@@ -74,6 +74,16 @@ export class RunsController {
     return this.archiveTokens.issue(user.id, canvasId);
   }
 
+  @Get('runs/candidates/:assetId/provenance')
+  candidateProvenance(@CurrentUser() user: AuthenticatedUser, @Param('assetId') assetId: string) {
+    return this.runs.candidateProvenance(user.id, assetId);
+  }
+
+  @Post('runs/:runId/stop-scheduling')
+  stopScheduling(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
+    return this.runs.stopScheduling(user.id, runId);
+  }
+
   @Get('runs/:runId')
   detail(@CurrentUser() user: AuthenticatedUser, @Param('runId') runId: string) {
     return this.runs.detail(user.id, runId);

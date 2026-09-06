@@ -9,6 +9,25 @@ import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowC
 afterEach(cleanup);
 
 describe('WorkflowCanvas node reference context', () => {
+  it('locates reused identities and era costumes without mutating an Agent-owned canvas', async () => {
+    const graph = canvasGraphSchema.parse({ nodes: [
+      { id: 'identity', name: '人物身份 · 小伟', type: 'asset.reference', position: { x: 80, y: 80 }, config: { assetIds: ['actor'] }, productionContext: { characterIds: ['xiaowei'] } },
+      { id: 'look', name: '造型锚点 · 小伟 · 十一年后', type: 'generate.image', position: { x: 440, y: 80 }, config: { prompt: '保持人物身份', productionRole: 'character-costume.turnaround' }, productionContext: { characterIds: ['xiaowei'] } },
+    ], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const onGraphChange = vi.fn();
+    const onRun = vi.fn();
+    const { container } = render(<ReactFlowProvider><div style={{ width: 1200, height: 800 }}>
+      <WorkflowCanvas assets={[]} initialGraph={graph} readOnly onGraphChange={onGraphChange} onRun={onRun}
+        productionSummary={summarizeProductionScript([])}
+        onUpload={vi.fn(async () => [])} onRenameAsset={vi.fn(async () => undefined)} onToast={vi.fn()} />
+    </div></ReactFlowProvider>);
+    const locator = screen.getByRole('combobox', { name: '定位人物与造型' });
+    expect(within(locator).getAllByRole('option').map(option => option.textContent)).toEqual(['人物与造型 2', '人物身份 · 小伟 · 已复用', '造型锚点 · 小伟 · 十一年后 · 待生成']);
+    fireEvent.change(locator, { target: { value: 'identity' } });
+    await waitFor(() => expect(container.querySelector('.react-flow__node[data-id="identity"]')).toHaveClass('selected'));
+    expect(onGraphChange).not.toHaveBeenCalled();
+    expect(onRun).not.toHaveBeenCalled();
+  });
   it('locates a specific video at overlapping coordinates while the Agent runs without changing the graph or generating', async () => {
     const graph = canvasGraphSchema.parse({ nodes: [
       { id: 'later', name: '镜头 02 · 视频', type: 'generate.video', position: { x: 1360, y: 80 }, config: { editMapping: { timelineStartMs: 5000, timelineEndMs: 10000, sourceStartMs: 0, sourceEndMs: 5000 } } },

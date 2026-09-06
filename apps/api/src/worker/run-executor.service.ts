@@ -1,4 +1,6 @@
 import { resolveVideoInputSources } from './video-inputs.js';
+import { compileH3PromptForNode, isManagedH3Node } from '../mv/h3-preflight.js';
+import { assertMvLipSyncPilotAccess } from '../mv/mv-lip-sync-pilots.js';
 import { assertMvReferencesReviewed } from '../mv/mv-reference-review.js';
 export { resolveVideoInputSources } from './video-inputs.js';
 import { H3QualityService } from './h3-quality.service.js';
@@ -70,6 +72,7 @@ interface ExecutionNodeState {
   nodeId: string;
   status: string;
   output: unknown;
+  input?: unknown;
   provider: string | null;
   providerTaskId: string | null;
   errorCategory: string | null;
@@ -208,6 +211,7 @@ export class RunExecutorService {
       nodeId: node.nodeId,
       status: node.status,
       output: node.output,
+      input: node.input,
       provider: node.provider,
       providerTaskId: node.providerTaskId,
       errorCategory: node.errorCategory,
@@ -253,13 +257,14 @@ export class RunExecutorService {
           const state = states.get(nodeId)!;
           if (!state || terminalNodeStatuses.has(state.status)) return 'done';
           const dependencyIds = parsed.data.edges.filter((edge) => edge.target === nodeId && states.has(edge.source)).map((edge) => edge.source);
-          await Promise.all(dependencyIds.map(scheduleNode));
+          // A remote task already consumed its inputs; local upstream failures must not strand its result.
+          if (!state.providerTaskId) await Promise.all(dependencyIds.map(scheduleNode));
           if (terminalNodeStatuses.has(state.status)) return 'done';
 
-          const dependencyControl = await this.controlState(runId, workerId);
+          const dependencyControl = await this.controlState(runId, workerId, !state.providerTaskId);
           if (dependencyControl !== 'run') return 'interrupted';
           const failedDependency = dependencyIds.map((id) => states.get(id)).some((dependency) => dependency && failedDependencyStatuses.has(dependency.status));
-          if (failedDependency) {
+          if (failedDependency && !state.providerTaskId) {
             await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'BLOCKED', finishedAt: new Date(), errorCategory: 'UPSTREAM_NODE_FAILED', errorMessage: '上游节点失败' } });
             state.status = 'BLOCKED';
             state.errorCategory = 'UPSTREAM_NODE_FAILED';
@@ -271,12 +276,12 @@ export class RunExecutorService {
           return this.nodeLimit(async (): Promise<NodeOutcome> => {
             const node = parsed.data.nodes.find((item) => item.id === nodeId);
             if (!node) return 'done';
-            const taskControl = await this.controlState(runId, workerId);
+            const taskControl = await this.controlState(runId, workerId, !state.providerTaskId);
             if (taskControl !== 'run') return 'interrupted';
             activeNodeRunIds.add(state.id);
             try {
               const missingUpstreamIds = parsed.data.edges.filter((edge) => edge.target === nodeId && !states.has(edge.source)).map((edge) => edge.source);
-              if (missingUpstreamIds.length) {
+              if (missingUpstreamIds.length && !state.providerTaskId) {
                 const names = parsed.data.nodes.filter((item) => missingUpstreamIds.includes(item.id)).map((item) => item.name).join('、');
                 throw new DomainError('UPSTREAM_OUTPUT_REQUIRED', `上游节点“${names || '未知节点'}”没有可复用输出，请改用“运行到此节点”`);
               }
@@ -290,7 +295,14 @@ export class RunExecutorService {
               state.output = output;
               await this.persistArtifact(completeRun.id, state.id, node, output);
             } catch (error) {
-              if (error instanceof Error && error.message === 'RUN_INTERRUPTED') return 'interrupted';
+              if (error instanceof Error && error.message === 'RUN_INTERRUPTED') {
+                if (!state.providerTaskId) {
+                  await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'WAITING' } });
+                  state.status = 'WAITING';
+                  await this.persistCompletedMediaArtifacts(completeRun.id, state, node);
+                }
+                return 'interrupted';
+              }
               if (error instanceof ProviderSubmissionUncertainError) {
                 await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: error.message, finishedAt: new Date() } });
                 state.status = 'NEEDS_REVIEW';
@@ -343,13 +355,15 @@ export class RunExecutorService {
       if (outcomes.includes('interrupted')) {
         const latest = await this.controlState(runId, workerId);
         if (latest === 'cancel') await this.cancelRun(runId, completeRun.attempt);
+        else await this.finishDrain(runId, workerId);
         return;
       }
 
+      if (await this.finishDrain(runId, workerId)) return;
       const failed = [...states.values()].some((state) => state.status === 'FAILED' || state.status === 'BLOCKED');
       const firstFailure = [...states.values()].find((state) => state.status === 'FAILED' || state.status === 'BLOCKED');
-      await this.prisma.run.updateMany({
-        where: { id: runId, workerId, status: 'RUNNING' },
+      const completed = await this.prisma.run.updateMany({
+        where: { id: runId, workerId, status: 'RUNNING', stopScheduling: false },
         data: {
           status: failed ? 'FAILED' : 'SUCCEEDED',
           progress: 100,
@@ -362,6 +376,7 @@ export class RunExecutorService {
           } : {}),
         },
       });
+      if (!completed.count) await this.finishDrain(runId, workerId);
     } finally {
       clearInterval(heartbeat);
       if (completeRun.batchId) await this.syncBatch(completeRun.batchId);
@@ -369,7 +384,7 @@ export class RunExecutorService {
   }
 
   private async executeNode(
-    run: { id: string; userId: string; projectId: string; inputSnapshot: unknown },
+    run: { id: string; userId: string; projectId: string; canvasId: string; inputSnapshot: unknown },
     node: CanvasNode,
     state: ExecutionNodeState,
     upstream: ExecutionNodeState[],
@@ -509,7 +524,7 @@ export class RunExecutorService {
               if (!file) throw new DomainError('COMFYUI_INPUT_BINDING_FAILED', `无法为${binding.label}匹配上游素材`);
               return { binding, filePath: file.filePath };
             });
-            await this.markSubmitting(state.id, 'comfyui');
+            await this.markSubmitting(run.id, workerId, state.id, 'comfyui');
             const excludedSeedValues = seedDraws.flatMap((record) => record.seeds.map((seed) => seed.value));
             const submission = await this.comfyUi.submitWithSeedInfo(snapshot.serverUrl, instantiated.workflow, {
               prompt: providerPrompt,
@@ -601,7 +616,7 @@ export class RunExecutorService {
         targetModel: node.config.targetModel,
         prompt,
         references,
-        onSubmitting: (provider) => this.markSubmitting(state.id, provider),
+        onSubmitting: (provider) => this.markSubmitting(run.id, workerId, state.id, provider),
       });
       return { kind: 'text', text: result.text, providerText: result.providerText };
     }
@@ -671,7 +686,7 @@ export class RunExecutorService {
         model: textModelId,
         prompt,
         ...(systemPrompt ? { systemPrompt } : {}),
-        onSubmitting: (provider) => this.markSubmitting(state.id, provider),
+        onSubmitting: (provider) => this.markSubmitting(run.id, workerId, state.id, provider),
       });
       const text = usesMinimaxH3Skill ? removeUnknownCanvasReferenceTokens(cleanFinalPrompt(rawText), h3References).trim() : rawText;
       if (usesMinimaxH3Skill && !text) throw new DomainError('TEXT_PROVIDER_EMPTY_RESULT', '生文服务未返回最终提示词', HttpStatus.BAD_GATEWAY);
@@ -693,7 +708,7 @@ export class RunExecutorService {
         configId: node.config.textProviderConfigId,
         model: textModelId,
         prompt,
-        onSubmitting: (provider) => this.markSubmitting(state.id, provider),
+        onSubmitting: (provider) => this.markSubmitting(run.id, workerId, state.id, provider),
       });
       const text = systemVersion?.skill.capability === 'minimax-h3-prompt' ? cleanFinalPrompt(rawText) : rawText;
       return { kind: 'text', text, skillVersionId: version.id };
@@ -734,7 +749,7 @@ export class RunExecutorService {
         if (!taskId) {
           const submission = await this.imageProviders.submit(
             { prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...providerSelection, ...(imageReferences.length ? { imageReferences } : {}) },
-            (provider) => this.markSubmitting(state.id, provider),
+            (provider) => this.markSubmitting(run.id, workerId, state.id, provider),
           );
           if (typeof submission !== 'string') downloaded = submission;
           else {
@@ -772,7 +787,7 @@ export class RunExecutorService {
   }
 
   private async executeAutoDlVideo(
-    run: { id: string; userId: string; projectId: string; inputSnapshot: unknown },
+    run: { id: string; userId: string; projectId: string; canvasId: string; inputSnapshot: unknown },
     node: Extract<CanvasNode, { type: 'generate.video' }>,
     state: ExecutionNodeState,
     upstream: ExecutionNodeState[],
@@ -782,6 +797,14 @@ export class RunExecutorService {
     onProgress: () => Promise<void>,
   ): Promise<Record<string, unknown>> {
     if (!this.autoDlConfig || !this.autoDl) throw new DomainError('AUTODL_PROVIDER_UNAVAILABLE', 'Worker 尚未加载 AutoDL Provider', HttpStatus.SERVICE_UNAVAILABLE);
+    // A paid remote task is already immutable. Recover it before inspecting or
+    // recompiling references under a newer application/compiler version.
+    if (state.providerTaskId) {
+      const recovered = await this.recoverSubmittedAutoDlVideo(run, node, state, workerId, onProgress);
+      if (recovered) return recovered;
+      // Only missing draws may proceed to compilation. A drain leaves them resumable.
+      if (await this.controlState(run.id, workerId, true) !== 'run') throw new Error('RUN_INTERRUPTED');
+    }
     const autoDlModel = node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL;
     const capability = AUTO_DL_MODEL_CAPABILITIES[autoDlModel];
     const resolution = node.config.resolution;
@@ -852,10 +875,21 @@ export class RunExecutorService {
       byId.set(slice.asset.id, slice.asset);
       audioSliceSnapshot = { ...node.config.audioSlice, sourceHash: slice.sourceHash, derivedAssetId: slice.asset.id };
     }
+    // Freeze the same actual derived audio that is sent to the provider in the
+    // reference manifest as well as in mediaAssetIds (not the original master).
+    if (audioSliceSnapshot) for (const reference of references) for (const media of reference.mediaTags) {
+      if (media.kind === 'audio') media.assetId = String(audioSliceSnapshot.derivedAssetId);
+    }
+    const preparedH3 = isManagedH3Node(node) ? compileH3PromptForNode(graph, node, providerPrompt, references) : undefined;
+    if (preparedH3) providerPrompt = preparedH3.providerPrompt;
     const parsedH3 = parseH3Sections(providerPrompt);
     if (parsedH3) providerPrompt = serializeH3Sections(parsedH3);
     const promptAudit = auditH3Prompt(providerPrompt, { imageCount: groupedIds.image.length, audioCount: groupedIds.audio.length, videoCount: groupedIds.video.length, durationSeconds: node.config.durationSeconds, performance: node.config.mv?.mode === 'performance', performanceMode: node.config.mv?.performanceMode });
-    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v1', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
+    if (preparedH3?.errors.length) {
+      promptAudit.errors = [...new Set([...promptAudit.errors, ...preparedH3.errors.map(issue => issue.message)])];
+      promptAudit.passed = false;
+    }
+    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v2', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
     const generationInputSnapshot = { ...snapshotBody, inputHash: createHash('sha256').update(canonicalJsonStringify(snapshotBody)).digest('hex') };
     await this.recordInput(state.id, { providerPrompt, generationInputSnapshot });
     if ((node.config.mv || node.config.promptOptimization) && !promptAudit.passed) throw new DomainError('H3_PROMPT_AUDIT_FAILED', promptAudit.errors.join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
@@ -904,6 +938,9 @@ export class RunExecutorService {
         let taskId = state.providerTaskId;
         let tokenToUse = connection.apiToken;
         if (!taskId) {
+          if (node.config.mv?.mode === 'performance' && node.config.mv.performanceMode !== 'generated-vocal') {
+            await assertMvLipSyncPilotAccess(this.prisma, { userId: run.userId, projectId: run.projectId, canvasId: run.canvasId, nodeId: node.id });
+          }
           const providerReferences = async (assetIds: string[]) => Promise.all(assetIds.map(async (assetId) => ({
             value: await this.assets.createProviderReference(run.userId, assetId),
             sizeBytes: Number(byId.get(assetId)!.size),
@@ -915,7 +952,6 @@ export class RunExecutorService {
           assertAutoDlInlineReferenceLimit([...imageReferences, ...audioReferences]);
           // Review and reference preparation may take minutes. Recheck before a paid submission.
           if (await this.controlState(run.id, workerId) !== 'run') throw new Error('RUN_INTERRUPTED');
-          await this.markSubmitting(state.id, 'autodl');
           const submitted = await this.submitAutoDlWithFailover(connection, {
             model: autoDlModel,
             prompt: providerPrompt,
@@ -923,7 +959,7 @@ export class RunExecutorService {
             resolution: providerResolution,
             imageUrls: imageReferences.map((reference) => reference.value),
             audioUrls: audioReferences.map((reference) => reference.value),
-          });
+          }, () => this.markSubmitting(run.id, workerId, state.id, 'autodl'));
           taskId = submitted.taskId;
           tokenToUse = submitted.tokenUsed;
           const pendingOutput = { ...output(), _completedDraws: completedDraws, _autoDlToken: tokenToUse };
@@ -978,6 +1014,7 @@ export class RunExecutorService {
               dimensions: outputDimensions,
               durationSeconds: node.config.durationSeconds,
               autoDlGeneration: { provider: 'autodl', model: autoDlModel, taskId },
+              generationInputSnapshot: generationInputSnapshot as unknown as Prisma.InputJsonValue,
             },
           });
           assetIds.push(asset.id);
@@ -996,9 +1033,69 @@ export class RunExecutorService {
     return output();
   }
 
+  private async recoverSubmittedAutoDlVideo(
+    run: { id: string; userId: string; projectId: string },
+    node: Extract<CanvasNode, { type: 'generate.video' }>,
+    state: ExecutionNodeState,
+    workerId: string,
+    onProgress: () => Promise<void>,
+  ): Promise<Record<string, unknown> | undefined> {
+    const taskId = state.providerTaskId!;
+    const input = state.input && typeof state.input === 'object' ? state.input as Record<string, unknown> : {};
+    const frozen = input.generationInputSnapshot && typeof input.generationInputSnapshot === 'object'
+      ? input.generationInputSnapshot as Record<string, unknown> : undefined;
+    const progress = await this.recoverMediaProgress(state, 'VIDEO');
+    const assetIds = [...progress.assetIds];
+    let completedDraws = progress.completedDraws;
+    const resolution = node.config.resolution;
+    const dimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
+    const output = () => ({ kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+      dimensions, durationSeconds: node.config.durationSeconds, generationCount: node.config.generationCount ?? 1 });
+    if (!progress.recoveredCurrentDraw) {
+      const pending = state.output && typeof state.output === 'object' ? state.output as Record<string, unknown> : {};
+      const knownResult = autoDlResultUrlFromOutput(state.output);
+      const recordedToken = typeof pending._autoDlToken === 'string' && pending._autoDlToken.trim() ? pending._autoDlToken : undefined;
+      // An existing result URL or saved task token remains valid even if the current provider configuration was disabled.
+      const connection = !knownResult && !recordedToken ? await this.autoDlConfig!.resolve(run.userId, false) : undefined;
+      try {
+        const completedAt = autoDlCompletedAtFromOutput(state.output);
+        const resultUrl = knownResult ?? await this.autoDl!.waitForResult(recordedToken ?? connection!.apiToken, taskId, () => this.controlState(run.id, workerId), {
+          ...(completedAt ? { completedWithoutResultAt: completedAt } : {}),
+          onCompletedWithoutResult: async (at) => {
+            const pendingOutput = { ...pending, _autoDlCompletedAt: at.toISOString() };
+            await this.prisma.nodeRun.update({ where: { id: state.id }, data: { output: pendingOutput as Prisma.InputJsonValue, heartbeatAt: new Date() } });
+            state.output = pendingOutput;
+          },
+        });
+        const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-autodl-recovery-'));
+        try {
+          const filePath = path.join(directory, 'result.mp4');
+          const downloaded = await this.autoDl!.downloadToFile(resultUrl, filePath);
+          const asset = await this.assets.storeGeneratedFile({
+            userId: run.userId, projectId: run.projectId, runId: run.id, nodeRunId: state.id,
+            name: `${node.name}-${assetIds.length + 1}.${extensionForMime(downloaded.mimeType) || 'mp4'}`,
+            mimeType: downloaded.mimeType, filePath,
+            metadata: { aspectRatio: node.config.aspectRatio, resolution, dimensions,
+              durationSeconds: node.config.durationSeconds,
+              autoDlGeneration: { provider: 'autodl', model: node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL, taskId },
+              ...(frozen ? { generationInputSnapshot: frozen as Prisma.InputJsonObject } : {}),
+            },
+          });
+          assetIds.push(asset.id);
+        } finally { await fsPromises.rm(directory, { recursive: true, force: true }); }
+        completedDraws++;
+      } finally { connection?.release?.(); }
+    }
+    await this.checkpointMediaProgress(state, output(), completedDraws);
+    await this.persistArtifact(run.id, state.id, node, output());
+    await onProgress();
+    return completedDraws >= (node.config.generationCount ?? 1) ? output() : undefined;
+  }
+
   private async submitAutoDlWithFailover(
     connection: { apiToken: string; apiTokens?: string[] },
     input: AutoDlVideoInput,
+    beforeSubmit: () => Promise<void>,
   ): Promise<{ taskId: string; tokenUsed: string }> {
     const candidateTokens = connection.apiTokens && connection.apiTokens.length > 0
       ? [connection.apiToken, ...connection.apiTokens.filter((t) => t !== connection.apiToken)]
@@ -1007,6 +1104,7 @@ export class RunExecutorService {
     let lastError: unknown;
     for (const token of candidateTokens) {
       try {
+        await beforeSubmit();
         const taskId = await this.autoDl!.submit(token, input);
         return { taskId, tokenUsed: token };
       } catch (error) {
@@ -1067,8 +1165,16 @@ export class RunExecutorService {
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
 
-  private async markSubmitting(nodeRunId: string, provider: string): Promise<void> {
-    await this.prisma.nodeRun.update({ where: { id: nodeRunId }, data: { status: 'SUBMITTING', provider, startedAt: new Date(), heartbeatAt: new Date() } });
+  private async markSubmitting(runId: string, workerId: string, nodeRunId: string, provider: string): Promise<void> {
+    await this.prisma.$transaction(async (transaction) => {
+      // The reservation is the submission boundary: stopScheduling cannot race past this row lock.
+      const reserved = await transaction.run.updateMany({
+        where: { id: runId, workerId, status: 'RUNNING', stopScheduling: false, cancelRequestedAt: null },
+        data: { heartbeatAt: new Date() },
+      });
+      if (!reserved.count) throw new Error('RUN_INTERRUPTED');
+      await transaction.nodeRun.update({ where: { id: nodeRunId }, data: { status: 'SUBMITTING', provider, startedAt: new Date(), heartbeatAt: new Date() } });
+    });
   }
 
   private async recordInput(nodeRunId: string, input: Record<string, unknown>): Promise<void> {
@@ -1163,12 +1269,22 @@ export class RunExecutorService {
     await this.persistArtifact(runId, state.id, node, state.output as Record<string, unknown>).catch(() => undefined);
   }
 
-  private async controlState(runId: string, workerId: string): Promise<'run' | 'pause' | 'cancel' | 'lost'> {
-    const run = await this.prisma.run.findUnique({ where: { id: runId }, select: { status: true, workerId: true, cancelRequestedAt: true } });
+  private async controlState(runId: string, workerId: string, forScheduling = false): Promise<'run' | 'pause' | 'cancel' | 'lost'> {
+    const run = await this.prisma.run.findUnique({ where: { id: runId }, select: { status: true, workerId: true, cancelRequestedAt: true, stopScheduling: true } });
     if (!run || run.workerId !== workerId) return 'lost';
     if (run.cancelRequestedAt) return 'cancel';
-    if (run.status === 'PAUSED') return 'pause';
+    if (run.status === 'PAUSED' || (forScheduling && run.stopScheduling)) return 'pause';
     return run.status === 'RUNNING' ? 'run' : 'lost';
+  }
+
+  private async finishDrain(runId: string, workerId: string): Promise<boolean> {
+    const run = await this.prisma.run.findUnique({ where: { id: runId }, select: { stopScheduling: true } });
+    if (!run?.stopScheduling) return false;
+    const result = await this.prisma.run.updateMany({
+      where: { id: runId, workerId, status: 'RUNNING', stopScheduling: true, cancelRequestedAt: null },
+      data: { status: 'PAUSED', workerId: null, heartbeatAt: null },
+    });
+    return result.count === 1;
   }
 
   private async cancelRun(runId: string, attempt: number): Promise<void> {

@@ -23,12 +23,14 @@ const emptyGraph = canvasGraphSchema.parse({ nodes: [], edges: [], groups: [], v
 
 /** Only production data and connected ancestors invalidate an accepted take. */
 export function mvReviewHash(graph: CanvasGraph, nodeId: string, projectContext: unknown, sceneContext: unknown): string {
+  const creativeProjectContext = projectContext && typeof projectContext === 'object' && !Array.isArray(projectContext)
+    ? Object.fromEntries(Object.entries(projectContext).filter(([key]) => key !== 'mvLipSyncPilotNodeIds')) : projectContext;
   const ids = new Set([nodeId]);
   let changed = true;
   while (changed) { changed = false; for (const edge of graph.edges) if (ids.has(edge.target) && !ids.has(edge.source)) { ids.add(edge.source); changed = true; } }
   const nodes = graph.nodes.filter((node) => ids.has(node.id)).map((node) => ({ id: node.id, type: node.type, config: node.config, productionContext: node.productionContext, groupId: node.groupId, selectedOutputAssetId: node.selectedOutputAssetId })).sort((a,b) => a.id.localeCompare(b.id));
   const edges = graph.edges.filter((edge) => ids.has(edge.target)).map(({ source, target, referenceRole }) => ({ source, target, referenceRole: referenceRole ?? null })).sort((a,b) => canonicalJsonStringify(a).localeCompare(canonicalJsonStringify(b)));
-  return createHash('sha256').update(canonicalJsonStringify(JSON.parse(JSON.stringify({ nodes, edges, groups: (graph.groups ?? []).map(({ id, productionContext }) => ({ id, productionContext })), projectContext, sceneContext })))).digest('hex');
+  return createHash('sha256').update(canonicalJsonStringify(JSON.parse(JSON.stringify({ nodes, edges, groups: (graph.groups ?? []).map(({ id, productionContext }) => ({ id, productionContext })), projectContext: creativeProjectContext, sceneContext })))).digest('hex');
 }
 
 @Injectable()

@@ -18,7 +18,10 @@ export function summarizeProductionScript(artifacts: ProductionArtifactV1[]): Pr
   for (const artifact of artifacts) {
     const key = artifact.kind === 'SHOT_PLAN' ? `${artifact.kind}:${artifact.content.shotId}`
       : artifact.kind === 'PROMPT_PACKAGE' ? `${artifact.kind}:${artifact.content.mediaType}:${artifact.content.nodeStableKey}` : artifact.kind;
-    if (!latest.has(key) || latest.get(key)!.artifactVersion < artifact.artifactVersion) latest.set(key, artifact);
+    const previous = latest.get(key);
+    const active = (item: ProductionArtifactV1) => item.status === 'DRAFT' || item.status === 'ACCEPTED';
+    if (!previous || active(artifact) && !active(previous)
+      || active(artifact) === active(previous) && previous.artifactVersion < artifact.artifactVersion) latest.set(key, artifact);
   }
   const current = [...latest.values()];
   const edit = latest.get('EDIT_PLAN');

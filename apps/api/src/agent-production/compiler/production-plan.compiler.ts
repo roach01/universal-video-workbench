@@ -32,8 +32,10 @@ import {
 import { hashProductionValue } from '../production-hash.js';
 import { productionNodeStableKey as managedStableKey, productionReferenceStableKey } from '../production-reference.js';
 import { serializeImagePrompt } from '../image-prompt.js';
+import { assertMvEditSlotDurations, projectProductionVideoSlots } from '../production-video-projection.js';
+import { preflightH3CanvasNode } from '../../mv/h3-preflight.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v16';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v17';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -354,6 +356,11 @@ export class ProductionPlanCompiler {
       throw new ProductionCompileError('PRODUCTION_CORE_ARTIFACTS_REQUIRED', '多镜头编译需要 EditPlan；所有生产编译都至少需要一个 ShotPlan');
     }
     const totalDurationMs = edit?.content.totalDurationMs ?? shots[0]!.content.editDurationMs;
+    const musicVideo = plan.routing.reasonCodes.includes('MUSIC_VIDEO_WORKFLOW') || shots.some(shot => Boolean(shot.content.mv));
+    if (musicVideo && edit) assertMvEditSlotDurations(edit);
+    if (musicVideo) for (const shot of shots) if (shot.content.editDurationMs < 5_000 || shot.content.generationDurationMs < 5_000) {
+      throw new ProductionCompileError('PRODUCTION_MV_SHOT_TOO_SHORT', `镜头 ${shot.content.shotId} 的独立剪辑槽位和生成母片均须至少5秒`, shot.id, 'content.editDurationMs');
+    }
 
     const usedIds = new Set([
       ...baseline.nodes.map((node) => node.id),
@@ -387,10 +394,13 @@ export class ProductionPlanCompiler {
     const promptNodeIds = new Map<string, string>();
     const externalSourceIds = new Map<string, string>();
     const warnings: ProductionGateIssue[] = [];
+    const preservedNodeIds = new Set<string>();
+    const visibleSlotIds = new Set<string>();
+    const visibleIdentityNodeIds = new Set<string>();
 
     const allocateNode = (stableKey: string): { id: string; existing?: CanvasNode } => {
       const existing = existingByStableKey.get(stableKey);
-      const id = existing?.id ?? deterministicId('node', stableKey, usedIds);
+      const id = existing?.id ?? desiredNodes.get(stableKey)?.id ?? deterministicId('node', stableKey, usedIds);
       stableKeyMap[stableKey] = id;
       return { id, ...(existing ? { existing } : {}) };
     };
@@ -418,15 +428,33 @@ export class ProductionPlanCompiler {
       ...prompts.flatMap((artifact) => artifact.content.references),
     ];
     const userAssetSources = [
+      ...shots.flatMap(shot => shot.content.audioSlice ? [shot.content.audioSlice.assetId] : []),
       ...(bible?.content.characters.flatMap((entry) => entry.identitySource.sourceKind === 'USER_ASSET' && entry.identitySource.sourceId ? [entry.identitySource.sourceId] : []) ?? []),
       ...(bible?.content.costumes.flatMap((entry) => entry.source.sourceKind === 'USER_ASSET' && entry.source.sourceId ? [entry.source.sourceId] : []) ?? []),
       ...allReferenceAssignments.flatMap((entry) => entry.sourceKind === 'ASSET' ? [entry.sourceId] : []),
     ];
     for (const [index, assetId] of [...new Set(userAssetSources)].sort().entries()) {
-      const existing = baseline.nodes.find((node) => node.type === 'asset.reference' && node.config.assetIds.includes(assetId));
+      const identityCharacters = bible?.content.characters.filter(character => character.identitySource.sourceKind === 'USER_ASSET' && character.identitySource.sourceId === assetId) ?? [];
+      const identityName = identityCharacters.length ? `人物身份 · ${identityCharacters.map(character => character.name).join(' / ')}` : null;
+      const existing = baseline.nodes.find((node) => node.type === 'asset.reference' && node.config.assetIds.includes(assetId))
+        ?? baseline.nodes.find(node => {
+          if (node.type !== 'generate.image' || prompts.some(prompt => prompt.content.mediaType === 'IMAGE'
+            && productionReferenceStableKey(prompt.content.nodeStableKey) === node.stableKey)) return false;
+          const candidates = [...new Set(node.resultSnapshot?.artifacts.flatMap(artifact => artifact.kind === 'IMAGE' && artifact.assetId ? [artifact.assetId] : []) ?? [])];
+          return node.selectedOutputAssetId ? node.selectedOutputAssetId === assetId : candidates.length === 1 && candidates[0] === assetId;
+        });
       if (existing) {
         externalSourceIds.set(`ASSET:${assetId}`, existing.id);
         externalSourceIds.set(`USER_ASSET:${assetId}`, existing.id);
+        // Restore the meaning of compiler-owned generic labels without changing
+        // media inputs, provenance, user names or already paid descendants.
+        if (identityName && existing.stableKey && isManagedStableKey(existing.stableKey)) {
+          addNode(existing.stableKey, canvasNodeSchema.parse({ ...existing,
+            ...(/^参考素材 \d+$/u.test(existing.name) ? { name: identityName } : {}),
+            productionContext: { ...existing.productionContext, characterIds: identityCharacters.map(character => character.id) },
+          }));
+        }
+        if (identityName) visibleIdentityNodeIds.add(existing.id);
         continue;
       }
       const stableKey = managedStableKey('source-asset', assetId);
@@ -434,16 +462,18 @@ export class ProductionPlanCompiler {
       const node = canvasNodeSchema.parse({
         id: allocated.id,
         stableKey,
-        name: `参考素材 ${String(index + 1).padStart(2, '0')}`,
+        name: identityName ?? `参考素材 ${String(index + 1).padStart(2, '0')}`,
         nameMode: 'manual',
         type: 'asset.reference',
         position: allocated.existing?.position ?? { x: 80, y: 220 + index * 180 },
         config: { assetIds: [assetId] },
+        ...(identityCharacters.length ? { productionContext: { purpose: identityName, characterIds: identityCharacters.map(character => character.id) } } : {}),
         productionSource: productionSource(plan, bible ? [artifactRef(bible)] : []),
       });
       addNode(stableKey, node);
       externalSourceIds.set(`ASSET:${assetId}`, node.id);
       externalSourceIds.set(`USER_ASSET:${assetId}`, node.id);
+      if (identityName) visibleIdentityNodeIds.add(node.id);
     }
     for (const nodeId of allReferenceAssignments.flatMap((entry) => entry.sourceKind === 'CANVAS_NODE' ? [entry.sourceId] : [])) {
       const existing = baseline.nodes.find((node) => node.id === nodeId || node.stableKey === nodeId);
@@ -485,14 +515,29 @@ export class ProductionPlanCompiler {
     }));
     semanticNodeIds.set('overview', overviewAllocated.id);
 
+    if (musicVideo && edit) {
+      const projection = projectProductionVideoSlots({ graph: baseline, plan, edit, shots });
+      for (const slot of edit.content.shots) {
+        const stableKey = managedStableKey('shot-video', slot.shotId);
+        const node = projection.nodes.find(candidate => candidate.stableKey === stableKey)!;
+        addNode(stableKey, node);
+        usedIds.add(node.id);
+        visibleSlotIds.add(node.id);
+        semanticNodeIds.set(`shot:${slot.shotId}:video`, node.id);
+        if (existingByStableKey.has(stableKey) && (referenceOnly || !shots.some(shot => shot.content.shotId === slot.shotId))) {
+          preservedNodeIds.add(node.id);
+          for (const edge of baseline.edges.filter(candidate => candidate.target === node.id)) addEdge(edge.source, edge.target, edge.referenceRole ?? 'subject');
+        }
+      }
+    }
+
     const anchors: AnchorDescriptor[] = [];
     if (bible) {
       for (const character of bible.content.characters) {
-        const hasIdentityReference = character.identitySource.sourceKind !== 'GENERATED_ANCHOR' && Boolean(character.identitySource.sourceId);
-        if (!character.needsBaseTurnaround || hasIdentityReference) continue;
+        if (!character.needsBaseTurnaround) continue;
         anchors.push({
           semanticKey: `asset:character:${character.continuityKey}`,
-          label: `人物参考 · ${character.name}`,
+          label: `人物锚点 · ${character.name}`,
           role: 'character.turnaround',
           continuityKey: character.continuityKey,
           characterIds: [character.id],
@@ -502,9 +547,11 @@ export class ProductionPlanCompiler {
         });
       }
       for (const costume of bible.content.costumes.filter((entry) => entry.turnaroundRequired)) {
+        const character = bible.content.characters.find(entry => entry.id === costume.characterId);
+        if (!character) throw new ProductionCompileError('PRODUCTION_COSTUME_CHARACTER_MISSING', `造型 ${costume.name ?? costume.id} 的人物不存在`, bible.id, 'content.costumes');
         anchors.push({
           semanticKey: `asset:costume:${costume.continuityKey}`,
-          label: `服装参考 · ${costume.id}`,
+          label: `造型锚点 · ${character.name} · ${costume.name ?? costume.eraLabel ?? costume.id}`,
           role: 'character-costume.turnaround',
           continuityKey: costume.continuityKey,
           characterIds: [costume.characterId],
@@ -611,6 +658,20 @@ export class ProductionPlanCompiler {
           description: character.identitySource.facts.join('；'),
         });
         const costume = bible.content.costumes.find((entry) => entry.continuityKey === anchor.continuityKey);
+        const costumeCharacter = costume && bible.content.characters.find(entry => entry.id === costume.characterId);
+        if (costumeCharacter) {
+          const identity = costumeCharacter.identitySource;
+          if (identity.sourceId && identity.sourceKind !== 'GENERATED_ANCHOR') references.push({
+            sourceKind: identity.sourceKind === 'USER_ASSET' ? 'ASSET' : identity.sourceKind,
+            sourceId: identity.sourceId, role: 'subject', continuityKey: costumeCharacter.continuityKey,
+            description: `保持${costumeCharacter.name}的身份：${identity.facts.join('；')}`,
+          });
+          else if (costumeCharacter.needsBaseTurnaround) references.push({
+            sourceKind: 'CANVAS_NODE', sourceId: `asset:character:${costumeCharacter.continuityKey}`,
+            role: 'subject', continuityKey: costumeCharacter.continuityKey, description: `保持${costumeCharacter.name}的身份`,
+          });
+          else throw new ProductionCompileError('PRODUCTION_COSTUME_IDENTITY_REQUIRED', `造型 ${costume!.name ?? costume!.id} 缺少可用人物身份来源`, bible.id, 'content.costumes');
+        }
         if (costume?.source.sourceId && costume.source.sourceKind !== 'GENERATED_ANCHOR') references.push({
           sourceKind: costume.source.sourceKind === 'USER_ASSET' ? 'ASSET' : costume.source.sourceKind,
           sourceId: costume.source.sourceId,
@@ -623,7 +684,6 @@ export class ProductionPlanCompiler {
 
     // Resolve generated anchors by dependency, not by their display/key order.
     // Keep the original index for stable placement and reject cycles before emitting nodes.
-    const preservedNodeIds = new Set<string>();
     const anchorEntries = anchors.sort((left, right) => left.semanticKey.localeCompare(right.semanticKey)).map((anchor, index) => {
       const promptArtifact = promptForAnchor(anchor);
       const existing = existingByStableKey.get(managedStableKey('anchor', anchor.semanticKey));
@@ -675,7 +735,8 @@ export class ProductionPlanCompiler {
         continue;
       }
       const allocated = allocateNode(stableKey);
-      const resolvedReferences = references.map((reference) => resolveReference(reference, allocated.id));
+      const resolvedReferences = [...new Map(references.map((reference) => resolveReference(reference, allocated.id))
+        .map(reference => [`${reference.nodeId}:${reference.role}`, reference])).values()];
       const prompt = imagePromptText(promptArtifact, anchor.promptFallback, resolvedReferences);
       const refs = [...anchor.artifactRefs, ...(promptArtifact ? [artifactRef(promptArtifact)] : [])];
       const mentions = resolvedReferences.map((reference) => reference.nodeId);
@@ -800,6 +861,25 @@ export class ProductionPlanCompiler {
       semanticNodeIds.set(`shot:${shot.shotId}:video`, videoAllocated.id);
       promptNodeIds.set(videoPromptArtifact.id, videoAllocated.id);
       const authoredReferences = [...videoPromptArtifact.content.references];
+      const performerId = shot.mv?.mode === 'performance'
+        ? shot.mv.performerCharacterId ?? (shot.characterIds.length === 1 ? shot.characterIds[0] : undefined) : undefined;
+      if (performerId && bible) {
+        const performer = bible.content.characters.find(character => character.id === performerId);
+        const costume = bible.content.costumes.find(entry => entry.characterId === performerId && shot.continuityKeys.includes(entry.continuityKey) && entry.turnaroundRequired);
+        const performerNode = costume ? semanticNodeIds.get(`asset:costume:${costume.continuityKey}`) : undefined;
+        const hasPerformer = authoredReferences.some(reference => reference.role === 'subject' && (
+          reference.continuityKey === performer?.continuityKey || reference.continuityKey === costume?.continuityKey
+          || reference.sourceId === performer?.identitySource.sourceId || reference.sourceId === performerNode
+          || reference.sourceId === `asset:costume:${costume?.continuityKey}`));
+        if (!hasPerformer && performer) {
+          if (performerNode) authoredReferences.push({ sourceKind: 'CANVAS_NODE', sourceId: `asset:costume:${costume!.continuityKey}`, role: 'subject', continuityKey: costume!.continuityKey, description: `${performer.name}的本镜年代造型` });
+          else if (performer.identitySource.sourceId && performer.identitySource.sourceKind !== 'GENERATED_ANCHOR') authoredReferences.push({
+            sourceKind: performer.identitySource.sourceKind === 'USER_ASSET' ? 'ASSET' : performer.identitySource.sourceKind,
+            sourceId: performer.identitySource.sourceId, role: 'subject', continuityKey: performer.continuityKey, description: `${performer.name}的身份参考`,
+          });
+          else if (performer.needsBaseTurnaround) authoredReferences.push({ sourceKind: 'CANVAS_NODE', sourceId: `asset:character:${performer.continuityKey}`, role: 'subject', continuityKey: performer.continuityKey, description: `${performer.name}的身份锚点` });
+        }
+      }
       if (shot.audioSlice && !authoredReferences.some((reference) => reference.sourceKind === 'ASSET' && reference.sourceId === shot.audioSlice!.assetId && reference.role === 'audio')) authoredReferences.push({ sourceKind: 'ASSET', sourceId: shot.audioSlice.assetId, role: 'audio', continuityKey: null, description: 'Original song excerpt' });
       const packageReferences = authoredReferences.map((reference) => ({ ...resolveReference(reference, videoAllocated.id), logicalId: reference.sourceId }));
       const videoReferences = [...new Map([
@@ -814,10 +894,12 @@ export class ProductionPlanCompiler {
         name: `镜头 ${String(shot.order).padStart(2, '0')} · 视频`,
         nameMode: 'manual',
         type: 'generate.video',
+        ...(videoAllocated.existing?.config && videoAllocated.existing.type === 'generate.video' && videoAllocated.existing.config.productionReadiness
+          && ['PLANNED', 'AWAITING_PROMPT', 'NEEDS_REPAIR'].includes(videoAllocated.existing.config.productionReadiness.status) ? { disabled: false } : {}),
         position: videoAllocated.existing?.position ?? { x: 1_360, y: 80 + shotIndex * 420 },
         config: {
           ...videoNodeConfig(videoPromptArtifact, videoPrompt, 'shot.video'),
-          ...(shot.mv ? { mv: shot.mv, resolution: '768p' } : {}),
+          ...(shot.mv ? { mv: { ...shot.mv, ...(performerId ? { performerCharacterId: performerId } : {}) }, resolution: '768p', productionReadiness: { status: 'READY', missing: [] } } : {}),
           ...(shot.audioSlice ? { audioSlice: shot.audioSlice, autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' } : {}),
           editMapping: {
             timelineStartMs: shot.editRange.startMs,
@@ -880,7 +962,7 @@ export class ProductionPlanCompiler {
       const explicit = new Set(imagePrompts.flatMap(prompt => promptNodeIds.get(prompt.id) ?? []));
       // Do not materialize unused fallback props merely because the bible lists them.
       for (const [key, node] of desiredNodes) if (node.id !== overviewAllocated.id && !connected.has(node.id)
-        && !explicit.has(node.id) && !baseline.nodes.some(before => before.id === node.id)) {
+        && !explicit.has(node.id) && !visibleSlotIds.has(node.id) && !visibleIdentityNodeIds.has(node.id) && !baseline.nodes.some(before => before.id === node.id)) {
         desiredNodes.delete(key); delete stableKeyMap[key];
       }
     }
@@ -888,7 +970,7 @@ export class ProductionPlanCompiler {
     if (pilot) {
       // Keep only pilot shots and their actual reference dependencies, then retain every
       // existing node outside this update. A pilot must never delete another batch.
-      const required = new Set<string>([overviewAllocated.id]);
+      const required = new Set<string>([overviewAllocated.id, ...visibleSlotIds, ...visibleIdentityNodeIds]);
       if (referenceOnly) for (const prompt of imagePrompts) {
         const id = promptNodeIds.get(prompt.id);
         if (!id) throw new ProductionCompileError('PRODUCTION_REFERENCE_PROMPT_NOT_COMPILED', '参考图稿未产生对应节点', prompt.id);
@@ -946,6 +1028,19 @@ export class ProductionPlanCompiler {
       edges: [...unmanagedEdges, ...compiledEdgeRecords],
       groups: baseline.groups,
     });
+    if (musicVideo && !referenceOnly) for (const shot of shots) {
+      const id = semanticNodeIds.get(`shot:${shot.content.shotId}:video`)!;
+      const node = draftGraph.nodes.find(candidate => candidate.id === id);
+      if (!node || node.type !== 'generate.video' || !node.config.mv) continue;
+      const check = preflightH3CanvasNode(draftGraph, id);
+      node.config.productionReadiness = { status: check.errors.length ? 'NEEDS_REPAIR' : check.waitingForReferences ? 'AWAITING_REFERENCE' : 'READY', missing: check.errors.map(issue => issue.message).slice(0, 32) };
+      if (check.errors.length) node.disabled = true;
+      if (check.compiledPrompt) {
+        node.config.prompt = check.compiledPrompt;
+        node.config.content = { ...node.config.content, html: referenceTemplateHtml(check.compiledPrompt), template: check.compiledPrompt, mentions: node.config.content?.mentions ?? [] };
+      }
+      for (const issue of check.errors) warnings.push({ gate: 'PROMPT', severity: 'WARNING', code: issue.code, message: `${node.name}：${issue.message}`, artifactId: shot.id, targetPath: issue.path, suggestedFix: '由对应作者修复后重新编译本镜，其他镜头继续。' });
+    }
     const compiledContext = compileCanvasProductionContext({ graph: draftGraph, project: projectContext, scene: sceneContext });
     const previousNodes = new Map(baseline.nodes.map(node => [node.id, node]));
     // Outside nodes already contain compiled context. Re-injection would duplicate
@@ -960,7 +1055,11 @@ export class ProductionPlanCompiler {
       checking.add(nodeId);
       const before = previousNodes.get(nodeId);
       const after = nextNodes.get(nodeId);
-      const semantics = (node: CanvasNode) => ({ type: node.type, config: node.config, productionContext: node.productionContext ?? null, groupId: node.groupId ?? null, disabled: node.disabled ?? false });
+      const semantics = (node: CanvasNode) => {
+        const config = { ...node.config } as Record<string, unknown>;
+        delete config.productionReadiness;
+        return { type: node.type, config, productionContext: node.type === 'asset.reference' ? null : node.productionContext ?? null, groupId: node.groupId ?? null, disabled: node.disabled ?? false };
+      };
       const inputs = (edges: CanvasEdge[]) => {
         const seenManaged = new Set<string>();
         return edges.filter(edge => edge.target === nodeId).flatMap(edge => {

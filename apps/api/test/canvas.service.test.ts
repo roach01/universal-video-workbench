@@ -9,6 +9,11 @@ const graph = {
 };
 
 describe('CanvasService', () => {
+  it('excludes only the server-owned pilot selection from creative review hashes', () => {
+    const parsed = canvasGraphSchema.parse(graph);
+    expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm', mvLipSyncPilotNodeIds: ['a', 'b'] }, {})).toBe(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {}));
+    expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'cold' }, {})).not.toBe(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {}));
+  });
   function reviewFixture() {
     const reviewGraph = canvasGraphSchema.parse({ nodes: [
       { id: 'anchor', type: 'generate.image', name: 'anchor', position: { x: 0, y: 0 }, config: { prompt: 'person' }, selectedOutputAssetId: 'old' },

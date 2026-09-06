@@ -43,6 +43,14 @@ const story = {
 const prompt = '[UVB_ASSIGNMENT:assignment-1]\n只输出 JSON';
 
 describe('ProductionOrchestrationService collaboration reconciliation', () => {
+  it('revises follow-up metadata without invalidating any accepted creative work', async () => {
+    const oldPlan = { request: { originalPrompt: '制作30秒MV', targetDurationMs: 30000 }, baseline: {}, routing: { profile: 'MULTI_SHOT' }, artifacts: { storyId: 'story', editPlanId: 'edit' }, approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [] };
+    const plans = { getLatestPlan: vi.fn().mockResolvedValue(oldPlan), createPlanRevision: vi.fn().mockResolvedValue({ id: 'revised' }), invalidateActiveArtifacts: vi.fn() };
+    const service = new ProductionOrchestrationService({ getFeatureFlags: () => ({ agentProductionPlanV1: 'on' }) } as never, plans as never, new ProductionIntentClassifier(), new ProductionRoleProfileRegistry(), new ProductionCapabilityRegistry());
+    await service.begin({ userId: 'u', sessionId: 's', prompt: '请修复第3镜人物左右手穿帮，其他继续', workflowKind: 'music-video', referencedNodeIds: [], canvasRevision: 2, settingsRevision: 1, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }, invalidateExistingArtifacts: true });
+    expect(plans.invalidateActiveArtifacts).not.toHaveBeenCalled();
+    expect(plans.createPlanRevision).toHaveBeenCalledWith('u', 's', expect.objectContaining({ artifacts: oldPlan.artifacts, approvalIds: oldPlan.approvalIds, reviewIds: oldPlan.reviewIds }));
+  });
   it('builds an exact story confirmation from the current owned artifact, including millisecond duration', async () => {
     const content = { ...structuredClone(story), durationMs: 217574, dialogueNotes: '', beats: story.beats.map((beat, index) => ({ ...beat, range: index === 2 ? { startMs: 20000, endMs: 217574 } : beat.range })) };
     const artifact = { id: 'accepted-story', kind: 'STORY', status: 'ACCEPTED', content };

@@ -31,6 +31,15 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('shows the pending production stage on a disabled video slot before generation', () => {
+    const data = { name: '镜头 01 · 视频', kind: 'VIDEO API', glyph: 'VIDEO', nodeType: 'generate.video', disabled: true,
+      config: { provider: 'autodl', resolution: '768p', durationSeconds: 5, productionReadiness: { status: 'PLANNED', missing: ['摄影方案', '视频提示词'] } }, summary: '',
+    };
+    renderNode(data);
+    expect(screen.getAllByText('待摄影方案').length).toBeGreaterThan(0);
+    expect(screen.getByText('摄影方案；视频提示词')).toBeVisible();
+    expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
+  });
   it.each(['accepted', 'rejected'])('does not apply an old %s review to a new candidate', (status) => {
     const data = { name: '试拍', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image', config: {}, summary: 'generate.image',
       mediaReview: { status, assetId: 'old-candidate', note: '旧图审核' },

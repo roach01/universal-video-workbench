@@ -1,7 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ProjectsService } from '../src/projects/projects.service.js';
+import { projectProductionContextSchema } from '@uvb/contracts';
 
 describe('ProjectsService', () => {
+  it.each([false, true])('does not let settings clients overwrite the server-owned pilot IDs (existing=%s)', async existing => {
+    const now = new Date('2026-09-06T00:00:00Z');
+    const record = { id: 'project-1', userId: 'user-1', name: 'MV', settingsRevision: 1, createdAt: now, updatedAt: now, deletedAt: null,
+      productionContext: projectProductionContextSchema.parse(existing ? { mvLipSyncPilotNodeIds: ['first', 'second'] } : {}) };
+    const transaction = { agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) }, project: {
+      findUniqueOrThrow: vi.fn().mockImplementation(async () => record),
+      updateMany: vi.fn().mockImplementation(async ({ data }) => { record.productionContext = data.productionContext; record.settingsRevision++; return { count: 1 }; }),
+    } };
+    const prisma = { project: { findFirst: vi.fn().mockResolvedValue(record) }, $transaction: (work: (client: typeof transaction) => unknown) => work(transaction) };
+    await new ProjectsService(prisma as never).updateSettings('user-1', 'project-1', { settingsRevision: 1, productionContext: projectProductionContextSchema.parse({ visualStyle: 'warm', mvLipSyncPilotNodeIds: ['bypass', 'review'] }) });
+    expect(record.productionContext.mvLipSyncPilotNodeIds).toEqual(existing ? ['first', 'second'] : undefined);
+    expect(record.productionContext.visualStyle).toBe('warm');
+    expect(transaction.project.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ updatedAt: now }) }));
+  });
   it('creates every project with a default scene and empty production settings', async () => {
     const now = new Date('2026-09-02T01:00:00.000Z');
     const prisma = {

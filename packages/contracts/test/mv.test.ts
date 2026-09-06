@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { auditH3Prompt, audioSliceSpecSchema, compileCanvasProductionContext, canvasGraphSchema, parseH3Sections, serializeH3Sections, selectedReferenceAssetIds, projectProductionContextSchema, duplicateCanvasGraph, videoFrameSelectionSchema } from '../src/index.js';
+import { auditH3Prompt, audioSliceSpecSchema, compileCanvasProductionContext, canvasGraphSchema, parseH3Sections, serializeH3Sections, selectedReferenceAssetIds, projectProductionContextSchema, duplicateCanvasGraph, videoFrameSelectionSchema, findCreativeExecutionDirective } from '../src/index.js';
 const prompt = `subject_definitions\n<Subject 1> is the singer in <Picture 1>.\n<Audio 1> is the original recording.\nsummary\n[reference generation + audio reuse] <Subject 1> sings to <Audio 1>.\nretention_analysis\n<Subject 1>: fully_preserved.\n<Audio 1>: fully_copy - reuse the complete recording.\ndetailed_description\n[Shot 1] <Subject 1> (S1) sings <d>[Chinese] 测试.</d> in sync with <Audio 1>.\noverall_soundscape\nN/A\nnon_diegetic_music\n<Audio 1> supplies the complete soundtrack.`;
 describe('MV final input invariants', () => {
+  it('separates operational pauses from legitimate visual holding actions', () => {
+    for (const text of ['PLANNING ONLY', 'HOLD: do not submit until validator repaired', '演唱暂停生成', '等待程序修复', '不触碰 S11 暂停分支', 'After clearance, generate the take']) expect(findCreativeExecutionDirective(text)).not.toBeNull();
+    for (const text of ['Hold the lamp steadily.', 'The actor pauses at the doorway.', '小伟暂停脚步，握住门把手。', 'No new vocals are requested.']) expect(findCreativeExecutionDirective(text)).toBeNull();
+  });
   it('preserves and remaps the actual video dependency when duplicating a frame node', () => {
     const graph = canvasGraphSchema.parse({ nodes: [{ id: 'frame', type: 'asset.reference', name: 'tail', position: { x: 0, y: 0 }, config: { assetIds: [], videoFrame: { sourceNodeId: 'previous', selection: { position: 'last', timeMs: 8000 } } } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
     graph.nodes.push({ id: 'previous', type: 'asset.reference', name: 'source', position: { x: -300, y: 0 }, config: { assetIds: ['take'] } });

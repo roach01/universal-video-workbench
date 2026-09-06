@@ -490,6 +490,14 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       - Number((b.data.config.editMapping as { timelineStartMs?: number } | undefined)?.timelineStartMs ?? Infinity)
       || a.data.name.localeCompare(b.data.name, 'zh-CN', { numeric: true }));
   const producedVideos = productionMedia.filter(node => node.data.nodeType === 'generate.video' && node.data.runtime?.artifacts.some(artifact => artifact.kind === 'VIDEO')).length;
+  const characterReferences = renderedContentNodes.filter(node =>
+    node.data.nodeType === 'generate.image' && ['character.turnaround', 'character-costume.turnaround'].includes(String(node.data.config.productionRole))
+    || node.data.nodeType === 'asset.reference' && Boolean(node.data.productionContext?.characterIds.length));
+  const videoReadinessLabel = (node: WorkflowNode) => {
+    if (node.data.runtime?.artifacts.some(artifact => artifact.kind === 'VIDEO')) return '已生成';
+    const readiness = node.data.config.productionReadiness as { status: string } | undefined;
+    return ({ PLANNED: '待摄影', AWAITING_PROMPT: '待提示词', AWAITING_REFERENCE: '待参考图', NEEDS_REPAIR: '待修复', READY: '待生成' } as Record<string, string>)[readiness?.status ?? 'READY'] ?? '待生成';
+  };
   const reviewedVideos = productionMedia.filter(node => node.data.nodeType === 'generate.video' && node.data.mediaReview?.status === 'accepted' && node.data.runtime?.artifacts.some(artifact => artifact.assetId === node.data.mediaReview?.assetId)).length;
   const selectedRuntimeNodes = useStableNodeList(renderedContentNodes.filter((node) => node.id === selectedId));
   const selectedRuntimeNode = selectedRuntimeNodes[0] ?? null;
@@ -987,8 +995,12 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           <strong>{productionActivity || '制作进度'}</strong><span>分镜 {productionSummary.writtenSegments}/{productionSummary.plannedSegments}</span>
           <select aria-label="定位视频节点" value="" disabled={!productionVideos.length} onChange={event => { if (event.target.value) selectOutlineNode(event.target.value); }}>
             <option value="">视频节点 {productionVideos.length}/{productionSummary.plannedSegments}</option>
-            {productionVideos.map(node => <option key={node.id} value={node.id}>{node.data.name} · {node.data.runtime?.artifacts.some(artifact => artifact.kind === 'VIDEO') ? '已生成' : '待生成'}</option>)}
+            {productionVideos.map(node => <option key={node.id} value={node.id}>{node.data.name} · {videoReadinessLabel(node)}</option>)}
           </select>
+          {characterReferences.length > 0 && <select aria-label="定位人物与造型" value="" onChange={event => { if (event.target.value) selectOutlineNode(event.target.value); }}>
+            <option value="">人物与造型 {characterReferences.length}</option>
+            {characterReferences.map(node => <option key={node.id} value={node.id}>{node.data.name} · {node.data.nodeType === 'asset.reference' ? '已复用' : node.data.runtime?.artifacts.some(artifact => artifact.kind === 'IMAGE') ? '已生成' : '待生成'}</option>)}
+          </select>}
           <span>已生成 {producedVideos}</span><span>审片 {reviewedVideos}/{productionSummary.plannedSegments}</span>
           <button type="button" onClick={() => fitView({ nodes: planningNodes.map(node => ({ id: node.id })), padding: .4, maxZoom: 1, duration: 220 })}>MV 剧本</button>
           <button type="button" onClick={() => fitView({ nodes: productionMedia.map(node => ({ id: node.id })), padding: .2, maxZoom: 1, duration: 220 })} disabled={!productionMedia.length}>资产图与视频</button>

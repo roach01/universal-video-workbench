@@ -19,6 +19,7 @@ import {
   sceneProductionContextSchema,
   validateRunnableGraph,
   type AssetKind,
+  type CandidateProvenanceDto,
   type CanvasGraph,
   type CanvasNode,
   type ComfyUiSeedValue,
@@ -32,6 +33,8 @@ import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { selectNodeIds, selectVideoInputNodeIds } from './run-selection.js';
+import { isManagedH3Node, preflightH3CanvasNode } from '../mv/h3-preflight.js';
+import { resolveMvLipSyncPilotGate, mvLipSyncBlockedExecutionIds, mvLipSyncPilotGateError } from '../mv/mv-lip-sync-pilots.js';
 
 function outputAssetIds(output: unknown): string[] {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
@@ -225,6 +228,14 @@ export class RunsService {
         );
       }
     }
+    if (projectContext.mvExecution?.enabled && projectContext.mvReviewMode !== 'agent'
+      && parsed.data.nodes.some(node => selectedIds.includes(node.id) && node.type === 'generate.video' && node.config.mv?.mode === 'performance' && node.config.mv.performanceMode !== 'generated-vocal')) {
+      const gate = await resolveMvLipSyncPilotGate(this.prisma, { userId, projectId: input.projectId, canvasId: canvas.id, targetNodeIds: selectedIds });
+      const blocked = mvLipSyncBlockedExecutionIds(parsed.data, gate);
+      if (input.targetNodeId && blocked.has(input.targetNodeId)) throw mvLipSyncPilotGateError(gate);
+      selectedIds = selectedIds.filter(id => !blocked.has(id));
+      if (!selectedIds.length) throw mvLipSyncPilotGateError(gate);
+    }
     const reusableIds = input.mode === 'ALL'
       ? selectedIds
       : input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
@@ -322,6 +333,15 @@ export class RunsService {
       baseUrl: config.baseUrl,
     }]));
     const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => scheduledIds.has(node.id) && node.type === 'generate.video');
+    for (const node of selectedVideoNodes.filter(isManagedH3Node)) {
+      const result = preflightH3CanvasNode(compiled.graph, node.id);
+      if (result.errors.length) throw new DomainError(result.errors[0]!.code, `镜头“${node.name}”：${result.errors.map(issue => issue.message).join('；')}`, HttpStatus.UNPROCESSABLE_ENTITY, { nodeId: node.id, issues: result.errors });
+      const target = compiled.graph.nodes.find(item => item.id === node.id);
+      if (target?.type === 'generate.video') {
+        target.config.prompt = result.compiledPrompt;
+        if (target.config.content) target.config.content = { ...target.config.content, template: result.compiledPrompt, html: '' };
+      }
+    }
     const unconfiguredComfyNode = selectedVideoNodes.find((node) => node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'));
     if (unconfiguredComfyNode) {
       throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', `节点“${unconfiguredComfyNode.name}”尚未选择 ComfyUI 配置`, HttpStatus.UNPROCESSABLE_ENTITY);
@@ -600,6 +620,40 @@ export class RunsService {
     })));
   }
 
+  async candidateProvenance(userId: string, assetId: string): Promise<CandidateProvenanceDto> {
+    const asset = await this.prisma.asset.findFirst({
+      where: { id: assetId, userId, kind: 'VIDEO', status: 'READY', deletedAt: null },
+      select: { id: true, metadata: true, sourceNodeRun: { select: { id: true, input: true, run: { select: { userId: true } } } } },
+    });
+    if (!asset) throw new DomainError('ASSET_NOT_FOUND', '视频候选不存在', HttpStatus.NOT_FOUND);
+    const source = asset.sourceNodeRun?.run.userId === userId ? asset.sourceNodeRun : null;
+    const frozen = jsonRecord(jsonRecord(asset.metadata)?.generationInputSnapshot) ?? jsonRecord(jsonRecord(source?.input)?.generationInputSnapshot);
+    // Expose only the submission manifest, never provider credentials or mutable canvas configuration.
+    const generationInputSnapshot = frozen ? Object.fromEntries([
+      'version', 'compilerVersion', 'shot', 'providerPrompt', 'model', 'resolution', 'durationSeconds',
+      'references', 'mediaAssetIds', 'audioSlice', 'promptAudit', 'inputHash',
+    ].filter((key) => key in frozen).map((key) => [key, frozen[key]])) : null;
+    const result: CandidateProvenanceDto = { assetId, nodeRunId: source?.id ?? null, generationInputSnapshot, audioPreview: null, audioUnavailableReason: '此候选没有冻结的原曲切片，无法进行对口型审片' };
+    const slice = jsonRecord(frozen?.audioSlice);
+    const submittedAudio = jsonRecord(frozen?.mediaAssetIds)?.audio;
+    const startMs = nonnegativeInteger(slice?.startMs);
+    const endMs = positiveInteger(slice?.endMs);
+    if (!slice || typeof slice.derivedAssetId !== 'string' || typeof slice.assetId !== 'string'
+      || startMs === null || endMs === null || endMs <= startMs
+      || !Array.isArray(submittedAudio) || !submittedAudio.includes(slice.derivedAssetId)) return result;
+    try {
+      const derived = await this.prisma.asset.findFirst({
+        where: { id: slice.derivedAssetId, userId, kind: 'AUDIO', status: 'READY', deletedAt: null }, select: { id: true },
+      });
+      if (!derived) return { ...result, audioUnavailableReason: '此候选提交的原曲切片已不可用' };
+      const access = await this.assets.createAccessUrl(userId, derived.id);
+      return { ...result, audioUnavailableReason: null, audioPreview: {
+        assetId: derived.id, url: access.url, sourceAssetId: slice.assetId,
+        sourceStartMs: startMs, sourceEndMs: endMs, durationMs: endMs - startMs,
+      } };
+    } catch { return { ...result, audioUnavailableReason: '此候选提交的原曲切片暂时无法播放，请稍后重试' }; }
+  }
+
   async prepareCanvasArtifactArchive(userId: string, canvasId: string): Promise<PreparedCanvasArtifactArchive> {
     const canvas = await this.prisma.canvas.findFirst({
       where: { id: canvasId, deletedAt: null, project: { userId, deletedAt: null } },
@@ -703,7 +757,7 @@ export class RunsService {
     await this.requireBatch(userId, batchId);
     await this.prisma.$transaction([
       this.prisma.batch.update({ where: { id: batchId }, data: { status: 'QUEUED' } }),
-      this.prisma.run.updateMany({ where: { batchId, userId, status: 'PAUSED' }, data: { status: 'QUEUED', workerId: null, heartbeatAt: null } }),
+      this.prisma.run.updateMany({ where: { batchId, userId, status: 'PAUSED' }, data: { status: 'QUEUED', stopScheduling: false, workerId: null, heartbeatAt: null } }),
     ]);
     return this.prisma.batch.findUniqueOrThrow({ where: { id: batchId } });
   }
@@ -766,6 +820,24 @@ export class RunsService {
     };
   }
 
+  async stopScheduling(userId: string, runId: string) {
+    await this.prisma.$transaction(async (transaction) => {
+      // This row write serializes with the worker's submission reservation.
+      const updated = await transaction.run.updateMany({
+        where: { id: runId, userId, status: { in: ['QUEUED', 'RUNNING', 'PAUSED'] } },
+        data: { stopScheduling: true },
+      });
+      if (!updated.count) throw new DomainError('RUN_NOT_PAUSABLE', '当前运行无法停止后续提交', HttpStatus.CONFLICT);
+      const current = await transaction.run.findUniqueOrThrow({ where: { id: runId }, select: { status: true, attempt: true } });
+      if (current.status !== 'QUEUED') return;
+      const inFlight = await transaction.nodeRun.count({ where: { runId, attempt: current.attempt,
+        OR: [{ status: { in: ['SUBMITTING', 'NEEDS_REVIEW'] } }, { status: { in: ['WAITING', 'RUNNING'] }, providerTaskId: { not: null } }],
+      } });
+      if (!inFlight) await transaction.run.update({ where: { id: runId }, data: { status: 'PAUSED', workerId: null, heartbeatAt: null } });
+    });
+    return this.detail(userId, runId);
+  }
+
   async pause(userId: string, runId: string) {
     const result = await this.prisma.run.updateMany({ where: { id: runId, userId, status: { in: ['QUEUED', 'RUNNING'] } }, data: { status: 'PAUSED' } });
     if (!result.count) throw new DomainError('RUN_NOT_PAUSABLE', '当前运行无法暂停', HttpStatus.CONFLICT);
@@ -775,7 +847,7 @@ export class RunsService {
   async resume(userId: string, runId: string) {
     const result = await this.prisma.run.updateMany({
       where: { id: runId, userId, status: 'PAUSED' },
-      data: { status: 'QUEUED', workerId: null, heartbeatAt: null },
+      data: { status: 'QUEUED', stopScheduling: false, workerId: null, heartbeatAt: null },
     });
     if (!result.count) throw new DomainError('RUN_NOT_RESUMABLE', '当前运行无法恢复', HttpStatus.CONFLICT);
     return this.detail(userId, runId);
@@ -815,7 +887,7 @@ export class RunsService {
     await this.prisma.$transaction(async (transaction) => {
       await transaction.run.update({
         where: { id: run.id },
-        data: { status: 'QUEUED', attempt: nextAttempt, progress: 0, workerId: null, heartbeatAt: null, cancelRequestedAt: null, startedAt: null, finishedAt: null, errorCategory: null, errorMessage: null },
+        data: { status: 'QUEUED', stopScheduling: false, attempt: nextAttempt, progress: 0, workerId: null, heartbeatAt: null, cancelRequestedAt: null, startedAt: null, finishedAt: null, errorCategory: null, errorMessage: null },
       });
       const graphNodes = new Map(graph.nodes.map((node) => [node.id, node]));
       for (const previous of previousNodes) {
@@ -1000,7 +1072,7 @@ export class RunsService {
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
 
-  private toDto(run: Pick<Run, 'id' | 'projectId' | 'canvasId' | 'mode' | 'targetNodeId' | 'status' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
+  private toDto(run: Pick<Run, 'id' | 'projectId' | 'canvasId' | 'mode' | 'targetNodeId' | 'status' | 'stopScheduling' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
     return {
       id: run.id,
       projectId: run.projectId,
@@ -1009,6 +1081,7 @@ export class RunsService {
       targetNodeId: run.targetNodeId,
       status: run.status,
       progress: run.progress,
+      stopScheduling: run.stopScheduling ?? false,
       attempt: run.attempt,
       errorCategory: run.errorCategory,
       errorMessage: run.errorMessage,

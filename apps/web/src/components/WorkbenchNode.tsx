@@ -116,6 +116,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
   const mediaOnlyResult = generatedMediaNode;
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
+  const readiness = data.nodeType === 'generate.video' ? data.config.productionReadiness as { status: string; missing: string[] } | undefined : undefined;
+  const readinessLabel = ({ PLANNED: '待摄影方案', AWAITING_PROMPT: '待视频提示词', AWAITING_REFERENCE: '等待参考素材', NEEDS_REPAIR: '提示词待修复' } as Record<string, string>)[readiness?.status ?? ''];
   const runnable = runnableNodeTypes.has(data.nodeType);
   const videoProvider = plainText(data.config.provider) || 'comfyui';
   const videoUnavailable = data.nodeType === 'generate.video' && (
@@ -200,8 +202,9 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact hoverPreview /> : <span>{videoArtifact.name}</span>}</div>
         </div> : <div className={`flow-generated-placeholder ${failed ? 'failed' : ''}`}>
           {data.nodeType === 'generate.video' ? <Film size={24} /> : <ImageIcon size={24} />}
-          <strong>{failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : data.nodeType === 'generate.video' ? '视频占位' : '图片占位'}</strong>
+          <strong>{failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : readinessLabel ?? (data.nodeType === 'generate.video' ? '视频占位' : '图片占位')}</strong>
           <span>{placeholderMeta}</span>
+          {!failed && !running && readiness?.missing.length ? <small title={readiness.missing.join('；')}>{readiness.missing.join('；')}</small> : null}
           {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
         </div>
       ) : failed ? (
@@ -228,7 +231,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         </div>
       )}
         {generatedMediaNode && <div className="flow-media-actions">
-          <span className={`flow-media-review ${currentMediaReview?.status ?? 'pending'}`} title={currentMediaReview?.note || undefined}>{running ? runtimeLabel : currentMediaReview?.status === 'rejected' ? '需修复' : currentMediaReview?.status === 'accepted' ? '审片通过' : failed ? '生成未完成' : mediaArtifacts.length ? '待初审' : '待生成'}</span>
+          <span className={`flow-media-review ${currentMediaReview?.status ?? 'pending'}`} title={currentMediaReview?.note || undefined}>{running ? runtimeLabel : currentMediaReview?.status === 'rejected' ? '需修复' : currentMediaReview?.status === 'accepted' ? '审片通过' : failed ? '生成未完成' : mediaArtifacts.length ? '待初审' : readinessLabel ?? '待生成'}</span>
           {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />已完成 {mediaProgressLabel}</span>}
           {running && requestedDraws > 1 && <span className="flow-media-progress" aria-label={`生成进度 ${mediaProgressLabel}`}>{mediaProgressLabel}</span>}
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}

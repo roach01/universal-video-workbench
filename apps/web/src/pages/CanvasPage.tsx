@@ -580,14 +580,14 @@ export default function CanvasPage() {
     }
   }, [nodeRuntimes, notify, queryClient, runs]);
 
-  const controlQueuedRun = async (runId: string, action: 'pause' | 'resume') => {
+  const controlQueuedRun = async (runId: string, action: 'pause' | 'resume' | 'stop-scheduling') => {
     if (runControlBusy) return;
     setRunControlBusy(true);
     try {
       const updated = await apiJson<RunDetailDto>(`runs/${runId}/${action}`, { method: 'post' });
       queryClient.setQueryData(['run', runId], updated);
       await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
-      notify(action === 'pause' ? '此运行已暂停，其他运行继续' : '此运行已恢复排队');
+      notify(action === 'stop-scheduling' ? '已停止后续提交，已提交任务继续回收结果' : action === 'pause' ? '此运行已暂停，其他运行继续' : '此运行已恢复排队');
     } catch (error) { notify(error instanceof Error ? error.message : '更新运行状态失败'); }
     finally { setRunControlBusy(false); }
   };
@@ -740,7 +740,7 @@ export default function CanvasPage() {
               <header><strong>最近运行</strong><button className="icon-button quiet" onClick={() => { void runs.refetch(); void queryClient.invalidateQueries({ queryKey: ['run'] }); }} title="刷新"><RotateCcw size={14} /></button></header>
               <div className="run-popover-list">{visibleRuns.map((run) => <button type="button" className={`run-popover-row ${focusedRun?.id === run.id ? 'selected' : ''}`} key={run.id} aria-label={`${runTargetLabel(run)} · ${runLabels[run.status] ?? run.status}`} onClick={() => setSelectedRunId(run.id)}><span className={`run-dot ${run.status.toLowerCase()}`} /><span><strong>{runTargetLabel(run)}</strong><small>{runLabels[run.status] ?? run.status} · {dayjs(run.createdAt).format('MM.DD HH:mm:ss')} · 第 {run.attempt} 次</small></span><code>{run.progress}%</code></button>)}</div>
               {!runs.data?.length && <p>运行后会在这里显示状态。</p>}
-              {focusedRun && ['QUEUED', 'PAUSED'].includes(focusedRun.status) && <footer className="run-queue-control"><span>{runTargetLabel(focusedRun)}</span><button type="button" className="button secondary" disabled={runControlBusy} onClick={() => void controlQueuedRun(focusedRun.id, focusedRun.status === 'PAUSED' ? 'resume' : 'pause')}>{focusedRun.status === 'PAUSED' ? '恢复排队' : '暂停排队'}</button></footer>}
+              {focusedRun && ['QUEUED', 'RUNNING', 'PAUSED'].includes(focusedRun.status) && <footer className="run-queue-control"><span>{focusedRun.stopScheduling && focusedRun.status === 'RUNNING' ? '已停后续提交 · 回收在途结果' : runTargetLabel(focusedRun)}</span><button type="button" className="button secondary" disabled={runControlBusy || (focusedRun.status === 'RUNNING' && focusedRun.stopScheduling)} onClick={() => void controlQueuedRun(focusedRun.id, focusedRun.status === 'PAUSED' ? 'resume' : focusedRun.status === 'RUNNING' ? 'stop-scheduling' : 'pause')}>{focusedRun.status === 'PAUSED' ? '恢复排队' : focusedRun.status === 'RUNNING' ? '停止后续提交' : '暂停排队'}</button></footer>}
               {focusedDiagnostic && <div className="run-diagnostic" role="alert"><strong>{focusedDiagnostic.reason}</strong><p>{focusedDiagnostic.suggestion}</p><small>{focusedDiagnostic.retryable ? '“继续未完成项”沿用原任务参数，保留已完成候选，只补失败或缺失部分。' : '请先按建议修正并发起新运行；原运行不会吸收当前画布修改。'}</small><footer><code>{focusedErrorCategory}</code>{focusedDiagnostic.retryable && focusedRun && <button type="button" onClick={() => void retryRun(focusedRun.id)}>继续未完成项</button>}</footer></div>}
             </div>}
           </div>

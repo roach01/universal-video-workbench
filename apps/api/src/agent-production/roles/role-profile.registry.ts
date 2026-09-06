@@ -23,6 +23,7 @@ import {
 import { z } from 'zod';
 import { DomainError } from '../../common/domain-error.js';
 import { artifactReuseSchema } from '../artifact-reuse.js';
+import { assertCreativeProductionContent, splitProductionDirectives, type ProductionDirectiveContext } from '../production-directives.js';
 
 const normalizeProviderJsonSchema = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(normalizeProviderJsonSchema);
@@ -165,7 +166,7 @@ export interface RolePromptContext {
   plan: ProductionPlanV1;
   inputArtifacts: ProductionArtifactV1[];
   revisionSources?: ProductionArtifactV1[];
-  contextSummary: {
+  contextSummary: ProductionDirectiveContext & {
     manualMvReview?: boolean;
     focusedNodeIds: string[];
     musicEvidence?: unknown;
@@ -310,6 +311,9 @@ export class ProductionRoleProfileRegistry {
         .join('；');
       throw new DomainError('PRODUCTION_ROLE_OUTPUT_INVALID', `${profile.visibleName}输出不符合 ${profile.version}：${details}`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
+    if ('artifacts' in parsed.data) for (const [index, artifact] of parsed.data.artifacts.entries()) {
+      assertCreativeProductionContent(artifact.content, `artifacts.${index}.content`);
+    }
     if (role === 'PROMPT_AUTHOR' && 'artifacts' in parsed.data) {
       for (const [index, artifact] of parsed.data.artifacts.entries()) {
         if (!('mediaType' in artifact.content) || artifact.content.mediaType !== 'VIDEO') continue;
@@ -375,7 +379,7 @@ export class ProductionRoleProfileRegistry {
     const artifactViews = specialistArtifactViews(context.role, inputArtifacts, context.scope, context.revisionSources);
     const scopedContext = {
       scope: context.scope,
-      userRequest: context.plan.request.originalPrompt,
+      userRequest: splitProductionDirectives([context.plan.request.originalPrompt]).creativeDirectives.join('\n'),
       plan: {
         id: context.plan.id,
         revision: context.plan.revision,
@@ -393,7 +397,7 @@ export class ProductionRoleProfileRegistry {
       musicEvidence: specialistMusicEvidence(context.contextSummary.musicEvidence, context.inputArtifacts, context.scope),
       executionBudget: context.contextSummary.executionBudget,
       qualityWorkflow: context.contextSummary.manualMvReview ? '用户初审：生成节点与规划解耦；素材瑕疵只作待用户选择的问题，不自动修图或阻塞其他稿件。' : '按已配置的智能体审核流程',
-      userFeedback: context.contextSummary.userFeedback,
+      creativeDirectives: splitProductionDirectives(context.contextSummary.creativeDirectives ?? context.contextSummary.userFeedback ?? []).creativeDirectives,
       ...(context.contextSummary.mediaReviewEvidence ? { mediaReviewEvidence: context.contextSummary.mediaReviewEvidence } : {}),
       compilerCapabilities: {
         videoNodesPerShotPlan: 1,
@@ -421,6 +425,7 @@ export class ProductionRoleProfileRegistry {
       ...((context.role === 'PROMPT_AUTHOR' && context.scope?.promptTask !== 'REFERENCE_IMAGES' && !imageRevisionOnly) || (context.role === 'CRITIC' && context.inputArtifacts.some((artifact) => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO')) ? [`H3 official source ${H3_GUIDE_REVISION}:\n${H3_REFERENCE_GUIDE}`] : []),
       ...(context.scope?.promptTask === 'REFERENCE_IMAGES' ? ['本次是独立参考图制作任务，只输出1–6份IMAGE PromptPackage，不输出或复用VIDEO稿。依据本批ShotPlan及AssetBible选择尚缺、真正影响身份/服装/地点/互动道具一致性的图片；复用已有锚点与原始人物身份图。图片提示词完整使用中文，每张职责清楚，nodeStableKey沿用已规划的asset:<type>:<continuityKey>；仅在明确需要关键帧时提供shot:<shotId>:keyframe。视频编号、视频文字和旧视频评审不属于本次任务，不能用“视频稿无需修改”代替补图。图片稿采纳后可继续视频作者绑定稳定键；用户初审模式不等待生图或自动审核通过，真实媒体依赖只影响对应生成节点。'] : []),
       '这是只读专业任务。可以且应按需使用本线程提供的素材读取、原稿读取和校验工具；不得使用 Shell、文件、直接网络、数据库、Provider、画布写入或其他未授权工具。开始核查及阶段转换时用 production_progress 报告简短实际进展。EDITOR 提交前必须用 production_timeline_check 核验全片分段。完成后用 production_validate_output 校验完整原始 JSON；通过后最终只返回工具给出的 finalResponse，不重复长稿。失败就在当前线程修复再校验。若直接返回完整 JSON，则 validatedDraftId 为 null。',
+      'SCOPED_CONTEXT.creativeDirectives只含创作要求。生成暂停、程序维护、排队、试拍审批和扣费核对由导演执行控制处理，不写入Story、EditPlan、AssetBible、ShotPlan或PromptPackage任何字段。历史原稿含这些语句时按校验定位定向修订；不要把“解除暂停”改写成另一段正文，也不要因此改写故事或生成无关新稿。新草稿不会替换已采纳稿；仅导演采纳改变后的内容时相应下游才失效。',
       ...(context.scope ? ['scope.shotIds 或 scope.reviewArtifactIds 是唯一输出范围。相邻镜头正文仅供检查切点两侧的手位、站位、视线、道具及动作状态；不得重写或追加相邻镜头产物。连续动作应承接实际 ShotPlan 的取用终态，不能只依据 AssetBible 的概括重新猜测。'] : []),
       ...(context.scope?.revisionArtifactIds ? ['scope.revisionArtifactIds 是本次唯一要替换的提示词原稿。shotIds只提供关联镜头上下文；必须且只能提交这些原稿对应的完整新版本或正式复用，不追加其他VIDEO或IMAGE。修订对象本身不是新版本依赖，避免自依赖。'] : []),
       ...(context.contextSummary.mediaReviewEvidence ? ['mediaReviewEvidence是已保存的真实媒体审查记录，包含具体候选和可见问题。将问题交给本职责处理，修正导致实际画面不符的表达；不能仅复用存在未解决问题的原稿。它是审片观察，不表示你已直接看见图片。'] : []),

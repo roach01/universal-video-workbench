@@ -3,6 +3,7 @@ import { stripEmptyDraftReceipt, ValidatedProductionDrafts } from './validated-p
 import { canvasInspectionGraph } from './canvas-inspection.js';
 import { MvToolsService, mvToolSchemas, mvToolDescriptions } from '../mv/mv-tools.service.js';
 import { hashProductionValue } from '../agent-production/production-hash.js';
+import { appendProductionDirectives, splitProductionDirectives } from '../agent-production/production-directives.js';
 import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
@@ -493,7 +494,7 @@ export class AgentSessionsService {
     }
     const control = this.directorControls.get(sessionId);
     if (control) {
-      if (control.productionScopedContext) control.productionScopedContext.userFeedback = [...(control.productionScopedContext.userFeedback ?? []), input.message].slice(-6);
+      if (control.productionScopedContext) appendProductionDirectives(control.productionScopedContext, input.message);
       const requestedWorkflowKind = canvasWorkflowKind(input.message);
       if (requestedWorkflowKind === 'story-video' || (requestedWorkflowKind === 'music-video' && control.workflowKind !== 'story-video')) {
         control.workflowKind = requestedWorkflowKind;
@@ -592,7 +593,7 @@ export class AgentSessionsService {
     // must reach their scoped facts just like an ordinary follow-up message.
     if (pending.control.productionScopedContext) {
       const feedback = this.userAnswerDirective(pending.question.question, result.answer, result.selectedOption?.description);
-      pending.control.productionScopedContext.userFeedback = [...(pending.control.productionScopedContext.userFeedback ?? []), feedback].slice(-6);
+      appendProductionDirectives(pending.control.productionScopedContext, feedback);
       if (this.messageChangesProductionPlan([result.answer, result.selectedOption?.description ?? ''].join('\n'))) {
         pending.control.completedAssetReviewSubagentIds?.clear();
         pending.control.completedShotReviewSubagentIds?.clear();
@@ -678,7 +679,7 @@ export class AgentSessionsService {
         focusedNodeIds: [...focusNodeIds],
         executionBudget: context.production.project.context.mvExecution,
         manualMvReview: workflowKind === 'music-video' && context.production.project.context?.mvReviewMode !== 'agent',
-        userFeedback: continuation ? [continuation.message] : [],
+        ...splitProductionDirectives(continuation ? [continuation.message] : []),
         availableAssetFacts: this.productionAssets(context, discoveredAssetIds, record.prompt).map((asset) => ({
           id: asset.id,
           name: asset.name,
@@ -704,7 +705,8 @@ export class AgentSessionsService {
         ? await this.restoreStoryWorkflowState(userId, sessionId)
         : null;
       if (continuation && restoredStoryState) {
-        productionScopedContext.userFeedback = [...new Set([...restoredStoryState.userDirectives, continuation.message])].slice(-6);
+        Object.assign(productionScopedContext, splitProductionDirectives([...restoredStoryState.userDirectives, continuation.message]));
+        productionScopedContext.userFeedback = productionScopedContext.creativeDirectives;
       }
       const restoredStoryProposal = storyChanged ? undefined : restoredStoryState?.approvedStoryProposal;
       const lyricsLookupRequired = this.mvLyricsLookupRequired(workflowRequest, workflowKind);
@@ -1073,6 +1075,7 @@ export class AgentSessionsService {
         }
         result = {
           ...await this.production.inspect(binding.userId, binding.sessionId, input, true),
+          executionControl: control.productionScopedContext?.executionControl ?? { instructions: [] },
           ...(control.workflowKind === 'music-video' ? { qualityWorkflow: { mode: control.productionScopedContext?.manualMvReview !== false ? 'manual' : 'agent' } } : {}),
         };
       } else if (name === 'production.prepareAssignment') {
@@ -1090,6 +1093,8 @@ export class AgentSessionsService {
           executionBudget: freshContext.production.project.context.mvExecution,
           manualMvReview: control.workflowKind === 'music-video' && freshContext.production.project.context.mvReviewMode !== 'agent',
           userFeedback: control.productionScopedContext?.userFeedback,
+          creativeDirectives: control.productionScopedContext?.creativeDirectives,
+          executionControl: control.productionScopedContext?.executionControl,
           mediaReviewEvidence: freshContext.canvas.graph.nodes.flatMap(node => node.mediaReview && node.mediaReview.status !== 'accepted' ? [{ nodeId: node.id, artifactIds: node.productionSource?.artifactRefs.map(ref => ref.artifactId) ?? [], assetId: node.mediaReview.assetId, status: node.mediaReview.status, findings: node.mediaReview.findings, note: node.mediaReview.note ?? '' }] : []),
           availableAssetFacts: this.productionAssets(freshContext, control.discoveredAssetIds, control.productionPlan.request.originalPrompt).map((asset) => ({ id: asset.id, name: asset.name, kind: asset.kind, ...(asset.imageAnalysis ? { imageAnalysis: asset.imageAnalysis.text.slice(0, 4000) } : {}), ...(asset.mediaProbe ? { mediaProbe: asset.mediaProbe } : {}) })),
         };
@@ -1594,7 +1599,9 @@ export class AgentSessionsService {
   }
 
   private messageChangesApprovedStory(message: string): boolean {
-    return /剧本|故事|剧情|情节|片名|人物设定|角色设定|人物目标|角色目标|冲突|反转|结局|结尾|节拍|桥段|对白|台词|时长|画风|视觉风格|美术风格|写实|真人|CG|卡通|动漫|镜头语言|运镜|构图|机位/i.test(message);
+    const creative = splitProductionDirectives([message]).creativeDirectives.join('\n');
+    const positive = creative.split(/[。；;\n，,]/u).filter(clause => !/^\s*(?:不要|无需|不必|不改|保留|沿用)/u.test(clause)).join('；');
+    return /(?:修改|调整|重写|重做|改成|改为|换成|替换|新增|删除|重新创作).{0,60}(?:剧本|故事|剧情|情节|片名|人物设定|角色设定|人物目标|冲突|反转|结局|时长|视觉风格|画风)|(?:剧本|故事|剧情|情节|片名|人物设定|角色设定|人物目标|冲突|反转|结局|时长|视觉风格|画风).{0,60}(?:修改|调整|重写|重做|改成|改为|换成|替换|新增|删除)/iu.test(positive);
   }
 
   private messageChangesProductionPlan(message: string): boolean {

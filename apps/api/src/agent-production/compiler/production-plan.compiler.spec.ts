@@ -13,9 +13,134 @@ import { hashProductionValue } from '../production-hash.js';
 import { serializeImagePrompt } from '../image-prompt.js';
 import { ProductionGateEngine, type ProductionGateAssignment } from '../gates/production-gate.engine.js';
 import { ProductionPlanCompiler } from './production-plan.compiler.js';
+import { projectProductionVideoSlots } from '../production-video-projection.js';
 
 const hash = (value: string) => hashProductionValue(value);
 const createdAt = '2026-09-04T00:00:00.000Z';
+
+describe('MV identity references and visible edit slots', () => {
+  it('reuses a named identity source and automatically binds it to a generated era costume', () => {
+    const source = fixture();
+    const bible = source.artifacts.find(a => a.kind === 'ASSET_BIBLE')!;
+    if (bible.kind !== 'ASSET_BIBLE') throw new Error('fixture');
+    bible.content.characters[0]!.needsBaseTurnaround = false;
+    bible.content.characters[0]!.identitySource = { sourceKind: 'USER_ASSET', sourceId: 'original-actor', facts: ['已确认身份表'] };
+    bible.content.costumes.push({ id: 'look-now', name: '十一年后', eraLabel: '2026年', continuityKey: 'look-now', characterId: 'char-1', sceneIds: ['loc-1'], description: '深色外套与成熟妆发', carriedItems: [], source: { sourceKind: 'GENERATED_ANCHOR', sourceId: null, facts: [] }, turnaroundRequired: true });
+    const shot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+    if (shot.kind === 'SHOT_PLAN') shot.content.continuityKeys.push('look-now');
+    const result = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    const identity = result.graph.nodes.find(n => n.name === '人物身份 · 信使')!;
+    const costume = result.graph.nodes.find(n => n.name === '造型锚点 · 信使 · 十一年后')!;
+    expect(identity).toMatchObject({ type: 'asset.reference', config: { assetIds: ['original-actor'] }, productionContext: { characterIds: ['char-1'] } });
+    expect(result.graph.nodes.some(n => n.type === 'generate.image' && n.config.productionRole === 'character.turnaround')).toBe(false);
+    expect(costume.productionContext?.characterIds).toEqual(['char-1']);
+    expect(result.graph.edges.filter(e => e.target === costume.id && e.source === identity.id)).toHaveLength(1);
+  });
+
+  it('honors explicit derived identity anchors while retaining the original identity input', () => {
+    const source = fixture();
+    const bible = source.artifacts.find(a => a.kind === 'ASSET_BIBLE')!;
+    if (bible.kind !== 'ASSET_BIBLE') throw new Error('fixture');
+    bible.content.characters[0]!.identitySource = { sourceKind: 'USER_ASSET', sourceId: 'original-actor', facts: [] };
+    const result = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    const identity = result.graph.nodes.find(n => n.name === '人物身份 · 信使')!;
+    const derived = result.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'character.turnaround')!;
+    expect(derived).toBeDefined();
+    expect(result.graph.edges.some(e => e.source === identity.id && e.target === derived.id)).toBe(true);
+  });
+
+  it('binds a lip-sync actor as a direct subject even when the author only references a keyframe', () => {
+    const source = fixture();
+    const shot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+    const video = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'VIDEO')!;
+    if (shot.kind !== 'SHOT_PLAN' || video.kind !== 'PROMPT_PACKAGE' || video.content.mediaType !== 'VIDEO') throw new Error('fixture');
+    shot.content.mv = { takeId: 'shot-1', section: '', mode: 'performance', storyTime: '现在', event: '', audienceInformation: '', startState: '', endState: '', transition: 'cut', lyrics: '' };
+    shot.content.audioSlice = { assetId: 'song-master', startMs: 0, endMs: 5_000 };
+    video.content.sections.detailed_description = '[Shot 1] From 0-5s, the singer faces the camera with visible lips and a restrained expression.';
+    const result = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    const compiled = result.graph.nodes.find(n => n.type === 'generate.video')!;
+    const actor = result.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'character.turnaround')!;
+    if (compiled.type !== 'generate.video') throw new Error('missing video');
+    expect(compiled.config.mv?.performerCharacterId).toBe('char-1');
+    expect(compiled.config.productionReadiness?.status).toBe('AWAITING_REFERENCE');
+    expect(compiled.config.prompt).toContain('lip-syncs with visible mouth movements');
+    expect(result.graph.edges.some(e => e.source === actor.id && e.target === compiled.id && e.referenceRole === 'subject')).toBe(true);
+    expect(result.graph.nodes.some(n => n.type === 'asset.reference' && n.config.assetIds.includes('song-master'))).toBe(true);
+  });
+
+  it('preserves a paid outside branch when compiling another visible movie slot', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    source.plan.routing.reasonCodes.push('MUSIC_VIDEO_WORKFLOW');
+    const compiler = new ProductionPlanCompiler();
+    const first = compiler.compile({ ...source, pilotShotIds: ['shot-1'] });
+    const paid = first.graph.nodes.find(n => n.name === '镜头 01 · 视频')!;
+    paid.selectedOutputAssetId = 'paid-video';
+    paid.resultSnapshot = { output: { assetIds: ['paid-video'] }, artifacts: [], capturedAt: createdAt };
+    const oldInputs = first.graph.edges.filter(e => e.target === paid.id);
+    const second = structuredClone(source);
+    for (const artifact of second.artifacts) {
+      if (artifact.kind === 'SHOT_PLAN') { artifact.content.shotId = 'shot-2'; artifact.content.order = 2; artifact.content.editRange = { startMs: 5_000, endMs: 10_000 }; }
+      if (artifact.kind === 'PROMPT_PACKAGE') {
+        artifact.content.shotId = 'shot-2'; artifact.content.nodeStableKey = artifact.content.nodeStableKey.replace('shot-1', 'shot-2');
+        artifact.content.references = artifact.content.references.map(reference => ({ ...reference, sourceId: reference.sourceId.replace('shot-1', 'shot-2') }));
+      }
+    }
+    const next = compiler.compile({ ...second, graph: first.graph, pilotShotIds: ['shot-2'] });
+    expect(next.graph.nodes.find(n => n.id === paid.id)).toEqual(paid);
+    expect(next.graph.edges.filter(e => e.target === paid.id)).toEqual(oldInputs);
+    expect(next.graph.nodes.filter(n => n.type === 'generate.video')).toHaveLength(2);
+    expect(next.mutation.summary.destructive).toBe(false);
+  });
+
+  it('projects every accepted edit slot and updates the same disabled node as photography arrives', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const edit = source.artifacts.find(a => a.kind === 'EDIT_PLAN')!;
+    if (edit.kind !== 'EDIT_PLAN') throw new Error('fixture');
+    const first = projectProductionVideoSlots({ graph: source.graph, plan: source.plan, edit });
+    expect(first.nodes.filter(n => n.type === 'generate.video')).toHaveLength(2);
+    expect(first.nodes.filter(n => n.type === 'generate.video').every(n => n.disabled && n.config.prompt === '' && n.config.productionReadiness?.status === 'PLANNED')).toBe(true);
+    const firstNode = first.nodes.find(n => n.name === '镜头 01 · 视频')!;
+    firstNode.position = { x: 10, y: 20 };
+    const photographed = projectProductionVideoSlots({ graph: first, plan: source.plan, edit, shots: source.artifacts.filter((a): a is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => a.kind === 'SHOT_PLAN') });
+    expect(photographed.nodes.find(n => n.id === firstNode.id)).toMatchObject({ position: { x: 10, y: 20 }, disabled: true, config: { productionReadiness: { status: 'AWAITING_PROMPT' } } });
+    firstNode.selectedOutputAssetId = 'paid-candidate';
+    const retained = projectProductionVideoSlots({ graph: first, plan: source.plan, edit });
+    expect(retained.nodes.find(n => n.id === firstNode.id)).toEqual(firstNode);
+    expect(source.graph.nodes).toHaveLength(0);
+  });
+
+  it('fills a projected slot with its stable ID while keeping the remaining movie visible', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    source.plan.routing.reasonCodes.push('MUSIC_VIDEO_WORKFLOW');
+    const edit = source.artifacts.find(a => a.kind === 'EDIT_PLAN')!;
+    const shot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+    const video = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'VIDEO')!;
+    if (edit.kind !== 'EDIT_PLAN' || shot.kind !== 'SHOT_PLAN' || video.kind !== 'PROMPT_PACKAGE' || video.content.mediaType !== 'VIDEO') throw new Error('fixture');
+    shot.content.mv = { takeId: 'shot-1', section: '', mode: 'story', storyTime: '过去', event: '', audienceInformation: '', startState: '', endState: '', transition: 'cut', lyrics: '' };
+    video.content.sections.detailed_description = '[Shot 1] From 0-5s, the courier hands the letter to the partner, then holds position.';
+    const projected = projectProductionVideoSlots({ graph: source.graph, plan: source.plan, edit });
+    const placeholder = projected.nodes.find(n => n.name === '镜头 01 · 视频')!;
+    const result = new ProductionPlanCompiler().compile({ ...source, graph: projected, pilotShotIds: ['shot-1'] });
+    const compiled = result.graph.nodes.find(n => n.id === placeholder.id)!;
+    expect(compiled).toMatchObject({ disabled: false, config: { productionReadiness: { status: 'AWAITING_REFERENCE' } } });
+    expect(result.graph.nodes.filter(n => n.type === 'generate.video')).toHaveLength(2);
+    expect(result.graph.nodes.find(n => n.name === '镜头 02 · 视频')).toMatchObject({ disabled: true, config: { productionReadiness: { status: 'PLANNED' } } });
+  });
+
+  it('rejects a short MV slot even when it is outside the current compilation batch', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    source.plan.routing.reasonCodes.push('MUSIC_VIDEO_WORKFLOW');
+    const edit = source.artifacts.find(a => a.kind === 'EDIT_PLAN')!;
+    const story = source.artifacts.find(a => a.kind === 'STORY')!;
+    if (edit.kind !== 'EDIT_PLAN' || story.kind !== 'STORY') throw new Error('fixture');
+    edit.content.totalDurationMs = 9_000; edit.content.beats[0]!.range.endMs = 9_000; edit.content.shots[1]!.range.endMs = 9_000;
+    story.content.durationMs = 9_000; story.content.beats.at(-1)!.range.endMs = 9_000;
+    expect(() => projectProductionVideoSlots({ graph: source.graph, plan: source.plan, edit })).toThrow('不足5秒');
+    const input = { ...source, pilotShotIds: ['shot-1'], canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision() };
+    expect(new ProductionGateEngine().evaluate(input).issues.some(issue => issue.code === 'PRODUCTION_MV_SHOT_TOO_SHORT')).toBe(true);
+    expect(() => new ProductionPlanCompiler().compile(input)).toThrow('不足5秒');
+  });
+});
 
 function envelope<T extends ProductionArtifactV1>(artifact: Omit<T, 'contentHash'>): T {
   return { ...artifact, contentHash: hashProductionValue(artifact.content) } as T;

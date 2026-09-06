@@ -135,6 +135,7 @@ export class ProductionGateEngine {
     const pilot = input.pilotShotIds ? productionPilotShotIdsSchema.safeParse(input.pilotShotIds) : null;
     const pilotIds = new Set(pilot?.success ? pilot.data : []);
     const referenceOnly = input.referenceOnly === true;
+    const musicVideo = plan.routing.reasonCodes.includes('MUSIC_VIDEO_WORKFLOW') || shots.some(shot => Boolean(shot.content.mv));
     if (referenceOnly && (!pilot?.success || !prompts.length || prompts.length > 6 || prompts.some(prompt => prompt.content.mediaType !== 'IMAGE' || prompt.content.shotId !== null || !prompt.content.nodeStableKey.startsWith('asset:')))) {
       add('PROMPT', 'PRODUCTION_REFERENCE_PHASE_INVALID', '参考图阶段须指定pilotShotIds，仅采纳1–6份asset:锚点IMAGE稿及已审核上游，不包含VIDEO或镜头关键帧稿');
     }
@@ -158,7 +159,6 @@ export class ProductionGateEngine {
       ]),
       ...(bible?.content.characters.flatMap((entry) => (
         entry.needsBaseTurnaround
-          && (entry.identitySource.sourceKind === 'GENERATED_ANCHOR' || !entry.identitySource.sourceId)
           ? [`asset:character:${entry.continuityKey}`]
           : []
       )) ?? []),
@@ -221,6 +221,7 @@ export class ProductionGateEngine {
       const shotById = new Map(shots.map((shot) => [shot.content.shotId, shot]));
       if (!pilot && edit.content.shots.length !== shots.length) add('TEMPORAL', 'PRODUCTION_SHOT_COUNT_MISMATCH', 'EditPlan 镜头槽位与 ShotPlan 数量不一致', { artifactId: edit.id });
       for (const [index, slot] of edit.content.shots.entries()) {
+        if (musicVideo && slot.range.endMs - slot.range.startMs < 5_000) add('TEMPORAL', 'PRODUCTION_MV_SHOT_TOO_SHORT', `镜头 ${slot.shotId} 的独立视频槽位不足5秒`, { artifactId: edit.id, targetPath: `content.shots[${index}].range`, suggestedFix: '合并短槽位或重新分配整片剪辑时间；镜头内部切点不必拆成独立生成节点。' });
         if (pilot && !pilotIds.has(slot.shotId)) continue;
         const shot = shotById.get(slot.shotId);
         if (!shot) add('TEMPORAL', 'PRODUCTION_SHOT_SLOT_MISSING', `EditPlan 的镜头 ${slot.shotId} 缺少 ShotPlan`, { artifactId: edit.id, targetPath: `content.shots[${index}]` });
@@ -231,6 +232,7 @@ export class ProductionGateEngine {
       if (pilot && [...pilotIds].some(id => !edit.content.shots.some(slot => slot.shotId === id))) add('TEMPORAL', 'PRODUCTION_PILOT_SHOT_UNKNOWN', '试拍镜头必须来自完整 EditPlan');
     }
     for (const shot of shots) {
+      if (musicVideo && (shot.content.editDurationMs < 5_000 || shot.content.generationDurationMs < 5_000)) add('TEMPORAL', 'PRODUCTION_MV_SHOT_TOO_SHORT', `镜头 ${shot.content.shotId} 的独立剪辑槽位和生成母片均须至少5秒`, { artifactId: shot.id, targetPath: 'content.editDurationMs' });
       if (shot.content.generationDurationMs % 1_000 !== 0) {
         add('PROVIDER', 'PRODUCTION_DURATION_NOT_REPRESENTABLE', `镜头 ${shot.content.shotId} 的 ${shot.content.generationDurationMs}ms 生成母片时长无法映射到当前整数秒视频节点`, {
           artifactId: shot.id, targetPath: 'content.generationDurationMs', suggestedFix: '将生成母片时长调整为整秒；成片剪辑时长可通过 sourceRange 保持毫秒精度。',
@@ -248,6 +250,12 @@ export class ProductionGateEngine {
       const locationIds = new Set(bible.content.locations.map((entry) => entry.sceneLocationId));
       const characterIds = new Set(bible.content.characters.map((entry) => entry.id));
       for (const [index, costume] of bible.content.costumes.entries()) {
+        const character = bible.content.characters.find(entry => entry.id === costume.characterId);
+        if (!character) add('CONTINUITY', 'PRODUCTION_COSTUME_CHARACTER_MISSING', `造型 ${costume.name ?? costume.id} 的人物不存在`, { artifactId: bible.id, targetPath: `content.costumes[${index}].characterId` });
+        else if (costume.turnaroundRequired && !character.needsBaseTurnaround
+          && (character.identitySource.sourceKind === 'GENERATED_ANCHOR' || !character.identitySource.sourceId)) {
+          add('CONTINUITY', 'PRODUCTION_COSTUME_IDENTITY_REQUIRED', `造型 ${costume.name ?? costume.id} 缺少可用人物身份来源`, { artifactId: bible.id, targetPath: `content.costumes[${index}].source`, suggestedFix: '绑定人物的已验证身份素材，或先规划该人物的基础身份锚点。' });
+        }
         for (const [sceneIndex, sceneId] of costume.sceneIds.entries()) {
           if (!locationIds.has(sceneId)) {
             add('CONTINUITY', 'PRODUCTION_COSTUME_SCENE_MISSING', `服装 ${costume.id} 引用了不存在的场景 ${sceneId}`, {
@@ -409,6 +417,7 @@ export class ProductionGateEngine {
         continue;
       }
       const videoPrompt = prompt.content;
+      if (musicVideo && videoPrompt.generationDurationMs < 5_000) add('TEMPORAL', 'PRODUCTION_MV_SHOT_TOO_SHORT', `镜头 ${videoPrompt.shotId} 的生成母片不足5秒`, { artifactId: prompt.id, targetPath: 'content.generationDurationMs' });
       const sourceShot = shots.find((shot) => shot.content.shotId === videoPrompt.shotId);
       if (sourceShot && videoPrompt.generationDurationMs !== sourceShot.content.generationDurationMs) {
         add('TEMPORAL', 'PRODUCTION_PROMPT_GENERATION_DURATION_MISMATCH', `镜头 ${videoPrompt.shotId} 的视频提示词生成时长与 ShotPlan 不一致`, {

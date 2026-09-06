@@ -31,6 +31,7 @@ export const mvShotSchema = z.object({
   // MV performance normally follows the existing recording; vocal synthesis
   // must be an explicit choice. Optional to preserve stored artifact hashes.
   performanceMode: z.enum(['lip-sync', 'generated-vocal']).optional(),
+  performerCharacterId: z.string().trim().min(1).max(128).optional(),
   storyTime: z.string().default('现在'),
   event: z.string().default(''),
   audienceInformation: z.string().default(''),
@@ -76,10 +77,26 @@ export function serializeH3Sections(sections: H3Sections): string {
 }
 
 export interface H3PromptAudit {
-  version: 'h3-audit.v2';
+  version: 'h3-audit.v3';
   passed: boolean;
   errors: string[];
   warnings: string[];
+}
+
+/** Workflow controls belong to execution metadata, never to a creative brief. */
+export function findCreativeExecutionDirective(value: string): string | null {
+  const patterns = [
+    /\bPLANNING\s+ONLY\b/iu,
+    /\b(?:PERFORMANCE\s+)?GENERATION\s+(?:IS\s+)?PAUSED\b/iu,
+    /\bHOLD\s*[:—-]\s*(?:do not|pending|until|await|pause)/iu,
+    /\b(?:do\s+not|don't)\s+(?:execute|submit|generate|render)\b[^.!?\n]{0,160}\b(?:until|before|approval|clearance|verification|resum)/iu,
+    /\b(?:after|awaiting|pending)\s+(?:explicit\s+)?(?:clearance|resumption|approval\s+to\s+(?:generate|submit))/iu,
+    /(?:演唱|表演|视频|镜头|任务|节点)(?:生成)?(?:已|仍|继续)?暂停(?:生成|提交|执行)?/u,
+    /(?:暂不|暂停|禁止)(?:生成|提交|执行)(?:[，,；;：:\s]|$)/u,
+    /(?:程序|校验器|校验规则|部署)(?:已经|已)?(?:修复|上线|更新)/u,
+    /(?:不触碰|不要恢复|保留暂停)[^。！？\n]{0,60}(?:分支|节点|任务)/u,
+  ];
+  return patterns.map(pattern => value.match(pattern)?.[0]).find(Boolean) ?? null;
 }
 
 export function auditH3Prompt(prompt: string, input: { imageCount: number; audioCount: number; videoCount?: number; durationSeconds: number; performance?: boolean; performanceMode?: MvShot['performanceMode'] }): H3PromptAudit {
@@ -89,6 +106,10 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
   if (!sections) errors.push('提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀');
   if (sections) {
     for (const name of H3_SECTION_NAMES) if (!sections[name]) errors.push(`${name} 不能为空（无内容请明确写 N/A）`);
+    for (const name of H3_SECTION_NAMES) {
+      const directive = findCreativeExecutionDirective(sections[name]);
+      if (directive) errors.push(`${name} 混入执行控制指令：${directive}；请仅在任务执行状态中保存暂停或修复信息`);
+    }
     if (!/\[Shot 1\]/.test(sections.detailed_description)) errors.push('detailed_description 缺少 [Shot 1]');
     for (const [kind, count] of [['Picture', input.imageCount], ['Audio', input.audioCount], ['Video', input.videoCount ?? 0]] as const) {
       const tags = [...prompt.matchAll(new RegExp(`<${kind} (\\d+)>`, 'g'))].map((m) => Number(m[1]));
@@ -129,7 +150,7 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
   }
   if (/\{\{[^}]*\}\}/.test(prompt)) errors.push('出站提示词残留未解析变量');
   if (prompt.length > 10_000) errors.push('提示词超过 AutoDL 10000 字符限制');
-  return { version: 'h3-audit.v2', passed: errors.length === 0, errors: [...new Set(errors)], warnings };
+  return { version: 'h3-audit.v3', passed: errors.length === 0, errors: [...new Set(errors)], warnings };
 }
 
 export function selectedReferenceAssetIds(ids: string[], selected?: string): string[] {
