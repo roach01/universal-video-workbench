@@ -1734,6 +1734,11 @@ export const updateProjectSettingsInputSchema = z.object({
 });
 export const renameProjectInputSchema = updateProjectSettingsInputSchema;
 export type UpdateProjectSettingsInput = z.infer<typeof updateProjectSettingsInputSchema>;
+export const updateMvExecutionInputSchema = z.object({
+  settingsRevision: z.number().int().nonnegative(),
+  mvExecution: mvExecutionSchema,
+}).strict();
+export type UpdateMvExecutionInput = z.infer<typeof updateMvExecutionInputSchema>;
 
 export const canvasSchema = z.object({
   id: idSchema,

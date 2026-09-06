@@ -6,12 +6,14 @@ import {
   saveCanvasInputSchema,
   updateCanvasSettingsInputSchema,
   updateProjectSettingsInputSchema,
+  updateMvExecutionInputSchema,
   type CreateCanvasInput,
   type CreateProjectInput,
   type DuplicateCanvasInput,
   type SaveCanvasInput,
   type UpdateCanvasSettingsInput,
   type UpdateProjectSettingsInput,
+  type UpdateMvExecutionInput,
   reviewCanvasCandidateSchema,
   type ReviewCanvasCandidateInput,
 } from '@uvb/contracts';
@@ -39,6 +41,11 @@ export class ProjectsController {
   @Patch(':projectId')
   updateSettings(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Body(new ZodValidationPipe(updateProjectSettingsInputSchema)) input: UpdateProjectSettingsInput) {
     return this.projects.updateSettings(user.id, projectId, input);
+  }
+
+  @Patch(':projectId/mv-execution')
+  updateMvExecution(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Body(new ZodValidationPipe(updateMvExecutionInputSchema)) input: UpdateMvExecutionInput) {
+    return this.projects.updateMvExecution(user.id, projectId, input);
   }
 
   @Delete(':projectId')

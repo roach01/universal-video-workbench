@@ -66,6 +66,7 @@ describe('production settings', () => {
   });
 
   it('keeps both scopes readable but not editable while an Agent is active', () => {
+    const onOpenMvExecution = vi.fn();
     render(<ProductionSettingsModal
       open
       projectContext={projectContext}
@@ -74,11 +75,18 @@ describe('production settings', () => {
       onClose={vi.fn()}
       onSaveProject={vi.fn()}
       onSaveScene={vi.fn()}
+      onOpenMvExecution={onOpenMvExecution}
     />);
 
     expect(screen.getByText('Agent 正在修改制作设置，当前为只读模式。')).toBeInTheDocument();
     expect(screen.getByLabelText('视觉风格')).toHaveAttribute('readonly');
     expect(screen.queryByRole('button', { name: '保存项目设置' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('MV 制作与生成'));
+    expect(screen.getByRole('combobox', { name: '质量把关' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '调整生成额度' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '调整生成额度' }));
+    expect(onOpenMvExecution).toHaveBeenCalledOnce();
 
     fireEvent.click(screen.getByRole('button', { name: '画布设置' }));
     expect(screen.getByLabelText('地点描述')).toHaveAttribute('readonly');

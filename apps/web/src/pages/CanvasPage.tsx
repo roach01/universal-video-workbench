@@ -5,13 +5,14 @@ import { activeAgentSessionStatuses, agentSessionStatusSchema, applyNormalizedCa
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
-import { ArrowLeft, Check, ChevronDown, CircleAlert, Download, LoaderCircle, Play, RotateCcw, Save, Settings2, Square } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, Download, LoaderCircle, Play, RotateCcw, Save, Settings2, Square, Wallet } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import WorkflowCanvas from '../components/WorkflowCanvas';
 import AgentPanel from '../components/AgentPanel';
 import ProductionSettingsModal from '../components/ProductionSettingsModal';
+import MvExecutionBudgetModal, { type MvExecutionBudget } from '../components/MvExecutionBudgetModal';
 import SceneSelector from '../components/SceneSelector';
 import InlineEdit from '../components/ui/InlineEdit';
 import { openAgentEventStream, type AgentEventStreamState } from '../lib/agent-events';
@@ -40,6 +41,7 @@ export default function CanvasPage() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runControlBusy, setRunControlBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mvExecutionOpen, setMvExecutionOpen] = useState(false);
   const [agentSession, setAgentSession] = useState<AgentSessionDto | null>(null);
   const [agentStartingNew, setAgentStartingNew] = useState(false);
   const [agentEvents, setAgentEvents] = useState<AgentEventDto[]>([]);
@@ -686,6 +688,29 @@ export default function CanvasPage() {
     notify('画布制作设置已保存');
   }, [notify, updateSceneSettings]);
 
+  const saveMvExecution = useCallback(async (mvExecution: MvExecutionBudget) => {
+    const current = queryClient.getQueryData<ProjectDto[]>(['projects'])?.find((item) => item.id === projectId) ?? project;
+    if (!projectId || !current) throw new Error('项目尚未加载，请稍后重试。');
+    let updated: ProjectDto;
+    try {
+      updated = await apiJson<ProjectDto>(`projects/${projectId}/mv-execution`, {
+        method: 'patch', retry: 0, json: { settingsRevision: current.settingsRevision, mvExecution },
+      });
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        try {
+          await queryClient.refetchQueries({ queryKey: ['projects'], exact: true }, { throwOnError: true });
+        } catch {
+          throw new Error('项目设置已更新，但重新同步失败。你填写的额度已保留，请恢复连接后重试。');
+        }
+        throw new Error('项目设置刚刚更新，已重新同步。你填写的额度已保留，请再次保存。');
+      }
+      throw error;
+    }
+    queryClient.setQueryData<ProjectDto[]>(['projects'], (items) => items?.map((item) => item.id === updated.id && item.settingsRevision <= updated.settingsRevision ? updated : item));
+    notify('MV 生成额度已保存，后续生成请求将使用新额度');
+  }, [notify, project, projectId, queryClient]);
+
   const downloadCanvasArtifacts = useCallback(async () => {
     if (!canvasId || !canvas.data || downloadingArtifacts) return;
     setDownloadingArtifacts(true);
@@ -758,6 +783,7 @@ export default function CanvasPage() {
             {downloadingArtifacts ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{downloadingArtifacts ? '打包中' : '下载产物'}
           </button>
           <button className="button secondary production-settings-button" onClick={() => setSettingsOpen(true)}><Settings2 size={15} />制作设置</button>
+          <button type="button" className="button secondary production-settings-button" aria-label="MV 生成额度" title="制作进行中也可调整 MV 生成许可和累计上限" onClick={() => setMvExecutionOpen(true)}><Wallet size={15} />生成额度</button>
           <button className="button primary run-all" disabled={agentActive} onClick={() => void createRun('ALL')}><Play size={15} fill="currentColor" />运行画布</button>
         </div>
       </header>
@@ -847,7 +873,9 @@ export default function CanvasPage() {
         onClose={() => setSettingsOpen(false)}
         onSaveProject={saveProjectContext}
         onSaveScene={saveSceneContext}
+        onOpenMvExecution={() => { setSettingsOpen(false); setMvExecutionOpen(true); }}
       />
+      {mvExecutionOpen && <MvExecutionBudgetModal key={project.id} value={project.productionContext.mvExecution} onClose={() => setMvExecutionOpen(false)} onSaveMvExecution={saveMvExecution} />}
       {toast && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>{toast}</motion.div>}
     </main>
   );

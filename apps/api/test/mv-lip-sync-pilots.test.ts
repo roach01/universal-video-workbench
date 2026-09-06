@@ -33,6 +33,14 @@ function fixture() {
 }
 
 describe('persistent lip-sync pilots', () => {
+  it('does not expire accepted pilot reviews when execution limits increase', async () => {
+    const { gate, accept, graph, project } = fixture();
+    await gate(); accept('p1'); accept('p2');
+    const reviews = graph.nodes.filter(node => ['p1', 'p2'].includes(node.id)).map(node => structuredClone(node.mediaReview));
+    project.productionContext.mvExecution = { enabled: true, maxVideoSeconds: 1400, maxImageCount: 130 };
+    await expect(gate()).resolves.toMatchObject({ reason: 'PILOTS_ACCEPTED', blockedNodeIds: [] });
+    expect(graph.nodes.filter(node => ['p1', 'p2'].includes(node.id)).map(node => node.mediaReview)).toEqual(reviews);
+  });
   it('locks the first two timeline IDs exactly once and blocks only later performance branches', async () => {
     const { graph, project, prisma, gate } = fixture();
     const first = await gate();

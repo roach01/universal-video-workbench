@@ -1,4 +1,4 @@
-import { mvReviewHash } from '../projects/canvas.service.js';
+import { isMvReviewHashCurrent } from '../projects/canvas.service.js';
 import { Injectable, HttpStatus } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -133,7 +133,7 @@ export class MediaProcessingService {
       if (node.type !== 'generate.video') continue;
       const mapping = node.config.editMapping!;
       if (!node.selectedOutputAssetId || node.mediaReview?.status !== 'accepted' || node.mediaReview.assetId !== node.selectedOutputAssetId) throw new DomainError('MV_REVIEW_REQUIRED', `${node.name} 尚未采纳并审片通过`);
-      if (node.mediaReview.graphHash !== mvReviewHash(graph, node.id, project.productionContext, canvas.productionContext)) throw new DomainError('MV_REVIEW_STALE', `${node.name} 的制作输入已变化，需要重新审片`);
+      if (!isMvReviewHashCurrent(node.mediaReview.graphHash, graph, node.id, project.productionContext, canvas.productionContext)) throw new DomainError('MV_REVIEW_STALE', `${node.name} 的制作输入已变化，需要重新审片`);
       if (mapping.timelineStartMs !== endMs || mapping.timelineEndMs <= endMs || mapping.sourceEndMs <= mapping.sourceStartMs || mapping.sourceEndMs - mapping.sourceStartMs !== mapping.timelineEndMs - mapping.timelineStartMs || mapping.sourceEndMs > node.config.durationSeconds * 1000) throw new DomainError('MV_EDIT_RANGE_INVALID', `${node.name} 的成片映射存在缺口、重叠、变速或越界`);
       if (node.config.mv?.mode === 'performance') {
         const audio = node.config.audioSlice;

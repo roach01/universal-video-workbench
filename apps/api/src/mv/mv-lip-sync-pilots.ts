@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { canvasGraphSchema, projectProductionContextSchema, type CanvasGraph, type CanvasNode } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { mvReviewHash } from '../projects/canvas.service.js';
+import { isMvReviewHashCurrent } from '../projects/canvas.service.js';
 
 export interface MvLipSyncPilotGate {
   enabled: boolean;
@@ -55,7 +55,7 @@ export async function resolveMvLipSyncPilotGate(prisma: Pick<PrismaService, 'can
       const node = graph.nodes.find(item => item.id === id);
       return Boolean(node && isLipSync(node) && !node.disabled && node.selectedOutputAssetId
         && node.mediaReview?.status === 'accepted' && node.mediaReview.assetId === node.selectedOutputAssetId
-        && node.mediaReview.graphHash === mvReviewHash(graph, node.id, canvas.project.productionContext, canvas.productionContext));
+        && isMvReviewHashCurrent(node.mediaReview.graphHash, graph, node.id, canvas.project.productionContext, canvas.productionContext));
     });
     return { enabled: true, pilotNodeIds, blockedNodeIds: accepted ? [] : lipSync.filter(node => !pilotNodeIds!.includes(node.id)).map(node => node.id), reason: accepted ? 'PILOTS_ACCEPTED' : 'PILOTS_AWAITING_REVIEW' };
   }

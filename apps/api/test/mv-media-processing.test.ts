@@ -81,7 +81,7 @@ describe('MV media invariants', () => {
       for (const node of graph.nodes) node.mediaReview = { assetId: 'take', status: 'accepted', graphHash: mvReviewHash(graph, node.id, {}, {}), findings: [], note: '' };
       const prisma = {
         canvas: { findFirst: async () => ({ graph, projectId: 'project', name: 'MV', revision: 1, productionContext: {} }) },
-        project: { findUniqueOrThrow: async () => ({ productionContext: {} }) },
+        project: { findUniqueOrThrow: async () => ({ productionContext: { mvExecution: { enabled: true, maxVideoSeconds: 700, maxImageCount: 65 } } }) },
         asset: { findFirst: async () => ({ id: 'song', metadata: {} }), update: async () => ({}) },
       };
       const assets = {

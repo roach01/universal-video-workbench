@@ -3,8 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState, type ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanvasGraph, NodeRuntimeDto, RunDetailDto, RunDto } from '@uvb/contracts';
+import { projectProductionContextSchema, type CanvasGraph, type NodeRuntimeDto, type ProjectDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
+import { ApiClientError } from '../lib/api';
 
 const { apiJsonMock, openAgentEventStreamMock, requestCanvasArtifactArchiveMock } = vi.hoisted(() => ({
   apiJsonMock: vi.fn(),
@@ -14,7 +15,7 @@ const { apiJsonMock, openAgentEventStreamMock, requestCanvasArtifactArchiveMock 
 
 vi.mock('../lib/api', () => ({
   apiJson: apiJsonMock,
-  ApiClientError: class ApiClientError extends Error { status = 500; },
+  ApiClientError: class ApiClientError extends Error { constructor(public error: { message: string }, public status: number) { super(error.message); } },
 }));
 
 vi.mock('../lib/assets', () => ({
@@ -363,7 +364,7 @@ describe('CanvasPage state continuity', () => {
     expect(order).toEqual(['save', 'message']);
   });
 
-  it('opens production settings in read-only mode while an Agent is active', async () => {
+  it('authorizes only the generation budget while other production settings remain locked', async () => {
     const now = '2026-09-02T08:00:00.000Z';
     const activeSession = {
       id: 'session-active', projectId: 'project-1', canvasId: 'canvas-1', title: '正在编排', status: 'RUNNING', prompt: '制作 MV',
@@ -371,8 +372,13 @@ describe('CanvasPage state continuity', () => {
       modelId: 'gpt-5.6-sol', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
       startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now,
     };
-    apiJsonMock.mockImplementation((path: string) => {
-      if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
+    let project: ProjectDto = { id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: projectProductionContextSchema.parse({ visualStyle: '初始风格' }), deletedAt: null, createdAt: now, updatedAt: now };
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { settingsRevision: number; mvExecution: NonNullable<ProjectDto['productionContext']['mvExecution']> } }) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([project]);
+      if (path === 'projects/project-1/mv-execution') {
+        project = { ...project, settingsRevision: project.settingsRevision + 1, productionContext: { ...project.productionContext, mvExecution: options!.json!.mvExecution } };
+        return Promise.resolve(project);
+      }
       if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
       if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
       if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active') return Promise.resolve(activeSession);
@@ -395,5 +401,69 @@ describe('CanvasPage state continuity', () => {
     expect(settingsButton).toBeEnabled();
     fireEvent.click(settingsButton);
     expect(await screen.findByText('Agent 正在修改制作设置，当前为只读模式。')).toBeVisible();
+    expect(screen.getByLabelText('视觉风格')).toHaveAttribute('readonly');
+    expect(screen.queryByRole('button', { name: '保存项目设置' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('MV 制作与生成'));
+    expect(screen.getByRole('combobox', { name: '质量把关' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '调整生成额度' }));
+    expect(screen.queryByRole('dialog', { name: '制作设置' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'MV 生成额度' })).toBeVisible();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.change(screen.getByRole('spinbutton', { name: /视频总秒数/ }), { target: { value: '600' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: /图片总张数/ }), { target: { value: '36' } });
+
+    // Agent changes unrelated production settings while the budget editor is open.
+    project = { ...project, settingsRevision: 8, productionContext: { ...project.productionContext, visualStyle: 'Agent 最新风格', mvReviewMode: 'agent', mvLipSyncPilotNodeIds: ['pilot-a', 'pilot-b'] } };
+    await act(async () => { queryClient.setQueryData(['projects'], [project]); });
+    fireEvent.click(screen.getByRole('button', { name: '保存生成额度' }));
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/mv-execution', {
+      method: 'patch', retry: 0, json: { settingsRevision: 8, mvExecution: { enabled: true, maxVideoSeconds: 600, maxImageCount: 36 } },
+    }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'MV 生成额度' })).not.toBeInTheDocument());
+    expect(queryClient.getQueryData<ProjectDto[]>(['projects'])?.[0]?.productionContext).toMatchObject({ visualStyle: 'Agent 最新风格', mvReviewMode: 'agent', mvLipSyncPilotNodeIds: ['pilot-a', 'pilot-b'], mvExecution: { enabled: true, maxVideoSeconds: 600, maxImageCount: 36 } });
+    expect(apiJsonMock.mock.calls.some(([path, options]) => path === 'projects/project-1' && options?.method === 'patch')).toBe(false);
+    expect(screen.getByRole('button', { name: '停止 Agent' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'MV 生成额度' }));
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(screen.getByRole('spinbutton', { name: /视频总秒数/ })).toHaveValue(600);
+  });
+
+  it('refreshes a conflicting revision and preserves the budget draft for an explicit retry', async () => {
+    const base = apiJsonMock.getMockImplementation()!;
+    const now = '2026-09-07T08:00:00.000Z';
+    let project: ProjectDto = { id: 'project-1', name: '测试项目', settingsRevision: 1, productionContext: projectProductionContextSchema.parse({}), deletedAt: null, createdAt: now, updatedAt: now };
+    let budgetRequests = 0;
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { settingsRevision: number; mvExecution: NonNullable<ProjectDto['productionContext']['mvExecution']> } }) => {
+      if (path === 'projects?includeDeleted=true') return Promise.resolve([project]);
+      if (path === 'projects/project-1/mv-execution') {
+        budgetRequests++;
+        if (budgetRequests === 1) {
+          project = { ...project, settingsRevision: 2, productionContext: { ...project.productionContext, visualStyle: '刚更新的风格' } };
+          return Promise.reject(new ApiClientError({ code: 'PROJECT_SETTINGS_REVISION_CONFLICT', message: '项目已更新', requestId: 'test' }, 409));
+        }
+        project = { ...project, settingsRevision: 3, productionContext: { ...project.productionContext, mvExecution: options!.json!.mvExecution } };
+        return Promise.resolve(project);
+      }
+      return base(path, options);
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'MV 生成额度' }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.change(screen.getByRole('spinbutton', { name: /视频总秒数/ }), { target: { value: '400' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存生成额度' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('你填写的额度已保留，请再次保存');
+    expect(budgetRequests).toBe(1);
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(screen.getByRole('spinbutton', { name: /视频总秒数/ })).toHaveValue(400);
+    fireEvent.click(screen.getByRole('button', { name: '保存生成额度' }));
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/mv-execution', {
+      method: 'patch', retry: 0, json: { settingsRevision: 2, mvExecution: { enabled: true, maxVideoSeconds: 400, maxImageCount: 0 } },
+    }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'MV 生成额度' })).not.toBeInTheDocument());
+    expect(project.productionContext.visualStyle).toBe('刚更新的风格');
+    expect(budgetRequests).toBe(2);
   });
 });

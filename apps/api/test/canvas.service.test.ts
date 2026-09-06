@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CanvasService, mvReviewHash } from '../src/projects/canvas.service.js';
+import { CanvasService, isMvReviewHashCurrent, mvReviewHash } from '../src/projects/canvas.service.js';
 import { canvasGraphSchema } from '@uvb/contracts';
 
 const graph = {
@@ -9,10 +9,33 @@ const graph = {
 };
 
 describe('CanvasService', () => {
-  it('excludes only the server-owned pilot selection from creative review hashes', () => {
+  it('excludes execution limits and pilot selection while retaining creative context in review hashes', () => {
     const parsed = canvasGraphSchema.parse(graph);
     expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm', mvLipSyncPilotNodeIds: ['a', 'b'] }, {})).toBe(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {}));
+    const beforeBudget = mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {});
+    for (const mvExecution of [{ enabled: true, maxVideoSeconds: 60, maxImageCount: 4 }, { enabled: false, maxVideoSeconds: 1800, maxImageCount: 60 }]) {
+      expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm', mvExecution }, {})).toBe(beforeBudget);
+    }
     expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'cold' }, {})).not.toBe(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {}));
+  });
+
+  it('accepts a legacy hash only with its exact current context and refuses unprovable budget history', () => {
+    const parsed = canvasGraphSchema.parse(graph);
+    // Captured with the original algorithm, which included mvExecution.
+    const legacyHash = 'a95fc39f65714c40b190dc2162ac9d83384b717ebe1da5f24405466c9bfafa55';
+    const context = { visualStyle: 'warm', mvExecution: { enabled: true, maxVideoSeconds: 60, maxImageCount: 4 } };
+    expect(legacyHash).not.toBe(mvReviewHash(parsed, 'input-1', context, {}));
+    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', context, {})).toBe(true);
+    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', { ...context, mvExecution: { ...context.mvExecution, maxImageCount: 5 } }, {})).toBe(false);
+    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', { ...context, visualStyle: 'cold' }, {})).toBe(false);
+    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', context, { location: 'changed' })).toBe(false);
+    expect(isMvReviewHashCurrent('a'.repeat(64), parsed, 'input-1', context, {})).toBe(false);
+    const edited = structuredClone(parsed);
+    if (edited.nodes[0]?.type === 'input.text') edited.nodes[0].config.text = 'changed';
+    expect(isMvReviewHashCurrent(legacyHash, edited, 'input-1', context, {})).toBe(false);
+    const reselected = structuredClone(parsed);
+    reselected.nodes[0]!.selectedOutputAssetId = 'different';
+    expect(isMvReviewHashCurrent(legacyHash, reselected, 'input-1', context, {})).toBe(false);
   });
   function reviewFixture() {
     const reviewGraph = canvasGraphSchema.parse({ nodes: [
@@ -53,6 +76,20 @@ describe('CanvasService', () => {
     expect(transaction.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'MV_USER_REVIEW', data: expect.objectContaining({
       nodeId: 'anchor', assetId: 'new', status: 'rejected', graphHash: result.graph.nodes[0]!.mediaReview!.graphHash, reviewedAt: result.graph.nodes[0]!.mediaReview!.reviewedAt,
     }) }) });
+  });
+
+  it('preserves four earlier image reviews, including a rejection, when execution limits are first added', async () => {
+    const { service, canvas } = reviewFixture();
+    for (let index = 0; index < 4; index++) {
+      const node = canvasGraphSchema.parse({ ...graph, nodes: [{ id: `reviewed-${index}`, type: 'generate.image', name: `reference ${index}`, position: { x: 0, y: 0 }, config: { prompt: 'identity' }, selectedOutputAssetId: `asset-${index}` }] }).nodes[0]!;
+      canvas.graph.nodes.push(node);
+      node.mediaReview = { assetId: `asset-${index}`, status: index === 3 ? 'rejected' : 'accepted', graphHash: mvReviewHash(canvas.graph, node.id, {}, {}), findings: [], note: index === 3 ? 'wrong identity' : 'checked', reviewedAt: '2026-09-06T00:00:00.000Z' };
+    }
+    const originalReviews = canvas.graph.nodes.slice(-4).map(node => structuredClone(node.mediaReview));
+    canvas.project.productionContext = { mvExecution: { enabled: true, maxImageCount: 65, maxVideoSeconds: 700 } };
+    const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'rejected', note: 'new candidate is wrong' });
+    expect(result.graph.nodes.slice(-4).map(node => node.mediaReview)).toEqual(originalReviews);
+    expect(result.graph.nodes.at(-1)?.mediaReview).toMatchObject({ status: 'rejected', note: 'wrong identity' });
   });
 
   it('rejects stale canvas revisions and foreign candidates without writing', async () => {

@@ -1,7 +1,7 @@
 import { canvasGraphSchema, type CanvasGraph } from '@uvb/contracts';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { DomainError } from '../common/domain-error.js';
-import { mvReviewHash } from '../projects/canvas.service.js';
+import { isMvReviewHashCurrent } from '../projects/canvas.service.js';
 
 /** Manual review is optional, but a current, attributable user rejection is not. */
 async function assertNoCurrentUserRejection(
@@ -25,14 +25,13 @@ async function assertNoCurrentUserRejection(
   for (const node of current.nodes) {
     const review = node.mediaReview;
     if (review?.status !== 'rejected' || !rejectedIds.has(review.assetId) || !review.graphHash || !review.reviewedAt) continue;
-    const graphHash = mvReviewHash(current, node.id, canvas.project.productionContext, canvas.productionContext);
-    if (review.graphHash !== graphHash) continue;
+    if (!isMvReviewHashCurrent(review.graphHash, current, node.id, canvas.project.productionContext, canvas.productionContext)) continue;
     const latest = await prisma.auditLog.findFirst({
       where: { userId, action: 'MV_USER_REVIEW', entityType: 'Canvas', entityId: canvasId, data: { path: '$.nodeId', equals: node.id } },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { data: true },
     });
     const data = latest?.data as { nodeId?: string; assetId?: string; status?: string; graphHash?: string; reviewedAt?: string } | null | undefined;
-    if (data?.nodeId !== node.id || data.assetId !== review.assetId || data.status !== 'rejected' || data.graphHash !== graphHash || data.reviewedAt !== review.reviewedAt) continue;
+    if (data?.nodeId !== node.id || data.assetId !== review.assetId || data.status !== 'rejected' || data.graphHash !== review.graphHash || data.reviewedAt !== review.reviewedAt) continue;
     rejected.push({ assetId: review.assetId, nodeId: node.id, reason: review.note.trim() || review.findings.map(finding => finding.issue).join('；') || '用户已否决此候选' });
   }
   if (rejected.length) throw new DomainError('MV_REFERENCE_REJECTED', `参考素材已被用户否决：${rejected.map(item => `${item.assetId}（${item.reason}）`).join('、')}。请更换参考候选或重新选择可用素材。未提交付费视频。`, 422, { assetIds: [...new Set(rejected.map(item => item.assetId))], references: rejected });

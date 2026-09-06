@@ -49,6 +49,29 @@ describe('MV actual reference acceptance', () => {
     });
     expect(prisma.auditLog.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 'user', action: 'MV_USER_REVIEW', entityType: 'Canvas', entityId: 'canvas', data: { path: '$.nodeId', equals: 'source' } } }));
   });
+  it('keeps an attributable rejection effective after execution limits are added and then increased', async () => {
+    const { current, prisma, productionContext, data } = userRejectionFixture();
+    const originalReview = structuredClone(current.nodes[0]!.mediaReview);
+    const originalAudit = structuredClone(data);
+    for (const maxImageCount of [4, 65]) {
+      Object.assign(productionContext, { mvExecution: { enabled: true, maxVideoSeconds: 700, maxImageCount } });
+      await expect(assertMvReferencesReviewed(prisma as never, 'user', ['candidate'], current, true, 'canvas')).rejects.toMatchObject({ code: 'MV_REFERENCE_REJECTED' });
+      expect(current.nodes[0]!.mediaReview).toEqual(originalReview);
+      expect(data).toEqual(originalAudit);
+    }
+  });
+
+  it('preserves matching legacy rejection and audit hashes without rewriting either', async () => {
+    const { current, prisma, productionContext, data } = userRejectionFixture();
+    Object.assign(productionContext, { mvExecution: { enabled: true, maxVideoSeconds: 60, maxImageCount: 4 } });
+    // Captured with the original execution-inclusive hash for this fixture.
+    const legacyHash = '210d6ee597132603c9487606aaaf357a9e915db840507ba95d0dc171666d01ce';
+    current.nodes[0]!.mediaReview!.graphHash = legacyHash;
+    data.graphHash = legacyHash;
+    await expect(assertMvReferencesReviewed(prisma as never, 'user', ['candidate'], current, true, 'canvas')).rejects.toMatchObject({ code: 'MV_REFERENCE_REJECTED' });
+    expect(current.nodes[0]!.mediaReview!.graphHash).toBe(legacyHash);
+    expect(data.graphHash).toBe(legacyHash);
+  });
   it('enforces the manual rejection on the H3 worker path before provider resolution', async () => {
     const { current, prisma } = userRejectionFixture();
     const video = canvasGraphSchema.parse({ ...graph, nodes: [{ id: 'video', type: 'generate.video', name: 'trial', position: { x: 200, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', resolution: '768p', durationSeconds: 5, aspectRatio: '16:9', prompt: '{{node:ref}} A person walks.', mv: { takeId: 'take', mode: 'story' } } }] }).nodes[0]!;

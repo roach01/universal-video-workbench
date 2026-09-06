@@ -4,6 +4,7 @@ import {
   projectProductionContextSchema,
   type CreateProjectInput,
   type UpdateProjectSettingsInput,
+  type UpdateMvExecutionInput,
 } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -60,6 +61,30 @@ export class ProjectsService {
         data: {
           ...(input.name !== undefined ? { name: input.name } : {}),
           ...(productionContext !== undefined ? { productionContext: productionContext as Prisma.InputJsonValue } : {}),
+          settingsRevision: { increment: 1 },
+        },
+      });
+      if (claimed.count !== 1) {
+        throw new DomainError('PROJECT_SETTINGS_REVISION_CONFLICT', '项目设置已被其他修改更新，请刷新后重试', HttpStatus.CONFLICT, {
+          expectedRevision: input.settingsRevision,
+        });
+      }
+      return transaction.project.findUniqueOrThrow({ where: { id: projectId } });
+    });
+    return this.toDto(updated);
+  }
+
+  async updateMvExecution(userId: string, projectId: string, input: UpdateMvExecutionInput) {
+    await this.requireProject(userId, projectId, false);
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      // Execution authorization belongs to the user, including while the Agent
+      // owns the creative settings. Merge against the live context to preserve it.
+      const current = await transaction.project.findUniqueOrThrow({ where: { id: projectId } });
+      const context = projectProductionContextSchema.parse(current.productionContext ?? {});
+      const claimed = await transaction.project.updateMany({
+        where: { id: projectId, userId, deletedAt: null, settingsRevision: input.settingsRevision, updatedAt: current.updatedAt },
+        data: {
+          productionContext: { ...context, mvExecution: input.mvExecution } as Prisma.InputJsonValue,
           settingsRevision: { increment: 1 },
         },
       });
