@@ -44,7 +44,7 @@ const CODEX_PRODUCTION_LEAF_DEVELOPER_INSTRUCTIONS = [
 const CODEX_PRODUCTION_DIRECTOR_DEVELOPER_INSTRUCTIONS = [
   CODEX_AGENT_DEVELOPER_INSTRUCTIONS,
   'This is an application-orchestrated Production Plan. Do not call native collaboration tools.',
-  'Run every typed specialist role only through the supplied production prepare-assignment dynamic tool; it returns schema-validated artifact or review identifiers.',
+  'Run every typed specialist role only through the supplied production assignment tools: prepareAssignment for one task, or prepareAssignments for a supported independent batch. They return schema-validated artifact or review identifiers.',
 ].join(' ');
 
 export type CodexAgentThreadMode = 'director' | 'production-director' | 'production-leaf';
@@ -101,6 +101,7 @@ export interface RunCodexAgentTurn {
   onUsage?: (usage: CodexTurnTokenUsage) => unknown | Promise<unknown>;
   firstActivityTimeoutMs?: number;
   timeoutMs?: number | null;
+  signal?: AbortSignal;
 }
 
 export interface CodexTurnTokenUsage {
@@ -245,6 +246,7 @@ export class CodexAgentRuntime {
   }
 
   async runTurn(input: RunCodexAgentTurn): Promise<CodexAgentTurnResult> {
+    input.signal?.throwIfAborted();
     const profile = this.profileFor(input.userId, input.threadId);
     return this.runtime.withClient(input.userId, async (client) => {
       const state = this.stateFor(client);
@@ -259,11 +261,13 @@ export class CodexAgentRuntime {
         runtimeWorkspaceRoots: [],
         approvalPolicy: 'never',
       };
+      let abortTurn: (() => void) | undefined;
       try {
+        input.signal?.throwIfAborted();
         const response = await client.request<TurnStartResponse>('turn/start', params, 30_000);
         const key = this.turnKey(input.threadId, response.turn.id);
         state.activeTurns.set(input.threadId, response.turn.id);
-        const completed = await this.waitForCompletion(
+        const completion = this.waitForCompletion(
           state,
           client,
           key,
@@ -272,6 +276,14 @@ export class CodexAgentRuntime {
           input.firstActivityTimeoutMs ?? DEFAULT_FIRST_ACTIVITY_TIMEOUT_MS,
           input.timeoutMs === undefined ? DEFAULT_TURN_TIMEOUT_MS : input.timeoutMs,
         );
+        if (input.signal) {
+          abortTurn = () => { void client.request('turn/interrupt', { threadId: input.threadId, turnId: response.turn.id }).catch(() => undefined); };
+          input.signal.addEventListener('abort', abortTurn, { once: true });
+          // stop may arrive while turn/start is in flight and no active turn ID
+          // is available to the ordinary interrupt path yet.
+          if (input.signal.aborted) abortTurn();
+        }
+        const completed = await completion;
         const rootThreadId = state.threadRoots.get(input.threadId) ?? input.threadId;
         await state.eventQueues.get(rootThreadId);
         const text = state.deltas.get(key) ?? '';
@@ -284,6 +296,7 @@ export class CodexAgentRuntime {
           error: collaborationViolation ?? (completed.turn.error ? JSON.stringify(completed.turn.error) : null),
         };
       } finally {
+        if (abortTurn) input.signal?.removeEventListener('abort', abortTurn);
         state.activeTurns.delete(input.threadId);
         state.deltaListeners.delete(input.threadId);
         state.usageListeners.delete(input.threadId);

@@ -342,12 +342,12 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   useEffect(() => {
     const authoritativeChange = authoritativeGraphRevision !== undefined
       && authoritativeGraphRevision !== authoritativeGraphRevisionRef.current;
-    authoritativeGraphRevisionRef.current = authoritativeGraphRevision;
-    if (isEqual(externalGraphRef.current, initialGraph)) {
+    if (isEqual(externalGraphRef.current, initialGraph) && !authoritativeChange) {
       externalGraphRef.current = initialGraph;
       return;
     }
     if (!readOnly && !authoritativeChange) return;
+    authoritativeGraphRevisionRef.current = authoritativeGraphRevision;
     const previous = externalGraphRef.current;
     externalGraphRef.current = initialGraph;
     const previousNodes = new Map(previous.nodes.map((node) => [node.id, node]));

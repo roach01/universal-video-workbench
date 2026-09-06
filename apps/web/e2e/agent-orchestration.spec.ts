@@ -143,7 +143,10 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
         ];
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: events.map(eventFrame).join('') });
       }
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      if (!messageCount) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+      }
       Object.assign(session!, { status: 'SUCCEEDED', finalRevision: 1, finalSettingsRevision: 0, finishedAt: now, updatedAt: now });
       const events = [
         { seq: 19, type: 'tool.completed', payload: { name: 'canvas.create', callId: 'create-1', revision: 1, operationCount: 1 } },
@@ -210,9 +213,12 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   const generatedCard = page.locator('.flow-card').filter({ hasText: '故事需求' });
   await expect(generatedCard).toBeVisible();
   await expect(generatedCard).toHaveClass(/agent-updated/);
-  await expect(page.getByLabel('Agent 主对话')).toContainText('素材核查');
+  await expect(page.getByLabel('协作任务', { exact: true })).toContainText('素材核查');
+  await expect(page.getByLabel('Agent 主对话')).not.toContainText('素材核查');
+  await page.getByRole('button', { name: '定位协作任务' }).click();
   await page.getByRole('button', { name: '查看 素材核查 事实输出' }).click();
   await expect(page.getByText('事实输出')).toBeVisible();
+  await page.getByText('查看完整任务说明').click();
   await expect(page.getByText('根据当前需求检查可用素材是否足够支撑三幕结构，并明确列出缺口。')).toBeVisible();
   await expect(page.getByText(/建议补充城市环境音/)).toBeVisible();
   await page.getByRole('button', { name: '返回执行轨迹' }).click();
@@ -238,4 +244,97 @@ test('streams a constrained Agent canvas edit, accepts steer, locks execution, a
   await page.getByRole('button', { name: '新建 Agent 对话' }).click();
   await expect(page.getByLabel('Agent 任务')).toBeVisible();
   await expect(page.getByRole('button', { name: '返回会话列表：新建会话' })).toBeVisible();
+});
+
+test('keeps a long MV task workspace stable through child updates, details and new messages', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  let streamDelivered = false;
+  let childUpdateRequested = false;
+  let childUpdateDelivered = false;
+  let messageRequested = false;
+  let messageDelivered = false;
+  const projectContext = { visualStyle: '', cameraLanguage: '', audioBaseline: '', qualityRules: '', negativePrompt: '', characters: [] };
+  const project = { id: 'project-1', name: '夜行 · MV 制作', settingsRevision: 0, productionContext: projectContext, deletedAt: null, createdAt: now, updatedAt: now };
+  const canvas = { id: 'canvas-1', projectId: 'project-1', name: 'MV 工作台', sortOrder: 0, revision: 0, productionContext: { location: '', geo: '', lighting: '', axis: '', ambience: '', characterIds: [] }, deletedAt: null, graph: emptyGraph(), updatedAt: now };
+  const session = { id: 'session-mv', projectId: 'project-1', canvasId: 'canvas-1', title: '夜行 · 完整 MV 制作', status: 'RUNNING', prompt: '围绕夜晚城市与归途制作完整 MV，保持人物和色调一致。', startRevision: 0, startSettingsRevision: 0, finalRevision: null, finalSettingsRevision: null, lease: 1, brainType: 'codex', textProviderConfigId: null, modelId: 'codex-model', reasoningEffort: 'medium', warnings: [], errorCode: null, errorMessage: null, startedAt: now, finishedAt: null, undoneAt: null, createdAt: now, updatedAt: now };
+  const initialEvents = [
+    { seq: 1, type: 'session.status', payload: { status: 'RUNNING' } },
+    { seq: 2, type: 'agent.started', payload: { role: 'subagent', agentId: 'music', name: '音乐与节奏', task: '按音乐段落安排全片剪辑节奏', input: { request: '使用上传的原曲，拆分主歌、副歌与间奏' } } },
+    { seq: 3, type: 'agent.completed', payload: { role: 'subagent', agentId: 'music', name: '音乐与节奏', output: { title: '音乐段落与切镜节奏', summary: '已整理 6 个音乐段落，副歌逐步加快切镜。', beats: [{ title: '前奏', purpose: '建立夜晚城市的空间与方向' }, { title: '副歌', purpose: '人物走向灯光，切镜逐步加快' }] } } },
+    { seq: 4, type: 'agent.started', payload: { role: 'subagent', agentId: 'continuity', name: '连续性设计', task: '统一主人公、衣着和城市夜景的视觉关系', input: { request: '主人公始终向前行走，保持同一件深色外套', taskPrompt: '逐段核对人物服装、光线方向与镜头衔接。' } } },
+    { seq: 5, type: 'agent.completed', payload: { role: 'subagent', agentId: 'continuity', name: '连续性设计', output: { title: '人物与场景连续性方案', summary: '统一深色外套和暖色路灯，已明确每段的入镜方向。', artifactId: 'internal-artifact-continuity-001', recommendations: ['人物由左向右前进', '雨后路面的暖光贯穿全片'] } } },
+    { seq: 6, type: 'agent.started', payload: { role: 'subagent', agentId: 'camera', name: '摄影与调度', task: '完成 12 个镜头的构图、运动和衔接', input: { request: '将节奏表转换为可执行的分镜' } } },
+    { seq: 7, type: 'agent.progress', payload: { role: 'subagent', agentId: 'camera', name: '摄影与调度', message: '已整理 6/12 镜，正在补齐副歌的运动衔接' } },
+    { seq: 8, type: 'agent.started', payload: { role: 'subagent', agentId: 'prompts', name: '生成提示词', task: '为已通过的镜头编写图像和视频提示词', input: { request: '复用人物参考，避免重复生成不变的场景' } } },
+    { seq: 9, type: 'agent.progress', payload: { role: 'subagent', agentId: 'prompts', name: '生成提示词', message: '正在编写第一批镜头的生成说明' } },
+    ...Array.from({ length: 120 }, (_, index) => ({ seq: index + 10, type: 'agent.message', payload: { role: 'director', text: `制作记录 ${index + 1}：已检查本批分镜的音乐节奏与画面连续性。` } })),
+  ];
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace('/api/v1/', '');
+    if (path === 'setup/status') return route.fulfill({ json: { state: 'READY', runtime: 'local', databaseKind: 'sqlite', storageKind: 'local', issue: null } });
+    const user = { id: 'user-1', email: 'agent@example.com', displayName: 'Agent User', role: 'USER', createdAt: now };
+    if (path === 'auth/register') return route.fulfill({ json: { accessToken: 'agent-access-token', user } });
+    if (path === 'auth/me') return route.fulfill({ json: user });
+    if (path === 'projects') return route.fulfill({ json: [project] });
+    if (path === 'projects/project-1/canvases') { const { graph: _graph, ...summary } = canvas; return route.fulfill({ json: [summary] }); }
+    if (path === 'projects/project-1/canvases/canvas-1' || path === 'projects/project-1/canvas') return route.fulfill({ json: canvas });
+    if (path === 'projects/project-1/canvases/canvas-1/agent-sessions/active' || path === 'agent-sessions/session-mv') return route.fulfill({ json: session });
+    if (path === 'projects/project-1/canvases/canvas-1/agent-sessions') return route.fulfill({ json: [session] });
+    if (path === 'agent-sessions/session-mv/events') {
+      if (!streamDelivered) { streamDelivered = true; return route.fulfill({ contentType: 'text/event-stream', body: initialEvents.map(eventFrame).join('') }); }
+      await new Promise(resolve => setTimeout(resolve, 180));
+      if (childUpdateRequested && !childUpdateDelivered) {
+        childUpdateDelivered = true;
+        return route.fulfill({ contentType: 'text/event-stream', body: eventFrame({ seq: 130, type: 'agent.progress', payload: { role: 'subagent', agentId: 'camera', name: '摄影与调度', message: '已整理 9/12 镜，正在核对结尾衔接' } }) });
+      }
+      if (messageRequested && !messageDelivered) {
+        messageDelivered = true;
+        return route.fulfill({ contentType: 'text/event-stream', body: eventFrame({ seq: 131, type: 'agent.message', payload: { role: 'director', text: '第一批镜头说明已就绪，可以继续生成。' } }) });
+      }
+      return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    }
+    if (path === 'agent-providers/codex') return route.fulfill({ json: { state: 'CONNECTED', account: { email: 'agent@example.com', plan: 'test' }, login: null, preferences: { modelId: 'codex-model', reasoningEffort: 'medium' }, proxyUrl: null, issue: null } });
+    if (path === 'assets') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 100 } });
+    if (['skills', 'comfyui-configs', 'text-provider-configs', 'image-provider-configs', 'runs'].includes(path)) return route.fulfill({ json: [] });
+    if (path === 'generation-defaults') return route.fulfill({ json: { text: null, image: null, video: null } });
+    return route.fulfill({ status: 404, json: { code: 'NOT_MOCKED', message: path, requestId: 'agent-workspace-e2e' } });
+  });
+  await page.goto('/auth/register');
+  await page.getByLabel('显示名称').fill('Agent User');
+  await page.getByLabel('邮箱').fill('agent@example.com');
+  await page.getByLabel('密码').fill('password-123');
+  await page.getByRole('button', { name: '创建账号' }).click();
+  await page.goto('/projects/project-1/canvas');
+  await page.getByRole('button', { name: 'Agent', exact: true }).click();
+  const scroll = page.locator('.agent-panel-scroll');
+  await expect(page.getByLabel('Agent 主对话').locator('.agent-message')).toHaveCount(80);
+  await page.getByRole('button', { name: '定位协作任务' }).click();
+  await expect(page.getByLabel('协作任务', { exact: true })).toBeVisible();
+  await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBe(0);
+  childUpdateRequested = true;
+  await expect(page.getByRole('button', { name: '查看 摄影与调度 实时过程' })).toContainText('已整理 9/12 镜');
+  await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBe(0);
+  await expect(page.getByLabel('协作任务', { exact: true }).getByRole('button')).toHaveCount(4);
+  await expect(page.getByRole('button', { name: '定位协作任务' })).toBeVisible();
+  await page.screenshot({ path: '/tmp/uvb-agent-panel.png' });
+  const completedTask = page.getByRole('button', { name: '查看 连续性设计 事实输出' });
+  await completedTask.scrollIntoViewIfNeeded();
+  const previousScroll = await scroll.evaluate(element => element.scrollTop);
+  await completedTask.click();
+  await expect(page.getByLabel('任务结果')).toBeVisible();
+  await expect(page.getByText('人物与场景连续性方案', { exact: true })).toBeVisible();
+  await expect(page.getByText('internal-artifact-continuity-001', { exact: true })).not.toBeVisible();
+  await expect(page.getByText('下一步', { exact: true })).toBeVisible();
+  await page.screenshot({ path: '/tmp/uvb-agent-detail.png' });
+  await page.getByRole('button', { name: '返回执行轨迹' }).click();
+  await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBe(previousScroll);
+  messageRequested = true;
+  await expect(page.getByRole('button', { name: '查看最新对话' })).toBeVisible();
+  await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBe(previousScroll);
+  await page.getByRole('button', { name: '查看最新对话' }).click();
+  await expect(page.getByText('第一批镜头说明已就绪，可以继续生成。', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '定位协作任务' }).click();
+  await page.getByRole('button', { name: /查看更早的记录/ }).click();
+  await expect(page.getByLabel('Agent 主对话').locator('.agent-message')).toHaveCount(121);
 });

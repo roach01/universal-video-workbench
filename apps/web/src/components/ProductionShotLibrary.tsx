@@ -1,7 +1,7 @@
 import { ArrowLeft, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ProductionArtifactV1, ReviewReport } from '@uvb/contracts';
+import type { CanvasNode, ProductionArtifactV1, ReviewReport } from '@uvb/contracts';
 import { apiJson } from '../lib/api';
 import { ProductionArtifactContent, productionArtifactStatusLabel as statusLabel } from './ProductionArtifactViewer';
 
@@ -19,7 +19,7 @@ export function productionShotRows(artifacts: ProductionArtifactV1[]) {
 
 const seconds = (ms: number) => `${Number((ms / 1000).toFixed(3))}s`;
 
-export default function ProductionShotLibrary({ sessionId, reviewVerdicts, onClose }: { sessionId: string; reviewVerdicts: Record<string, string | undefined>; onClose: () => void }) {
+export default function ProductionShotLibrary({ sessionId, reviewVerdicts, canvasNodes = [], onClose }: { sessionId: string; reviewVerdicts: Record<string, string | undefined>; canvasNodes?: CanvasNode[]; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [artifacts, setArtifacts] = useState<ProductionArtifactV1[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -54,7 +54,7 @@ export default function ProductionShotLibrary({ sessionId, reviewVerdicts, onClo
       <small>{selected ? `v${selected.artifactVersion} · ${statusLabel(selected, verdicts[selected.id])}` : artifacts ? `${written} / ${rows.length} 镜已有原稿 · ${stale} 镜待复核` : '正在读取分镜'}</small>
     </div><button type="button" className="icon-button" aria-label="关闭全部分镜" onClick={onClose}><X size={17} /></button></header>
     <div className="production-artifact-body">
-      {error ? <div role="alert"><p>{error}</p><button className="button secondary" onClick={() => setAttempt(value => value + 1)}>重新加载</button></div> : !artifacts ? <p role="status">加载中…</p> : selected ? <><ProductionArtifactContent artifact={selected} /><details className="production-artifact-raw"><summary>完整结构化原文</summary><pre>{JSON.stringify(selected, null, 2)}</pre></details></> : <>
+      {error ? <div role="alert"><p>{error}</p><button className="button secondary" onClick={() => setAttempt(value => value + 1)}>重新加载</button></div> : !artifacts ? <p role="status">加载中…</p> : selected ? <><ProductionArtifactContent artifact={selected} relatedArtifacts={artifacts} canvasNodes={canvasNodes} /><details className="production-artifact-raw"><summary>完整结构化原文</summary><pre>{JSON.stringify(selected, null, 2)}</pre></details></> : <>
         <div className="production-script-documents">{(['STORY', 'EDIT_PLAN', 'ASSET_BIBLE'] as const).map(kind => {
           const artifact = [...artifacts].filter(item => item.kind === kind).sort((a, b) => b.artifactVersion - a.artifactVersion)[0];
           return artifact ? <button type="button" key={kind} onClick={() => setSelectedId(artifact.id)}>{kind === 'STORY' ? '剧本正文' : kind === 'EDIT_PLAN' ? '节奏与剪辑' : '连续性与资产设计'} · v{artifact.artifactVersion}</button> : null;

@@ -21,6 +21,17 @@ const folders: AssetFolderDto[] = [
 afterEach(cleanup);
 
 describe('AssetPicker', () => {
+  it('only offers uploaded inputs and cannot confirm a hidden generated initial selection', () => {
+    const generated: MediaAsset = { ...assets[0]!, id: 'generated-1', name: '生成的主视觉.png', sourceType: 'GENERATED' };
+    const onConfirm = vi.fn();
+    render(<AssetPicker open assets={[...assets, generated]} folders={folders} initialIds={[generated.id]} onImport={vi.fn()} onCancel={vi.fn()} onConfirm={onConfirm} />);
+    expect(screen.queryByRole('button', { name: /生成的主视觉/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '使用该素材' })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText('搜索当前文件夹'), { target: { value: '生成的' } });
+    expect(screen.getByText('当前文件夹没有匹配的素材')).toBeVisible();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it('keeps one selected asset and replaces the previous selection', () => {
     const onConfirm = vi.fn();
     render(<AssetPicker open assets={assets} folders={folders} initialIds={[]} onImport={vi.fn()} onCancel={vi.fn()} onConfirm={onConfirm} />);

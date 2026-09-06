@@ -1,6 +1,5 @@
 import { HttpStatus, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/client';
 import type { ServerDatabaseConfig } from '@uvb/contracts';
@@ -9,6 +8,7 @@ import { PrismaClient as SqlitePrismaClient } from '../../generated/prisma-sqlit
 import { DomainError } from '../common/domain-error.js';
 import { ServerConfigService } from '../server-config/server-config.service.js';
 import { TransactionQueue } from './transaction-queue.js';
+import { PrismaSqliteWriteAdapter } from './sqlite-write-adapter.js';
 
 export const toMariaDbAdapterUrl = (databaseUrl: string): string =>
   databaseUrl.startsWith('mysql://') ? `mariadb://${databaseUrl.slice('mysql://'.length)}` : databaseUrl;
@@ -139,7 +139,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   private createClient(database: ServerDatabaseConfig): PrismaClient {
     const url = this.serverConfig.databaseUrl(database);
     if (database.kind === 'sqlite') {
-      return new SqlitePrismaClient({ adapter: new PrismaBetterSqlite3({ url }), transactionOptions: { maxWait: 30_000, timeout: 30_000 } }) as unknown as PrismaClient;
+      return new SqlitePrismaClient({ adapter: new PrismaSqliteWriteAdapter({ url }), transactionOptions: { maxWait: 30_000, timeout: 30_000 } }) as unknown as PrismaClient;
     }
     if (database.kind === 'postgresql') {
       return new PostgreSqlPrismaClient({ adapter: new PrismaPg(url) }) as unknown as PrismaClient;

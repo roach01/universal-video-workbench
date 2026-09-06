@@ -103,7 +103,11 @@ export default function CanvasPage() {
     const timer = window.setTimeout(() => { void queryClient.invalidateQueries({ queryKey: ['production-canvas', agentSession.id] }); }, 400);
     return () => window.clearTimeout(timer);
   }, [agentSession?.id, productionRefreshSequence, queryClient]);
-  const assets = useQuery({ queryKey: ['assets'], queryFn: () => fetchMediaAssets(), staleTime: 30_000, refetchOnWindowFocus: false });
+  const assets = useQuery({
+    queryKey: ['assets', 'project', projectId],
+    queryFn: ({ signal }) => fetchMediaAssets({ projectId: projectId! }, signal),
+    enabled: Boolean(projectId), staleTime: 30_000, refetchOnWindowFocus: false,
+  });
   const assetFolders = useQuery({ queryKey: ['asset-folders'], queryFn: () => apiJson<AssetFolderDto[]>('asset-folders'), staleTime: 30_000, refetchOnWindowFocus: false });
   const skills = useQuery({ queryKey: ['skills'], queryFn: () => apiJson<SkillDto[]>('skills'), staleTime: 30_000 });
   const comfyUiConfigs = useQuery({ queryKey: ['comfyui-configs'], queryFn: () => apiJson<ComfyUiConfigDto[]>('comfyui-configs'), staleTime: 30_000 });
@@ -166,7 +170,7 @@ export default function CanvasPage() {
       const recoveredFromGap = agentGapRef.current;
       const graph = canvasGraphSchema.parse(canvas.data.graph);
       canvasRef.current = { ...canvas.data, graph };
-      if (agentActive || latestGraphRef.current?.canvasId !== canvas.data.id) {
+      if (agentActive || recoveredFromGap || latestGraphRef.current?.canvasId !== canvas.data.id) {
         latestGraphRef.current = { canvasId: canvas.data.id, graph };
       }
       setAgentMentionNodes(graph.nodes);
@@ -249,8 +253,9 @@ export default function CanvasPage() {
             graph: applyNormalizedCanvasOperations(canvasGraphSchema.parse(currentCanvas.graph), operations.data),
             updatedAt: event.createdAt,
           };
-           canvasRef.current = next;
-           setAgentMentionNodes(next.graph.nodes);
+          canvasRef.current = next;
+          latestGraphRef.current = { canvasId: next.id, graph: next.graph };
+          setAgentMentionNodes(next.graph.nodes);
           queryClient.setQueryData(['canvas', projectId, canvasId], next);
         }
       }
@@ -453,6 +458,7 @@ export default function CanvasPage() {
 
   const undoAgent = useCallback(async () => {
     if (!agentSession || !projectId || !canvasId) return;
+    saveCanvas.cancel();
     setAgentBusy('undo');
     try {
       const result = await apiJson<{
@@ -460,6 +466,9 @@ export default function CanvasPage() {
         project: { settingsRevision: number; name: string; productionContext: ProjectProductionContext };
         canvas: { revision: number; name: string; productionContext: SceneProductionContext; graph: CanvasGraph };
       }>(`agent-sessions/${agentSession.id}/undo`, { method: 'post' });
+      // Both views read this local edit buffer first. Restoring only the query
+      // cache leaves the old graph visible and can autosave it over the undo.
+      latestGraphRef.current = { canvasId, graph: result.canvas.graph };
       setAgentSession(result.session);
       setAgentMentionNodes(result.canvas.graph.nodes);
       const current = queryClient.getQueryData<CanvasDto>(['canvas', projectId, canvasId]);
@@ -481,7 +490,7 @@ export default function CanvasPage() {
     } finally {
       setAgentBusy(null);
     }
-  }, [agentSession, canvasId, notify, projectId, queryClient]);
+  }, [agentSession, canvasId, notify, projectId, queryClient, saveCanvas]);
 
   const selectAgentConversation = useCallback((sessionId: string) => {
     if (agentActive) return;

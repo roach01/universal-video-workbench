@@ -37,7 +37,8 @@ function NodePalette({ header, readOnly = false, onAdd, onAddAsset, assets, fold
     return result;
   }, [query]);
   const assetQuery = query.trim().toLowerCase();
-  const matchingAssets = useMemo(() => assets.filter((asset) => !assetQuery || asset.name.toLowerCase().includes(assetQuery)), [assetQuery, assets]);
+  const uploadedAssets = useMemo(() => assets.filter(asset => asset.sourceType === 'UPLOAD'), [assets]);
+  const matchingAssets = useMemo(() => uploadedAssets.filter((asset) => !assetQuery || asset.name.toLowerCase().includes(assetQuery)), [assetQuery, uploadedAssets]);
   const outlineQuery = query.trim().toLowerCase();
   const rootOutlineNodes = outlineNodes.filter((node) => !node.parentId && node.data.name.toLowerCase().includes(outlineQuery));
   const visibleOutlineGroups = outlineGroups.filter((group) => group.data.name.toLowerCase().includes(outlineQuery)
@@ -92,10 +93,10 @@ function NodePalette({ header, readOnly = false, onAdd, onAddAsset, assets, fold
       </div>}
       <div className="palette-tabs three">
         <button className={tab === 'nodes' ? 'active' : ''} onClick={() => switchTab('nodes')}><Shapes size={15} />节点</button>
-        <button className={tab === 'assets' ? 'active' : ''} aria-label="素材" onClick={() => switchTab('assets')}><Box size={15} />素材<span>{assets.length}</span></button>
+        <button className={tab === 'assets' ? 'active' : ''} aria-label="素材" onClick={() => switchTab('assets')}><Box size={15} />素材<span>{uploadedAssets.length}</span></button>
         <button className={tab === 'outline' ? 'active' : ''} onClick={() => switchTab('outline')}><ListTree size={15} />大纲<span>{outlineNodes.length}</span></button>
       </div>
-      <label className="search-field"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'nodes' ? '搜索节点或 Skill' : tab === 'assets' ? '搜索账户素材' : '搜索画布节点'} /></label>
+      <label className="search-field"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tab === 'nodes' ? '搜索节点或 Skill' : tab === 'assets' ? '搜索用户上传素材' : '搜索画布节点'} /></label>
       <div className="palette-scroll">
         {tab === 'nodes' && Object.entries(groups).map(([group, items]) => (
           <section key={group} className="palette-group">
@@ -117,12 +118,12 @@ function NodePalette({ header, readOnly = false, onAdd, onAddAsset, assets, fold
           </section>
         ))}
         {tab === 'assets' && <section className="palette-group palette-asset-directory">
-            <h3>素材目录</h3>
+            <h3>用户上传素材</h3>
             <div className="asset-folder-tree" role="tree" aria-label="画布素材文件夹">
-              <div className="palette-asset-tree-root" role="treeitem"><FolderOpen size={15} /><span>素材库</span><small>{assets.length}</small></div>
+              <div className="palette-asset-tree-root" role="treeitem"><FolderOpen size={15} /><span>素材库</span><small>{uploadedAssets.length}</small></div>
               {assetKindFolders.map(([id, label]) => {
                 const expanded = assetQuery ? true : expandedAssetKinds.has(id);
-                const allKindAssets = assets.filter((asset) => asset.kind === id);
+                const allKindAssets = uploadedAssets.filter((asset) => asset.kind === id);
                 const kindAssets = matchingAssets.filter((asset) => asset.kind === id);
                 const kindFolders = folders.filter((folder) => folder.kind === id);
                 const knownFolderIds = new Set(kindFolders.map((folder) => folder.id));

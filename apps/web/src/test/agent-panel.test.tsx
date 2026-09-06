@@ -22,7 +22,123 @@ const storyProposal = {
   productionNotes: ['单一客厅主场景', '快递盒跨镜一致'],
 };
 
+
+const workspaceNow = '2026-09-06T01:00:00.000Z';
+const workspaceSession = {
+  id: 'workspace-session', projectId: 'project-1', title: 'MV 制作', status: 'RUNNING' as const, prompt: '完成整支 MV',
+  startRevision: 1, finalRevision: null, brainType: 'codex' as const, textProviderConfigId: null, lease: 1,
+  modelId: 'gpt-6-astra', reasoningEffort: 'high', warnings: [], errorCode: null, errorMessage: null,
+  startedAt: workspaceNow, finishedAt: null, undoneAt: null, createdAt: workspaceNow, updatedAt: workspaceNow,
+};
+const workspaceProps = { session: workspaceSession, onStart: vi.fn(), onStop: vi.fn(), onMessage: vi.fn(), onAnswer: vi.fn(), onUndo: vi.fn() };
+
 describe('AgentPanel', () => {
+  it('updates a task in place without scrolling the main conversation for child events', () => {
+    const initial = [
+      { seq: 1, type: 'agent.message' as const, payload: { role: 'director', text: '已安排音乐分析。' }, createdAt: workspaceNow },
+      { seq: 2, type: 'agent.started' as const, payload: { role: 'subagent', agentId: 'music', name: '音乐分析', task: '核对原曲时长与段落' }, createdAt: workspaceNow },
+    ];
+    const { container, rerender } = render(<AgentPanel {...workspaceProps} events={initial} />);
+    const scroll = container.querySelector('.agent-panel-scroll') as HTMLDivElement;
+    const scrollTo = vi.fn();
+    scroll.scrollTo = scrollTo;
+    const originalCard = screen.getByRole('button', { name: '查看 音乐分析 实时过程' });
+    const progress = { seq: 3, type: 'agent.progress' as const, payload: { role: 'subagent', agentId: 'music', name: '音乐分析', message: '已找到原曲，正在校准段落' }, createdAt: workspaceNow };
+    rerender(<AgentPanel {...workspaceProps} events={[...initial, progress]} />);
+    expect(screen.getByRole('button', { name: '查看 音乐分析 实时过程' })).toBe(originalCard);
+    expect(originalCard).toHaveTextContent('已找到原曲，正在校准段落');
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('协作任务')).toContainElement(originalCard);
+    expect(screen.getByLabelText('Agent 主对话')).not.toContainElement(originalCard);
+    rerender(<AgentPanel {...workspaceProps} events={[...initial, progress, { seq: 4, type: 'agent.message', payload: { role: 'director', text: '开始制作分镜。' }, createdAt: workspaceNow }]} />);
+    expect(scrollTo).toHaveBeenCalledOnce();
+  });
+
+  it('restores the reading position after a task detail and offers new messages without moving the reader', () => {
+    const initial = [
+      { seq: 1, type: 'agent.message' as const, payload: { role: 'director', text: '制作进度。' }, createdAt: workspaceNow },
+      { seq: 2, type: 'agent.started' as const, payload: { role: 'subagent', agentId: 'music', name: '音乐分析', task: '分析段落' }, createdAt: workspaceNow },
+    ];
+    const { container, rerender } = render(<AgentPanel {...workspaceProps} events={initial} />);
+    const scroll = container.querySelector('.agent-panel-scroll') as HTMLDivElement;
+    Object.defineProperties(scroll, { scrollHeight: { value: 2000 }, clientHeight: { value: 500 } });
+    scroll.scrollTop = 340;
+    scroll.scrollTo = vi.fn();
+    fireEvent.scroll(scroll);
+    fireEvent.click(screen.getByRole('button', { name: '查看 音乐分析 实时过程' }));
+    expect(scroll.scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: '返回执行轨迹' }));
+    expect(scroll.scrollTop).toBe(340);
+    rerender(<AgentPanel {...workspaceProps} events={[...initial, { seq: 3, type: 'agent.message', payload: { role: 'director', text: '新的制作结果。' }, createdAt: workspaceNow }]} />);
+    expect(scroll.scrollTo).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '查看最新对话' }));
+    expect(scroll.scrollTo).toHaveBeenCalledWith({ top: 2000, behavior: 'smooth' });
+    fireEvent.click(screen.getByRole('button', { name: '定位协作任务' }));
+    expect(scroll.scrollTop).toBe(0);
+  });
+
+  it('does not revive completed tasks on late usage or create unbound tasks from thin acknowledgements', () => {
+    render(<AgentPanel {...workspaceProps} events={[
+      { seq: 1, type: 'agent.started', payload: { role: 'subagent', agentId: 'music', name: '音乐分析', task: '分析段落' }, createdAt: workspaceNow },
+      { seq: 2, type: 'agent.completed', payload: { role: 'subagent', agentId: 'music', name: '音乐分析', output: '已完成 6 段分析。' }, createdAt: workspaceNow },
+      { seq: 3, type: 'agent.usage', payload: { role: 'subagent', agentId: 'music', totalTokens: 500 }, createdAt: workspaceNow },
+      { seq: 4, type: 'tool.completed', payload: { role: 'director', name: 'agent.spawn', callId: 'thin-call' }, createdAt: workspaceNow },
+    ]} />);
+    expect(within(screen.getByLabelText('协作任务')).getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '查看 音乐分析 事实输出' })).toHaveTextContent('已完成 6 段分析。');
+    expect(screen.getByRole('button', { name: '定位协作任务' })).toHaveTextContent('1 项任务');
+    expect(screen.queryByRole('button', { name: /实时过程/ })).not.toBeInTheDocument();
+  });
+
+  it('folds consecutive successful tool calls while leaving failures immediately visible', async () => {
+    render(<AgentPanel {...workspaceProps} events={[
+      ...Array.from({ length: 4 }, (_, index) => ({ seq: index + 1, type: 'tool.completed' as const, payload: { role: 'director', name: `production.check${index + 1}`, callId: `tool-${index}`, result: { message: `第 ${index + 1} 项已完成` } }, createdAt: workspaceNow })),
+      { seq: 5, type: 'tool.failed', payload: { role: 'director', name: 'production.preview', callId: 'failed-tool', message: '时间轴仍有缺口' }, createdAt: workspaceNow },
+    ]} />);
+    expect(screen.getByText('已完成 4 项工具操作')).toBeVisible();
+    expect(screen.queryByText('production.check1')).not.toBeInTheDocument();
+    expect(screen.getByText('工具调用失败')).toBeVisible();
+    fireEvent.click(screen.getByText('已完成 4 项工具操作'));
+    await waitFor(() => expect(screen.getByText('production.check1')).toBeVisible());
+    expect(screen.queryByText('第 1 项已完成')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('production.check1'));
+    await waitFor(() => expect(screen.getByText('第 1 项已完成')).toBeVisible());
+  });
+
+  it('attaches a delayed delegation receipt to the already visible task without duplicating it', () => {
+    const initial = [{ seq: 1, type: 'agent.started' as const, payload: { role: 'subagent', agentId: 'music', name: '音乐分析', task: '拆分音乐段落', input: { taskPrompt: '使用原曲拆分段落并核对时长' } }, createdAt: workspaceNow }];
+    const { rerender } = render(<AgentPanel {...workspaceProps} events={initial} />);
+    const originalCard = screen.getByRole('button', { name: '查看 音乐分析 实时过程' });
+    rerender(<AgentPanel {...workspaceProps} events={[...initial, { seq: 2, type: 'tool.completed', payload: { role: 'director', name: 'agent.spawn', callId: 'late-call', input: { taskPrompt: '使用原曲拆分段落并核对时长' } }, createdAt: workspaceNow }]} />);
+    expect(within(screen.getByLabelText('协作任务')).getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '查看 音乐分析 实时过程' })).toBe(originalCard);
+  });
+
+  it('prioritizes saved results over inputs and hides technical references by default', () => {
+    render(<AgentPanel {...workspaceProps} events={[
+      { seq: 1, type: 'agent.started', payload: { role: 'subagent', agentId: 'editor', name: '剪辑', task: '安排全片节奏', input: { request: '按原曲时长拆分' } }, createdAt: workspaceNow },
+      { seq: 2, type: 'agent.completed', payload: { role: 'subagent', agentId: 'editor', name: '剪辑', output: { title: '全片节奏表', artifactId: 'long-internal-artifact-identifier', summary: '副歌安排三次切镜' } }, createdAt: workspaceNow },
+    ]} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看 剪辑 事实输出' }));
+    const result = screen.getByLabelText('任务结果');
+    expect(result).toHaveTextContent('副歌安排三次切镜');
+    expect(result.compareDocumentPosition(screen.getByText('调用输入')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText('long-internal-artifact-identifier')).not.toBeVisible();
+    expect(screen.getByText('下一步')).toBeVisible();
+  });
+
+  it('renders bounded conversation history and never mounts reasoning text', () => {
+    const messages = Array.from({ length: 145 }, (_, index) => ({ seq: index + 1, type: 'agent.message' as const, payload: { role: 'director', text: `制作记录 ${index + 1}` }, createdAt: workspaceNow }));
+    render(<AgentPanel {...workspaceProps} events={[...messages, { seq: 146, type: 'agent.text.delta', payload: { role: 'director', channel: 'reasoning', delta: '内部推理内容' }, createdAt: workspaceNow }]} />);
+    expect(screen.getByLabelText('Agent 主对话').querySelectorAll('.agent-message')).toHaveLength(80);
+    expect(screen.queryByText('制作记录 1')).not.toBeInTheDocument();
+    expect(screen.getByText('制作记录 145')).toBeVisible();
+    expect(screen.queryByText('内部推理内容')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看更早的记录 · 还有 65 项' }));
+    expect(screen.getByLabelText('Agent 主对话').querySelectorAll('.agent-message')).toHaveLength(145);
+    expect(screen.getByText('制作记录 1')).toBeVisible();
+  });
+
   it('resolves the old compaction banner only after an orchestrator checkpoint while retaining the history and new failures', () => {
     const now = '2026-09-06T01:00:00.000Z';
     const warning = '原生上下文压缩未完成，保留制作计划并更新运行上下文：Codex context compaction timed out';
@@ -316,7 +432,7 @@ describe('AgentPanel', () => {
     expect(screen.getByText(/缺少环境音/)).toBeInTheDocument();
   });
 
-  it('keeps a child Agent call at its original position instead of merging the surrounding Director text', () => {
+  it('groups the child task above the conversation while preserving separate Director messages', () => {
     const now = '2026-09-04T00:00:00.000Z';
     render(<AgentPanel
       session={{
@@ -342,7 +458,8 @@ describe('AgentPanel', () => {
     const messages = transcript.querySelectorAll('.agent-message');
     const call = screen.getByRole('button', { name: '查看 H3 最终验收 事实输出' });
     expect(messages).toHaveLength(2);
-    expect(messages[0]!.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByLabelText('协作任务')).toContainElement(call);
+    expect(call.compareDocumentPosition(messages[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(call.compareDocumentPosition(messages[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -371,7 +488,7 @@ describe('AgentPanel', () => {
     expect(screen.queryByRole('heading', { name: 'agent.spawn' })).not.toBeInTheDocument();
   });
 
-  it('keeps a recovered child result at the original delegation position', () => {
+  it('keeps a recovered child result in its original task card', () => {
     const now = '2026-09-04T00:00:00.000Z';
     render(<AgentPanel
       session={{
@@ -400,7 +517,8 @@ describe('AgentPanel', () => {
     const messages = transcript.querySelectorAll('.agent-message');
     const call = screen.getByRole('button', { name: '查看 H3 最终验收 事实输出' });
     expect(messages).toHaveLength(2);
-    expect(messages[0]!.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByLabelText('协作任务')).toContainElement(call);
+    expect(call.compareDocumentPosition(messages[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(call.compareDocumentPosition(messages[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(call);
     expect(screen.getAllByText('逐镜核查 H3 时序').length).toBeGreaterThanOrEqual(2);
@@ -438,7 +556,8 @@ describe('AgentPanel', () => {
     expect(calls).toHaveLength(2);
     const message = screen.getByText('继续补齐后半段。').closest('.agent-message')!;
     expect(calls[0]!.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(message.compareDocumentPosition(calls[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(calls[1]!.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(calls[0]!.compareDocumentPosition(calls[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     fireEvent.click(calls[0]!);
     expect(screen.getAllByText('检查前半段')).toHaveLength(2);
@@ -588,7 +707,7 @@ describe('AgentPanel', () => {
     expect(screen.queryByText('3 条')).not.toBeInTheDocument();
   });
 
-  it('keeps child text and tools out of the main flow and shows them in the child detail', () => {
+  it('keeps child text and paired tools out of the main flow until execution records are expanded', async () => {
     const now = '2026-08-28T00:00:00.000Z';
     render(<AgentPanel
       session={{
@@ -623,7 +742,9 @@ describe('AgentPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看 素材核查 事实输出' }));
 
     expect(screen.getByText('四张图的风格一致。')).toBeInTheDocument();
-    expect(screen.getAllByText('agent.list', { selector: 'code' })).toHaveLength(2);
+    expect(screen.queryByText('agent.list', { selector: 'code' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText(/查看执行记录/));
+    await waitFor(() => expect(screen.getAllByText('agent.list', { selector: 'code' })).toHaveLength(1));
     expect(screen.getAllByText('正在逐项检查素材').length).toBeGreaterThan(0);
     expect(screen.queryByText('思考摘要')).not.toBeInTheDocument();
   });
@@ -683,7 +804,7 @@ describe('AgentPanel', () => {
     await waitFor(() => expect(screen.queryByText('写入成功')).not.toBeInTheDocument());
   });
 
-  it('shows only a compact live phase loader after the main conversation', () => {
+  it('keeps compact live status above the scrolling task workspace', () => {
     const now = Date.now();
     render(<AgentPanel
       session={{
@@ -714,7 +835,8 @@ describe('AgentPanel', () => {
     const loader = screen.getByLabelText('Agent 进行中');
     expect(loader).toHaveTextContent('思考中');
     expect(loader).toHaveTextContent('正在提炼叙事节拍与素材需求');
-    expect(child.compareDocumentPosition(loader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(loader.compareDocumentPosition(child) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(loader.closest('.agent-panel-scroll')).toBeNull();
     expect(screen.queryByLabelText('Agent 运行状态')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Agent 实时进度')).not.toBeInTheDocument();
   });
@@ -1063,7 +1185,8 @@ describe('AgentPanel', () => {
 
     expect(screen.getByLabelText('制片计划进度')).toHaveTextContent('门禁阻塞');
     expect(screen.getByLabelText('编译预览摘要')).toHaveTextContent('风险需确认');
-    expect(screen.getByText('PRODUCTION_SHOT_STATE_DISCONTINUITY')).toBeInTheDocument();
+    expect(screen.getByText('镜头状态不连续')).toBeVisible();
+    expect(screen.getByText(/PRODUCTION_SHOT_STATE_DISCONTINUITY/)).not.toBeVisible();
     expect(screen.getByText('让下一镜承接上一镜终态')).toBeInTheDocument();
     expect(screen.getByLabelText('Agent 对齐问题')).toHaveTextContent('确认前不会删除、覆盖或使现有结果失效');
     fireEvent.click(screen.getByRole('button', { name: /用户作答/ }));

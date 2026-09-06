@@ -82,6 +82,7 @@ describe('AgentSessionStore', () => {
         update: vi.fn().mockResolvedValue({ nextEventSeq: 2 }),
       },
       agentProjectLock: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      agentRoleAssignment: { updateMany: vi.fn().mockResolvedValue({ count: 2 }) },
       agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-2' }) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-stop' }) },
     };
@@ -95,6 +96,10 @@ describe('AgentSessionStore', () => {
     });
     expect(transaction.agentProjectLock.updateMany).toHaveBeenCalledWith({
       where: { sessionId: 'session-1', lease: 3 }, data: { lease: 4 },
+    });
+    expect(transaction.agentRoleAssignment.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: 'session-1', status: { in: ['PENDING', 'RUNNING'] } },
+      data: expect.objectContaining({ status: 'INTERRUPTED', errorCode: 'SESSION_STOPPED' }),
     });
     expect(result).toMatchObject({ session: { status: 'STOPPING', lease: 4 }, threadIds: ['director', 'story', 'architect'] });
   });

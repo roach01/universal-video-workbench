@@ -64,9 +64,9 @@ export function formatBytes(value: string | number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
-export async function toMediaAsset(asset: AssetDto): Promise<MediaAsset> {
+export async function toMediaAsset(asset: AssetDto, resolveMissingUrl = true): Promise<MediaAsset> {
   let url = asset.accessUrl;
-  if (!url) {
+  if (!url && resolveMissingUrl) {
     try {
       url = (await apiJson<{ url: string }>(`assets/${asset.id}/url`)).url;
     } catch {
@@ -87,19 +87,21 @@ export async function toMediaAsset(asset: AssetDto): Promise<MediaAsset> {
   };
 }
 
-export async function fetchMediaAssets(query = ''): Promise<MediaAsset[]> {
+export async function fetchMediaAssets(query: string | { projectId: string } = '', signal?: AbortSignal): Promise<MediaAsset[]> {
   const items: AssetDto[] = [];
   let page = 1;
   while (true) {
     const params = new URLSearchParams(query);
     params.set('page', String(page));
     params.set('pageSize', '100');
-    const response = await apiJson<AssetListResponse>(`assets?${params.toString()}`);
+    const response = await apiJson<AssetListResponse>(`assets?${params.toString()}`, signal ? { signal } : {});
     items.push(...response.items);
     if (items.length >= response.total || response.items.length === 0) break;
     page += 1;
   }
-  return Promise.all(items.map(toMediaAsset));
+  // The list endpoint already signs previews in a batch. If storage is down,
+  // preserve names instead of repeating one failing URL request per item.
+  return Promise.all(items.map(asset => toMediaAsset(asset, false)));
 }
 
 export async function uploadMediaFiles(

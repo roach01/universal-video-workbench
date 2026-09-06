@@ -61,7 +61,7 @@ describe('AgentSessionsService', () => {
     const control = { warnings: [], focusMode: false, focusNodeIds: new Set(), discoveredAssetIds: new Set<string>() };
     const call = (args: unknown) => internal.handleDirectorTool({ userId: 'owner', sessionId: 'session', threadId: 'director', lease: 1 }, 'assets.search', args, { threadId: 'director', callId: 'search' }, control);
     await call({ kind: 'image', limit: 30 });
-    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 20 }));
+    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 20, where: expect.objectContaining({ sourceType: 'UPLOAD', userId: 'owner', status: 'READY', deletedAt: null }) }));
     expect(control.discoveredAssetIds.size).toBe(0);
     await call({ query: '小伟', kind: 'image', limit: 30 });
     expect([...control.discoveredAssetIds]).toEqual(['original']);

@@ -37,7 +37,7 @@ export default function AssetPicker({ open, assets, folders = [], initialIds, on
   const [error, setError] = useState('');
 
   const availableAssets = useMemo(
-    () => [...importedAssets, ...assets.filter((asset) => !importedAssets.some((uploaded) => uploaded.id === asset.id))],
+    () => [...importedAssets, ...assets.filter((asset) => asset.sourceType === 'UPLOAD' && !importedAssets.some((uploaded) => uploaded.id === asset.id))],
     [assets, importedAssets],
   );
   const folderById = useMemo(() => new Map(folders.map((folder) => [folder.id, folder])), [folders]);
@@ -116,7 +116,7 @@ export default function AssetPicker({ open, assets, folders = [], initialIds, on
         <header>
           <div>
             <h2 id="asset-picker-title">{lockedKind ? `替换${typeLabel}素材` : '选择素材'}</h2>
-            <p>{lockedKind ? `当前节点已锁定为${typeLabel}类型，只能替换为其他${typeLabel}。` : '从素材目录中选择一个文件，之后仍可随时替换。'}</p>
+            <p>{lockedKind ? `选择已上传的${typeLabel}替换当前素材。` : '从用户上传的素材中选择一个文件。生成产物可通过画布节点继续引用。'}</p>
           </div>
           <button className="icon-button" onClick={onCancel} aria-label="关闭"><X size={16} /></button>
         </header>
@@ -226,7 +226,7 @@ export default function AssetPicker({ open, assets, folders = [], initialIds, on
             ? <span className="inline-error">{error}</span>
             : uploading && uploadProgress && <span className="picker-upload-progress"><LoaderCircle className="spin" size={14} />{uploadProgress.phase === 'verifying' ? '正在校验' : '正在上传'} {uploadProgress.percent}%<small>{formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)}</small></span>}
           <button className="button secondary" onClick={onCancel}>取消</button>
-          <button className="button primary" disabled={!selectedId || uploading} onClick={() => selectedId && onConfirm(selectedId)}>使用该素材</button>
+          <button className="button primary" disabled={!selectedAsset || uploading} onClick={() => selectedAsset && onConfirm(selectedAsset.id)}>使用该素材</button>
         </footer>
       </div>
     </div>

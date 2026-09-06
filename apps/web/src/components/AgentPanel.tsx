@@ -15,15 +15,18 @@ import {
   type RichTextContent,
   type TextProviderConfigDto,
 } from '@uvb/contracts';
-import { ArrowLeft, Bot, ChevronRight, CircleAlert, History, LoaderCircle, MessageSquarePlus, RotateCcw, Send, Square, Wrench } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowLeft, Bot, Check, ChevronRight, CircleAlert, History, ListTodo, LoaderCircle, MessageSquarePlus, RotateCcw, Send, Square, Wrench } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { AgentEventStreamState } from '../lib/agent-events';
 import { buildProductionPanelState } from '../lib/production-plan-events';
+import { createReferenceTextFormatter } from '../lib/production-reference-labels';
 import type { WorkflowNode } from '../types';
 import ProductionPlanPanel from './ProductionPlanPanel';
+import AssetReferenceList, { collectReferencedAssetIds, useAssetReferences } from './AssetReferenceList';
 import RichTextEditor from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
+import './AgentPanel.css';
 
 type AgentPanelSession = Omit<AgentSessionDto, 'canvasId' | 'startSettingsRevision' | 'finalSettingsRevision'> & Partial<Pick<AgentSessionDto, 'canvasId' | 'startSettingsRevision' | 'finalSettingsRevision'>>;
 
@@ -115,6 +118,25 @@ type TimelineItem =
   | ChildAgentInvocation
   | { kind: 'event'; event: AgentEventDto; answer?: AgentEventDto };
 
+type ToolTimelineItem = Extract<TimelineItem, { kind: 'tool' }>;
+type ConversationItem = Exclude<TimelineItem, ChildAgentInvocation> | { kind: 'tool-group'; seq: number; tools: ToolTimelineItem[] };
+
+function groupCompletedToolCalls(items: Exclude<TimelineItem, ChildAgentInvocation>[]): ConversationItem[] {
+  const result: ConversationItem[] = [];
+  let consecutive: ToolTimelineItem[] = [];
+  const flush = () => {
+    if (consecutive.length >= 3) result.push({ kind: 'tool-group', seq: consecutive[0]!.seq, tools: consecutive });
+    else result.push(...consecutive);
+    consecutive = [];
+  };
+  for (const item of items) {
+    if (item.kind === 'tool' && item.finished?.type === 'tool.completed') consecutive.push(item);
+    else { flush(); result.push(item); }
+  }
+  flush();
+  return result;
+}
+
 type AgentTextChannel = 'message' | 'plan' | 'reasoning';
 interface TimelineTokenUsage { totalTokens: number; inputTokens: number; outputTokens: number }
 const childRoles = new Set(['subagent', 'story', 'architect', 'reviewer']);
@@ -198,6 +220,22 @@ function buildChildAgentInvocations(events: AgentEventDto[]): ChildAgentInvocati
     const spawnEvent = event.type.startsWith('tool.') && name === 'agent.spawn' && !isChildAgentEvent(payload);
     if (spawnEvent && callId) {
       let invocation = spawnByCallId.get(callId);
+      const receiverIds = Array.isArray(payload.receiverAgentIds)
+        ? payload.receiverAgentIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      // Old thin tool acknowledgements do not identify a separate task. Showing
+      // an unbound placeholder here leaves a phantom task running forever.
+      if (!invocation && event.type === 'tool.completed' && !receiverIds.length && !childTaskPrompt(payload)) continue;
+      if (!invocation && event.type !== 'tool.started') {
+        const prompt = childTaskPrompt(payload);
+        const matches = [...currentByAgent.values()].filter((candidate) => !candidate.spawn && !candidate.spawnFinished
+          && (receiverIds.includes(candidate.agentId) || Boolean(prompt && (childTaskPrompt(record(candidate.started?.payload)) === prompt
+            || record(record(candidate.started?.payload).input).taskPrompt === prompt))));
+        if (matches.length === 1) {
+          invocation = matches[0];
+          spawnByCallId.set(callId, invocation!);
+        }
+      }
       if (!invocation) {
         invocation = newChildInvocation(event, `spawn:${callId}`);
         invocation.spawn = event;
@@ -207,9 +245,6 @@ function buildChildAgentInvocations(events: AgentEventDto[]): ChildAgentInvocati
       invocation.events.push(event);
       if (event.type === 'tool.started') invocation.spawn = event;
       else invocation.spawnFinished = event;
-      const receiverIds = Array.isArray(payload.receiverAgentIds)
-        ? payload.receiverAgentIds.filter((id): id is string => typeof id === 'string')
-        : [];
       const receiverId = receiverIds[0];
       if (receiverId) {
         const existing = currentByAgent.get(receiverId);
@@ -231,10 +266,10 @@ function buildChildAgentInvocations(events: AgentEventDto[]): ChildAgentInvocati
     const pendingSpawn = promptMatches.length === 1
       ? promptMatches[0]
       : pendingSpawns.length === 1 ? pendingSpawns[0] : undefined;
-    if ((!invocation || isFinishedInvocation(invocation)) && pendingSpawn) {
+    if ((!invocation || event.type === 'agent.started' && isFinishedInvocation(invocation)) && pendingSpawn) {
       invocation = pendingSpawn;
       bindAgent(invocation, agentId);
-    } else if (!invocation || isFinishedInvocation(invocation) || (event.type === 'agent.started' && invocation.started)) {
+    } else if (!invocation || (event.type === 'agent.started' && (invocation.started || isFinishedInvocation(invocation)))) {
       invocation = newChildInvocation(event, agentId);
       invocations.push(invocation);
       currentByAgent.set(agentId, invocation);
@@ -242,7 +277,7 @@ function buildChildAgentInvocations(events: AgentEventDto[]): ChildAgentInvocati
     invocation.events.push(event);
     if (event.type === 'agent.started') invocation.started = event;
     if (event.type === 'agent.completed' || event.type === 'agent.failed') invocation.lifecycle = event;
-    if (event.type === 'agent.progress' || event.type === 'agent.text.delta' || event.type.startsWith('tool.')) {
+    if (event.type === 'agent.progress' || event.type === 'agent.text.delta' && payload.channel !== 'reasoning' || event.type.startsWith('tool.')) {
       invocation.latestActivity = event;
       if (event.type === 'agent.progress' || event.type.startsWith('tool.')) invocation.activityCount += 1;
     }
@@ -250,13 +285,13 @@ function buildChildAgentInvocations(events: AgentEventDto[]): ChildAgentInvocati
   return invocations;
 }
 
-function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
+function buildTimeline(events: AgentEventDto[], invocations: ChildAgentInvocation[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const openTools = new Map<string, Extract<TimelineItem, { kind: 'tool' }>>();
   const childInvocationBySeq = new Map<number, ChildAgentInvocation>();
   const visibleSkillLoads = new Set<string>();
   const sorted = [...events].sort((left, right) => left.seq - right.seq);
-  for (const invocation of buildChildAgentInvocations(sorted)) {
+  for (const invocation of invocations) {
     for (const event of invocation.events) childInvocationBySeq.set(event.seq, invocation);
   }
   const answersByQuestionId = new Map<string, AgentEventDto>();
@@ -294,6 +329,7 @@ function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
       const name = typeof payload.name === 'string' ? payload.name : null;
       const turnId = typeof payload.turnId === 'string' ? payload.turnId : null;
       const channel = textChannel(payload);
+      if (channel === 'reasoning') continue;
       const text = typeof payload.delta === 'string' ? payload.delta
         : typeof payload.text === 'string' ? payload.text : '';
       if (!text) continue;
@@ -336,17 +372,20 @@ function buildTimeline(events: AgentEventDto[]): TimelineItem[] {
       items.push(answer ? { kind: 'event', event, answer } : { kind: 'event', event });
     }
   }
+  const messages = items.filter((item): item is Extract<TimelineItem, { kind: 'message' }> => item.kind === 'message' && item.role !== 'user');
+  let messageCursor = 0;
+  let latestMessage: Extract<TimelineItem, { kind: 'message' }> | undefined;
+  const latestByTurn = new Map<string, Extract<TimelineItem, { kind: 'message' }>>();
   for (const event of sorted) {
     if (event.type !== 'agent.usage') continue;
     const payload = record(event.payload);
     if (isChildAgentEvent(payload) || typeof payload.totalTokens !== 'number') continue;
     const turnId = typeof payload.turnId === 'string' ? payload.turnId : null;
-    const target = [...items].reverse().find((item): item is Extract<TimelineItem, { kind: 'message' }> => (
-      item.kind === 'message'
-      && item.role !== 'user'
-      && item.lastSeq < event.seq
-      && (!turnId || item.turnId === turnId)
-    ));
+    while (messageCursor < messages.length && messages[messageCursor]!.lastSeq < event.seq) {
+      latestMessage = messages[messageCursor++]!;
+      if (latestMessage.turnId) latestByTurn.set(latestMessage.turnId, latestMessage);
+    }
+    const target = turnId ? latestByTurn.get(turnId) : latestMessage;
     if (target) target.usage = {
       totalTokens: payload.totalTokens,
       inputTokens: typeof payload.inputTokens === 'number' ? payload.inputTokens : 0,
@@ -378,8 +417,8 @@ function traceId(payload: Record<string, unknown>): AgentTraceId | null {
   return typeof payload.role === 'string' && traceRoles.has(payload.role) ? payload.role : null;
 }
 
-function buildAgentTrace(events: AgentEventDto[], id: AgentTraceId): AgentTrace {
-  const invocation = buildChildAgentInvocations(events).find((item) => item.id === id);
+function buildAgentTrace(events: AgentEventDto[], invocations: ChildAgentInvocation[], id: AgentTraceId): AgentTrace {
+  const invocation = invocations.find((item) => item.id === id);
   const related = invocation?.events ?? [...events].sort((left, right) => left.seq - right.seq).filter((event) => {
     const payload = record(event.payload);
     if (payload.agentId === id) return true;
@@ -420,23 +459,31 @@ const factLabels: Record<string, string> = {
   beats: '叙事节拍', title: '标题', purpose: '作用', inputs: '输入素材', assetNeeds: '素材需求', constraints: '约束',
   nodes: '节点建议', type: '类型', name: '名称', configHints: '配置提示', connections: '连接建议', source: '来源', target: '目标', reason: '原因',
   warnings: '警告', approved: '通过', corrections: '修正意见', valid: '结构有效', revision: '画布版本', operationCount: '操作数',
+  summary: '结论', message: '说明', description: '描述', shots: '镜头', durationMs: '时长（毫秒）',
+  status: '状态', verdict: '评审结论', nextSteps: '后续步骤', recommendations: '建议', issues: '待解决问题',
+  taskPrompt: '完整任务', inputArtifactIds: '输入产物标识', availableAssetIds: '素材标识', assignmentId: '任务标识',
 };
 
-function FactValue({ value, depth = 0 }: { value: unknown; depth?: number }) {
+const unchangedText = (text: string) => text;
+
+function FactValue({ value, depth = 0, showIdentifiers = false, formatText = unchangedText }: { value: unknown; depth?: number; showIdentifiers?: boolean; formatText?: (text: string) => string }) {
   if (value === null || value === undefined) return <span className="agent-fact-empty">无</span>;
   if (typeof value === 'boolean') return <span className={`agent-fact-boolean ${value ? 'yes' : 'no'}`}>{value ? '是' : '否'}</span>;
-  if (typeof value === 'string' || typeof value === 'number') return <span>{String(value)}</span>;
+  if (typeof value === 'string' || typeof value === 'number') return <span>{showIdentifiers ? String(value) : formatText(String(value))}</span>;
   if (Array.isArray(value)) {
     if (!value.length) return <span className="agent-fact-empty">无</span>;
     const scalar = value.every((item) => ['string', 'number', 'boolean'].includes(typeof item));
     return scalar
-      ? <div className="agent-fact-tags">{value.map((item, index) => <span key={`${String(item)}-${index}`}>{String(item)}</span>)}</div>
-      : <div className="agent-fact-list">{value.map((item, index) => <article key={index}><span className="agent-fact-index">{String(index + 1).padStart(2, '0')}</span><FactValue value={item} depth={depth + 1} /></article>)}</div>;
+      ? <div className="agent-fact-tags">{value.map((item, index) => <span key={`${String(item)}-${index}`}>{showIdentifiers ? String(item) : formatText(String(item))}</span>)}</div>
+      : <div className="agent-fact-list">{value.map((item, index) => <article key={index}><span className="agent-fact-index">{String(index + 1).padStart(2, '0')}</span><FactValue value={item} depth={depth + 1} showIdentifiers={showIdentifiers} formatText={formatText} /></article>)}</div>;
   }
   if (typeof value === 'object') {
-    return <dl className={`agent-fact-record depth-${Math.min(depth, 2)}`}>{Object.entries(value as Record<string, unknown>).map(([key, child]) => <div key={key}>
-      <dt>{factLabels[key] ?? key}</dt><dd><FactValue value={child} depth={depth + 1} /></dd>
-    </div>)}</dl>;
+    const entries = Object.entries(value as Record<string, unknown>);
+    const identifiers = showIdentifiers ? [] : entries.filter(([key]) => /(?:^id$|Id$|Ids$)/.test(key));
+    const visible = entries.filter(([key]) => !identifiers.some(([hidden]) => hidden === key));
+    return <><dl className={`agent-fact-record depth-${Math.min(depth, 2)}`}>{visible.map(([key, child]) => <div key={key}>
+      <dt>{factLabels[key] ?? key}</dt><dd><FactValue value={child} depth={depth + 1} showIdentifiers={showIdentifiers} formatText={formatText} /></dd>
+    </div>)}</dl>{identifiers.length > 0 && <details className="agent-technical-details"><summary>技术标识 · {identifiers.length} 项</summary><FactValue value={Object.fromEntries(identifiers)} depth={depth} showIdentifiers /></details>}</>;
   }
   return <span>{String(value)}</span>;
 }
@@ -462,11 +509,22 @@ function MessageStamp({ createdAt, usage }: { createdAt: string; usage?: Timelin
 }
 
 function outputSummary(output: unknown): string | null {
+  if (typeof output === 'string') {
+    try { return outputSummary(JSON.parse(output)); } catch { return compactSummary(output); }
+  }
   const value = record(output);
   if (Array.isArray(value.beats)) return `${value.beats.length} 个叙事节拍`;
   if (Array.isArray(value.nodes)) return `${value.nodes.length} 个节点建议`;
   if (typeof value.approved === 'boolean') return value.approved ? '复核通过' : '需要修正';
+  if (Array.isArray(value.shots)) return `已整理 ${value.shots.length} 个镜头`;
+  if (typeof value.summary === 'string') return compactSummary(value.summary);
+  if (typeof value.title === 'string') return compactSummary(value.title);
+  if (typeof value.message === 'string') return compactSummary(value.message);
   return null;
+}
+
+function compactSummary(text: string): string {
+  return text.replace(/[#*`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
 function childActivitySummary(event: AgentEventDto | undefined): string {
@@ -491,7 +549,7 @@ function TimelineAgentCall({ item, onOpenAgent }: { item: Extract<TimelineItem, 
   const completed = item.lifecycle?.type === 'agent.completed';
   const failed = item.lifecycle?.type === 'agent.failed' || item.spawnFinished?.type === 'tool.failed';
   const summary = failed
-    ? '执行失败'
+    ? compactSummary(String(lifecycle.message ?? lifecycle.error ?? record(item.spawnFinished?.payload).message ?? '执行失败'))
     : completed ? outputSummary(lifecycle.output) ?? '已返回结果'
       : item.stopped ? '执行已结束，未返回结果'
       : item.latestActivity ? childActivitySummary(item.latestActivity) : item.started ? '执行中，等待结构化结果' : item.spawnFinished ? '已委派，等待 Agent 返回进度' : '正在启动';
@@ -503,12 +561,29 @@ function TimelineAgentCall({ item, onOpenAgent }: { item: Extract<TimelineItem, 
     : typeof lifecycle.task === 'string' ? lifecycle.task
       : typeof spawnInput.taskPrompt === 'string' ? spawnInput.taskPrompt : null;
   return <button type="button" className={`agent-timeline-event agent-timeline-agent ${failed ? 'agent-failed' : completed ? 'agent-completed' : item.stopped ? 'stopped' : 'running'}`} aria-label={accessibleLabel} onClick={() => onOpenAgent(item.id)}>
-    <span className="agent-event-icon">{completed || failed || item.stopped ? <Bot size={12} /> : <LoaderCircle className="spin" size={12} />}</span>
-    <span className="agent-event-copy"><small>{summary}</small><strong>{label}</strong>{task && <em>{task}</em>}</span>
-    {item.activityCount > 0 && <small>{item.activityCount} 条过程</small>}
-    {stamp && <EventStamp event={stamp} />}<ChevronRight className="agent-event-chevron" size={13} />
+    <span className="agent-event-icon">{failed ? <CircleAlert size={13} /> : completed ? <Check size={13} /> : item.stopped ? <Square size={11} /> : <LoaderCircle className="spin" size={13} />}</span>
+    <span className="agent-event-copy"><strong>{label}<small>{failed ? '需处理' : completed ? '已返回' : item.stopped ? '已结束' : '进行中'}</small></strong>{task && <em>{compactSummary(task)}</em>}<span>{summary}</span></span>
+    <span className="agent-task-trailing">{stamp && <EventStamp event={stamp} />}<ChevronRight className="agent-event-chevron" size={13} /></span>
   </button>;
 }
+
+function AgentTaskBoard({ items, showHistory, onShowHistory, onOpenAgent }: { items: ChildAgentInvocation[]; showHistory: boolean; onShowHistory: () => void; onOpenAgent: (id: AgentTraceId) => void }) {
+  const running = items.filter((item) => !isFinishedInvocation(item)).length;
+  const completed = items.filter((item) => item.lifecycle?.type === 'agent.completed').length;
+  const recentIds = new Set(items.slice(-6).map((item) => item.id));
+  const visible = showHistory ? items : items.filter((item) => !isFinishedInvocation(item) || item.lifecycle?.type === 'agent.failed' || item.spawnFinished?.type === 'tool.failed' || recentIds.has(item.id));
+  return <section className="agent-task-board" aria-label="协作任务">
+    <header><span><ListTodo size={14} />协作任务</span><small>{running > 0 ? `${running} 进行中 · ` : ''}{completed}/{items.length} 已返回</small></header>
+    <div className="agent-task-list">{visible.map((item) => <TimelineAgentCall key={item.id} item={item} onOpenAgent={onOpenAgent} />)}</div>
+    {visible.length < items.length && <button type="button" className="agent-history-toggle" onClick={onShowHistory}>查看较早的 {items.length - visible.length} 项任务</button>}
+  </section>;
+}
+
+const TimelineMessage = memo(function TimelineMessage({ item }: { item: Extract<TimelineItem, { kind: 'message' }> }) {
+  return <article className={`agent-message role-${item.role}`}><div className="agent-message-heading">{item.role === 'user' && <strong>你</strong>}<MessageStamp createdAt={item.createdAt} {...(item.usage ? { usage: item.usage } : {})} /></div><div className="agent-markdown"><ReactMarkdown>{item.text}</ReactMarkdown></div></article>;
+}, (previous, next) => previous.item.text === next.item.text && previous.item.role === next.item.role
+  && previous.item.createdAt === next.item.createdAt && previous.item.usage?.totalTokens === next.item.usage?.totalTokens
+  && previous.item.usage?.inputTokens === next.item.usage?.inputTokens && previous.item.usage?.outputTokens === next.item.usage?.outputTokens);
 
 function StoryProposalCard({ proposal, label }: { proposal: AgentStoryProposal; label: string }) {
   return <div className="agent-story-proposal" aria-label={label}>
@@ -621,7 +696,16 @@ function TimelineToolCall({ item }: { item: Extract<TimelineItem, { kind: 'tool'
   </details>;
 }
 
-function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => void }) {
+function TimelineToolGroup({ tools }: { tools: ToolTimelineItem[] }) {
+  const [expanded, setExpanded] = useState(false);
+  return <details className="agent-tool-group" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary><Wrench size={12} /><span>已完成 {tools.length} 项工具操作</span><ChevronRight size={12} /></summary>
+    {expanded && <div>{tools.map((item) => <TimelineToolCall key={`${item.id}:${item.seq}`} item={item} />)}</div>}
+  </details>;
+}
+
+function AgentTraceDetail({ trace, canvasNodes, onBack }: { trace: AgentTrace; canvasNodes: CanvasNode[]; onBack: () => void }) {
+  const [showActivity, setShowActivity] = useState(false);
   const spawn = record(trace.spawn?.payload);
   const started = record(trace.started?.payload);
   const completed = record(trace.completed?.payload);
@@ -637,12 +721,12 @@ function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => 
   const technicalInputs = { assignmentId, inputArtifactIds, availableAssetIds, scope };
   const scopeRecord = record(scope);
   const scopeSummary = [
-    Array.isArray(scopeRecord.shotIds) && scopeRecord.shotIds.length ? `镜头 ${scopeRecord.shotIds.join('、')}` : null,
+    Array.isArray(scopeRecord.shotIds) && scopeRecord.shotIds.length ? `${scopeRecord.shotIds.length} 个指定镜头` : null,
     Array.isArray(scopeRecord.reviewArtifactIds) && scopeRecord.reviewArtifactIds.length ? `${scopeRecord.reviewArtifactIds.length} 份待审原稿` : null,
     Array.isArray(scopeRecord.remainingShotIds) && scopeRecord.remainingShotIds.length ? `另有 ${scopeRecord.remainingShotIds.length} 镜待处理` : null,
   ].filter(Boolean).join(' · ');
   const visibleInputs = { ...inputSummary, ...(scopeSummary ? { scope: scopeSummary } : {}) };
-  const sourceCounts = [Array.isArray(inputArtifactIds) ? `${inputArtifactIds.length} 份原稿` : null, Array.isArray(availableAssetIds) ? `${availableAssetIds.length} 份可用素材` : null].filter(Boolean).join(' · ');
+  const sourceCounts = [Array.isArray(inputArtifactIds) && inputArtifactIds.length ? `${inputArtifactIds.length} 份原稿` : null, Array.isArray(availableAssetIds) && availableAssetIds.length ? `${availableAssetIds.length} 份可用素材` : null].filter(Boolean).join(' · ');
   const latestProgress = [...trace.events].reverse().find(event => event.type === 'agent.progress');
   const progressMessage = record(latestProgress?.payload).message;
   const latestActivity = [...trace.events].reverse().find(event => event.type === 'agent.usage'
@@ -650,41 +734,71 @@ function AgentTraceDetail({ trace, onBack }: { trace: AgentTrace; onBack: () => 
     || event.type === 'agent.text.delta' && record(event.payload).channel !== 'reasoning');
   const activityTime = latestActivity ? new Date(latestActivity.createdAt).toLocaleTimeString('zh-CN', { hour12: false }) : null;
   let structuredOutput: unknown = output;
-  if ((completed.outputFormat ?? failed.outputFormat) === 'json' && typeof output === 'string') {
-    try { structuredOutput = JSON.parse(output); } catch { /* Failed drafts can be incomplete JSON. */ }
+  if (typeof output === 'string') {
+    try { structuredOutput = JSON.parse(output); } catch { /* Text results and incomplete drafts remain readable. */ }
   }
   const label = trace.name;
   const state = trace.failed ? '失败' : trace.completed ? '已完成' : trace.stopped ? '已结束' : trace.streamedText ? '正在输出' : latestProgress ? '处理中' : '等待模型';
   const duration = typeof completed.durationMs === 'number' ? completed.durationMs : typeof failed.durationMs === 'number' ? failed.durationMs : null;
   const durationLabel = duration === null ? trace.failed ? '已失败' : trace.completed ? '已完成' : trace.stopped ? '已结束' : '进行中' : formatElapsed(duration);
   const hasOutput = typeof output === 'string' ? Boolean(output.trim()) : output !== undefined;
-  const activityEvents = trace.events.filter((event) => event.type === 'agent.progress' || event.type.startsWith('tool.'));
+  const sourceAssetIds = collectReferencedAssetIds(input);
+  const outputAssetIds = collectReferencedAssetIds(structuredOutput);
+  const referencedAssets = useAssetReferences([...sourceAssetIds, ...outputAssetIds]);
+  const referenceNames = Object.fromEntries([...canvasNodes.map(node => [node.id, node.name]), ...referencedAssets.items.map(asset => [asset.id, asset.originalName])]);
+  const formatReferenceText = createReferenceTextFormatter(referenceNames);
+  const nextStep = trace.failed ? '主对话可根据下方错误修正任务；已保存的草稿仍可查看。'
+    : trace.completed ? '结果已交回主对话，后续制作进度可返回协作任务查看。'
+      : trace.stopped ? '可在下方补充要求继续会话，已保存的输入和结果会保留。'
+        : '正在处理这项任务；结果将在此处更新，可返回查看其他任务。';
+  const activityItems = useMemo(() => {
+    const items: Array<Extract<TimelineItem, { kind: 'tool' }> | { kind: 'event'; event: AgentEventDto }> = [];
+    const tools = new Map<string, Extract<TimelineItem, { kind: 'tool' }>>();
+    for (const event of trace.events) {
+      const payload = record(event.payload);
+      if (event.type === 'agent.progress') {
+        const previous = items.at(-1);
+        if (previous?.kind === 'event' && record(previous.event.payload).message === payload.message) previous.event = event;
+        else items.push({ kind: 'event', event });
+      } else if (event.type.startsWith('tool.') && payload.name !== 'agent.spawn') {
+        const id = String(payload.callId ?? `${payload.name}:${event.seq}`);
+        const existing = tools.get(id);
+        if (event.type !== 'tool.started' && existing) existing.finished = event;
+        else {
+          const item: Extract<TimelineItem, { kind: 'tool' }> = { kind: 'tool', id, seq: event.seq, started: event.type === 'tool.started' ? event : undefined, finished: event.type === 'tool.started' ? undefined : event, ...(trace.stopped ? { stopped: trace.stopped } : {}) };
+          items.push(item);
+          tools.set(id, item);
+        }
+      }
+    }
+    return items;
+  }, [trace.events, trace.stopped]);
   return <div className="agent-trace-detail">
-    <button type="button" className="agent-trace-back" aria-label="返回执行轨迹" onClick={onBack}><ArrowLeft size={14} />执行轨迹</button>
+    <button type="button" className="agent-trace-back" aria-label="返回执行轨迹" onClick={onBack}><ArrowLeft size={14} />协作任务</button>
     <header className="agent-trace-hero">
-      <span className={`agent-trace-avatar ${trace.completed ? 'done' : trace.failed ? 'failed' : trace.stopped ? 'stopped' : 'active'}`}><Bot size={17} /></span>
-      <div><span>子 Agent</span><h3>{label}</h3><p>{task}</p></div>
+      <span className={`agent-trace-avatar ${trace.completed ? 'done' : trace.failed ? 'failed' : trace.stopped ? 'stopped' : 'active'}`}><Bot size={16} /></span>
+      <div><h3>{label}</h3><p>{task}</p></div>
       <strong>{state}</strong>
     </header>
+    <div className="agent-trace-next-step"><span>下一步</span><p>{nextStep}</p></div>
+    <section className="agent-trace-section agent-trace-result" aria-label="任务结果"><div className="agent-trace-section-title"><span>事实输出</span><small>{trace.failed ? '未通过校验的草稿' : hasOutput ? '该任务已保存的结果' : '随任务更新'}</small></div>{trace.failed && <p className="agent-trace-error">{String(failed.error ?? failed.message ?? 'Agent 执行失败')}</p>}<div className="agent-trace-facts">{hasOutput
+      ? typeof structuredOutput === 'string' ? <div className="agent-markdown"><ReactMarkdown>{formatReferenceText(structuredOutput)}</ReactMarkdown></div> : <FactValue value={structuredOutput} formatText={formatReferenceText} />
+      : trace.failed ? <span className="agent-fact-empty">未返回完整草稿</span>
+        : trace.completed || trace.stopped ? <span className="agent-fact-empty">该次执行未保存事实输出</span>
+          : <span className="agent-fact-empty">等待 Agent 返回可核查结果</span>}</div>{outputAssetIds.length > 0 && <AssetReferenceList assetIds={outputAssetIds} assets={referencedAssets.items} loading={referencedAssets.loading} />}{referencedAssets.error && <p className="agent-trace-error" role="alert">{referencedAssets.error} <button type="button" onClick={referencedAssets.retry}>重试素材信息</button></p>}</section>
+    {!trace.completed && !trace.failed && typeof progressMessage === 'string' && <p className="agent-trace-progress" role="status">{progressMessage}</p>}
+    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用输入</span><small>任务范围与来源</small></div><div className="agent-trace-facts"><FactValue value={visibleInputs} formatText={formatReferenceText} />{sourceCounts && <details className="agent-technical-details"><summary>输入来源 · {sourceCounts}</summary><FactValue value={technicalInputs} showIdentifiers /></details>}{typeof taskPrompt === 'string' && <details><summary>查看完整任务说明</summary><pre className="agent-trace-prompt">{taskPrompt}</pre></details>}</div>{sourceAssetIds.length > 0 && <AssetReferenceList assetIds={sourceAssetIds} assets={referencedAssets.items} loading={referencedAssets.loading} />}</section>
+    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>实时输出</span><small>模型主动输出的正文</small></div>{trace.streamedText
+      ? trace.completed || trace.failed ? <details><summary>查看原始流式记录</summary><pre className="agent-trace-prompt">{trace.streamedText}</pre></details> : <pre className="agent-trace-stream agent-trace-prompt">{trace.streamedText.slice(-12000)}</pre>
+      : trace.stopped ? <div className="agent-trace-wait">执行已结束；本次未保存实时文本或完成结果。</div>
+        : trace.completed || trace.failed
+        ? <div className="agent-trace-wait">本次历史恢复未记录实时文本分片，可查看上方事实输出。</div>
+        : <div className="agent-trace-wait">{latestActivity ? '尚未返回正文；最近活动时间来自实际模型或工具响应。' : '尚未收到模型或工具响应。'}</div>}</section>
+    {activityItems.length > 0 && <details className="agent-trace-section agent-trace-process" onToggle={(event) => setShowActivity(event.currentTarget.open)}><summary>查看执行记录 · {activityItems.length} 项</summary>{showActivity && <div className="agent-timeline agent-trace-activity">{activityItems.map((item) => item.kind === 'tool' ? <TimelineToolCall key={`tool-${item.seq}`} item={item} /> : <TimelineEvent key={item.event.seq} event={item.event} onOpenAgent={() => undefined} />)}</div>}</details>}
     <div className="agent-trace-metadata">
       <span>模型 <b>{String(started.modelId ?? spawn.modelId ?? '—')}</b></span><span>推理 <b>{String(started.reasoningEffort ?? spawn.reasoningEffort ?? '—')}</b></span><span>耗时 <b>{durationLabel}</b></span>
     </div>
     {activityTime && <p className="agent-trace-last-activity"><span>最近活动</span> <time dateTime={latestActivity!.createdAt}>{activityTime}</time></p>}
-    {typeof progressMessage === 'string' && <p className="agent-trace-progress" role="status">{progressMessage}</p>}
-    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用输入</span><small>传给该 Agent 的可见上下文</small></div><div className="agent-trace-facts"><FactValue value={taskPrompt ? visibleInputs : input} />{sourceCounts && <details><summary>输入来源 · {sourceCounts}</summary><FactValue value={technicalInputs} /></details>}{typeof taskPrompt === 'string' && <details><summary>查看完整任务说明</summary><pre className="agent-trace-prompt">{taskPrompt}</pre></details>}</div></section>
-    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>实时输出</span><small>可见内容随执行更新</small></div>{trace.streamedText
-      ? trace.completed || trace.failed ? <details><summary>查看原始流式记录</summary><pre className="agent-trace-prompt">{trace.streamedText}</pre></details> : <pre className="agent-trace-stream agent-trace-prompt">{trace.streamedText}</pre>
-      : trace.stopped ? <div className="agent-trace-wait">执行已结束；本次未保存实时文本或完成结果。</div>
-        : trace.completed || trace.failed
-        ? <div className="agent-trace-wait">本次历史恢复未记录实时文本分片，请查看下方事实输出。</div>
-        : <div className="agent-trace-wait"><span className="agent-event-pulse" />{latestActivity ? '尚未返回正文；最近活动时间来自实际模型或工具响应。' : '尚未收到模型或工具响应。'}</div>}</section>
-    {activityEvents.length > 0 && <section className="agent-trace-section"><div className="agent-trace-section-title"><span>调用过程</span><small>{activityEvents.length} 条活动</small></div><div className="agent-timeline agent-trace-activity">{activityEvents.map((event) => <TimelineEvent key={event.seq} event={event} onOpenAgent={() => undefined} />)}</div></section>}
-    <section className="agent-trace-section"><div className="agent-trace-section-title"><span>事实输出</span><small>{trace.failed ? '未通过校验的草稿' : 'Agent 完成后保存的原始结果'}</small></div>{trace.failed && <p className="agent-trace-error">{String(failed.error ?? failed.message ?? 'Agent 执行失败')}</p>}<div className="agent-trace-facts">{hasOutput
-      ? typeof structuredOutput === 'string' ? <div className="agent-markdown"><ReactMarkdown>{structuredOutput}</ReactMarkdown></div> : <FactValue value={structuredOutput} />
-      : trace.failed ? <span className="agent-fact-empty">未返回完整草稿</span>
-        : trace.completed || trace.stopped ? <span className="agent-fact-empty">该次执行未保存事实输出</span>
-          : <span className="agent-fact-empty">等待 Agent 返回可核查结果</span>}</div></section>
-
   </div>;
 }
 
@@ -841,8 +955,13 @@ export default function AgentPanel({
     return session && (initiallyActive || sessions.length === 0) ? 'detail' : 'list';
   });
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
+  const [historyLimit, setHistoryLimit] = useState(80);
+  const [hasNewMessages, setHasNewMessages] = useState(false);
+  const [showTaskHistory, setShowTaskHistory] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const followStreamRef = useRef(true);
+  const conversationScrollRef = useRef(0);
+  const returningToTasksRef = useRef(false);
   const active = Boolean(session && activeAgentSessionStatuses.includes(session.status as (typeof activeAgentSessionStatuses)[number]));
   const conversationSessions = useMemo(() => session && !sessions.some((item) => item.id === session.id) ? [session, ...sessions] : sessions, [session, sessions]);
   const mentionCandidates = useMemo<WorkflowNode[]>(() => canvasNodes.map((node) => ({
@@ -875,18 +994,26 @@ export default function AgentPanel({
   }, [brainOptions, generationDefaults?.text]);
   const selectedBrainKey = brainOptions.some((option) => option.key === brainKey) ? brainKey : defaultBrainKey;
   const selectedBrain = brainOptions.find((option) => option.key === selectedBrainKey)?.brain;
-  const timeline = useMemo(() => buildTimeline(events), [events]);
+  const childInvocations = useMemo(() => buildChildAgentInvocations(events), [events]);
+  const timeline = useMemo(() => buildTimeline(events, childInvocations).filter((item) => item.kind !== 'agent'), [events, childInvocations]);
+  const visibleTimeline = useMemo(() => groupCompletedToolCalls(timeline.slice(-historyLimit)), [timeline, historyLimit]);
+  const lastConversationItem = timeline.at(-1);
+  const lastConversationChange = lastConversationItem?.kind === 'message' ? `message:${lastConversationItem.lastSeq}`
+    : lastConversationItem?.kind === 'tool' ? `tool:${lastConversationItem.finished?.seq ?? lastConversationItem.seq}`
+      : lastConversationItem?.kind === 'event' ? `event:${lastConversationItem.event.seq}` : '';
   const productionPlan = useMemo(() => buildProductionPanelState(events), [events]);
-  const selectedTrace = useMemo(() => selectedAgentId ? buildAgentTrace(events, selectedAgentId) : null, [events, selectedAgentId]);
+  const selectedTrace = useMemo(() => selectedAgentId ? buildAgentTrace(events, childInvocations, selectedAgentId) : null, [events, childInvocations, selectedAgentId]);
   const pendingQuestion = useMemo(() => findPendingQuestion(events), [events]);
   const latestEvent = events.reduce<AgentEventDto | undefined>((latest, event) => {
+    if (event.type === 'agent.usage' || event.type === 'agent.text.delta' && record(event.payload).channel === 'reasoning') return latest;
     return !latest || event.seq > latest.seq ? event : latest;
   }, undefined);
   const activity = session ? activityFromEvent(latestEvent, session.status) : null;
   const livePhase: AgentLivePhase = session?.status === 'STOPPING' ? '停止中' : pendingQuestion ? '等待你' : activity?.phase ?? '准备中';
   const liveStatusText = activity?.actor
     ? `${activity.actor} · ${livePhase} · ${activity.message}`
-    : livePhase === '调用工具' ? activity?.message ?? livePhase : livePhase;
+    : activity?.message ? `${livePhase} · ${activity.message}` : livePhase;
+  const runningChildren = childInvocations.filter((item) => !isFinishedInvocation(item)).length;
   const restoredContextSeq = events.reduce((latest, event) => event.type === 'agent.progress'
     && record(event.payload).role === 'orchestrator' && record(event.payload).state === 'context_checkpoint_restored'
     ? Math.max(latest, event.seq) : latest, -1);
@@ -904,6 +1031,19 @@ export default function AgentPanel({
   const canContinue = Boolean(session && !session.undoneAt && ['STOPPED', 'SUCCEEDED', 'FAILED'].includes(session.status));
   const openingSession = openingSessionId ? conversationSessions.find((item) => item.id === openingSessionId) : null;
   const detailTitle = openingSession?.title ?? session?.title ?? '新建会话';
+  const openAgent = (id: AgentTraceId) => {
+    conversationScrollRef.current = scrollRef.current?.scrollTop ?? 0;
+    setSelectedAgentId(id);
+  };
+  const returnToTasks = () => {
+    returningToTasksRef.current = true;
+    setSelectedAgentId(null);
+  };
+  const jumpToLatest = () => {
+    followStreamRef.current = true;
+    setHasNewMessages(false);
+    scrollRef.current?.scrollTo?.({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+  };
   const openConversation = (item: AgentPanelSession) => {
     setSelectedAgentId(null);
     followStreamRef.current = true;
@@ -964,6 +1104,11 @@ export default function AgentPanel({
 
   useEffect(() => {
     setSelectedAgentId(null);
+    setHistoryLimit(80);
+    setShowTaskHistory(false);
+    setHasNewMessages(false);
+    conversationScrollRef.current = 0;
+    returningToTasksRef.current = false;
     followStreamRef.current = true;
   }, [session?.id]);
   useEffect(() => {
@@ -974,9 +1119,20 @@ export default function AgentPanel({
   }, [active, session?.id]);
   useEffect(() => {
     const scroll = scrollRef.current;
-    if (selectedAgentId || !followStreamRef.current || !scroll || typeof scroll.scrollTo !== 'function') return;
-    scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
-  }, [events.length, selectedAgentId]);
+    if (selectedAgentId || !scroll) return;
+    if (returningToTasksRef.current) {
+      returningToTasksRef.current = false;
+      scroll.scrollTop = conversationScrollRef.current;
+      return;
+    }
+    if (!followStreamRef.current) {
+      if (lastConversationChange) setHasNewMessages(true);
+      return;
+    }
+    // Only main-conversation content follows the stream. Child heartbeats and
+    // results update their own task cards without taking the reader to the end.
+    if (lastConversationChange) scroll.scrollTo?.({ top: scroll.scrollHeight, behavior: 'instant' });
+  }, [lastConversationChange, selectedAgentId]);
 
   useEffect(() => {
     if (selectedAgentId && scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -1027,26 +1183,41 @@ export default function AgentPanel({
 
   return <section className="agent-panel">
     {conversationDetailHeader}
+    <div className="agent-workspace-bar">
+      <div className={`agent-workspace-status${session.status === 'FAILED' ? ' failed' : ''}`} aria-label={active ? 'Agent 进行中' : 'Agent 会话状态'}>
+        {active && !pendingQuestion ? <LoaderCircle className="spin" size={13} /> : pendingQuestion || session.status === 'FAILED' ? <CircleAlert size={13} /> : <Bot size={13} />}
+        <span title={active ? pendingQuestion ? pendingQuestion.question : liveStatusText : statusLabels[session.status]}>{active ? pendingQuestion ? `等待你 · ${pendingQuestion.header}` : liveStatusText : statusLabels[session.status]}</span>
+      </div>
+      {childInvocations.length > 0 && <button type="button" aria-label="定位协作任务" onClick={() => {
+        followStreamRef.current = false;
+        if (selectedAgentId) { conversationScrollRef.current = 0; returnToTasks(); }
+        else if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      }}><ListTodo size={13} /><span>{runningChildren ? `${runningChildren} 项进行中` : `${childInvocations.length} 项任务`}</span></button>}
+    </div>
     <div className="agent-panel-scroll" ref={scrollRef} onScroll={(event) => {
+      if (selectedAgentId) return;
       const element = event.currentTarget;
       followStreamRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
+      if (followStreamRef.current) setHasNewMessages(false);
     }}>
-      {selectedTrace ? <AgentTraceDetail trace={selectedTrace} onBack={() => { setSelectedAgentId(null); followStreamRef.current = true; }} /> : <>
+      {selectedTrace ? <AgentTraceDetail key={selectedTrace.id} trace={selectedTrace} canvasNodes={canvasNodes} onBack={returnToTasks} /> : <>
+        {childInvocations.length > 0 && <AgentTaskBoard items={childInvocations} showHistory={showTaskHistory} onShowHistory={() => setShowTaskHistory(true)} onOpenAgent={openAgent} />}
         <article className="agent-request agent-user-message"><header><strong>你</strong><small>任务</small></header><p>{session.prompt}</p></article>
-        {productionPlan && <ProductionPlanPanel state={productionPlan} sessionId={session.id} />}
+        {productionPlan && <ProductionPlanPanel state={productionPlan} sessionId={session.id} canvasNodes={canvasNodes} />}
         {timeline.length > 0 && <div className="agent-timeline-wrap">
           <div className="agent-timeline-heading"><span>主对话</span></div>
-          <div className="agent-timeline agent-transcript" aria-label="Agent 主对话">{timeline.map((item) => item.kind === 'message'
-            ? <article key={`message-${item.seq}`} className={`agent-message role-${item.role}`}><div className="agent-message-heading">{item.role === 'user' && <strong>你</strong>}<MessageStamp createdAt={item.createdAt} {...(item.usage ? { usage: item.usage } : {})} /></div><div className="agent-markdown"><ReactMarkdown>{item.text}</ReactMarkdown></div></article>
+          {timeline.length > historyLimit && <button className="agent-history-toggle" type="button" onClick={() => { followStreamRef.current = false; setHistoryLimit((limit) => limit + 80); }}>查看更早的记录 · 还有 {timeline.length - historyLimit} 项</button>}
+          <div className="agent-timeline agent-transcript" aria-label="Agent 主对话">{visibleTimeline.map((item) => item.kind === 'message'
+            ? <TimelineMessage key={`message-${item.seq}`} item={item} />
             : item.kind === 'tool' ? <TimelineToolCall key={`tool-${item.id}-${item.seq}`} item={item} />
-              : item.kind === 'agent' ? <TimelineAgentCall key={`agent-${item.id}-${item.seq}`} item={item} onOpenAgent={setSelectedAgentId} />
-                : <TimelineEvent key={`event-${item.event.seq}`} event={item.event} {...(item.answer ? { answer: item.answer } : {})} onOpenAgent={setSelectedAgentId} />)}</div>
+              : item.kind === 'tool-group' ? <TimelineToolGroup key={`tools-${item.seq}`} tools={item.tools} />
+              : <TimelineEvent key={`event-${item.event.seq}`} event={item.event} {...(item.answer ? { answer: item.answer } : {})} onOpenAgent={openAgent} />)}</div>
         </div>}
         {timeline.length === 0 && <div className="agent-transcript-empty"><Bot size={14} /><span><strong>尚未发出可见内容</strong><small>模型文本或工具调用到达后，会按发生顺序显示在这里。</small></span></div>}
         {(warnings.length > 0 || session.errorMessage) && <div className="agent-warnings"><span>提醒</span>{session.errorMessage && <p><CircleAlert size={12} />{session.errorMessage}</p>}{warnings.map((warning) => <p key={warning}><CircleAlert size={12} />{warning}</p>)}</div>}
-        {active && <div className={`agent-transcript-loading phase-${livePhase}`} aria-label="Agent 进行中"><LoaderCircle className="spin" size={14} /><span>{liveStatusText}</span></div>}
       </>}
     </div>
+    {!selectedTrace && hasNewMessages && <button type="button" className="agent-new-messages" onClick={jumpToLatest}><ArrowDown size={13} />查看最新对话</button>}
     {active && pendingQuestion ? <AgentQuestionComposer question={pendingQuestion} busy={busy === 'answer'} stopping={busy === 'stop' || session.status === 'STOPPING'} onAnswer={onAnswer} onStop={onStop} /> : active ? <div className="agent-steer" aria-label="Agent 输入操作">
       <RichTextEditor ariaLabel="补充 Agent 要求" placeholder="补充要求，支持 @ 引用节点" value={message} fallback="" upstream={[]} mentionCandidates={mentionCandidates} externalRevision={messageRevision} onChange={setMessage} onHighlight={() => undefined} />
       <div className="agent-steer-actions">

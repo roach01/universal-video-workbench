@@ -1,3 +1,5 @@
+import { requestsMvDelivery } from './mv-delivery-intent.js';
+import { productionAssignmentBatchSchema, productionAssignmentBatchDescription } from './production-assignment-batch.js';
 import { assetInspectInputSchema, specialistToolSchemas, specialistToolDescriptions, specialistToolNames, checkProductionTimeline } from './production-specialist-tools.js';
 import { stripEmptyDraftReceipt, ValidatedProductionDrafts } from './validated-production-drafts.js';
 import { canvasInspectionGraph } from './canvas-inspection.js';
@@ -322,6 +324,7 @@ const responsesDirectorToolNames: Record<string, string> = {
   production_update: 'production.update',
   production_plan_inspect: 'production.inspectPlan',
   production_prepare_assignment: 'production.prepareAssignment',
+  production_prepare_assignments: 'production.prepareAssignments',
   production_accept_artifact: 'production.acceptArtifact',
   production_adopt_plan: 'production.adoptPlan',
   canvas_commit_production_plan: 'canvas.commitProductionPlan',
@@ -359,6 +362,7 @@ interface DirectorControl {
   discoveredAssetIds?: Set<string>;
   productionAssignmentRunner?: (assignment: PreparedProductionAssignment) => Promise<unknown>;
   activeProductionWorkerThreadIds?: Set<string>;
+  productionAbortController?: AbortController;
   waitingForAnswer?: Promise<AgentQuestionResolution>;
   blockingError?: DomainError;
 }
@@ -458,6 +462,12 @@ export class AgentSessionsService {
   async stop(userId: string, sessionId: string): Promise<AgentSessionDto> {
     const stopping = await this.store.beginStop(userId, sessionId);
     if (stopping.session.status !== 'STOPPING') return stopping.session;
+    const control = this.directorControls.get(sessionId);
+    if (control) {
+      (control.productionAbortController ??= new AbortController()).abort(
+        new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 已停止，不再启动专业任务', HttpStatus.CONFLICT),
+      );
+    }
     this.cancelPendingQuestion(sessionId, 'Agent 已停止，待回答问题已取消');
     const activeProductionWorkers = [...(this.directorControls.get(sessionId)?.activeProductionWorkerThreadIds ?? [])];
     await Promise.allSettled([...new Set([...stopping.threadIds, ...activeProductionWorkers])]
@@ -719,7 +729,7 @@ export class AgentSessionsService {
         focusNodeIds,
         workflowKind,
         storyApprovalRequired,
-        mvDeliveryRequired: workflowKind === 'music-video' && /(?:完整(?:制作|生成|合成)|交付.{0,20}(?:成片|视频)|完成.{0,12}(?:MV|音乐视频)|full\s*(?:mv|music\s*video))/iu.test(workflowRequest),
+        mvDeliveryRequired: workflowKind === 'music-video' && requestsMvDelivery(workflowRequest),
         storyApproved: !storyApprovalRequired || Boolean(restoredStoryProposal),
         lyricsLookupApproved: workflowKind === 'music-video'
           && (lyricsLookupRequired || this.userRequestedLyricsLookup(workflowRequest)),
@@ -1078,7 +1088,10 @@ export class AgentSessionsService {
           executionControl: control.productionScopedContext?.executionControl ?? { instructions: [] },
           ...(control.workflowKind === 'music-video' ? { qualityWorkflow: { mode: control.productionScopedContext?.manualMvReview !== false ? 'manual' : 'agent' } } : {}),
         };
-      } else if (name === 'production.prepareAssignment') {
+      } else if (name === 'production.prepareAssignment' || name === 'production.prepareAssignments') {
+        const inputs = name === 'production.prepareAssignments'
+          ? productionAssignmentBatchSchema.parse(args).assignments
+          : [prepareProductionAssignmentInputSchema.parse(args)];
         if (!this.production || control.productionPlanMode !== 'on' || !control.productionPlan) {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
         }
@@ -1098,20 +1111,42 @@ export class AgentSessionsService {
           mediaReviewEvidence: freshContext.canvas.graph.nodes.flatMap(node => node.mediaReview && node.mediaReview.status !== 'accepted' ? [{ nodeId: node.id, artifactIds: node.productionSource?.artifactRefs.map(ref => ref.artifactId) ?? [], assetId: node.mediaReview.assetId, status: node.mediaReview.status, findings: node.mediaReview.findings, note: node.mediaReview.note ?? '' }] : []),
           availableAssetFacts: this.productionAssets(freshContext, control.discoveredAssetIds, control.productionPlan.request.originalPrompt).map((asset) => ({ id: asset.id, name: asset.name, kind: asset.kind, ...(asset.imageAnalysis ? { imageAnalysis: asset.imageAnalysis.text.slice(0, 4000) } : {}), ...(asset.mediaProbe ? { mediaProbe: asset.mediaProbe } : {}) })),
         };
-        const assignment = await this.production.prepareAssignment(
-          binding.userId,
-          binding.sessionId,
-          control.productionPlan.id,
-          prepareProductionAssignmentInputSchema.parse(args),
-          control.productionScopedContext ?? {
-            focusedNodeIds: [],
-            availableAssetFacts: [],
-            generationDefaults: { text: null, image: null, video: null },
-          },
-        );
-        result = control.productionAssignmentRunner
-          ? await control.productionAssignmentRunner(assignment)
-          : assignment;
+        const prepared: Array<{ assignment: PreparedProductionAssignment } | { failure: Record<string, unknown> }> = [];
+        // Prepare serially against one context, then run only the independent
+        // workers concurrently. Database writes remain short transactions.
+        for (const input of inputs) {
+          try {
+            control.productionAbortController?.signal.throwIfAborted();
+            prepared.push({ assignment: await this.production.prepareAssignment(
+              binding.userId, binding.sessionId, control.productionPlan.id, input, control.productionScopedContext,
+            ) });
+          } catch (error) {
+            if (name === 'production.prepareAssignment') throw error;
+            prepared.push({ failure: { role: input.role, status: 'FAILED',
+              scope: { shotIds: 'shotIds' in input ? input.shotIds ?? [] : [], reviewArtifactIds: 'reviewArtifactIds' in input ? input.reviewArtifactIds ?? [] : [] },
+              errorCode: error instanceof DomainError ? error.code : 'PRODUCTION_ASSIGNMENT_FAILED',
+              errorMessage: error instanceof Error ? error.message : '任务准备失败',
+            } });
+          }
+        }
+        if (name === 'production.prepareAssignment') {
+          const item = prepared[0]!;
+          if (!('assignment' in item)) throw new Error('Missing production assignment');
+          result = control.productionAssignmentRunner ? await control.productionAssignmentRunner(item.assignment) : item.assignment;
+        } else {
+          const outcomes = await Promise.all(prepared.map(async item => {
+            if ('failure' in item) return item.failure;
+            try {
+              return control.productionAssignmentRunner ? await control.productionAssignmentRunner(item.assignment) : item.assignment;
+            } catch (error) {
+              return { assignmentId: item.assignment.assignmentId, role: item.assignment.role, scope: item.assignment.scope,
+                status: 'FAILED', errorCode: error instanceof DomainError ? error.code : 'PRODUCTION_ASSIGNMENT_FAILED',
+                errorMessage: error instanceof Error ? error.message : '专业任务失败',
+              };
+            }
+          }));
+          result = { assignments: outcomes, instruction: '逐项查看结果并采纳成功原稿；只修复失败任务，不要重跑整个批次。' };
+        }
       } else if (name === 'production.acceptArtifact') {
         if (!this.production || control.productionPlanMode !== 'on') {
           throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
@@ -1297,6 +1332,7 @@ export class AgentSessionsService {
   ): Promise<unknown> {
     if (!this.production) throw new DomainError('PRODUCTION_PLAN_NOT_ACTIVE', '类型化制片计划当前未启用', HttpStatus.CONFLICT);
     const startedAt = Date.now();
+    const signal = (control.productionAbortController ??= new AbortController()).signal;
     const workerEffort = selection.reasoningEffort;
     let workerThreadId = '';
     let assignmentFinished = false;
@@ -1321,6 +1357,7 @@ export class AgentSessionsService {
       return emit('agent.text.delta', { delta, channel: 'message', turnId: pendingTurnId });
     };
     try {
+      signal.throwIfAborted();
       workerThreadId = await this.runtime.startThread({
         userId: binding.userId,
         modelId: selection.modelId,
@@ -1329,7 +1366,7 @@ export class AgentSessionsService {
         runtimeProfile: selection.runtimeProfile,
         threadMode: 'production-leaf',
         dynamicTools: toolNames.map(name => ({ type: 'function' as const, name,
-          description: name === 'assets_inspect' ? '读取本任务授权素材。facts 返回真实元数据；支持识图时 image 返回原图，不能仅凭历史分析声称看过原图。' : name === 'assets_search' ? '搜索本任务已授权素材。' : specialistToolDescriptions[name as keyof typeof specialistToolDescriptions] ?? mvToolDescriptions[name as keyof typeof mvToolDescriptions],
+          description: name === 'assets_inspect' ? '读取本任务授权素材。facts 返回真实元数据；支持识图时 image 返回原图，不能仅凭历史分析声称看过原图。' : name === 'assets_search' ? '搜索本任务已授权的用户上传素材；生成素材不参与搜索。' : specialistToolDescriptions[name as keyof typeof specialistToolDescriptions] ?? mvToolDescriptions[name as keyof typeof mvToolDescriptions],
           inputSchema: this.jsonSchema(name === 'assets_inspect' ? assetInspectInputSchema : name === 'assets_search' ? assetSearchInputSchema : specialistToolSchemas[name as keyof typeof specialistToolSchemas] ?? mvToolSchemas[name as keyof typeof mvToolSchemas]),
         })),
         toolHandler: async (name, args, context) => {
@@ -1353,6 +1390,7 @@ export class AgentSessionsService {
         },
       });
       control.activeProductionWorkerThreadIds?.add(workerThreadId);
+      signal.throwIfAborted();
       await this.production.bindAssignmentWorker(binding.userId, binding.sessionId, assignment, workerThreadId);
       await this.store.appendSessionEvent(binding.userId, binding.sessionId, binding.lease, 'agent.started', {
         role: 'subagent',
@@ -1374,6 +1412,7 @@ export class AgentSessionsService {
         message: assignment.taskPrompt,
         outputSchema: validatedDrafts.outputSchema as JsonValue,
         reasoningEffort: workerEffort,
+        signal,
         onDelta: (delta, channel, context) => {
           if (channel !== 'message') return;
           pendingText += delta;
@@ -1393,6 +1432,7 @@ export class AgentSessionsService {
         );
       }
       output = validatedDrafts.resolve(turn.text);
+      signal.throwIfAborted();
       const completed = await this.production.completeAssignmentWorker(
         binding.userId,
         binding.sessionId,
@@ -1553,6 +1593,7 @@ export class AgentSessionsService {
     const guardedTools = new Set([
       'production.update',
       'production.prepareAssignment',
+      'production.prepareAssignments',
       'production.acceptArtifact',
       'production.adoptPlan',
       'canvas.commitProductionPlan',
@@ -2670,6 +2711,7 @@ export class AgentSessionsService {
         userId,
         status: 'READY',
         deletedAt: null,
+        sourceType: 'UPLOAD',
         ...(allowedAssetIds ? { id: { in: allowedAssetIds } } : {}),
         ...(kind ? { kind } : {}),
         ...(input.query ? { originalName: { contains: input.query } } : {}),
@@ -2980,7 +3022,7 @@ export class AgentSessionsService {
         select: { canvas: { include: { project: true } } },
       }),
       this.prisma.asset.findMany({
-        where: { userId, status: 'READY', deletedAt: null },
+        where: { userId, status: 'READY', deletedAt: null, sourceType: 'UPLOAD' },
         select: { id: true, originalName: true, kind: true, mimeType: true, metadata: true },
         orderBy: { createdAt: 'desc' },
         take: 100,
@@ -3179,6 +3221,7 @@ export class AgentSessionsService {
         ...(productionPlanActive ? [
           { type: 'function' as const, name: 'production_plan_inspect', description: '读取当前制片计划、角色、产物与评审摘要；可传 artifactIds（最多3个）读取精确完整产物 requestedArtifacts，用于核对实际动作时序与H3六段正文。', inputSchema: this.jsonSchema(inspectProductionPlanInputSchema) },
           { type: 'function' as const, name: 'production_prepare_assignment', description: '签发并运行隔离专业角色任务。摄影/提示词省略 shotIds 时处理下一批未完成镜头，定向修订必须指定 shotIds；Critic 定向复审必须指定 reviewArtifactIds，每批最多6份，更多目标分批审核。调用等待结构化输出入库，返回 scope 与产物ID。不得另行 spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+          { type: 'function' as const, name: 'production_prepare_assignments', description: productionAssignmentBatchDescription, inputSchema: this.jsonSchema(productionAssignmentBatchSchema) },
           { type: 'function' as const, name: 'production_accept_artifact', description: '采纳 DRAFT Artifact。restoreInvalidated=true 可恢复用户保留的 USER_DIRECTIVE_CHANGED 原稿，或已采纳稿因 UPSTREAM_SUPERSEDED 失效且上游内容完全一致的原稿。先 inspectPlan 查看 upstreamRecovery，按依赖顺序恢复；服务端核对哈希并仅重绑版本依赖，不改正文或作者，不能覆盖新版本或自动修订正文引用。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
           { type: 'function' as const, name: 'production_adopt_plan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
           { type: 'function' as const, name: 'canvas_commit_production_plan', description: '先 preview 编译并取得 compileHash，再用相同参数 commit。试拍时两步都传相同 pilotShotIds（最多3镜），仅采纳这些已评审镜头与完整上游；不会删除范围外节点，也不表示全片完成。先独立制作参考图时，两步均传referenceOnly=true及相同pilotShotIds，adoptPlan仅选已审核上游与1–6份asset:锚点IMAGE稿，无需VIDEO稿；保留已有视频。图验收后再编写VIDEO并正常试拍。全片编译省略 pilotShotIds。服务端注入租约，不运行生成节点。', inputSchema: this.jsonSchema(productionCommitToolInputSchema) },
@@ -3192,7 +3235,7 @@ export class AgentSessionsService {
         { type: 'function', name: 'canvas_validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
         { type: 'function', name: 'canvas_finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
         { type: 'function', name: 'assets_inspect', description: '读取素材库真实信息；空画布识图直接传 assetId 和 view=image，不要把素材ID当成canvas.image的nodeId。', inputSchema: this.jsonSchema(assetInspectInputSchema) },
-        { type: 'function', name: 'assets_search', description: '按名称与类型搜索当前用户可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) },
+        { type: 'function', name: 'assets_search', description: '按名称与类型搜索用户上传的素材。生成素材不参与搜索；已知生成素材可用 assets_inspect 精确读取。', inputSchema: this.jsonSchema(assetSearchInputSchema) },
         ...(workflowKind === 'music-video' ? [{
           type: 'function' as const,
           name: 'lyrics_lookup',
@@ -3214,6 +3257,7 @@ export class AgentSessionsService {
           ...(productionPlanActive ? [
             { type: 'function' as const, name: 'inspectPlan', description: '读取当前制片计划、角色、产物与评审摘要；可传 artifactIds（最多3个）读取精确完整产物 requestedArtifacts，用于核对实际动作时序与H3六段正文。', inputSchema: this.jsonSchema(inspectProductionPlanInputSchema) },
             { type: 'function' as const, name: 'prepareAssignment', description: '签发并运行隔离专业角色任务。摄影/提示词省略 shotIds 时处理下一批未完成镜头，定向修订必须指定 shotIds。缺少参考图时，用PROMPT_AUTHOR、关联shotIds及promptTask=REFERENCE_IMAGES独立补图，不带视频revisionArtifactIds；该任务只产出IMAGE。Critic 定向复审指定已采纳的reviewArtifactIds，每批最多6份，更多目标分批审核。调用等待结构化输出入库，返回scope与产物ID。不得另行spawnAgent。', inputSchema: this.jsonSchema(prepareProductionAssignmentInputSchema) },
+            { type: 'function' as const, name: 'prepareAssignments', description: productionAssignmentBatchDescription, inputSchema: this.jsonSchema(productionAssignmentBatchSchema) },
             { type: 'function' as const, name: 'acceptArtifact', description: '采纳 DRAFT Artifact。restoreInvalidated=true 可恢复用户保留的 USER_DIRECTIVE_CHANGED 原稿，或已采纳稿因 UPSTREAM_SUPERSEDED 失效且上游内容完全一致的原稿。先 inspectPlan 查看 upstreamRecovery，按依赖顺序恢复；服务端核对哈希并仅重绑版本依赖，不改正文或作者，不能覆盖新版本或自动修订正文引用。', inputSchema: this.jsonSchema(acceptProductionArtifactInputSchema) },
             { type: 'function' as const, name: 'adoptPlan', description: '在全部必需角色完成、最终 Artifact 获得新鲜独立 Review、所有问题有处置且故事确认有效后，形成 READY_TO_COMMIT 计划 revision。', inputSchema: this.jsonSchema(adoptProductionPlanInputSchema) },
           ] : []),
@@ -3241,7 +3285,7 @@ export class AgentSessionsService {
         type: 'namespace',
         name: 'assets',
         description: '只搜索当前用户已就绪的素材。',
-        tools: [{ type: 'function', name: 'search', description: '按名称与类型搜索可用素材。', inputSchema: this.jsonSchema(assetSearchInputSchema) }, { type: 'function', name: 'inspect', description: '读取素材库真实信息；空画布识图直接传 assetId 和 view=image，不要把素材ID当成canvas.image的nodeId。', inputSchema: this.jsonSchema(assetInspectInputSchema) }],
+        tools: [{ type: 'function', name: 'search', description: '按名称与类型仅搜索用户上传的素材，生成素材不参与搜索。', inputSchema: this.jsonSchema(assetSearchInputSchema) }, { type: 'function', name: 'inspect', description: '读取素材库真实信息；空画布识图直接传 assetId 和 view=image，不要把素材ID当成canvas.image的nodeId。', inputSchema: this.jsonSchema(assetInspectInputSchema) }],
       },
       ...(workflowKind === 'music-video' ? [{
         type: 'namespace' as const,
@@ -3272,11 +3316,11 @@ export class AgentSessionsService {
     const authoritativeCompiler = Boolean(productionPlan && productionPlan.routing.profile !== 'DIRECT_EDIT');
     const baseToolNames = runtimeType === 'responses'
       ? authoritativeCompiler
-        ? 'canvas_inspect、production_inspect、production_plan_inspect、production_prepare_assignment、production_accept_artifact、production_adopt_plan、canvas_commit_production_plan、assets_search、canvas_validate、canvas_finish、user_ask'
-        : `canvas_inspect、production_inspect、production_update${productionPlan ? '、production_plan_inspect、production_prepare_assignment、production_accept_artifact、production_adopt_plan、canvas_commit_production_plan' : ''}、canvas_create、canvas_group${supportsVision ? '、canvas_image' : ''}、assets_search、canvas_apply、canvas_validate、canvas_finish、user_ask`
+        ? 'canvas_inspect、production_inspect、production_plan_inspect、production_prepare_assignment、production_prepare_assignments、production_accept_artifact、production_adopt_plan、canvas_commit_production_plan、assets_search、canvas_validate、canvas_finish、user_ask'
+        : `canvas_inspect、production_inspect、production_update${productionPlan ? '、production_plan_inspect、production_prepare_assignment、production_prepare_assignments、production_accept_artifact、production_adopt_plan、canvas_commit_production_plan' : ''}、canvas_create、canvas_group${supportsVision ? '、canvas_image' : ''}、assets_search、canvas_apply、canvas_validate、canvas_finish、user_ask`
       : authoritativeCompiler
-        ? 'canvas.inspect、production.inspect、production.inspectPlan、production.prepareAssignment、production.acceptArtifact、production.adoptPlan、canvas.commitProductionPlan、assets.search、canvas.validate、canvas.finish、user.ask'
-        : `canvas.inspect、production.inspect、production.update${productionPlan ? '、production.inspectPlan、production.prepareAssignment、production.acceptArtifact、production.adoptPlan、canvas.commitProductionPlan' : ''}、canvas.create、canvas.group${supportsVision ? '、canvas.image' : ''}、assets.search、canvas.apply、canvas.validate、canvas.finish、user.ask`;
+        ? 'canvas.inspect、production.inspect、production.inspectPlan、production.prepareAssignment、production.prepareAssignments、production.acceptArtifact、production.adoptPlan、canvas.commitProductionPlan、assets.search、canvas.validate、canvas.finish、user.ask'
+        : `canvas.inspect、production.inspect、production.update${productionPlan ? '、production.inspectPlan、production.prepareAssignment、production.prepareAssignments、production.acceptArtifact、production.adoptPlan、canvas.commitProductionPlan' : ''}、canvas.create、canvas.group${supportsVision ? '、canvas.image' : ''}、assets.search、canvas.apply、canvas.validate、canvas.finish、user.ask`;
     const lyricsToolName = workflowKind === 'music-video'
       ? runtimeType === 'responses' ? 'lyrics_lookup' : 'lyrics.lookup'
       : '';
@@ -3296,6 +3340,7 @@ export class AgentSessionsService {
         '补齐尚未制作的参考图时，单独签发PROMPT_AUTHOR、关联shotIds、promptTask=REFERENCE_IMAGES，不传视频revisionArtifactIds；后者只允许修订指定原稿，不能表达新增图片。图片稿采纳后即可让视频作者绑定稳定键，图片尚未生成或未审不阻止视频稿创作。不能通过反复派发视频修订或审核，代替明确的图片任务。',
         '效率要求：专业任务调用本身会等待入库结果，不要再通过inspectPlan反复轮询状态。若执行容器提前yield，等待同一cell并使用其支持的最长等待间隔，不重复派发。没有新增结果时不要反复输出等待说明。已读过且哈希未变的全文不重复读取；用摘要/差异决定何时需要全文。Critic按同一阶段的多个目标合批，明确失败才定向复审；用户初审模式不主动派Critic或mv_review，不为素材质量反复修稿。',
         `工具成功返回 Artifact 或 Review ID 后调用 ${tool('production_plan_inspect', 'production.inspectPlan')}。对代表性动作、风险镜头与最终提示词，传 artifactIds（每次最多3个）读取 requestedArtifacts 完整正文，不可仅凭摘要和六段标题声称检查完毕。只采纳真实 assignment 产生且通过 Schema 的 Artifact；自由文本、自述已审查或同线程自审都不算。`,
+        `当存在2–3份上游已采纳、范围不重叠且相互独立的摄影或评审任务时，优先调用 ${tool('production_prepare_assignments', 'production.prepareAssignments')} 合并派发。依赖前镜动作的连续镜头仍串行；一次失败只修复该任务。`,
         `当前 Artifact 通过 Schema 并被采纳后，调用 ${tool('production_adopt_plan', 'production.adoptPlan')} 形成 READY_TO_COMMIT revision。`,
         `随后调用 ${tool('canvas_commit_production_plan', 'canvas.commitProductionPlan')} mode=preview。只依据返回的 GateIssue 修订；不要手工计算节点 ID、连线、mention 或 H3 媒体编号。分批范围使用接口的 pilotShotIds。`,
         '提示词语言按模型区分：节点名称和GPT Image 2图片提示词默认中文；H3视频六段的镜头、动作与物理结构使用英文，对白保留原语言。不能仅因H3正文是英文要求重写，应核查实际素材绑定、动作与连续性。',

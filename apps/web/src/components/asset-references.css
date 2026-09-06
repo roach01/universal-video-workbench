@@ -1,0 +1,21 @@
+.asset-reference-list { display: grid; gap: 6px; min-width: 0; }
+.asset-reference-list > p { margin: 0; font-size: var(--font-size-caption); color: var(--muted); }
+.asset-reference-list > p > button { border: 0; padding: 0 4px; background: none; color: inherit; text-decoration: underline; cursor: pointer; }
+.asset-reference-item { min-width: 0; border: 1px solid var(--border); border-radius: 5px; }
+.asset-reference-item > summary { display: flex; align-items: center; gap: 9px; padding: 7px 9px; list-style: none; cursor: pointer; }
+.asset-reference-item > summary::-webkit-details-marker { display: none; }
+.asset-reference-item > summary:hover { background: var(--surface-hover, rgba(128, 128, 128, .05)); }
+.asset-reference-item > summary > img { width: 36px; height: 36px; flex: 0 0 36px; object-fit: contain; }
+.asset-reference-item > summary > svg { flex-shrink: 0; color: var(--muted); }
+.asset-reference-item > summary > span { display: grid; min-width: 0; }
+.asset-reference-item strong { font-size: var(--font-size-label); font-weight: 550; overflow-wrap: anywhere; }
+.asset-reference-item small { color: var(--muted); font-size: var(--font-size-caption); }
+.asset-reference-preview { display: grid; gap: 8px; padding: 0 9px 9px; }
+.asset-reference-preview > img, .asset-reference-preview > video { display: block; width: 100%; max-height: 320px; object-fit: contain; }
+.asset-reference-preview > audio { width: 100%; }
+.asset-reference-technical { color: var(--muted); font-size: var(--font-size-caption); }
+.asset-reference-technical summary { cursor: pointer; }
+.asset-reference-technical code { overflow-wrap: anywhere; }
+.production-reference-role { display: block; margin-bottom: 5px; color: var(--muted); font-size: var(--font-size-caption); }
+.production-reference-description { margin-top: 5px !important; }
+.production-artifact-reference-note { color: var(--muted); font-size: var(--font-size-caption); }

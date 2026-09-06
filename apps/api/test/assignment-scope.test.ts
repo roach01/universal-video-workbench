@@ -159,6 +159,15 @@ describe('bounded specialist assignments', () => {
     const completed = { id: 'prompt-1', kind: 'PROMPT_PACKAGE', content: { mediaType: 'VIDEO', shotId: 'T1' } } as ProductionArtifactV1;
     expect(selectAssignmentScope('PROMPT_AUTHOR', [...artifacts, completed], [], {})!.shotIds).toEqual(['T2', 'T3', 'T4', 'T5', 'T6', 'T7']);
   });
+  it('dispatches only shots with their own accepted photography instead of inventing missing upstream facts', () => {
+    const artifacts = fixture().filter(artifact => artifact.kind !== 'SHOT_PLAN' || ['T2', 'T4'].includes(artifact.content.shotId));
+    const scope = selectAssignmentScope('PROMPT_AUTHOR', artifacts, [], {})!;
+    expect(scope.shotIds).toEqual(['T2', 'T4']);
+    expect(scope.remainingShotIds).toHaveLength(30);
+    expect(scope.remainingShotIds).toContain('T1');
+    expect(() => selectAssignmentScope('PROMPT_AUTHOR', artifacts, [], { shotIds: ['T2', 'T3'] })).toThrow('缺少已采纳的摄影稿：T3');
+    expect(() => selectAssignmentScope('PROMPT_AUTHOR', artifacts.filter(artifact => artifact.kind !== 'SHOT_PLAN'), [], {})).toThrow('待编写镜头尚无已采纳的摄影稿');
+  });
   it('requires an explicit scope when the current version still needs repair instead of silently advancing', () => {
     const artifacts = fixture().slice(0, 4);
     artifacts[3]!.contentHash = 'current-hash';
@@ -177,5 +186,14 @@ describe('bounded specialist assignments', () => {
     const artifacts = [...fixture(), target];
     const scope = selectAssignmentScope('CRITIC', artifacts, [], { reviewArtifactIds: ['prompt-20'] })!;
     expect(scopeInputArtifacts(artifacts, scope).map((artifact) => artifact.id)).toEqual(['story', 'edit', 'bible', 'shot-19', 'shot-20', 'shot-21', 'prompt-20']);
+  });
+  it('does not repeatedly send warnings or unchanged rejected drafts to first-pass review', () => {
+    const artifacts = fixture().slice(0, 4).map((artifact, index) => ({ ...artifact, contentHash: `hash-${index}` }));
+    const reviews = artifacts.slice(0, 3).map((artifact, index) => ({ targetArtifactId: artifact.id, targetContentHash: artifact.contentHash,
+      verdict: ['PASS', 'PASS_WITH_WARNINGS', 'CHANGES_REQUIRED'][index] } as ReviewReport));
+    expect(selectAssignmentScope('CRITIC', artifacts, reviews, {})?.reviewArtifactIds).toEqual(['shot-1']);
+    expect(selectAssignmentScope('CRITIC', artifacts, reviews, { reviewArtifactIds: ['bible'] })?.reviewArtifactIds).toEqual(['bible']);
+    reviews[2]!.targetContentHash = 'obsolete-version';
+    expect(selectAssignmentScope('CRITIC', artifacts, reviews, {})?.reviewArtifactIds).toEqual(['bible', 'shot-1']);
   });
 });

@@ -714,6 +714,32 @@ describe('CodexAgentRuntime', () => {
     }
   });
 
+  it('interrupts a turn whose start response arrives after its owning session was stopped', async () => {
+    const client = fakeClient({ neverCompletes: true });
+    const runtime = new CodexAgentRuntime({ withClient: (_user: string, operation: (value: typeof client) => unknown) => operation(client) } as never);
+    const threadId = await runtime.startThread({ userId: 'u', modelId: 'model', reasoningEffort: 'high', baseInstructions: 'Specialist.' });
+    const original = client.request.getMockImplementation()!;
+    let started!: () => void;
+    client.request.mockImplementation(async (method, params, timeout) => {
+      if (method === 'turn/start') return new Promise(resolve => { started = () => resolve({ turn: { id: 'late-start' } }); });
+      if (method === 'turn/interrupt') {
+        client.emit('turn/completed', { threadId, turn: { id: 'late-start', status: 'interrupted', error: null } });
+        return {};
+      }
+      return original(method, params, timeout);
+    });
+    const abort = new AbortController();
+    const pending = runtime.runTurn({ userId: 'u', threadId, message: 'Work.', signal: abort.signal });
+    await vi.waitFor(() => expect(started).toBeDefined());
+    abort.abort();
+    started();
+    await expect(pending).resolves.toMatchObject({ status: 'interrupted' });
+    expect(client.request).toHaveBeenCalledWith('turn/interrupt', { threadId, turnId: 'late-start' });
+    const calls = client.request.mock.calls.length;
+    await expect(runtime.runTurn({ userId: 'u', threadId, message: 'Do not start.', signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(client.request).toHaveBeenCalledTimes(calls);
+  });
+
   it('keeps an active turn running when the total deadline is disabled', async () => {
     vi.useFakeTimers();
     try {

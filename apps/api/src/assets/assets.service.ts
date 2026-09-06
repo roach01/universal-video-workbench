@@ -99,14 +99,23 @@ export class AssetsService {
     }
   }
 
-  async list(userId: string, options: { page: number; pageSize: number; query?: string; kind?: AssetKind; folderId?: string }) {
-    const where = {
+  async list(userId: string, options: { page: number; pageSize: number; query?: string; kind?: AssetKind; folderId?: string; projectId?: string }) {
+    const where: Prisma.AssetWhereInput = {
       userId,
       deletedAt: null,
       status: 'READY' as const,
+      ...(options.projectId ? { OR: [
+        { sourceType: 'UPLOAD' as const },
+        { sourceProjectId: options.projectId },
+        // Existing cross-project references must remain usable without loading
+        // the account's entire generated history into every canvas.
+        { references: { some: { canvas: { projectId: options.projectId } } } },
+      ] } : {}),
       ...(options.kind ? { kind: prismaKinds[options.kind] } : {}),
       ...(options.folderId ? { folderId: options.folderId } : {}),
-      ...(options.query ? { originalName: { contains: options.query } } : {}),
+      // Discovery searches stay within user input. Generated outputs are still
+      // available by exact reference and in the unfiltered output library.
+      ...(options.query ? { originalName: { contains: options.query }, sourceType: 'UPLOAD' as const } : {}),
     };
     const [items, total] = await this.prisma.$transaction([
       this.prisma.asset.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (options.page - 1) * options.pageSize, take: options.pageSize }),
@@ -120,6 +129,28 @@ export class AssetsService {
       }
     }));
     return { items: signedItems, total, page: options.page, pageSize: options.pageSize };
+  }
+
+  async resolveReferences(userId: string, assetIds: string[]) {
+    const ids = [...new Set(assetIds)];
+    if (!ids.length) return { items: [] };
+    const assets = await this.prisma.asset.findMany({
+      where: { id: { in: ids }, userId, status: 'READY', deletedAt: null },
+    });
+    const byId = new Map(assets.map(asset => [asset.id, asset]));
+    const items = await Promise.all(ids.flatMap(id => {
+      const asset = byId.get(id);
+      return asset ? [this.signedReference(asset)] : [];
+    }));
+    return { items };
+  }
+
+  private async signedReference(asset: Asset) {
+    try {
+      return { ...this.toDto(asset), accessUrl: await this.storage.createReadUrl(asset.r2Key, false) };
+    } catch {
+      return this.toDto(asset);
+    }
   }
 
   async listFolders(userId: string, kind?: AssetKind) {

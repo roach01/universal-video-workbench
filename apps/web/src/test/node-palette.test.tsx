@@ -12,12 +12,20 @@ const folders: AssetFolderDto[] = [
   { id: 'clips', kind: 'video', name: '成片', createdAt: now, updatedAt: now },
 ];
 const assets: MediaAsset[] = [
-  { id: 'image-1', kind: 'image', name: '分镜一.png', sourceType: 'GENERATED', folderId: 'storyboards', meta: 'image/png / 1 MiB', mimeType: 'image/png', size: '1048576', url: '/api/v1/assets/image-1/content' },
-  { id: 'video-1', kind: 'video', name: '成片一.mp4', sourceType: 'GENERATED', folderId: 'clips', meta: 'video/mp4 / 3 MiB', mimeType: 'video/mp4', size: '3145728' },
+  { id: 'image-1', kind: 'image', name: '分镜一.png', sourceType: 'UPLOAD', folderId: 'storyboards', meta: 'image/png / 1 MiB', mimeType: 'image/png', size: '1048576', url: '/api/v1/assets/image-1/content' },
+  { id: 'video-1', kind: 'video', name: '成片一.mp4', sourceType: 'UPLOAD', folderId: 'clips', meta: 'video/mp4 / 3 MiB', mimeType: 'video/mp4', size: '3145728' },
   { id: 'video-2', kind: 'video', name: '上传片段.mp4', sourceType: 'UPLOAD', folderId: null, meta: 'video/mp4 / 2 MiB', mimeType: 'video/mp4', size: '2097152' },
 ];
 
 describe('NodePalette asset folder tree', () => {
+  it('excludes generated outputs from discovery even when their name matches', () => {
+    render(<NodePalette assets={[...assets, { ...assets[0]!, id: 'generated-1', name: '生成分镜.png', sourceType: 'GENERATED' }]} folders={folders} onAdd={vi.fn()} onAddAsset={vi.fn()} outlineNodes={[]} outlineGroups={[]} selectedId={null} onSelectOutline={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '素材' }));
+    fireEvent.change(screen.getByPlaceholderText('搜索用户上传素材'), { target: { value: '分镜' } });
+    expect(screen.getByRole('treeitem', { name: /分镜一\.png/ })).toBeVisible();
+    expect(screen.queryByRole('treeitem', { name: /生成分镜/ })).not.toBeInTheDocument();
+  });
+
   it('renders draggable files directly beneath their folder branch', () => {
     const onAddAsset = vi.fn();
     render(<NodePalette assets={assets} folders={folders} onAdd={vi.fn()} onAddAsset={onAddAsset} outlineNodes={[]} outlineGroups={[]} selectedId={null} onSelectOutline={vi.fn()} />);

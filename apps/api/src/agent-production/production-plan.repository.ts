@@ -198,7 +198,10 @@ export class ProductionPlanRepository {
     if (!taskPrompt.trim() || taskPrompt.length > PRODUCTION_TASK_MAX_CHARS) throw new DomainError('PRODUCTION_ASSIGNMENT_PROMPT_INVALID', '角色任务提示词为空或过长', HttpStatus.UNPROCESSABLE_ENTITY);
     const parsed = roleAssignmentSchema.omit({ id: true }).parse(assignmentInput);
     return this.prisma.$transaction(async (transaction) => {
-      await this.requireSessionInTransaction(transaction, userId, sessionId);
+      // Serialize only the short allocation transaction, not worker execution.
+      // A portable row write protects the check/create pair on all supported
+      // databases when two tool calls request the same input concurrently.
+      await this.requireActiveSessionInTransaction(transaction, userId, sessionId);
       const planRecord = await transaction.agentProductionPlan.findFirst({ where: { id: planId, sessionId, userId } });
       if (!planRecord) throw new DomainError('PRODUCTION_PLAN_NOT_FOUND', '制片计划不存在', HttpStatus.NOT_FOUND);
       const plan = this.toPlan(planRecord);
@@ -227,7 +230,19 @@ export class ProductionPlanRepository {
         return { id, contentHash: artifact.contentHash };
       });
       const inputHash = hashProductionValue({ planHash: plan.planHash, role: parsed.role, inputArtifacts: inputRefs, ...(parsed.reasonCodes.some((code) => code.startsWith('BATCH:')) ? { batch: parsed.reasonCodes.filter((code) => code.startsWith('BATCH:')) } : {}), ...(parsed.reasonCodes.some((code) => code.startsWith('CONTEXT:')) ? { context: parsed.reasonCodes.filter((code) => code.startsWith('CONTEXT:')) } : {}) });
-      const priorAttempts = await transaction.agentRoleAssignment.count({ where: { sessionId, planId, role: parsed.role, inputHash } });
+      const existing = await transaction.agentRoleAssignment.findFirst({
+        where: { sessionId, planId, role: parsed.role, inputHash, status: { in: ['PENDING', 'RUNNING', 'SUCCEEDED'] } },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true },
+      });
+      if (existing) {
+        const completed = existing.status === 'SUCCEEDED';
+        throw new DomainError(completed ? 'PRODUCTION_ASSIGNMENT_ALREADY_COMPLETED' : 'PRODUCTION_ASSIGNMENT_IN_PROGRESS',
+          completed ? `${parsed.role} 对相同输入已完成。请读取并采纳已有产物；只有输入或具体修订反馈改变后才需要重新分配。`
+            : `${parsed.role} 对相同输入的任务仍在执行，请等待已有任务完成，不重复派发。`,
+          HttpStatus.CONFLICT, { assignmentId: existing.id, status: existing.status });
+      }
+      const priorAttempts = await transaction.agentRoleAssignment.count({ where: { sessionId, planId, role: parsed.role, inputHash, status: { not: 'INTERRUPTED' } } });
       if (priorAttempts >= 2) {
         throw new DomainError('PRODUCTION_ROLE_RETRY_EXHAUSTED', `${parsed.role} 对同一输入最多尝试两次`, HttpStatus.CONFLICT);
       }
@@ -252,7 +267,7 @@ export class ProductionPlanRepository {
     taskPrompt: string,
   ): Promise<AgentRoleAssignment> {
     return this.prisma.$transaction(async (transaction) => {
-      await this.requireSessionInTransaction(transaction, userId, sessionId);
+      await this.requireActiveSessionInTransaction(transaction, userId, sessionId);
       const assignment = await transaction.agentRoleAssignment.findFirst({ where: { id: assignmentId, sessionId } });
       if (!assignment) throw new DomainError('PRODUCTION_ASSIGNMENT_NOT_FOUND', '角色任务不存在', HttpStatus.NOT_FOUND);
       if (assignment.taskPromptHash !== hashProductionValue(taskPrompt)) {
@@ -296,7 +311,7 @@ export class ProductionPlanRepository {
     outcome: { status: 'SUCCEEDED' } | { status: 'FAILED' | 'INTERRUPTED'; errorCode: string; errorMessage: string },
   ): Promise<AgentRoleAssignment> {
     return this.prisma.$transaction(async (transaction) => {
-      await this.requireSessionInTransaction(transaction, userId, sessionId);
+      await this.requireActiveSessionInTransaction(transaction, userId, sessionId);
       const assignment = await transaction.agentRoleAssignment.findFirst({ where: { id: assignmentId, sessionId } });
       if (!assignment) throw new DomainError('PRODUCTION_ASSIGNMENT_NOT_FOUND', '角色任务不存在', HttpStatus.NOT_FOUND);
       if (assignment.status !== 'RUNNING') throw new DomainError('PRODUCTION_ASSIGNMENT_NOT_RUNNING', '角色任务不在运行中', HttpStatus.CONFLICT);
@@ -324,7 +339,7 @@ export class ProductionPlanRepository {
     reused: ArtifactReuse[] = [],
   ): Promise<{ assignment: AgentRoleAssignment; artifacts: ProductionArtifactV1[]; reviews: ReviewReport[] }> {
     return this.prisma.$transaction(async (transaction) => {
-      await this.requireSessionInTransaction(transaction, userId, sessionId);
+      await this.requireActiveSessionInTransaction(transaction, userId, sessionId);
       const assignment = await transaction.agentRoleAssignment.findFirst({ where: { id: assignmentId, sessionId } });
       if (!assignment) throw new DomainError('PRODUCTION_ASSIGNMENT_NOT_FOUND', '角色任务不存在', HttpStatus.NOT_FOUND);
       if (assignment.status !== 'RUNNING' || assignment.childThreadId !== childThreadId) {
@@ -911,6 +926,17 @@ export class ProductionPlanRepository {
   private async requireSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, sessionId: string) {
     const session = await transaction.agentSession.findFirst({ where: { id: sessionId, userId } });
     if (!session) throw new DomainError('AGENT_SESSION_NOT_FOUND', 'Agent Session 不存在', HttpStatus.NOT_FOUND);
+    return session;
+  }
+
+  private async requireActiveSessionInTransaction(transaction: Prisma.TransactionClient, userId: string, sessionId: string) {
+    await this.requireSessionInTransaction(transaction, userId, sessionId);
+    // Take the same session row lock used by stop before inspecting its state.
+    // Late worker completions cannot bind or save after a stop has committed.
+    const session = await transaction.agentSession.update({ where: { id: sessionId }, data: { updatedAt: new Date() } });
+    if (!['QUEUED', 'PLANNING', 'RUNNING', 'REVIEWING'].includes(session.status)) {
+      throw new DomainError('AGENT_TOOL_LEASE_EXPIRED', 'Agent 会话已停止，不能启动或保存专业任务', HttpStatus.CONFLICT);
+    }
     return session;
   }
 

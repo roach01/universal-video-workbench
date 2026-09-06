@@ -58,6 +58,19 @@ describe('fetchMediaAssets', () => {
     apiJsonMock.mockReset();
   });
 
+  it('passes the canvas project scope and cancellation signal to every page', async () => {
+    const signal = new AbortController().signal;
+    apiJsonMock.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100 });
+    await fetchMediaAssets({ projectId: 'current-project' }, signal);
+    expect(apiJsonMock).toHaveBeenCalledWith('assets?projectId=current-project&page=1&pageSize=100', { signal });
+  });
+
+  it('does not create a per-asset request storm when the list could not sign previews', async () => {
+    apiJsonMock.mockResolvedValue({ items: [{ id: 'asset-1', kind: 'image', originalName: '参考.png', sourceType: 'UPLOAD', folderId: null, mimeType: 'image/png', size: '42' }], total: 1, page: 1, pageSize: 100 });
+    expect(await fetchMediaAssets()).toMatchObject([{ id: 'asset-1', name: '参考.png' }]);
+    expect(apiJsonMock).toHaveBeenCalledOnce();
+  });
+
   it('loads every page so older folder assets are not hidden by the 100 item page limit', async () => {
     const asset = (id: number, folderId: string | null = null) => ({
       id: `asset-${id}`,

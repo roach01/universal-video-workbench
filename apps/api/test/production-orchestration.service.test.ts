@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ProductionCapabilityRegistry } from '../src/agent-production/production-capability.registry.js';
-import { ProductionOrchestrationService } from '../src/agent-production/production-orchestration.service.js';
+import { ProductionOrchestrationService, type PreparedProductionAssignment } from '../src/agent-production/production-orchestration.service.js';
 import { ProductionRoleProfileRegistry } from '../src/agent-production/roles/role-profile.registry.js';
 import { ProductionIntentClassifier } from '../src/agent-production/production-intent-classifier.js';
 
@@ -147,9 +147,25 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     expect(result.artifacts[0]).not.toHaveProperty('content');
     expect(result.artifacts[0]?.summary).not.toHaveProperty('logline');
     expect(result.artifacts[0]?.summary).not.toHaveProperty('beats');
+    expect(result.workQueue?.awaitingAdoptionArtifactIds).toEqual(['story-1']);
     const detailed = await service.inspect('user-1', 'session-1', { artifactIds: ['story-1'] });
     expect(detailed.requestedArtifacts).toEqual([{ id: 'story-1', kind: 'STORY', status: 'DRAFT', contentHash: artifact.contentHash, content: story }]);
     await expect(service.inspect('user-1', 'session-1', { artifactIds: ['other-session-artifact'] })).rejects.toMatchObject({ code: 'PRODUCTION_ARTIFACT_NOT_FOUND' });
+  });
+
+  it('groups only unreviewed current versions into disjoint review batches without adding review to user-first workflows', async () => {
+    const artifacts = Array.from({ length: 14 }, (_, index) => ({ id: `shot-${index}`, kind: 'SHOT_PLAN', status: 'ACCEPTED',
+      artifactVersion: 1, authorRole: 'CINEMATOGRAPHER', contentHash: `hash-${index}`, content: { shotId: `S${index}` } }));
+    const { service } = serviceWith({ getLatestPlan: vi.fn().mockResolvedValue(null), listArtifacts: vi.fn().mockResolvedValue(artifacts),
+      listReviews: vi.fn().mockResolvedValue([{ id: 'review-0', targetArtifactId: 'shot-0', targetContentHash: 'hash-0', verdict: 'PASS_WITH_WARNINGS' }]),
+      listApprovals: vi.fn().mockResolvedValue([]) });
+    const result = await service.inspect('u', 's', {}, true);
+    expect(result.workQueue?.parallelReview?.assignments.map(batch => batch.reviewArtifactIds.length)).toEqual([6, 6, 1]);
+    const targets = result.workQueue!.parallelReview!.assignments.flatMap(batch => batch.reviewArtifactIds);
+    expect(new Set(targets).size).toBe(13);
+    expect(targets).not.toContain('shot-0');
+    expect(result.workQueue?.reviewedWithIssues).toMatchObject([{ artifactId: 'shot-0', reviewId: 'review-0', verdict: 'PASS_WITH_WARNINGS' }]);
+    expect(result.workQueue?.parallelReview?.instruction).toContain('用户初审模式不因此追加智能体审核');
   });
 
   it('returns a compact current snapshot instead of repeating superseded artifacts and reviews', async () => {
@@ -385,6 +401,7 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
   it('routes only the latest review of exact revision sources and excludes obsolete or unrelated gate feedback', async () => {
     const artifacts = [
       { id: 'edit', kind: 'EDIT_PLAN', status: 'ACCEPTED', content: { shots: [{ shotId: 'reaction' }] } },
+      { id: 'shot', kind: 'SHOT_PLAN', status: 'ACCEPTED', content: { shotId: 'reaction', continuityKeys: [] } },
       { id: 'scene-old', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', artifactVersion: 1, status: 'INVALIDATED', invalidationReason: 'UPSTREAM_SUPERSEDED', contentHash: 'old-hash', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'room' } },
       { id: 'scene', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', artifactVersion: 2, status: 'ACCEPTED', contentHash: 'current-hash', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'room' } },
       { id: 'video', kind: 'PROMPT_PACKAGE', authorRole: 'PROMPT_AUTHOR', status: 'ACCEPTED', contentHash: 'video-hash', content: { mediaType: 'VIDEO', shotId: 'reaction', nodeStableKey: 'video' } },
@@ -453,6 +470,45 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     const result = await service.completeAssignmentWorker('u', 's', { assignmentId: 'revalidate', role: 'STORY_EDITOR', visibleName: 'Story', attempt: 1, taskPrompt: 'read originals', outputJsonSchema: {}, generationTargets: { image: null, video: null, aspectRatio: '9:16' }, instruction: 'recheck', revisionSourceRefs: [ref] }, 'new-author', JSON.stringify({ artifacts: null, reuseArtifacts: [reuse] }));
     expect(result).toMatchObject({ status: 'SUCCEEDED', revalidatedSourceIds: [ref.sourceArtifactId] });
     expect(plans.ingestAssignmentOutput).toHaveBeenCalledWith('u', 's', 'revalidate', 'new-author', { artifacts: [{ content: story }] }, [reuse]);
+  });
+
+  it('repairs incomplete and duplicate review batches in the existing worker before saving or issuing a draft receipt', async () => {
+    const { service, plans } = serviceWith();
+    const assignment: PreparedProductionAssignment = { assignmentId: 'critic-batch', role: 'CRITIC', visibleName: '质检', attempt: 1,
+      taskPrompt: '', outputJsonSchema: {}, instruction: '', generationTargets: { image: null, video: null, aspectRatio: '9:16' },
+      scope: { shotIds: [], reviewArtifactIds: ['shot-a', 'shot-b'], remainingShotIds: [] } };
+    const first = { targetArtifactId: 'shot-a', reviewType: 'SHOT', verdict: 'PASS', issues: [] };
+    const second = { ...first, targetArtifactId: 'shot-b' };
+    await expect(service.validateAssignmentDraft('u', 's', assignment, JSON.stringify({ reviews: [first] })))
+      .resolves.toMatchObject({ valid: false, code: 'PRODUCTION_OUTPUT_INCOMPLETE' });
+    await expect(service.completeAssignmentWorker('u', 's', assignment, 'worker', JSON.stringify({ reviews: [first] })))
+      .resolves.toMatchObject({ status: 'FAILED', errorCode: 'PRODUCTION_OUTPUT_INCOMPLETE' });
+    await expect(service.validateAssignmentDraft('u', 's', assignment, JSON.stringify({ reviews: [first, first] })))
+      .resolves.toMatchObject({ valid: false, code: 'PRODUCTION_OUTPUT_DUPLICATE' });
+    expect(plans.ingestAssignmentOutput).not.toHaveBeenCalled();
+    await expect(service.validateAssignmentDraft('u', 's', assignment, JSON.stringify({ reviews: [first, second] })))
+      .resolves.toMatchObject({ valid: true });
+    // Fresh assignments do not need to re-fetch every historic script twice.
+    expect(plans.listArtifacts).not.toHaveBeenCalled();
+  });
+
+  it('requires one video prompt per assigned shot while allowing the dedicated reference-image phase', async () => {
+    const { service, plans } = serviceWith();
+    const assignment: PreparedProductionAssignment = { assignmentId: 'video-batch', role: 'PROMPT_AUTHOR', visibleName: '作者', attempt: 1,
+      taskPrompt: '', outputJsonSchema: {}, instruction: '', generationTargets: { image: null, video: null, aspectRatio: '16:9' },
+      scope: { shotIds: ['a', 'b'], reviewArtifactIds: [], remainingShotIds: [] } };
+    const video = { schemaVersion: 'prompt-package.video.v1', mediaType: 'VIDEO', shotId: 'a', nodeStableKey: 'shot:a:video',
+      provider: 'autodl', modelId: 'minimax_h3_lightx2v_v5_15s', aspectRatio: '16:9', resolution: '768p', generationDurationMs: 5000, generationCount: 1,
+      references: [{ sourceKind: 'ASSET', sourceId: 'portrait', role: 'subject', continuityKey: null, description: '人物身份图' }], authoredPrompt: '人物走入房间。', sections: { subject_definitions: '人物', summary: '走入房间', retention_analysis: '完整保留',
+        detailed_description: '人物缓步走入房间，望向窗外。', overall_soundscape: '脚步声', non_diegetic_music: '后期添加音乐' } };
+    const incomplete = JSON.stringify({ artifacts: [{ content: video }] });
+    await expect(service.validateAssignmentDraft('u', 's', assignment, incomplete)).resolves.toMatchObject({ valid: false, code: 'PRODUCTION_OUTPUT_INCOMPLETE' });
+    await expect(service.completeAssignmentWorker('u', 's', assignment, 'worker', incomplete)).resolves.toMatchObject({ status: 'FAILED', errorCode: 'PRODUCTION_OUTPUT_INCOMPLETE' });
+    expect(plans.ingestAssignmentOutput).not.toHaveBeenCalled();
+    const complete = JSON.stringify({ artifacts: [{ content: video }, { content: { ...video, shotId: 'b', nodeStableKey: 'shot:b:video' } }] });
+    await expect(service.validateAssignmentDraft('u', 's', assignment, complete)).resolves.toMatchObject({ valid: true });
+    await expect(service.completeAssignmentWorker('u', 's', assignment, 'worker', complete)).resolves.toMatchObject({ status: 'SUCCEEDED' });
+    expect(plans.listArtifacts).not.toHaveBeenCalled();
   });
 
   it('selects the exact accepted dependencies for a role instead of asking the Director to wire artifact ids', async () => {

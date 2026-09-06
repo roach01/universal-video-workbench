@@ -45,13 +45,13 @@ function transactionHarness(overrides: Record<string, unknown> = {}) {
   return {
     agentSession: {
       findFirst: vi.fn().mockResolvedValue({ id: 'session-1', userId: 'user-1', projectId: 'project-1', canvasId: 'canvas-1', directorThreadId: 'director-1' }),
-      update: vi.fn().mockResolvedValue({ nextEventSeq: 2 }),
+      update: vi.fn().mockResolvedValue({ nextEventSeq: 2, status: 'RUNNING' }),
     },
     agentProductionPlan: {
       findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockImplementation(({ data }) => Promise.resolve({ ...data, createdAt: now, updatedAt: now })),
     },
-    agentRoleAssignment: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    agentRoleAssignment: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), count: vi.fn() },
     agentArtifact: { findFirst: vi.fn(), findMany: vi.fn().mockResolvedValue([]), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     agentArtifactReview: { create: vi.fn() },
     agentEvent: { create: vi.fn().mockResolvedValue({ id: 'event-1' }) },
@@ -94,6 +94,26 @@ function lifecycleHarness() {
 }
 
 describe('ProductionPlanRepository', () => {
+  it('rejects worker binding and late output after stop before writing any artifact', async () => {
+    const transaction = transactionHarness();
+    transaction.agentSession.update.mockResolvedValue({ nextEventSeq: 2, status: 'STOPPING' });
+    const repository = new ProductionPlanRepository({ $transaction: vi.fn(callback => callback(transaction)) } as never);
+    await expect(repository.bindAssignmentThread('user-1', 'session-1', 'assignment-1', 'worker', 'task')).rejects.toMatchObject({ code: 'AGENT_TOOL_LEASE_EXPIRED' });
+    await expect(repository.ingestAssignmentOutput('user-1', 'session-1', 'assignment-1', 'worker', { artifacts: [{ content: story }] })).rejects.toMatchObject({ code: 'AGENT_TOOL_LEASE_EXPIRED' });
+    await expect(repository.completeAssignment('user-1', 'session-1', 'assignment-1', { status: 'FAILED', errorCode: 'LATE_FAILURE', errorMessage: 'Worker failed after stop.' })).rejects.toMatchObject({ code: 'AGENT_TOOL_LEASE_EXPIRED' });
+    expect(transaction.agentRoleAssignment.update).not.toHaveBeenCalled();
+    expect(transaction.agentArtifact.create).not.toHaveBeenCalled();
+  });
+  it('locks the active session before reading a running assignment during failure cleanup', async () => {
+    const transaction = transactionHarness();
+    transaction.agentRoleAssignment.findFirst.mockResolvedValue({ id: 'assignment-1', role: 'STORY_EDITOR', status: 'RUNNING' });
+    transaction.agentRoleAssignment.update.mockResolvedValue({ id: 'assignment-1', role: 'STORY_EDITOR', status: 'FAILED' });
+    const repository = new ProductionPlanRepository({ $transaction: vi.fn(callback => callback(transaction)) } as never);
+    await expect(repository.completeAssignment('user-1', 'session-1', 'assignment-1', { status: 'FAILED', errorCode: 'INVALID_OUTPUT', errorMessage: 'Invalid JSON.' }))
+      .resolves.toMatchObject({ status: 'FAILED' });
+    expect(transaction.agentSession.update.mock.invocationCallOrder[0]).toBeLessThan(transaction.agentRoleAssignment.findFirst.mock.invocationCallOrder[0]!);
+    expect(transaction.agentEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ type: 'production.role.failed' }) }));
+  });
   it('projects all edit slots in the acceptance transaction and streams the non-executable nodes', async () => {
     const { repository, records, transaction } = lifecycleHarness();
     records.splice(0);
@@ -443,6 +463,7 @@ describe('ProductionPlanRepository', () => {
     const transaction = transactionHarness({
       agentProductionPlan: { findFirst: vi.fn().mockResolvedValue(planWithHash) },
       agentRoleAssignment: {
+        findFirst: vi.fn().mockResolvedValue(null),
         count: vi.fn().mockResolvedValue(0),
         create: vi.fn().mockResolvedValue(created),
       },
@@ -460,6 +481,23 @@ describe('ProductionPlanRepository', () => {
     expect(data).not.toHaveProperty('taskPrompt');
     expect(data.taskPromptHash).toMatch(/^[a-f0-9]{64}$/u);
     expect(data.inputHash).toBe(hashProductionValue({ planHash: planWithHash.planHash, role: 'STORY_EDITOR', inputArtifacts: [] }));
+    expect(transaction.agentRoleAssignment.count).toHaveBeenCalledWith({ where: expect.objectContaining({ status: { not: 'INTERRUPTED' } }) });
+    const retryInput = { role: 'STORY_EDITOR' as const, required: true, reasonCodes: ['STORY_REQUIRED'], inputArtifactIds: [],
+      outputKind: 'STORY' as const, profileVersion: 'story.v1', taskPrompt: '只输出 story-plan.v1 JSON' };
+    for (const existingStatus of ['PENDING', 'RUNNING', 'SUCCEEDED']) {
+      transaction.agentRoleAssignment.findFirst.mockResolvedValue({ id: 'existing-worker', status: existingStatus });
+      await expect(repository.createAssignment('user-1', 'session-1', 'plan-1', retryInput)).rejects.toMatchObject({
+        code: existingStatus === 'SUCCEEDED' ? 'PRODUCTION_ASSIGNMENT_ALREADY_COMPLETED' : 'PRODUCTION_ASSIGNMENT_IN_PROGRESS',
+      });
+      expect(transaction.agentRoleAssignment.create).toHaveBeenCalledTimes(1);
+    }
+    // A genuine failed attempt still receives its one repair retry.
+    transaction.agentRoleAssignment.findFirst.mockResolvedValue(null);
+    transaction.agentRoleAssignment.count.mockResolvedValue(1);
+    await repository.createAssignment('user-1', 'session-1', 'plan-1', retryInput);
+    expect(transaction.agentRoleAssignment.create).toHaveBeenLastCalledWith({ data: expect.objectContaining({ attempt: 2 }) });
+    transaction.agentRoleAssignment.count.mockResolvedValue(2);
+    await expect(repository.createAssignment('user-1', 'session-1', 'plan-1', retryInput)).rejects.toMatchObject({ code: 'PRODUCTION_ROLE_RETRY_EXHAUSTED' });
   });
 
   it('rejects specialist artifacts that are not bound to their completed child thread', async () => {

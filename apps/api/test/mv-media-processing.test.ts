@@ -94,7 +94,22 @@ describe('MV media invariants', () => {
       const final = JSON.parse((await mediaCommand('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path.join(directory, 'final.mp4')])).stdout);
       expect(Math.abs(Number(final.format.duration) - 4.1)).toBeLessThan(0.1);
       expect(final.streams.find((stream: { codec_type: string }) => stream.codec_type === 'video')).toMatchObject({ width: 1344, height: 768 });
-      expect(final.streams.some((stream: { codec_type: string }) => stream.codec_type === 'audio')).toBe(true);
+      const audio = final.streams.find((stream: { codec_type: string }) => stream.codec_type === 'audio');
+      expect(audio).toMatchObject({ codec_name: 'aac', sample_rate: '48000' });
+      expect(Math.abs(Number(audio.duration) - 4.1)).toBeLessThan(0.05);
+      const second = graph.nodes[1]!;
+      if (second.type !== 'generate.video') throw new Error('Expected a video shot');
+      const mapping = { ...second.config.editMapping! };
+      // The nominal request is 5 seconds; the actual returned take is 4.5.
+      // This mapping fits the request but must fail against measured footage.
+      second.config.editMapping = { ...mapping, sourceStartMs: 2600, sourceEndMs: 4650 };
+      second.mediaReview!.graphHash = mvReviewHash(graph, second.id, {}, {});
+      await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_SOURCE_RANGE_INVALID' });
+      second.config.editMapping = { ...mapping, timelineEndMs: 3950, sourceEndMs: 4050 };
+      second.mediaReview!.graphHash = mvReviewHash(graph, second.id, {}, {});
+      await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_DURATION_MISMATCH' });
+      second.config.editMapping = mapping;
+      second.mediaReview!.graphHash = mvReviewHash(graph, second.id, {}, {});
       const first = graph.nodes[0]!;
       if (first.type === 'generate.video') first.config.prompt = 'changed';
       await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_REVIEW_STALE' });

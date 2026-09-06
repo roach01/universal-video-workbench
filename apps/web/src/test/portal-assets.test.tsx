@@ -12,6 +12,16 @@ const assets: MediaAsset[] = [
 ];
 
 describe('AssetView source filter', () => {
+  it('searches uploaded inputs only and keeps generated outputs browsable by folder', () => {
+    render(<AssetView assets={assets} folders={[]} projects={[]} onRefreshAssets={vi.fn()} onRefreshFolders={vi.fn()} notify={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText('搜索用户上传的图片'), { target: { value: '图' } });
+    expect(screen.getByText('用户参考图.png')).toBeVisible();
+    expect(screen.queryByText('生成分镜图.png')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /生成产物/ }));
+    expect(screen.getByText('生成分镜图.png')).toBeVisible();
+    expect(screen.getByPlaceholderText('生成产物按文件夹浏览')).toBeDisabled();
+  });
+
   it('separates uploaded assets from generated assets', () => {
     const { container } = render(<AssetView assets={assets} folders={[]} projects={[]} onRefreshAssets={vi.fn()} onRefreshFolders={vi.fn()} notify={vi.fn()} />);
 

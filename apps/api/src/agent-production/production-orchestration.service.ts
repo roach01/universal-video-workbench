@@ -486,19 +486,47 @@ export class ProductionOrchestrationService {
     }
   }
 
-  async validateAssignmentDraft(userId: string, sessionId: string, assignment: PreparedProductionAssignment, output: string) {
-    try {
-      const originals = await this.plans.listArtifacts(userId, sessionId);
-      const materialized = materializeArtifactReuse(output, assignment.revisionSourceRefs ?? [], originals, this.roles.get(assignment.role).outputKind);
-      const parsed = this.roles.parseOutput(assignment.role, materialized.raw, assignment.generationTargets);
-      this.assertAssignmentMinimumDuration(assignment, parsed);
-      this.assertPromptTask(assignment, parsed);
-      if (assignment.scope && 'artifacts' in parsed && parsed.artifacts.some(({ content }) => 'shotId' in content && content.shotId && !assignment.scope!.shotIds.includes(content.shotId))) {
+  /** Run the same completeness checks before issuing a draft receipt and before
+   * ingestion, so a leaf can repair omissions without another Director round. */
+  private assertAssignmentOutputScope(assignment: PreparedProductionAssignment, parsed: SpecialistOutput, originals: ProductionArtifactV1[]): void {
+    this.assertAssignmentMinimumDuration(assignment, parsed);
+    this.assertPromptTask(assignment, parsed);
+    const scope = assignment.scope;
+    if ('artifacts' in parsed) {
+      const kind = this.roles.get(assignment.role).outputKind;
+      const keys = parsed.artifacts.map(item => canonicalSpecialistArtifactKey(kind!, item.content));
+      if (new Set(keys).size !== keys.length) throw new DomainError('PRODUCTION_OUTPUT_DUPLICATE', '同批只能提交或复用同一产物的一个版本');
+      if (!scope) return;
+      if (parsed.artifacts.some(({ content }) => 'shotId' in content && content.shotId && !scope.shotIds.includes(content.shotId))) {
         throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '输出含有未分配的镜头');
       }
-      if (assignment.scope && 'reviews' in parsed && parsed.reviews.some(review => !assignment.scope!.reviewArtifactIds.includes(review.targetArtifactId))) {
-        throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '输出含有未分配的审核目标');
+      if (scope.revisionArtifactIds) {
+        const expectedKeys = new Set(originals.filter(artifact => scope.revisionArtifactIds!.includes(artifact.id)).map(artifact => canonicalSpecialistArtifactKey(artifact.kind, artifact.content)));
+        if (expectedKeys.size !== scope.revisionArtifactIds.length || keys.length !== expectedKeys.size || keys.some(key => !expectedKeys.has(key))) {
+          throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '定向原稿修订必须且只能提交指定提示词，不重写其他视频或共享锚点');
+        }
+      } else if (scope.shotIds.length && scope.promptTask !== 'REFERENCE_IMAGES' && ['CINEMATOGRAPHER', 'PROMPT_AUTHOR'].includes(assignment.role)) {
+        const completed = new Set(parsed.artifacts.flatMap(({ content }) => 'shotId' in content && content.shotId
+          && (assignment.role === 'CINEMATOGRAPHER' || 'mediaType' in content && content.mediaType === 'VIDEO') ? [content.shotId] : []));
+        const missing = scope.shotIds.filter(id => !completed.has(id));
+        if (missing.length) throw new DomainError('PRODUCTION_OUTPUT_INCOMPLETE', `本批还缺少${assignment.role === 'CINEMATOGRAPHER' ? '摄影稿' : '视频提示词'}：${missing.join('、')}。请在当前线程补齐后再次校验，同一份输出须覆盖全部已分配镜头。`);
       }
+    } else if ('reviews' in parsed && scope) {
+      const reviewed = parsed.reviews.map(review => review.targetArtifactId);
+      if (reviewed.some(id => !scope.reviewArtifactIds.includes(id))) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '输出含有未分配的审核目标');
+      if (new Set(reviewed).size !== reviewed.length) throw new DomainError('PRODUCTION_OUTPUT_DUPLICATE', '同批不能重复审核同一目标');
+      const missing = scope.reviewArtifactIds.filter(id => !reviewed.includes(id));
+      if (missing.length) throw new DomainError('PRODUCTION_OUTPUT_INCOMPLETE', `本批尚未完成这些产物的审核：${missing.join('、')}。请在当前线程补齐后再次校验。`);
+    }
+  }
+
+  async validateAssignmentDraft(userId: string, sessionId: string, assignment: PreparedProductionAssignment, output: string) {
+    try {
+      const originals = assignment.revisionSourceRefs?.length || assignment.scope?.revisionArtifactIds?.length
+        ? await this.plans.listArtifacts(userId, sessionId) : [];
+      const materialized = materializeArtifactReuse(output, assignment.revisionSourceRefs ?? [], originals, this.roles.get(assignment.role).outputKind);
+      const parsed = this.roles.parseOutput(assignment.role, materialized.raw, assignment.generationTargets);
+      this.assertAssignmentOutputScope(assignment, parsed, originals);
       return { valid: true, instruction: '结构校验通过；最终返回同一份 JSON。保存时仍检查完整范围、依赖和独立审核。' };
     } catch (error) {
       return { valid: false, code: error instanceof DomainError ? error.code : 'PRODUCTION_ROLE_OUTPUT_INVALID', message: error instanceof Error ? error.message : 'JSON 校验失败' };
@@ -513,23 +541,11 @@ export class ProductionOrchestrationService {
     output: string,
   ): Promise<ProductionCollaborationResult> {
     try {
-      const materialized = await this.plans.listArtifacts(userId, sessionId).then(artifacts => materializeArtifactReuse(
-        output, assignment.revisionSourceRefs ?? [], artifacts, this.roles.get(assignment.role).outputKind,
-      ));
+      const originals = assignment.revisionSourceRefs?.length || assignment.scope?.revisionArtifactIds?.length
+        ? await this.plans.listArtifacts(userId, sessionId) : [];
+      const materialized = materializeArtifactReuse(output, assignment.revisionSourceRefs ?? [], originals, this.roles.get(assignment.role).outputKind);
       const parsed = this.roles.parseOutput(assignment.role, materialized.raw, assignment.generationTargets);
-      this.assertAssignmentMinimumDuration(assignment, parsed);
-      this.assertPromptTask(assignment, parsed);
-      if (assignment.scope && 'artifacts' in parsed) {
-        const outOfScope = parsed.artifacts.some(({ content }) => 'shotId' in content && content.shotId && !assignment.scope!.shotIds.includes(content.shotId));
-        if (outOfScope) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '专家输出了未分配的镜头，拒绝覆盖其他批次');
-        if (assignment.scope.revisionArtifactIds) {
-          const originals = await this.plans.listArtifacts(userId, sessionId);
-          const keys = new Set(originals.filter(artifact => assignment.scope!.revisionArtifactIds!.includes(artifact.id)).map(artifact => canonicalSpecialistArtifactKey(artifact.kind, artifact.content)));
-          const outputKeys = parsed.artifacts.map(item => canonicalSpecialistArtifactKey('PROMPT_PACKAGE', item.content));
-          if (outputKeys.length !== keys.size || outputKeys.some(key => !keys.has(key))) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '定向原稿修订必须且只能提交指定提示词，不重写其他视频或共享锚点');
-        }
-      }
-      if (assignment.scope && 'reviews' in parsed && parsed.reviews.some((review) => !assignment.scope!.reviewArtifactIds.includes(review.targetArtifactId))) throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', 'Critic 输出了未分配目标的审核');
+      this.assertAssignmentOutputScope(assignment, parsed, originals);
       if ('findings' in parsed) {
         throw new DomainError('PRODUCTION_MEDIA_QC_NOT_IMPLEMENTED', '真实媒体质检写入属于 P1', HttpStatus.CONFLICT);
       }
@@ -594,6 +610,26 @@ export class ProductionOrchestrationService {
       this.plans.listApprovals(userId, sessionId),
     ]);
     const currentArtifacts = latestSemanticArtifacts(artifacts.filter((artifact) => artifact.status !== 'INVALIDATED'));
+    const accepted = currentArtifacts.filter(artifact => artifact.status === 'ACCEPTED');
+    const currentReview = (artifact: ProductionArtifactV1) => [...reviews].reverse().find(review => review.targetArtifactId === artifact.id && review.targetContentHash === artifact.contentHash);
+    const awaitingReview = accepted.filter(artifact => !currentReview(artifact));
+    const chunks = <T>(items: T[], size: number) => Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
+    const pendingReviewBatches = chunks(awaitingReview.map(artifact => artifact.id), 6).map(reviewArtifactIds => ({ role: 'CRITIC' as const, reviewArtifactIds }));
+    const workQueue = {
+      awaitingAdoptionArtifactIds: currentArtifacts.filter(artifact => artifact.status === 'DRAFT').map(artifact => artifact.id),
+      unreviewedArtifactIds: awaitingReview.map(artifact => artifact.id),
+      reviewedWithIssues: accepted.flatMap(artifact => {
+        const review = currentReview(artifact);
+        return review && review.verdict !== 'PASS' ? [{ artifactId: artifact.id, role: artifact.authorRole, reviewId: review.id, verdict: review.verdict,
+          ...('shotId' in artifact.content && artifact.content.shotId ? { shotId: artifact.content.shotId } : {}),
+          nextStep: review.verdict === 'CHANGES_REQUIRED' ? '按当前项目质量模式处理作者修订，使用明确范围；不要再次首审同一原稿。' : '按当前项目质量模式处理这些问题；智能体审核模式由导演明确处置警告，勿重复首审。' }] : [];
+      }),
+      ...(pendingReviewBatches.length > 1 ? { parallelReview: {
+        tool: 'production.prepareAssignments', assignments: pendingReviewBatches.slice(0, 3),
+        remainingBatchCount: Math.max(0, pendingReviewBatches.length - 3),
+        instruction: '仅当当前质量流程要求独立审核时使用；同一批次的审核目标互不重叠，可一起提交以减少导演往返。用户初审模式不因此追加智能体审核。',
+      } } : {}),
+    };
     const requestedArtifacts = (input.artifactIds ?? []).map(id => {
       const artifact = artifacts.find(candidate => candidate.id === id);
       if (!artifact) throw new DomainError('PRODUCTION_ARTIFACT_NOT_FOUND', '指定产物不属于当前会话', HttpStatus.NOT_FOUND);
@@ -624,6 +660,7 @@ export class ProductionOrchestrationService {
     return {
       plan,
       snapshotScope: compact && input.artifactIds ? 'partial' as const : 'full' as const,
+      ...(!(compact && input.artifactIds) ? { workQueue } : {}),
       ...(input.artifactIds ? { requestedArtifacts } : {}),
       ...(upstreamRecovery.length ? { upstreamRecovery } : {}),
       assignments: assignments.filter((assignment) => !(compact && input.artifactIds) && (assignment.planId === plan?.id || currentAssignmentIds.has(assignment.id))).map((assignment) => ({

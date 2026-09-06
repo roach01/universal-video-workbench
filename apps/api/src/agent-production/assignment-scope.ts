@@ -49,7 +49,10 @@ export function selectAssignmentScope(role: Exclude<ProductionRole, 'DIRECTOR'>,
   if (requested.shotIds?.some((id) => !allShotIds.includes(id))) throw new DomainError('PRODUCTION_SCOPE_INVALID', '镜头范围包含 EditPlan 中不存在的 shotId');
   if (role === 'CRITIC') {
     if (requested.shotIds?.length) throw new DomainError('PRODUCTION_SCOPE_INVALID', 'Critic 请使用 reviewArtifactIds 指定实际版本');
-    const ids = requested.reviewArtifactIds ?? artifacts.filter((artifact) => !reviews.some((review) => review.targetArtifactId === artifact.id && review.targetContentHash === artifact.contentHash && review.verdict === 'PASS')).slice(0, 6).map((artifact) => artifact.id);
+    // Warnings need a Director disposition and changes need an author revision.
+    // Re-running Critic on unchanged reviewed text cannot resolve either, and
+    // used to consume the retry budget before reaching the actual repair.
+    const ids = requested.reviewArtifactIds ?? artifacts.filter((artifact) => !reviews.some((review) => review.targetArtifactId === artifact.id && review.targetContentHash === artifact.contentHash)).slice(0, 6).map((artifact) => artifact.id);
     if (ids.some((id) => !artifacts.some((artifact) => artifact.id === id))) throw new DomainError('PRODUCTION_SCOPE_INVALID', '审核目标必须是当前已采纳版本');
     if (!ids.length) throw new DomainError('PRODUCTION_REVIEW_TARGET_REQUIRED', '没有待审核版本；重新审核时请明确指定 reviewArtifactIds');
     return { shotIds: [], reviewArtifactIds: ids, remainingShotIds: [] };
@@ -68,7 +71,18 @@ export function selectAssignmentScope(role: Exclude<ProductionRole, 'DIRECTOR'>,
     if (unresolved.length) throw new DomainError('PRODUCTION_REVISION_SCOPE_REQUIRED', `当前版本仍需修订：${unresolved.map(artifact => 'shotId' in artifact.content ? artifact.content.shotId : artifact.id).join('、')}。请显式指定 shotIds；省略范围会选择下一批未完成镜头，不能表达定向修订。`);
   }
   const remaining = allShotIds.filter((id) => !completed.has(id));
-  const shotIds = requested.shotIds ?? remaining.slice(0, PRODUCTION_SHOT_BATCH_SIZE);
+  // A single accepted ShotPlan does not establish the facts for the rest of a
+  // batch. Dispatch only ready shots; explicit revisions must also have their
+  // own accepted upstream instead of inviting the author to fill in gaps.
+  const planned = new Set(artifacts.flatMap(artifact => artifact.kind === 'SHOT_PLAN' ? [artifact.content.shotId] : []));
+  const ready = role === 'PROMPT_AUTHOR' ? remaining.filter(id => planned.has(id)) : remaining;
+  if (role === 'PROMPT_AUTHOR' && requested.shotIds?.some(id => !planned.has(id))) {
+    throw new DomainError('PRODUCTION_ASSIGNMENT_INPUT_REQUIRED', `这些镜头缺少已采纳的摄影稿：${requested.shotIds.filter(id => !planned.has(id)).join('、')}。先完成并采纳对应 ShotPlan，再编写提示词。`);
+  }
+  if (role === 'PROMPT_AUTHOR' && !requested.shotIds && remaining.length && !ready.length) {
+    throw new DomainError('PRODUCTION_ASSIGNMENT_INPUT_REQUIRED', `待编写镜头尚无已采纳的摄影稿：${remaining.join('、')}。先完成并采纳对应 ShotPlan。`);
+  }
+  const shotIds = requested.shotIds ?? ready.slice(0, PRODUCTION_SHOT_BATCH_SIZE);
   if (new Set(shotIds).size !== shotIds.length) throw new DomainError('PRODUCTION_SCOPE_INVALID', '镜头范围不能重复');
   if (allShotIds.length && !shotIds.length) throw new DomainError('PRODUCTION_SCOPE_REQUIRED', '全部镜头已有产物；修订时请明确指定 shotIds');
   return { shotIds, reviewArtifactIds: [], remainingShotIds: remaining.filter((id) => !shotIds.includes(id)) };

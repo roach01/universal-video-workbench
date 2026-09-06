@@ -9,6 +9,59 @@ const settings = {
 };
 
 describe('AssetsService', () => {
+  it('limits discovery queries to uploads while preserving unfiltered output browsing', async () => {
+    const prisma = {
+      asset: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0) },
+      $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    const service = new AssetsService(prisma as never, {} as never, {} as never);
+    await service.list('user-1', { page: 1, pageSize: 30, query: '参考', kind: 'image' });
+    const where = { userId: 'user-1', deletedAt: null, status: 'READY', kind: 'IMAGE', originalName: { contains: '参考' }, sourceType: 'UPLOAD' };
+    expect(prisma.asset.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where }));
+    expect(prisma.asset.count).toHaveBeenLastCalledWith({ where });
+    await service.list('user-1', { page: 1, pageSize: 30 });
+    expect(prisma.asset.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { userId: 'user-1', deletedAt: null, status: 'READY' } }));
+  });
+
+  it('resolves known generated references in order without allowing cross-user discovery', async () => {
+    const createdAt = new Date('2026-09-06T00:00:00Z');
+    const makeAsset = (id: string, sourceType: string) => ({ id, userId: 'user-1', folderId: null, kind: 'IMAGE', status: 'READY', originalName: `${id}.png`, mimeType: 'image/png', size: 42n, r2Key: `users/user-1/assets/${id}`, sourceProjectId: null, sourceType, createdAt });
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([makeAsset('uploaded', 'UPLOAD'), makeAsset('generated', 'GENERATED')]) } };
+    const storage = { createReadUrl: vi.fn().mockResolvedValue('https://r2.example/preview.png') };
+    const service = new AssetsService(prisma as never, storage as never, {} as never);
+    const result = await service.resolveReferences('user-1', ['generated', 'missing-or-private', 'uploaded', 'generated']);
+    expect(prisma.asset.findMany).toHaveBeenCalledOnce();
+    expect(prisma.asset.findMany).toHaveBeenCalledWith({ where: { id: { in: ['generated', 'missing-or-private', 'uploaded'] }, userId: 'user-1', status: 'READY', deletedAt: null } });
+    expect(result.items.map(item => item.id)).toEqual(['generated', 'uploaded']);
+    expect(result.items[0]).toMatchObject({ originalName: 'generated.png', sourceType: 'GENERATED', accessUrl: 'https://r2.example/preview.png' });
+    expect(storage.createReadUrl).toHaveBeenCalledTimes(2);
+  });
+
+  it('scopes canvas loading to uploads, project outputs, and existing cross-project references', async () => {
+    const prisma = {
+      asset: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0) },
+      $transaction: vi.fn(async (operations: Array<Promise<unknown>>) => Promise.all(operations)),
+    };
+    const service = new AssetsService(prisma as never, {} as never, {} as never);
+    await service.list('user-1', { page: 1, pageSize: 100, projectId: 'project-1' });
+    expect(prisma.asset.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      userId: 'user-1', deletedAt: null, status: 'READY', OR: [
+        { sourceType: 'UPLOAD' }, { sourceProjectId: 'project-1' }, { references: { some: { canvas: { projectId: 'project-1' } } } },
+      ],
+    } }));
+    await service.list('user-1', { page: 1, pageSize: 100, projectId: 'project-1', query: '人物' });
+    expect(prisma.asset.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: expect.objectContaining({ sourceType: 'UPLOAD' }) }));
+  });
+
+  it('keeps reference names usable when media signing fails and skips empty lookups', async () => {
+    const asset = { id: 'asset-1', userId: 'user-1', folderId: null, kind: 'IMAGE', status: 'READY', originalName: '人物参考.png', mimeType: 'image/png', size: 42n, r2Key: 'asset-1', sourceProjectId: null, sourceType: 'UPLOAD', createdAt: new Date('2026-09-06T00:00:00Z') };
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([asset]) } };
+    const service = new AssetsService(prisma as never, { createReadUrl: vi.fn().mockRejectedValue(new Error('storage unavailable')) } as never, {} as never);
+    expect(await service.resolveReferences('user-1', [])).toEqual({ items: [] });
+    expect(prisma.asset.findMany).not.toHaveBeenCalled();
+    expect(await service.resolveReferences('user-1', ['asset-1'])).toMatchObject({ items: [{ id: 'asset-1', originalName: '人物参考.png' }] });
+  });
+
   it('includes signed read URLs in a listed page without per-asset browser requests', async () => {
     const createdAt = new Date('2026-08-25T00:00:00Z');
     const asset = { id: 'asset-1', userId: 'user-1', folderId: null, kind: 'IMAGE', status: 'READY', originalName: 'slow.png', mimeType: 'image/png', size: 42n, r2Key: 'users/user-1/assets/asset-1', sourceProjectId: null, sourceType: 'UPLOAD', createdAt };

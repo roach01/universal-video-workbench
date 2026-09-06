@@ -14,6 +14,71 @@ function setup(initialGraph = graph) {
   return { ...render(<MvWorkbench {...props} />), props };
 }
 describe('MV shared-graph workbench', () => {
+  it('preserves the linked master song while preview metadata is unavailable', () => {
+    const current = canvasGraphSchema.parse({ ...graph, nodes: [...graph.nodes,
+      { id: 'mv-master-audio', type: 'asset.reference', name: '原曲 · 夜行', position: { x: 0, y: 0 }, config: { assetIds: ['master-song'] } },
+    ] });
+    const { props, container, rerender } = setup(current);
+    expect(container.querySelector('.mv-timeline')).toHaveTextContent('原曲 · 夜行 · 预览暂不可用');
+    expect(screen.queryByText('尚未导入原曲')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '预览剪辑' })).toBeDisabled();
+    rerender(<MvWorkbench {...props} assets={[{ id: 'master-song', name: '夜行.wav', kind: 'audio', url: '/original-song.wav' }] as never} />);
+    expect(container.querySelector('.mv-timeline audio')).toHaveAttribute('src', '/original-song.wav');
+    expect(screen.getByRole('button', { name: '预览剪辑' })).toBeEnabled();
+    expect(screen.queryByText(/预览暂不可用/)).not.toBeInTheDocument();
+  });
+
+  it('keeps unselected saved video candidates when live runtimes are temporarily absent', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    const current = structuredClone(graph);
+    current.nodes[0]!.resultSnapshot = { capturedAt: '2026-09-06T00:00:00Z', output: { assetIds: ['saved-video'] }, artifacts: [
+      { assetId: 'saved-video', kind: 'VIDEO', name: '已生成开场.mp4', mimeType: 'video/mp4', textContent: null, jsonContent: null, createdAt: '2026-09-06T00:00:00Z' },
+    ] };
+    const { props, container, rerender } = setup(current);
+    expect(screen.getByLabelText('采纳候选').querySelectorAll('option')).toHaveLength(2);
+    expect(screen.getByLabelText('采纳候选')).toHaveValue('');
+    expect(screen.getByText('已保存候选，预览暂不可用')).toBeVisible();
+    expect(screen.queryByText('生成后在这里审片')).not.toBeInTheDocument();
+    const assets = [{ id: 'saved-video', name: '已生成开场.mp4', kind: 'video', url: '/saved-opening.mp4' }] as never;
+    rerender(<MvWorkbench {...props} assets={assets} />);
+    await waitFor(() => expect(container.querySelector('.mv-preview video')).toHaveAttribute('src', '/saved-opening.mp4'));
+    const runtimes = [{ nodeId: current.nodes[0]!.id, candidateAssetIds: ['saved-video', 'new-video'], output: null, artifacts: [{ assetId: 'saved-video', kind: 'VIDEO', name: '已生成开场.mp4', url: '/runtime-opening.mp4' }, { assetId: 'new-video', kind: 'VIDEO', name: '新候选.mp4', url: '/new-opening.mp4' }] }] as never;
+    rerender(<MvWorkbench {...props} runtimes={runtimes} />);
+    expect(screen.getByLabelText('采纳候选').querySelectorAll('option')).toHaveLength(3);
+    expect(container.querySelector('.mv-preview video')).toHaveAttribute('src', '/runtime-opening.mp4');
+    expect(props.onChange).not.toHaveBeenCalled();
+  });
+
+  it('blocks manual generation while the director owns the canvas', () => {
+    const current = structuredClone(graph);
+    current.nodes[0]!.disabled = false;
+    const { props, rerender } = setup(current);
+    expect(screen.getByRole('button', { name: '生成此镜头' })).toBeEnabled();
+    rerender(<MvWorkbench {...props} readOnly />);
+    expect(screen.getByRole('button', { name: '生成此镜头' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '生成此镜头' }));
+    expect(props.onRun).not.toHaveBeenCalled();
+  });
+
+  it('keeps a deferred tail reference visible before extraction and after its runtime result arrives', () => {
+    const current = canvasGraphSchema.parse({ ...graph, nodes: [...graph.nodes,
+      { id: 'source', type: 'generate.video', name: '上一镜', position: { x: 0, y: 0 }, config: { prompt: 'previous', durationSeconds: 5 } },
+      { id: 'frame', type: 'asset.reference', name: '上一镜尾帧', position: { x: 0, y: 0 }, config: { assetIds: [], videoFrame: { sourceNodeId: 'source', selection: { position: 'last' } } } },
+    ], edges: [{ id: 'source-frame', source: 'source', target: 'frame', referenceRole: 'motion' }, { id: 'frame-next', source: 'frame', target: 'T1', referenceRole: 'keyframe' }] });
+    const { props, rerender } = setup(current);
+    expect(screen.getByText('上一镜尾帧')).toBeInTheDocument();
+    expect(screen.getByText('等待来源视频就绪，生成时自动提取')).toBeInTheDocument();
+    const runtimes = [{ nodeId: 'frame', output: { assetIds: ['tail-image'] }, artifacts: [{ assetId: 'tail-image', kind: 'IMAGE', name: '尾帧.png', url: '/tail.png' }] }] as never;
+    rerender(<MvWorkbench {...props} runtimes={runtimes} />);
+    expect(screen.getByAltText('上一镜尾帧')).toHaveAttribute('src', '/tail.png');
+    expect(screen.getByLabelText('上一镜尾帧参考候选')).toHaveValue('tail-image');
+    expect(props.onChange).not.toHaveBeenCalled();
+    const saved = structuredClone(current);
+    saved.nodes.find(n => n.id === 'frame')!.selectedOutputAssetId = 'tail-image';
+    rerender(<MvWorkbench {...props} initialGraph={saved} />);
+    expect(screen.getByText('上一镜尾帧')).toBeInTheDocument();
+    expect(screen.getByText('参考已保留，预览暂不可用')).toBeInTheDocument();
+  });
   it('allows scoped candidate review while the director owns creative edits', async () => {
     const { props, rerender } = setup();
     const candidate = structuredClone(graph); candidate.nodes[0]!.selectedOutputAssetId = 'video-candidate';

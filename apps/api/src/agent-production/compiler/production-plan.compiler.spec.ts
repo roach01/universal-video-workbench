@@ -371,6 +371,33 @@ describe('reviewed pilot compilation', () => {
     expect(video.config.prompt).toContain(`{{node:${frame.id}}}`);
     expect(result.graph.nodes.find(n => n.id === 'previous-video')?.selectedOutputAssetId).toBe('paid-take');
   });
+  it('reuses an extracted tail image without deleting its frame node or source branch', () => {
+    const source = fixture();
+    source.graph.nodes.push(canvasNodeSchema.parse({ id: 'previous-video', type: 'generate.video', name: 'Previous take', position: { x: -400, y: 0 }, selectedOutputAssetId: 'paid-take', config: { provider: 'autodl', prompt: 'previous action', durationSeconds: 10 } }));
+    const prompt = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'VIDEO')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'VIDEO') throw new Error('fixture');
+    prompt.content.references = [{ sourceKind: 'CANVAS_NODE', sourceId: 'previous-video', role: 'keyframe', continuityKey: null, description: 'Continue the previous cut', videoFrame: { position: 'last', timeMs: 8000 } }];
+    const compiler = new ProductionPlanCompiler();
+    const input = { ...source, capabilities: new ProductionCapabilityRegistry().list() };
+    const first = compiler.compile(input);
+    const frame = first.graph.nodes.find(n => n.type === 'asset.reference' && n.config.videoFrame)!;
+    frame.selectedOutputAssetId = 'extracted-tail';
+    frame.resultSnapshot = { output: { assetIds: ['extracted-tail'] }, capturedAt: createdAt,
+      artifacts: [{ assetId: 'extracted-tail', kind: 'IMAGE', name: '尾帧.png', mimeType: 'image/png', textContent: null, jsonContent: null, createdAt }] };
+    prompt.content.references = [{ sourceKind: 'ASSET', sourceId: 'extracted-tail', role: 'keyframe', continuityKey: null, description: 'Use the extracted tail' }];
+    prompt.contentHash = hashProductionValue(prompt.content);
+    const next = compiler.compile({ ...input, graph: first.graph });
+    expect(next.graph.nodes.find(n => n.id === frame.id)).toEqual(frame);
+    expect(next.graph.nodes.find(n => n.id === 'previous-video')?.selectedOutputAssetId).toBe('paid-take');
+    const video = next.graph.nodes.find(n => n.type === 'generate.video' && n.id !== 'previous-video')!;
+    expect(next.graph.edges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: 'previous-video', target: frame.id }),
+      expect.objectContaining({ source: frame.id, target: video.id }),
+    ]));
+    expect(next.mutation.operations.some(op => op.type === 'node.delete' && op.nodeId === frame.id)).toBe(false);
+    expect(next.graph.nodes.filter(n => n.type === 'asset.reference' && n.config.assetIds.includes('extracted-tail'))).toHaveLength(0);
+  });
+
   it('uses global non-overlapping shot rows across independent batches and preserves arranged paid nodes', () => {
     const { compiled: _compiled, ...source } = pilotFixture();
     const compiler = new ProductionPlanCompiler();

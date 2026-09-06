@@ -216,6 +216,7 @@ export function AssetView({ assets, folders, projects, onRefreshAssets, onRefres
   const currentFolders = folders.filter((folder) => folder.kind === kind);
   const filteredAssets = useMemo(() => assets.filter((asset) => {
     if (asset.kind !== kind || !asset.name.toLowerCase().includes(query.trim().toLowerCase())) return false;
+    if (query.trim() && asset.sourceType !== 'UPLOAD') return false;
     if (source !== 'all' && asset.sourceType !== source) return false;
     if (folderId === 'all') return true;
     if (folderId === 'unfiled') return asset.folderId === null;
@@ -384,9 +385,9 @@ export function AssetView({ assets, folders, projects, onRefreshAssets, onRefres
         <div className="asset-main">
           <div className="asset-list-toolbar">
             <div className="asset-source-filters" role="group" aria-label="素材来源">
-              {assetSources.map((item) => <button type="button" className={source === item.id ? 'active' : ''} aria-pressed={source === item.id} key={item.id} onClick={() => setSource(item.id)}>{item.label}<span>{sourceCounts[item.id]}</span></button>)}
+              {assetSources.map((item) => <button type="button" className={source === item.id ? 'active' : ''} aria-pressed={source === item.id} key={item.id} onClick={() => { setSource(item.id); if (item.id === 'GENERATED') setQuery(''); }}>{item.label}<span>{sourceCounts[item.id]}</span></button>)}
             </div>
-            <label className="search-field"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`搜索${currentKind.label}素材`} /></label>
+            <label className="search-field"><Search size={16} /><input value={query} disabled={source === 'GENERATED'} onChange={(event) => { setQuery(event.target.value); if (event.target.value.trim()) setSource('UPLOAD'); }} placeholder={source === 'GENERATED' ? '生成产物按文件夹浏览' : `搜索用户上传的${currentKind.label}`} /></label>
             <span>{filteredAssets.length} 个结果</span>
           </div>
           <div

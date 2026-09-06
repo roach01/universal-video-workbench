@@ -35,7 +35,7 @@ import { serializeImagePrompt } from '../image-prompt.js';
 import { assertMvEditSlotDurations, projectProductionVideoSlots } from '../production-video-projection.js';
 import { preflightH3CanvasNode } from '../../mv/h3-preflight.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v18';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v19';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -442,7 +442,10 @@ export class ProductionPlanCompiler {
       const identityName = identityCharacters.length ? `人物身份 · ${identityCharacters.map(character => characterDisplayName(character.name)).join(' / ')}` : null;
       const existing = baseline.nodes.find((node) => node.type === 'asset.reference' && node.config.assetIds.includes(assetId))
         ?? baseline.nodes.find(node => {
-          if (node.type !== 'generate.image' || prompts.some(prompt => prompt.content.mediaType === 'IMAGE'
+          // Deferred video frames keep their extracted image in resultSnapshot,
+          // not config.assetIds. Reusing that image must retain the visible frame
+          // node and its source-video dependency instead of replacing the node.
+          if ((node.type !== 'generate.image' && !(node.type === 'asset.reference' && node.config.videoFrame)) || prompts.some(prompt => prompt.content.mediaType === 'IMAGE'
             && productionReferenceStableKey(prompt.content.nodeStableKey) === node.stableKey)) return false;
           const candidates = [...new Set(node.resultSnapshot?.artifacts.flatMap(artifact => artifact.kind === 'IMAGE' && artifact.assetId ? [artifact.assetId] : []) ?? [])];
           return node.selectedOutputAssetId ? node.selectedOutputAssetId === assetId : candidates.length === 1 && candidates[0] === assetId;
@@ -1051,7 +1054,7 @@ export class ProductionPlanCompiler {
     const previousNodes = new Map(baseline.nodes.map(node => [node.id, node]));
     // Outside nodes already contain compiled context. Re-injection would duplicate
     // instructions and invalidate paid media even though this batch never edits them.
-    compiledContext.graph.nodes = compiledContext.graph.nodes.map(node => preservedNodeIds.has(node.id) ? previousNodes.get(node.id)! : node);
+    compiledContext.graph.nodes = compiledContext.graph.nodes.map(node => preservedNodeIds.has(node.id) || !desiredNodeIds.has(node.id) ? previousNodes.get(node.id)! : node);
     const nextNodes = new Map(compiledContext.graph.nodes.map(node => [node.id, node]));
     const unchanged = new Map<string, boolean>();
     const checking = new Set<string>();

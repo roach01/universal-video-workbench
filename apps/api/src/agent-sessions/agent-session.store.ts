@@ -938,6 +938,14 @@ export class AgentSessionStore {
       const stopping = await transaction.agentSession.findUniqueOrThrow({ where: { id: sessionId } });
       if (claimed.count !== 1) return { session: this.toDto(stopping), threadIds: this.threadIds(stopping) };
 
+      // Close prepared workers as well as active ones in the same transaction as
+      // lease invalidation. A resumed session must not inherit orphaned PENDING
+      // tasks or accept output from the old worker generation.
+      await transaction.agentRoleAssignment.updateMany({
+        where: { sessionId, status: { in: ['PENDING', 'RUNNING'] } },
+        data: { status: 'INTERRUPTED', errorCode: 'SESSION_STOPPED', errorMessage: '用户已停止本轮专业任务', finishedAt: new Date() },
+      });
+
       await transaction.agentProjectLock.updateMany({
         where: { sessionId, lease: current.lease },
         data: { lease: stopping.lease },
