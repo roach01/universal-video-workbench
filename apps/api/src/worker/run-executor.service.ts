@@ -836,7 +836,10 @@ export class RunExecutorService {
     for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
     const manualMvReview = (run.inputSnapshot as { production?: { project?: { mvReviewMode?: string } } } | null)?.production?.project?.mvReviewMode !== 'agent';
     if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, manualMvReview);
-    const references = buildPromptReferenceManifest(graph, node.id, inputSources.map((source) => ({
+    // Transport uploads each asset once, while the manifest keeps every authored
+    // node token as a semantic alias of that same provider media slot.
+    const semanticSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream, { deduplicateAssets: false });
+    const references = buildPromptReferenceManifest(graph, node.id, semanticSources.map((source) => ({
       nodeId: source.nodeId,
       mediaKinds: uniq(source.assetIds.map((assetId) => kinds[byId.get(assetId)!.kind])),
       media: source.assetIds.map((assetId) => ({ assetId, kind: kinds[byId.get(assetId)!.kind] })),

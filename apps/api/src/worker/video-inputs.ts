@@ -7,6 +7,7 @@ export function resolveVideoInputSources(
   renderedPrompt: string,
   graph: CanvasGraph,
   upstream: VideoInputState[],
+  options: { deduplicateAssets?: boolean } = {},
 ): Array<{ nodeId: string; assetIds: string[] }> {
   const states = new Map(upstream.map((state) => [state.nodeId, state]));
   const seenAssetIds = new Set<string>();
@@ -16,6 +17,7 @@ export function resolveVideoInputSources(
       if (!source) return [];
       const staticAssetIds = source.type === 'asset.reference' ? source.config.assetIds : [];
       const assetIds = selectedReferenceAssetIds([...new Set([...staticAssetIds, ...assetIdsFromOutput(states.get(source.id)?.output)])], source.selectedOutputAssetId).filter((assetId) => {
+        if (options.deduplicateAssets === false) return true;
         if (seenAssetIds.has(assetId)) return false;
         seenAssetIds.add(assetId);
         return true;

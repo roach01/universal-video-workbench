@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { canvasGraphSchema, canvasNodeSchema, parseH3Sections, type CanvasGraph } from '@uvb/contracts';
 import { preflightH3CanvasNode } from '../src/mv/h3-preflight.js';
+import { buildPromptReferenceManifest, minimaxH3ReferenceBindingIssues, normalizeMinimaxH3ReferenceTags } from '../src/worker/prompt-optimizer.js';
+import { resolveVideoInputSources } from '../src/worker/video-inputs.js';
 
 function fixture(): CanvasGraph {
   return canvasGraphSchema.parse({ nodes: [
@@ -35,6 +37,42 @@ non_diegetic_music:
 }
 
 describe('H3 shared preflight', () => {
+  it('keeps both identity and costume tokens when they share one actual image', () => {
+    const graph = fixture();
+    graph.nodes.splice(2, 0, canvasNodeSchema.parse({ id: 'costume', type: 'asset.reference', name: 'Costume from original image', position: { x: 0, y: 150 }, productionContext: { characterIds: ['actor-a'] }, config: { assetIds: ['actor-image'] } }));
+    graph.edges.push({ id: 'costume-take', source: 'costume', target: 'take', referenceRole: 'subject' });
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:costume}} <Subject 3> is the same actor and costume in <Picture 3>.\n{{node:song}}');
+    const preflight = preflightH3CanvasNode(graph, 'take');
+    expect(preflight.errors).toEqual([]);
+    expect(preflight.compiledPrompt).toContain('{{node:costume}} <Subject 2> is the same actor and costume in <Picture 2>');
+    const transport = resolveVideoInputSources('take', node.config.prompt, graph, []);
+    expect(transport.flatMap(source => source.assetIds)).toEqual(['room-image', 'actor-image', 'song-asset']);
+    const semantic = resolveVideoInputSources('take', node.config.prompt, graph, [], { deduplicateAssets: false });
+    const manifest = buildPromptReferenceManifest(graph, 'take', semantic.map(source => {
+      const kind = source.nodeId === 'song' ? 'audio' as const : 'image' as const;
+      return { nodeId: source.nodeId, mediaKinds: [kind], media: source.assetIds.map(assetId => ({ assetId, kind })) };
+    }));
+    expect(manifest.find(ref => ref.nodeId === 'costume')?.mediaTags[0]?.tag).toBe('<Picture 2>');
+    expect(minimaxH3ReferenceBindingIssues(normalizeMinimaxH3ReferenceTags(node.config.prompt, manifest), manifest)).toEqual([]);
+    node.config.prompt = preflight.compiledPrompt;
+    expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(preflight.compiledPrompt);
+  });
+  it('treats aliases of the same original recording as one audio slot', () => {
+    const graph = fixture();
+    graph.nodes.splice(3, 0, canvasNodeSchema.parse({ id: 'song-copy', type: 'asset.reference', name: 'Same original audio', position: { x: 0, y: 250 }, config: { assetIds: ['song-asset'] } }));
+    graph.edges.push({ id: 'song-copy-take', source: 'song-copy', target: 'take', referenceRole: 'audio' });
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    node.config.prompt = node.config.prompt.replace('summary:', '{{node:song-copy}} <Audio 2> refers to the same original recording.\nsummary:');
+    const result = preflightH3CanvasNode(graph, 'take');
+    expect(result.errors).toEqual([]);
+    expect(result.compiledPrompt).toContain('{{node:song-copy}} <Audio 1> refers to the same original recording.');
+    expect(result.providerPrompt).not.toContain('<Audio 2>');
+    node.config.prompt = result.compiledPrompt;
+    expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(result.compiledPrompt);
+  });
   it('compiles articulation for the actual actor slot, preserves prose and is idempotent', () => {
     const graph = fixture();
     const result = preflightH3CanvasNode(graph, 'take');

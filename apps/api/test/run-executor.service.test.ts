@@ -850,10 +850,15 @@ describe('RunExecutorService diagnostics', () => {
     }) });
   });
 
-  it.each([false, true])('prepares AutoDL references and respects cancellation before submission (%s)', async (cancelBeforeSubmit) => {
+  it.each([
+    { cancelBeforeSubmit: false, sharedReference: false },
+    { cancelBeforeSubmit: true, sharedReference: false },
+    { cancelBeforeSubmit: false, sharedReference: true },
+  ])('prepares AutoDL references and respects cancellation before submission ($cancelBeforeSubmit, shared reference $sharedReference)', async ({ cancelBeforeSubmit, sharedReference }) => {
     const authoredPrompt = [
       'subject_definitions:',
       '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
+      ...(sharedReference ? ['{{node:costume}} <Subject 10> is the same character and costume, derived from <Picture 10>.'] : []),
       '',
       'summary:',
       '<Subject 9> walks toward the camera.',
@@ -862,7 +867,7 @@ describe('RunExecutorService diagnostics', () => {
       'Keep <Subject 9> identity stable.',
       '',
       'detailed_description:',
-      'The character walks toward the camera in one continuous shot.',
+      '[Shot 1] The character walks toward the camera in one continuous shot.',
       '',
       'overall_soundscape:',
       'Quiet footsteps.',
@@ -872,16 +877,18 @@ describe('RunExecutorService diagnostics', () => {
     ].join('\n');
     const graph = {
       nodes: [
-        { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
+        { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } },
+        ...(sharedReference ? [{ id: 'costume', type: 'asset.reference', name: '原图服装', position: { x: 0, y: 100 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } }] : []),
         {
           id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
           config: {
             provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: authoredPrompt,
             durationSeconds: 12, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
+            ...(sharedReference ? { promptOptimization: { targetModel: 'minimax-h3' } } : {}),
           },
         },
       ],
-      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }],
+      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }, ...(sharedReference ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -892,6 +899,7 @@ describe('RunExecutorService diagnostics', () => {
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
             { id: 'reference-run', nodeId: 'reference', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            ...(sharedReference ? [{ id: 'costume-run', nodeId: 'costume', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }] : []),
             { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
         }),
@@ -956,6 +964,11 @@ describe('RunExecutorService diagnostics', () => {
     }));
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
+    if (sharedReference) {
+      expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 1> is the same character and costume, derived from <Picture 1>.');
+      expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 10>');
+      expect(assets.createProviderReference).toHaveBeenCalledTimes(1);
+    }
     expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', 'image-1');
     expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function), expect.objectContaining({
       onCompletedWithoutResult: expect.any(Function),

@@ -19,6 +19,17 @@ const hash = (value: string) => hashProductionValue(value);
 const createdAt = '2026-09-04T00:00:00.000Z';
 
 describe('MV identity references and visible edit slots', () => {
+  it.each(['小伟', '人物身份·小伟', '人物身份 · 人物身份·小伟'])('normalizes the display prefix of identity %s without editing authored names', name => {
+    const source = fixture();
+    const bible = source.artifacts.find(artifact => artifact.kind === 'ASSET_BIBLE')!;
+    if (bible.kind !== 'ASSET_BIBLE') throw new Error('fixture');
+    bible.content.characters[0]!.name = name;
+    bible.content.characters[0]!.identitySource = { sourceKind: 'USER_ASSET', sourceId: 'original-actor', facts: [] };
+    const result = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    expect(result.graph.nodes.some(node => node.name === '人物身份 · 小伟')).toBe(true);
+    expect(result.graph.nodes.some(node => node.name === '人物锚点 · 小伟')).toBe(true);
+    expect(bible.content.characters[0]!.name).toBe(name);
+  });
   it('reuses a named identity source and automatically binds it to a generated era costume', () => {
     const source = fixture();
     const bible = source.artifacts.find(a => a.kind === 'ASSET_BIBLE')!;

@@ -54,6 +54,7 @@ export function buildPromptReferenceManifest(
   let videoIndex = 0;
   let audioIndex = 0;
   const characterSubjects = new Map<string, string>();
+  const assetMediaTags = new Map<string, string>();
   return graph.nodes.flatMap((node) => {
     const source = sourceByNodeId.get(node.id);
     if (!source) return [];
@@ -67,11 +68,13 @@ export function buildPromptReferenceManifest(
             ? 'reference'
             : 'context';
     const role = referenceRoleOnPath(node.id, targetNodeId, graph) ?? configuredRoles[node.id] ?? inferredRole;
-    const media = source.media?.length ? source.media : source.mediaKinds.map((kind) => ({ kind }));
+    const media: NonNullable<PromptReferenceSource['media']> = source.media?.length ? source.media : source.mediaKinds.map((kind) => ({ kind }));
     const mediaTags = media.map((item) => {
-      const tag = item.kind === 'image' ? `<Picture ${++pictureIndex}>`
+      const key = item.assetId ? `${item.kind}:${item.assetId}` : undefined;
+      const tag = (key ? assetMediaTags.get(key) : undefined) ?? (item.kind === 'image' ? `<Picture ${++pictureIndex}>`
         : item.kind === 'video' ? `<Video ${++videoIndex}>`
-          : `<Audio ${++audioIndex}>`;
+          : `<Audio ${++audioIndex}>`);
+      if (key) assetMediaTags.set(key, tag);
       return { ...item, tag };
     });
     const reusableSubject = ['subject', 'scene', 'style'].includes(role) && mediaTags.length > 0;

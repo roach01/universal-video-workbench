@@ -35,7 +35,7 @@ import { serializeImagePrompt } from '../image-prompt.js';
 import { assertMvEditSlotDurations, projectProductionVideoSlots } from '../production-video-projection.js';
 import { preflightH3CanvasNode } from '../../mv/h3-preflight.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v17';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v18';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -120,6 +120,10 @@ function artifactRef(artifact: ProductionArtifactV1): ArtifactRef {
 
 function canonicalEqual(left: unknown, right: unknown): boolean {
   return canonicalJsonStringify(left) === canonicalJsonStringify(right);
+}
+
+function characterDisplayName(name: string): string {
+  return name.replace(/^(?:(?:人物身份|人物锚点|人物参考)\s*[·:：-]\s*)+/u, '').trim() || name;
 }
 
 function escapeHtml(value: string): string {
@@ -435,7 +439,7 @@ export class ProductionPlanCompiler {
     ];
     for (const [index, assetId] of [...new Set(userAssetSources)].sort().entries()) {
       const identityCharacters = bible?.content.characters.filter(character => character.identitySource.sourceKind === 'USER_ASSET' && character.identitySource.sourceId === assetId) ?? [];
-      const identityName = identityCharacters.length ? `人物身份 · ${identityCharacters.map(character => character.name).join(' / ')}` : null;
+      const identityName = identityCharacters.length ? `人物身份 · ${identityCharacters.map(character => characterDisplayName(character.name)).join(' / ')}` : null;
       const existing = baseline.nodes.find((node) => node.type === 'asset.reference' && node.config.assetIds.includes(assetId))
         ?? baseline.nodes.find(node => {
           if (node.type !== 'generate.image' || prompts.some(prompt => prompt.content.mediaType === 'IMAGE'
@@ -450,7 +454,9 @@ export class ProductionPlanCompiler {
         // media inputs, provenance, user names or already paid descendants.
         if (identityName && existing.stableKey && isManagedStableKey(existing.stableKey)) {
           addNode(existing.stableKey, canvasNodeSchema.parse({ ...existing,
-            ...(/^参考素材 \d+$/u.test(existing.name) ? { name: identityName } : {}),
+            ...(/^参考素材 \d+$/u.test(existing.name)
+              || existing.name === `人物身份 · ${identityCharacters.map(character => character.name).join(' / ')}`
+              ? { name: identityName } : {}),
             productionContext: { ...existing.productionContext, characterIds: identityCharacters.map(character => character.id) },
           }));
         }
@@ -537,7 +543,7 @@ export class ProductionPlanCompiler {
         if (!character.needsBaseTurnaround) continue;
         anchors.push({
           semanticKey: `asset:character:${character.continuityKey}`,
-          label: `人物锚点 · ${character.name}`,
+          label: `人物锚点 · ${characterDisplayName(character.name)}`,
           role: 'character.turnaround',
           continuityKey: character.continuityKey,
           characterIds: [character.id],
@@ -551,7 +557,7 @@ export class ProductionPlanCompiler {
         if (!character) throw new ProductionCompileError('PRODUCTION_COSTUME_CHARACTER_MISSING', `造型 ${costume.name ?? costume.id} 的人物不存在`, bible.id, 'content.costumes');
         anchors.push({
           semanticKey: `asset:costume:${costume.continuityKey}`,
-          label: `造型锚点 · ${character.name} · ${costume.name ?? costume.eraLabel ?? costume.id}`,
+          label: `造型锚点 · ${characterDisplayName(character.name)} · ${costume.name ?? costume.eraLabel ?? costume.id}`,
           role: 'character-costume.turnaround',
           continuityKey: costume.continuityKey,
           characterIds: [costume.characterId],

@@ -87,7 +87,7 @@ export function compileH3PromptForNode(
     if (!performer || (!performerId && node.productionSource)) {
       add('H3_PERFORMER_BINDING_REQUIRED', '明确对口型演员，并连接该人物身份或年代造型的主体参考', 'config.mv.performerCharacterId');
     }
-    const audioReferences = references.flatMap(ref => ref.mediaTags.filter(tag => tag.kind === 'audio'));
+    const audioReferences = [...new Map(references.flatMap(ref => ref.mediaTags.filter(tag => tag.kind === 'audio')).map(tag => [tag.tag, tag])).values()];
     const audio = audioReferences.length === 1 ? audioReferences[0] : undefined;
     if (!audio) add('H3_AUDIO_BINDING_REQUIRED', '对口型镜头须绑定唯一的原曲音频输入', 'config.audioSlice');
     if (performer && audio) {
@@ -102,7 +102,11 @@ export function compileH3PromptForNode(
   if (sections) compiledPrompt = serializeH3Sections(sections);
   const providerPrompt = stripCanvasReferenceTokens(compiledPrompt);
   const counts = { image: 0, audio: 0, video: 0 };
-  for (const ref of references) for (const tag of ref.mediaTags) counts[tag.kind]++;
+  const countedMedia = new Set<string>();
+  for (const ref of references) for (const tag of ref.mediaTags) if (!countedMedia.has(tag.tag)) {
+    counts[tag.kind]++;
+    countedMedia.add(tag.tag);
+  }
   const promptAudit = auditH3Prompt(providerPrompt, {
     imageCount: counts.image, audioCount: counts.audio, videoCount: counts.video,
     durationSeconds: node.config.durationSeconds, performance: node.config.mv?.mode === 'performance',
@@ -119,7 +123,6 @@ export function preflightH3CanvasNode(graph: CanvasGraph, nodeId: string): H3Pre
   const template = node.config.content?.template ?? node.config.prompt;
   const ids = selectVideoInputNodeIds(graph, node.id, template, sourceId => Boolean(graph.nodes.find(item => item.id === sourceId)?.resultSnapshot));
   const sources: PromptReferenceSource[] = [];
-  const seenAssets = new Set<string>();
   let waitingForReferences = false;
   for (const id of ids) {
     const source = graph.nodes.find(item => item.id === id)!;
@@ -130,11 +133,8 @@ export function preflightH3CanvasNode(graph: CanvasGraph, nodeId: string): H3Pre
     if (!kind) continue;
     const assetIds = source.selectedOutputAssetId ? [source.selectedOutputAssetId]
       : source.type === 'asset.reference' ? source.config.assetIds : [];
-    const unique = assetIds.filter(id => !seenAssets.has(id));
-    unique.forEach(id => seenAssets.add(id));
-    if (assetIds.length && !unique.length) continue;
     if (!assetIds.length) waitingForReferences = true;
-    sources.push({ nodeId: id, mediaKinds: [kind], media: unique.length ? unique.map(assetId => ({ kind, assetId })) : [{ kind }] });
+    sources.push({ nodeId: id, mediaKinds: [kind], media: assetIds.length ? assetIds.map(assetId => ({ kind, assetId })) : [{ kind }] });
   }
   const result = compileH3PromptForNode(graph, node, template, buildPromptReferenceManifest(graph, node.id, sources));
   for (const match of template.matchAll(/\{\{node:([^{}]+)\}\}/gu)) {
