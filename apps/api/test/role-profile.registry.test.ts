@@ -88,6 +88,47 @@ const videoPrompt = {
 };
 
 describe('ProductionRoleProfileRegistry', () => {
+  it.each(['PROMPT_AUTHOR', 'CRITIC'] as const)('keeps music uncertainty available to %s without directing it into H3 prose', (role) => {
+    const musicEvidence = {
+      lyrics: { status: 'UNVERIFIED', lrc: '', candidateConfidence: 0.4 },
+      audioAnalysis: {
+        schemaVersion: 'mv-audio-signal.v1', assetId: 'actual-master', sourceHash: 'actual-source-hash', durationMs: 217_574,
+        audioPerceived: false, semanticAnalysis: false, beatGridVerified: false, lipSyncVerified: false,
+        limitations: ['PCM energy events are not verified beats.'],
+      },
+    };
+    const context: RolePromptContext = {
+      role, assignmentId: 'evidence-boundary',
+      plan: { request: { originalPrompt: '做原曲对口型MV' }, routing: { profile: 'MULTI_SHOT', reasonCodes: ['MUSIC_VIDEO_WORKFLOW'] } } as RolePromptContext['plan'],
+      inputArtifacts: [{ ...promptEnvelope, id: 'video', kind: 'PROMPT_PACKAGE', content: videoPrompt }],
+      scope: { shotIds: ['shot-1'], reviewArtifactIds: role === 'CRITIC' ? ['video'] : [], remainingShotIds: [] },
+      contextSummary: { focusedNodeIds: [], availableAssetFacts: [], musicEvidence }, generationTargets,
+    };
+    const original = JSON.stringify(context);
+    const prompt = registry.buildPrompt(context);
+    const scoped = JSON.parse(prompt.split('SCOPED_CONTEXT=')[1]!);
+    expect(scoped.musicEvidence).toEqual(musicEvidence);
+    expect(prompt).toContain('H3生成正文与核验证据分离');
+    expect(prompt).toContain('content.sections六段只保留生成视频所需');
+    expect(prompt).toContain('retention_analysis描述引用内容如何保留、复制或参考');
+    expect(prompt).toContain('本角色新发现的限制用production_progress简短报告');
+    expect(prompt).toContain('PromptPackage没有审计字段，不新增Schema字段');
+    expect(prompt).toContain('未经验证的歌词、乐器、BPM、主副歌或精确重拍不得猜测');
+    expect(prompt).toContain('Critic检查事实与引用是否成立，不要求把这些核验说明补回生成正文');
+    expect(scoped.inputArtifacts[0].content.sections).toEqual(videoPrompt.sections);
+    expect(JSON.stringify(context)).toBe(original);
+  });
+
+  it('does not add video evidence instructions to reference-image work', () => {
+    const context: RolePromptContext = {
+      role: 'PROMPT_AUTHOR', assignmentId: 'images-only',
+      plan: { request: { originalPrompt: '人物参考图' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
+      inputArtifacts: [], scope: { shotIds: ['shot-1'], reviewArtifactIds: [], remainingShotIds: [], promptTask: 'REFERENCE_IMAGES' },
+      contextSummary: { focusedNodeIds: [], availableAssetFacts: [] }, generationTargets,
+    };
+    expect(registry.buildPrompt(context)).not.toContain('H3生成正文与核验证据分离');
+  });
+
   it('gives authors only creative follow-up clauses and rejects workflow controls in their output', () => {
     const context: RolePromptContext = { role: 'STORY_EDITOR', assignmentId: 'lanes', plan: { request: { originalPrompt: '做十一年双线MV。程序已修复，恢复生成。' }, routing: { profile: 'MULTI_SHOT' } } as RolePromptContext['plan'],
       inputArtifacts: [], contextSummary: { focusedNodeIds: [], availableAssetFacts: [], userFeedback: ['女主穿蓝色。暂停生成，等待程序修复。'], executionControl: { instructions: ['HOLD: pending validator repair'] } }, generationTargets };
@@ -238,6 +279,10 @@ describe('ProductionRoleProfileRegistry', () => {
     expect(prompt).not.toContain('mv_generate');
     expect(prompt).not.toContain('{{{input}}}');
     expect(mvSpecialistInstructions('PROMPT_AUTHOR')).toContain('由编译器分配 Subject/Picture/Audio 编号');
+    expect(mvSpecialistInstructions('PROMPT_AUTHOR')).toContain('在已有证据/审计记录或production_progress明确标记，不写进最终H3六段');
+    expect(mvSpecialistInstructions('EDITOR')).toContain('通过mv.mode明确story/performance/insert用途');
+    expect(mvSpecialistInstructions('EDITOR')).toContain('通过mv.storyTime填写1–120字的年代说明');
+    expect(mvSpecialistInstructions('EDITOR')).toContain('未知字段省略，不猜测年代');
   });
   it('parses a strict specialist artifact batch', () => {
     const output = registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: story }] }));

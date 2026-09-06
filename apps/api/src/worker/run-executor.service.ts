@@ -835,7 +835,7 @@ export class RunExecutorService {
     const kinds = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const;
     for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
     const manualMvReview = (run.inputSnapshot as { production?: { project?: { mvReviewMode?: string } } } | null)?.production?.project?.mvReviewMode !== 'agent';
-    if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, manualMvReview);
+    if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, manualMvReview, run.canvasId);
     // Transport uploads each asset once, while the manifest keeps every authored
     // node token as a semantic alias of that same provider media slot.
     const semanticSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream, { deduplicateAssets: false });

@@ -130,6 +130,13 @@ const promptPackageOutputSchema = z.object({
   artifacts: z.array(z.object({ content: promptPackageV1Schema }).strict()).min(1).max(512),
 }).strict();
 
+const h3GenerationContentBoundary = [
+  'H3生成正文与核验证据分离：SCOPED_CONTEXT.musicEvidence、上游备注和评审中的置信度、核验状态及分析局限是作者判断依据，不是待复制的生成指令。',
+  'content.sections六段只保留生成视频所需的可见主体、场景、动作、镜头、声音、真实媒体引用及时间映射。retention_analysis描述引用内容如何保留、复制或参考，并准确表达editRange与sourceRange的对应；它不是证据审计报告。不得把LRC待核验、未听辨音频、PCM不等于节拍、未验证乐器或口型质量等元话语写进任一段。',
+  '未经验证的歌词、乐器、BPM、主副歌或精确重拍不得猜测。完整复用原曲时，表达实际音频引用、复制关系和切片对应即可；对口型让指定人物的嘴部动作跟随该真实音频，不填猜测歌词，也不把核验状态伪装成<d>内容。没有证据的音乐属性直接不写。',
+  '不确定性保留在已有musicEvidence及上游审计记录；本角色新发现的限制用production_progress简短报告。PromptPackage没有审计字段，不新增Schema字段，也不借references.description或六段容纳审计说明。Critic检查事实与引用是否成立，不要求把这些核验说明补回生成正文。',
+].join('\n');
+
 const criticOutputSchema = z.object({
   reviews: z.array(z.object({
     targetArtifactId: z.string().trim().min(1).max(128),
@@ -418,14 +425,17 @@ export class ProductionRoleProfileRegistry {
     };
     const imageRevisionOnly = context.role === 'PROMPT_AUTHOR' && Boolean(context.scope?.revisionArtifactIds?.length)
       && Boolean(context.revisionSources?.length) && context.revisionSources!.every(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE');
+    const h3Consumer = (context.role === 'PROMPT_AUTHOR' && context.scope?.promptTask !== 'REFERENCE_IMAGES' && !imageRevisionOnly)
+      || (context.role === 'CRITIC' && context.inputArtifacts.some(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO'));
     const prompt = [
       `[UVB_ASSIGNMENT:${context.assignmentId}]`,
       `你是${profile.visibleName}。${profile.goal}`,
       ...(context.plan.routing.reasonCodes?.includes('MUSIC_VIDEO_WORKFLOW') ? [mvSpecialistInstructions(context.role)] : []),
-      ...((context.role === 'PROMPT_AUTHOR' && context.scope?.promptTask !== 'REFERENCE_IMAGES' && !imageRevisionOnly) || (context.role === 'CRITIC' && context.inputArtifacts.some((artifact) => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO')) ? [`H3 official source ${H3_GUIDE_REVISION}:\n${H3_REFERENCE_GUIDE}`] : []),
+      ...(h3Consumer ? [`H3 official source ${H3_GUIDE_REVISION}:\n${H3_REFERENCE_GUIDE}`] : []),
       ...(context.scope?.promptTask === 'REFERENCE_IMAGES' ? ['本次是独立参考图制作任务，只输出1–6份IMAGE PromptPackage，不输出或复用VIDEO稿。依据本批ShotPlan及AssetBible选择尚缺、真正影响身份/服装/地点/互动道具一致性的图片；复用已有锚点与原始人物身份图。图片提示词完整使用中文，每张职责清楚，nodeStableKey沿用已规划的asset:<type>:<continuityKey>；仅在明确需要关键帧时提供shot:<shotId>:keyframe。视频编号、视频文字和旧视频评审不属于本次任务，不能用“视频稿无需修改”代替补图。图片稿采纳后可继续视频作者绑定稳定键；用户初审模式不等待生图或自动审核通过，真实媒体依赖只影响对应生成节点。'] : []),
       '这是只读专业任务。可以且应按需使用本线程提供的素材读取、原稿读取和校验工具；不得使用 Shell、文件、直接网络、数据库、Provider、画布写入或其他未授权工具。开始核查及阶段转换时用 production_progress 报告简短实际进展。EDITOR 提交前必须用 production_timeline_check 核验全片分段。完成后用 production_validate_output 校验完整原始 JSON；通过后最终只返回工具给出的 finalResponse，不重复长稿。失败就在当前线程修复再校验。若直接返回完整 JSON，则 validatedDraftId 为 null。',
       'SCOPED_CONTEXT.creativeDirectives只含创作要求。生成暂停、程序维护、排队、试拍审批和扣费核对由导演执行控制处理，不写入Story、EditPlan、AssetBible、ShotPlan或PromptPackage任何字段。历史原稿含这些语句时按校验定位定向修订；不要把“解除暂停”改写成另一段正文，也不要因此改写故事或生成无关新稿。新草稿不会替换已采纳稿；仅导演采纳改变后的内容时相应下游才失效。',
+      ...(h3Consumer ? [h3GenerationContentBoundary] : []),
       ...(context.scope ? ['scope.shotIds 或 scope.reviewArtifactIds 是唯一输出范围。相邻镜头正文仅供检查切点两侧的手位、站位、视线、道具及动作状态；不得重写或追加相邻镜头产物。连续动作应承接实际 ShotPlan 的取用终态，不能只依据 AssetBible 的概括重新猜测。'] : []),
       ...(context.scope?.revisionArtifactIds ? ['scope.revisionArtifactIds 是本次唯一要替换的提示词原稿。shotIds只提供关联镜头上下文；必须且只能提交这些原稿对应的完整新版本或正式复用，不追加其他VIDEO或IMAGE。修订对象本身不是新版本依赖，避免自依赖。'] : []),
       ...(context.contextSummary.mediaReviewEvidence ? ['mediaReviewEvidence是已保存的真实媒体审查记录，包含具体候选和可见问题。将问题交给本职责处理，修正导致实际画面不符的表达；不能仅复用存在未解决问题的原稿。它是审片观察，不表示你已直接看见图片。'] : []),

@@ -255,6 +255,12 @@ const editBeatSchema = z.object({
   audioEvents: z.array(z.string().trim().min(1).max(500)).max(16).default([]),
 }).strict();
 
+/** Optional until authored; missing values must not imply story or present day. */
+export const mvShotPlanningSchema = z.object({
+  mode: z.enum(['story', 'performance', 'insert']).optional(),
+  storyTime: z.string().trim().min(1).max(120).optional(),
+}).strict();
+
 const editShotSlotSchema = z.object({
   shotId: productionIdSchema,
   range: productionTimeRangeSchema,
@@ -263,6 +269,7 @@ const editShotSlotSchema = z.object({
   exitReason: productionShortTextSchema,
   transitionIntent: z.string().trim().max(1_000).default(''),
   durationReason: productionShortTextSchema,
+  mv: mvShotPlanningSchema.optional(),
 }).strict();
 
 function addCoverageIssues(

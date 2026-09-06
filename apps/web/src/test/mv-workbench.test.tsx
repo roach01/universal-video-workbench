@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { canvasGraphSchema } from '@uvb/contracts';
+import { canvasGraphSchema, type NodeRuntimeDto, type ProductionScriptSummary } from '@uvb/contracts';
 import MvWorkbench from '../components/MvWorkbench';
 
 const apiJsonMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
@@ -132,6 +132,61 @@ describe('MV shared-graph workbench', () => {
     else { expect(button).toBeDisabled(); expect(button.title).not.toBe(''); }
     fireEvent.click(button);
     expect(props.onRun).toHaveBeenCalledTimes(status === 'AWAITING_REFERENCE' ? 1 : 0);
+  });
+  it('shows legacy edit-only placeholders as unknown instead of assuming story and present day', () => {
+    const planned = structuredClone(graph);
+    if (planned.nodes[0]!.type !== 'generate.video') throw new Error('fixture');
+    planned.nodes[0]!.config.productionReadiness = { status: 'PLANNED', missing: ['摄影方案'] };
+    planned.nodes[0]!.productionContext = { purpose: 'performance in the past', characterIds: [], locationId: null, characterStates: '', firstFrameBlocking: '', timing: '', action: '', camera: '', performance: '', dialogue: '', audio: '' };
+    setup(planned);
+    expect(screen.getByText('作用待确定 · 年代待确定')).toBeInTheDocument();
+    expect(screen.getByLabelText('镜头作用')).toHaveValue('');
+    expect(screen.getByText(/待定义 100%/)).toBeInTheDocument();
+    expect(screen.queryByText(/剧情 100%/)).not.toBeInTheDocument();
+  });
+  it('uses accepted edit duration metadata for the ratio before photography is complete', () => {
+    const planned = canvasGraphSchema.parse({ ...graph, nodes: [
+      { ...graph.nodes[0], id: 'S12', name: '十二镜', config: { productionReadiness: { status: 'PLANNED', missing: [] }, mv: { takeId: 'S12' }, editMapping: { timelineStartMs: 0, timelineEndMs: 6000, sourceStartMs: 0, sourceEndMs: 6000 } } },
+      { ...graph.nodes[0], id: 'S13', name: '十三镜', config: { productionReadiness: { status: 'PLANNED', missing: [] }, mv: { takeId: 'S13' }, editMapping: { timelineStartMs: 6000, timelineEndMs: 20000, sourceStartMs: 0, sourceEndMs: 14000 } } },
+    ] });
+    const summary: ProductionScriptSummary = {
+      documentCount: 2, plannedSegments: 2, writtenSegments: 0, staleSegments: 0, imagePlans: 0, videoPrompts: 0, durationMs: 20000, generationDurationMs: 0, minGenerationDurationMs: 5000,
+      acceptedMvPlan: { editArtifactId: 'accepted-edit', totalDurationMs: 20000, slots: [
+        { shotId: 'S12', startMs: 0, endMs: 6000, mode: 'performance', storyTime: '十一年前' },
+        { shotId: 'S13', startMs: 6000, endMs: 20000, mode: 'story', storyTime: '十一年后' },
+      ] },
+    };
+    const { props, rerender } = setup(planned);
+    rerender(<MvWorkbench {...props} productionSummary={summary} />);
+    expect(screen.getByText(/已采纳规划 · 对口型 30% \/ 剧情 70%/)).toBeInTheDocument();
+    expect(screen.getByText('对口型 · 十一年前')).toBeInTheDocument();
+    expect(screen.getByText('剧情 · 十一年后')).toBeInTheDocument();
+  });
+  it.each(['WAITING', 'SUBMITTING', 'RUNNING'] as const)('prioritizes live %s state and prevents another submission', (status) => {
+    const current = structuredClone(graph);
+    current.nodes[0]!.disabled = false;
+    if (current.nodes[0]!.type !== 'generate.video') throw new Error('fixture');
+    current.nodes[0]!.config.productionReadiness = { status: 'AWAITING_REFERENCE', missing: ['参考图'] };
+    const { props, rerender } = setup(current);
+    const runtimes = [{ nodeId: 'T1', status, artifacts: [] }] as unknown as NodeRuntimeDto[];
+    rerender(<MvWorkbench {...props} runtimes={runtimes} />);
+    expect(screen.queryByText('等待参考')).not.toBeInTheDocument();
+    expect(screen.getByText({ WAITING: '等待执行', SUBMITTING: '提交中', RUNNING: '生成中' }[status])).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: '生成此镜头' });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(props.onRun).not.toHaveBeenCalled();
+  });
+  it('shows a finished result over old reference readiness and respects the director edit lock', () => {
+    const current = structuredClone(graph);
+    current.nodes[0]!.disabled = false;
+    if (current.nodes[0]!.type !== 'generate.video') throw new Error('fixture');
+    current.nodes[0]!.config.productionReadiness = { status: 'AWAITING_REFERENCE', missing: ['参考图'] };
+    const { props, rerender } = setup(current);
+    const runtimes = [{ nodeId: 'T1', status: 'SUCCEEDED', artifacts: [] }] as unknown as NodeRuntimeDto[];
+    rerender(<MvWorkbench {...props} runtimes={runtimes} readOnly />);
+    expect(screen.getByText('生成完成 · 待初审')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '生成此镜头' })).toBeDisabled();
   });
   it('writes narrative edits into the same graph and clears stale approval', () => {
     const accepted = structuredClone(graph);

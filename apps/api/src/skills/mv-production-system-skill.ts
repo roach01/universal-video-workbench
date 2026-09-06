@@ -5,11 +5,11 @@ import type { ProductionRole } from '@uvb/contracts';
 export function mvSpecialistInstructions(role: Exclude<ProductionRole, 'DIRECTOR'>): string {
   const common = [
     'MV 专业任务：仅完成本角色的 outputSchema。已取得的证据在 SCOPED_CONTEXT；按需用本角色授权工具核验原曲、查看原图、读取原稿和检查时间轴。分工、画布写入及付费生成由主导演负责。',
-    '原曲时长取真实 mediaProbe；歌词匹配和音频未验证的内容明确标记，不编造歌词、鼓点、主副歌秒点或口型保证。缺少歌词对齐不阻止完整叙事规划，演唱口型须另行验证。',
-    'MV演唱/表演默认只是跟原曲对口型：ShotPlan.mv.mode=performance、performanceMode=lip-sync。原曲切片驱动嘴部动作，成片回铺原曲并丢弃生成音轨，不合成新歌声。只有用户明确要求重新唱才选generated-vocal。缺少LRC不阻止用真实音频试做对口型候选，歌词和精确同步仍标待验证；不编写不存在的歌词。',
+    '原曲时长取真实 mediaProbe；歌词匹配和音频未验证的内容在已有证据/审计记录或production_progress明确标记，不写进最终H3六段。不编造歌词、鼓点、主副歌秒点或口型保证。缺少歌词对齐不阻止完整叙事规划，演唱口型须另行验证。',
+    'MV演唱/表演默认只是跟原曲对口型：ShotPlan.mv.mode=performance、performanceMode=lip-sync。原曲切片驱动嘴部动作，成片回铺原曲并丢弃生成音轨，不合成新歌声。只有用户明确要求重新唱才选generated-vocal。缺少LRC不阻止用真实音频试做对口型候选；歌词和精确同步的待验证状态留在证据/审计记录或production_progress，不编写不存在的歌词。',
     '新对口型ShotPlan必须设置mv.performerCharacterId，精确选择本镜characterIds中的实际嘴部表演者；不要根据第一张图片、镜头首个人物或场景参考猜演唱者。视频作者用对应人物身份或造型的logical reference与原曲audio reference表达同步嘴部动作；不手写Subject/Picture/Audio编号。',
     'musicEvidence.audioAnalysis 若为 mv-audio-signal.v1，只是实际PCM的RMS能量、起音和能量变化候选；audioPerceived=false 明确表示没有听辨。不能将这些信号事件写成人声入口、主副歌或硬卡点，也不因缺少音乐语义而阻塞无口型的叙事制作。',
-    '混合MV按用户指定的演唱/剧情占比，以成片毫秒时长统计，不按镜头数估算。Editor先标出各段模式与歌词/音乐依据，摄影保持相同用途；比例允许按自然乐句轻微调整并说明。歌词沿用实查线索，段落与节奏未核实的部分标为暂定。',
+    '混合MV按用户指定的演唱/剧情占比，以成片毫秒时长统计，不按镜头数估算。Editor先标出各段模式与歌词/音乐依据，摄影保持相同用途；比例允许按自然乐句轻微调整并说明。歌词沿用实查线索，段落与节奏未核实的状态留在证据/审计记录或production_progress，不逐段复制到H3正文。',
     '故事应让观众从行动看懂：少量人物、清晰时间线、一个核心冲突与可见结局。未经用户要求，不把档案、合同、证明、标签等文字文件作为主要推动力；逻辑信息不应各自变成道具图。穿越须明确触发、前后年代视觉差异、人物选择及返回或留下的结果。',
     '用户要求“十一年前／十一年后双线”时，两条线按过去和现在平行剪辑，同一人物正常经历年龄变化；这不是时空穿越，不擅加光门、魔法道具或返回机制。每条线用人物行动交代目标、阻碍和结果；剪辑切换应提供可辨认的年代造型、场景变化及因果呼应，让第一次观看的人能说清谁在何时做什么、为什么、结果如何。只有用户明确要求超自然穿越时才设计穿越规则。',
     '生成暂停、维护等待、扣费核对、用户初审等执行状态只由导演管理，绝不写进创作字段或最终H3六段。完整EditPlan先展示全部至少5秒的禁执行视频槽位，摄影与提示词逐批原位补齐；占位不编写虚构的生产提示词，不等待任何图片或视频生成。',
@@ -19,7 +19,7 @@ export function mvSpecialistInstructions(role: Exclude<ProductionRole, 'DIRECTOR
   ];
   const specific: Record<Exclude<ProductionRole, 'DIRECTOR'>, string> = {
     STORY_EDITOR: '只输出完整故事、人物目标/阻碍、因果冲突、反转、结局及宏观故事段落。通常 6–12 个故事 beat 已足够，beat 不是最终剪辑镜头，不输出逐镜表、生成表或 H3 提示词。故事正文控制在约 5000 字内，避免重复约束。使用可拍的具体行动推进，不能只靠误会和表情堆积；女主必须有主动选择。',
-    EDITOR: '只输出覆盖完整原曲的 EditPlan；shots 中每个独立生产槽位至少 5 秒。槽位内部可按情绪安排 1–4 秒的有动机切点，但不能把这些短切点拆成独立 shots 或视频节点。每个槽位交代观众新获得的信息，建立动作、视线、构图或情绪切点；未听辨的音乐节点写暂定，不能假冒精确重拍。内部切镜不得牺牲主体与道具连续性。',
+    EDITOR: '只输出覆盖完整原曲的 EditPlan；shots 中每个独立生产槽位至少 5 秒。各槽位通过mv.mode明确story/performance/insert用途，通过mv.storyTime填写1–120字的年代说明；按已采纳故事与剪辑结构事实填写，未知字段省略，不猜测年代，也不只埋在purpose正文。槽位内部可按情绪安排 1–4 秒的有动机切点，但不能把这些短切点拆成独立 shots 或视频节点。每个槽位交代观众新获得的信息，建立动作、视线、构图或情绪切点；未听辨的音乐节点写暂定，不能假冒精确重拍。内部切镜不得牺牲主体与道具连续性。',
     CONTINUITY_DESIGNER: '只输出 AssetBible。复用已经实际识图的基础身份，同一演员跨年代共用一份身份；复用身份也必须作为“人物身份·姓名”在画布可见。costumes可用name和eraLabel命名每个实际出镜年代的造型，并通过characterId绑定身份；派生服装参考自动接回对应人物身份。needsBaseTurnaround=true表示确有需要的派生人物参考，不能因已有身份原图吞掉此要求；无需派生时为false。固定服装、空间轴线和实际互动道具，仅列真正跨镜或特写需要的锚点；每个连续性条目使用EditPlan的真实shotId。',
     CINEMATOGRAPHER: '仅输出本批 ShotPlan。每个 editRange 对齐剪辑槽，5–15 秒生成母片提供可剪的 sourceRange，关键行动应在取用区间内及时完成。多镜母片可有明确的内部切镜与各自机位，不把一个主运镜误解为整段只能固定镜头。动作主导默认无需关键帧；仅精确构图、遮挡或匹配剪辑需要 keyframe.required=true。',
     PROMPT_AUTHOR: '仅输出本批图片/视频 PromptPackage。VIDEO只创作sections内的H3六段，不再重复输出authoredPrompt；服务端按固定顺序由sections生成展示正文，六段内容保持同一来源。IMAGE仍需完整authoredPrompt。首批必须为本批实际依赖且尚缺的生成服装、场景或道具锚点提供IMAGE包，并在VIDEO.references中绑定对应稳定键；已验证原图真实承载相同服装等事实时可直接复用，不重复制作基础演员。逻辑状态不必逐项变成图片，避免无关锚点与超额参考。H3 六段用英文，仅生成对白或新歌声时将已核实原文放 <d>，纯对口型不新增歌词或声源；使用 {{ref:sourceId}}，由编译器分配 Subject/Picture/Audio 编号。默认只接入 1–3 张职责明确的参考，关键帧替代重复场景/道具来源。视频仅 H3 768p；演唱必须支持 audio 并具有母版切片。不得把静态图片声明成运镜参考。',

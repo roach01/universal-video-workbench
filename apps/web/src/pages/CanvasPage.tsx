@@ -762,7 +762,7 @@ export default function CanvasPage() {
         </div>
       </header>
       <div className="canvas-workbench">
-        {mvView === 'mv' ? <MvWorkbench key={canvas.data.id} initialGraph={latestGraphRef.current?.graph ?? canvasGraphSchema.parse(canvas.data.graph)} assets={assets.data ?? []} runtimes={nodeRuntimes.data ?? []} canvasId={canvas.data.id} projectId={project.id} onAssetsChanged={() => void assets.refetch()} onReview={reviewCandidate} readOnly={agentActive} onChange={onGraphChange} onRun={(id) => void createRun('NODE', id)} onSave={async () => { const latest = latestGraphRef.current; if (latest && await persistCanvas(latest.graph) === false) throw new Error('画布保存失败'); }} onUpload={uploadAssets} onToast={notify} directorPanel={<AgentPanel
+        {mvView === 'mv' ? <MvWorkbench key={canvas.data.id} initialGraph={latestGraphRef.current?.graph ?? canvasGraphSchema.parse(canvas.data.graph)} assets={assets.data ?? []} runtimes={nodeRuntimes.data ?? []} canvasId={canvas.data.id} projectId={project.id} onAssetsChanged={() => void assets.refetch()} onReview={reviewCandidate} {...(productionEvidence.data ? { productionSummary: productionEvidence.data } : {})} readOnly={agentActive} onChange={onGraphChange} onRun={(id) => void createRun('NODE', id)} onSave={async () => { const latest = latestGraphRef.current; if (latest && await persistCanvas(latest.graph) === false) throw new Error('画布保存失败'); }} onUpload={uploadAssets} onToast={notify} directorPanel={<AgentPanel
               session={agentSession}
               sessions={agentSessions.data ?? []}
               events={agentEvents}

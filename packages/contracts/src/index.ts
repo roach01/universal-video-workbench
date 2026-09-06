@@ -2,7 +2,7 @@ export * from './production-summary.js';
 import { z } from 'zod';
 import { audioSliceSpecSchema, mvShotSchema, mediaReviewSchema, parseH3Sections, serializeH3Sections, videoFrameSourceSchema } from './mv.js';
 export * from './mv.js';
-import { productionGateIssueSchema, productionGateResultSchema, productionHashSchema } from './production-plan.js';
+import { productionGateIssueSchema, productionGateResultSchema, productionHashSchema, mvShotPlanningSchema } from './production-plan.js';
 
 export * from './canonical-json.js';
 export * from './production-plan.js';
@@ -511,6 +511,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
         sourceEndMs: z.number().int().positive(),
       }).strict().optional(),
       productionRole: canvasVideoProductionRoleSchema.optional(),
+      productionPlanning: mvShotPlanningSchema.extend({ shotId: idSchema }).optional(),
       productionReadiness: z.object({
         status: z.enum(['PLANNED', 'AWAITING_PROMPT', 'AWAITING_REFERENCE', 'NEEDS_REPAIR', 'READY']),
         missing: z.array(z.string().min(1).max(300)).max(32),
@@ -1899,6 +1900,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     ASTRA_HIGH_UNAVAILABLE: { suggestion: '刷新授权账号模型列表，确认 Astra high 可用后继续。', retryable: false },
     MINIMAX_H3_REFERENCE_BINDING_INVALID: { suggestion: '修正视频节点提示词中的 <Picture N> 标记或直接上游参考图连接，然后从该节点发起一次新运行；原运行快照不会吸收画布修改。', retryable: false },
     MV_REFERENCE_REVIEW_REQUIRED: { suggestion: '先对所引用的生成图片执行实际审片并采纳，或修正引用后重新运行视频节点；直接重试不会改变旧运行中的素材及审片状态。', retryable: false },
+    MV_REFERENCE_REJECTED: { suggestion: '根据用户的否决原因更换参考候选，或由用户重新选择可用素材后发起新运行；无需自动审图。', retryable: false },
     ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
     R2_REQUEST_FAILED: { suggestion: '根据 R2 返回文字检查 Endpoint、Bucket、对象权限、凭据和后端网络。', retryable: true },
     SKILL_GIT_INSTALL_FAILED: { suggestion: '根据错误文字检查 Git 地址、仓库权限、DNS、代理和后端网络。', retryable: true },

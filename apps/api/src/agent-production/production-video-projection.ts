@@ -43,6 +43,8 @@ export function projectProductionVideoSlots(input: {
     }
     if (!id) throw new DomainError('PRODUCTION_ID_ALLOCATION_FAILED', `无法为 ${slot.shotId} 分配稳定视频节点`, 422);
     const durationMs = slot.range.endMs - slot.range.startMs;
+    const mode = slot.mv?.mode ?? shot?.content.mv?.mode;
+    const storyTime = slot.mv?.storyTime ?? shot?.content.mv?.storyTime;
     const next = canvasNodeSchema.parse({
       ...existing, id, stableKey, name: existing?.name ?? `镜头 ${String(index + 1).padStart(2, '0')} · 视频`, nameMode: existing?.nameMode ?? 'manual',
       type: 'generate.video', position: existing?.position ?? { x: 1360, y: 80 + index * 420 }, disabled: true,
@@ -50,13 +52,14 @@ export function projectProductionVideoSlots(input: {
         prompt: '', provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5', resolution: '768p', aspectRatio: '16:9',
         durationSeconds: Math.min(15, Math.ceil((shot?.content.generationDurationMs ?? durationMs) / 1000)), generationCount: 1,
         productionRole: 'shot.video',
+        productionPlanning: { shotId: slot.shotId, ...(mode ? { mode } : {}), ...(storyTime ? { storyTime } : {}) },
         productionReadiness: { status: shot ? 'AWAITING_PROMPT' : 'PLANNED', missing: shot ? ['视频提示词待编译'] : ['摄影方案', '视频提示词'] },
         editMapping: { timelineStartMs: slot.range.startMs, timelineEndMs: slot.range.endMs,
           sourceStartMs: shot?.content.sourceRange.startMs ?? 0, sourceEndMs: shot?.content.sourceRange.endMs ?? durationMs },
-        mv: shot?.content.mv ?? { takeId: slot.shotId, event: slot.entryReason },
+        ...(shot?.content.mv ? { mv: shot.content.mv } : {}),
       },
       productionContext: { purpose: shot?.content.narrativePurpose ?? slot.entryReason, characterIds: shot?.content.characterIds ?? [] },
-      productionSource: { planId: input.plan.id, planHash: input.plan.planHash, compilerVersion: 'production-video-projection.v1',
+      productionSource: { planId: input.plan.id, planHash: input.plan.planHash, compilerVersion: 'production-video-projection.v2',
         artifactRefs: [{ artifactId: input.edit.id, contentHash: input.edit.contentHash }, ...(shot ? [{ artifactId: shot.id, contentHash: shot.contentHash }] : [])] },
     });
     if (existingIndex >= 0) nodes[existingIndex] = next;

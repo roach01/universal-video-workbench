@@ -5,9 +5,9 @@ import { toCanvasGraph, toWorkflowNode } from '../components/WorkflowCanvas';
 
 const evidence = [
   { id: 'edit', kind: 'EDIT_PLAN', artifactVersion: 3, status: 'ACCEPTED', content: { totalDurationMs: 6000, rhythmNotes: '不应泄漏的剧本细节', shots: ['S001', 'S002', 'S003'].map((shotId, i) => ({ shotId, range: { startMs: i * 2000, endMs: (i + 1) * 2000 }, entryReason: `切入${shotId}` })) } },
-  { id: 'old', kind: 'SHOT_PLAN', artifactVersion: 1, status: 'INVALIDATED', content: { shotId: 'S001', generationDurationMs: 5000, narrativePurpose: '旧版本' } },
-  { id: 'latest', kind: 'SHOT_PLAN', artifactVersion: 2, status: 'INVALIDATED', content: { shotId: 'S001', generationDurationMs: 5000, narrativePurpose: '保留分镜全文' } },
-  { id: 'current', kind: 'SHOT_PLAN', artifactVersion: 2, status: 'ACCEPTED', content: { shotId: 'S002', generationDurationMs: 6000, narrativePurpose: '当前分镜' } },
+  { id: 'old', kind: 'SHOT_PLAN', artifactVersion: 1, status: 'INVALIDATED', content: { shotId: 'S001', editRange: { startMs: 0, endMs: 2000 }, generationDurationMs: 5000, narrativePurpose: '旧版本' } },
+  { id: 'latest', kind: 'SHOT_PLAN', artifactVersion: 2, status: 'INVALIDATED', content: { shotId: 'S001', editRange: { startMs: 0, endMs: 2000 }, generationDurationMs: 5000, narrativePurpose: '保留分镜全文' } },
+  { id: 'current', kind: 'SHOT_PLAN', artifactVersion: 2, status: 'ACCEPTED', content: { shotId: 'S002', editRange: { startMs: 2000, endMs: 4000 }, generationDurationMs: 6000, narrativePurpose: '当前分镜' } },
 ] as unknown as ProductionArtifactV1[];
 
 it('keeps the script beside the canvas start as more video rows arrive', () => {

@@ -41,6 +41,18 @@ describe('CanvasService', () => {
     expect(result.graph.edges).toEqual(original.edges);
     expect(transaction.agentProjectLock.findUnique).not.toHaveBeenCalled();
     expect(transaction.asset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: 'user', kind: 'IMAGE', sourceNodeRun: { nodeId: 'anchor', run: { canvasId: 'canvas', projectId: 'project', userId: 'user' } } }) }));
+    expect(transaction.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'MV_USER_REVIEW', data: expect.objectContaining({
+      nodeId: 'anchor', assetId: 'new', status: 'accepted', graphHash: result.graph.nodes[0]!.mediaReview!.graphHash, reviewedAt: result.graph.nodes[0]!.mediaReview!.reviewedAt,
+    }) }) });
+  });
+
+  it('records exact rejection provenance without changing the selected candidate', async () => {
+    const { service, transaction } = reviewFixture();
+    const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'rejected', note: 'wrong identity' });
+    expect(result.graph.nodes[0]).toMatchObject({ selectedOutputAssetId: 'old', mediaReview: { assetId: 'new', status: 'rejected' } });
+    expect(transaction.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'MV_USER_REVIEW', data: expect.objectContaining({
+      nodeId: 'anchor', assetId: 'new', status: 'rejected', graphHash: result.graph.nodes[0]!.mediaReview!.graphHash, reviewedAt: result.graph.nodes[0]!.mediaReview!.reviewedAt,
+    }) }) });
   });
 
   it('rejects stale canvas revisions and foreign candidates without writing', async () => {

@@ -198,7 +198,10 @@ export class CanvasService {
       await transaction.assetReference.deleteMany({ where: { canvasId, nodeId: node.id } });
       const references = this.assetReferences(graph).filter(reference => reference.nodeId === node.id);
       if (references.length) await transaction.assetReference.createMany({ data: references.map(reference => ({ ...reference, canvasId })) });
-      await transaction.auditLog.create({ data: { userId, action: 'MV_USER_REVIEW', entityType: 'Canvas', entityId: canvasId, data: input } });
+      await transaction.auditLog.create({ data: { userId, action: 'MV_USER_REVIEW', entityType: 'Canvas', entityId: canvasId, data: {
+        ...input, graphHash: mvReviewHash(graph, node.id, canvas.project.productionContext, canvas.productionContext),
+        ...(node.mediaReview?.reviewedAt ? { reviewedAt: node.mediaReview.reviewedAt } : {}),
+      } } });
       return this.toDto(await transaction.canvas.findUniqueOrThrow({ where: { id: canvasId } }));
     });
   }

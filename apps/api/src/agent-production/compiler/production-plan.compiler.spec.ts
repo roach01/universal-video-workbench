@@ -111,6 +111,8 @@ describe('MV identity references and visible edit slots', () => {
     expect(first.nodes.filter(n => n.type === 'generate.video')).toHaveLength(2);
     expect(first.nodes.filter(n => n.type === 'generate.video').every(n => n.disabled && n.config.prompt === '' && n.config.productionReadiness?.status === 'PLANNED')).toBe(true);
     const firstNode = first.nodes.find(n => n.name === '镜头 01 · 视频')!;
+    expect(firstNode).toMatchObject({ config: { productionPlanning: { shotId: edit.content.shots[0]!.shotId } } });
+    if (firstNode.type === 'generate.video') expect(firstNode.config.mv).toBeUndefined();
     firstNode.position = { x: 10, y: 20 };
     const photographed = projectProductionVideoSlots({ graph: first, plan: source.plan, edit, shots: source.artifacts.filter((a): a is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => a.kind === 'SHOT_PLAN') });
     expect(photographed.nodes.find(n => n.id === firstNode.id)).toMatchObject({ position: { x: 10, y: 20 }, disabled: true, config: { productionReadiness: { status: 'AWAITING_PROMPT' } } });
@@ -118,6 +120,23 @@ describe('MV identity references and visible edit slots', () => {
     const retained = projectProductionVideoSlots({ graph: first, plan: source.plan, edit });
     expect(retained.nodes.find(n => n.id === firstNode.id)).toEqual(firstNode);
     expect(source.graph.nodes).toHaveLength(0);
+  });
+
+  it('projects structured edit classification before photography without guessing from narrative prose', () => {
+    const { compiled: _compiled, ...source } = pilotFixture();
+    const edit = source.artifacts.find(a => a.kind === 'EDIT_PLAN')!;
+    if (edit.kind !== 'EDIT_PLAN') throw new Error('fixture');
+    edit.content.shots[0]!.mv = { mode: 'performance', storyTime: '十一年前' };
+    edit.content.shots[1]!.entryReason = 'performance in the past';
+    const nodes = projectProductionVideoSlots({ graph: source.graph, plan: source.plan, edit }).nodes;
+    expect(nodes.find(node => node.name === '镜头 01 · 视频')).toMatchObject({ config: {
+      productionPlanning: { shotId: edit.content.shots[0]!.shotId, mode: 'performance', storyTime: '十一年前' },
+    } });
+    const unknown = nodes.find(node => node.name === '镜头 02 · 视频')!;
+    if (unknown.type !== 'generate.video') throw new Error('fixture');
+    expect(unknown.config.productionPlanning?.mode).toBeUndefined();
+    expect(unknown.config.productionPlanning?.storyTime).toBeUndefined();
+    expect(unknown.config.mv).toBeUndefined();
   });
 
   it('fills a projected slot with its stable ID while keeping the remaining movie visible', () => {
