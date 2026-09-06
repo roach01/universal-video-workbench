@@ -212,12 +212,12 @@ export class ProductionOrchestrationService {
     };
     const existing = await this.plans.getLatestPlan(input.userId, input.sessionId);
     if (existing && !input.invalidateExistingArtifacts) {
-      const explicitDuration = this.classifier.explicitTargetDurationMs(existing.request.originalPrompt);
-      if (explicitDuration !== null && explicitDuration !== existing.request.targetDurationMs) {
+      const parsedDuration = this.classifier.targetDurationMs(existing.request.originalPrompt);
+      if (parsedDuration !== existing.request.targetDurationMs) {
         // Repair old parser metadata from the original instruction. Preserve the
         // actual creative work and its reviews; this is not a new creative brief.
         return this.plans.createPlanRevision(input.userId, input.sessionId, {
-          state: 'ANALYZING', request: { ...existing.request, targetDurationMs: explicitDuration },
+          state: 'ANALYZING', request: { ...existing.request, targetDurationMs: parsedDuration },
           baseline, routing: existing.routing, artifacts: existing.artifacts,
           approvalIds: existing.approvalIds, reviewIds: existing.reviewIds,
           issueDispositions: existing.issueDispositions,

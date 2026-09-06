@@ -52,4 +52,20 @@ describe('ProductionIntentClassifier', () => {
     expect(classifier.targetDurationMs('此前实测217574ms，请核实母版。已实测217574ms母版、每个生成及成片视频段至少5秒。')).toBe(217_574);
     expect(classifier.explicitTargetDurationMs('母版、每个生成及成片视频段至少5秒')).toBeNull();
   });
+  it.each([
+    '重新制作《十一年》MV，视频用MiniMax H3 768p，每段至少5秒',
+    '制作整曲 MV，每个编辑槽位和独立生成至少5秒',
+    '每段5秒，跟着原曲走',
+    '一段视频最低5秒',
+    '视频5秒起步',
+    'Full-song MV. Each clip is 5 seconds',
+    'Make the MV with 5 seconds per clip',
+    'Every video segment needs at least 5 seconds',
+  ])('does not turn a clip constraint into the total duration: %s', prompt => {
+    expect(classifier.targetDurationMs(prompt)).toBeNull();
+  });
+  it('keeps a separate whole-film duration after ignoring per-clip instructions', () => {
+    expect(classifier.targetDurationMs('每段至少5秒，制作一个90秒的MV')).toBe(90_000);
+    expect(classifier.targetDurationMs('每段5秒，总时长217.574秒')).toBe(217_574);
+  });
 });

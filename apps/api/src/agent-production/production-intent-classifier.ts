@@ -153,10 +153,19 @@ export class ProductionIntentClassifier {
     if (explicit !== null) return explicit;
     // A provider range describes an individual clip, not the duration of the film.
     const normalized = prompt.normalize('NFKC').replace(/\d+(?:\.\d+)?\s*[–—~～至到-]\s*\d+(?:\.\d+)?\s*(?:秒|seconds?|s\b)/giu, '');
-    const minuteMatch = normalized.match(/(?:约|大约|总共|总时长)?\s*(\d+(?:\.\d+)?)\s*(?:分钟|分|min(?:ute)?s?)/iu);
-    if (minuteMatch) return Math.round(Number(minuteMatch[1]) * 60_000);
-    const secondMatch = normalized.match(/(?:约|大约|总共|总时长)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s(?:ec(?:ond)?)?s?\b)/iu);
-    return secondMatch ? Math.round(Number(secondMatch[1]) * 1_000) : null;
+    for (const match of normalized.matchAll(/(\d+(?:\.\d+)?)\s*(分钟|分|min(?:ute)?s?\b|秒|s(?:ec(?:ond)?)?s?\b)/giu)) {
+      const before = normalized.slice(0, match.index).split(/[，,。；;！!？?\n]/u).at(-1) ?? '';
+      const after = normalized.slice(match.index + match[0].length).split(/[，,。；;！!？?\n]/u)[0] ?? '';
+      // Per-shot/provider limits are not an exact whole-film target. In
+      // particular, "每段至少5秒" must not constrain a full-song MV to 5s.
+      const clipScope = /(?:每|各|单)(?:个|条|一)?[^，,。；;！!？?\n]{0,30}(?:段|镜|片|槽位|视频|生成)|(?:每段|单段)|\b(?:each|every|per|individual)\s+(?:(?:generated|video|edit)\s+)?(?:clip|shot|segment|slot)\b/iu;
+      const lowerOrUpperBound = /(?:至少|最低|最少|最多|最长|最短|不低于|不短于|不少于|不超过|上限|下限|\b(?:at\s+least|at\s+most|minimum|maximum|min|max)\b)\s*$/iu;
+      if (clipScope.test(before) || lowerOrUpperBound.test(before)
+        || /^\s*(?:\/\s*|(?:long\s+)?(?:per|for\s+each)\s+)(?:clip|shot|segment|slot)\b/iu.test(after)
+        || /^\s*(?:每段|每镜|起(?:步)?(?:[，,。；;！!？?\n]|$)|以上|以下)/u.test(after)) continue;
+      return Math.round(Number(match[1]) * (/^(?:分钟|分|min)/iu.test(match[2]!) ? 60_000 : 1_000));
+    }
+    return null;
   }
 
   explicitTargetDurationMs(prompt: string): number | null {

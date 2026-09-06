@@ -60,16 +60,19 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     plans.listArtifacts.mockResolvedValue([{ ...artifact, status: 'DRAFT' }]);
     await expect(service.storyApprovalProposal('owner', 'session', artifact.id)).rejects.toMatchObject({ code: 'PRODUCTION_STORY_ARTIFACT_REQUIRED' });
   });
-  it('repairs an old clip-range duration interpretation while retaining creative artifacts and reviews', async () => {
-    const oldPlan = { request: { originalPrompt: '制作完整 MV，母版实测217574ms，每段5–15秒', targetDurationMs: 15000 }, routing: { profile: 'MULTI_SHOT' }, artifacts: { storyId: 'story', editPlanId: 'edit' }, approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [] };
+  it.each([
+    ['制作完整 MV，母版实测217574ms，每段5–15秒', 217574],
+    ['重新制作《十一年》MV，每段至少5秒，跟着原曲走', null],
+  ])('repairs duration metadata without losing creative artifacts or reviews: %s', async (originalPrompt, repairedDuration) => {
+    const oldPlan = { request: { originalPrompt, targetDurationMs: 5000 as number | null }, routing: { profile: 'MULTI_SHOT' }, artifacts: { storyId: 'story', editPlanId: 'edit' }, approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [] };
     const plans = { getLatestPlan: vi.fn().mockResolvedValue(oldPlan), createPlanRevision: vi.fn().mockResolvedValue({ id: 'repaired' }), invalidateActiveArtifacts: vi.fn() };
     const service = new ProductionOrchestrationService({ getFeatureFlags: () => ({ agentProductionPlanV1: 'on' }) } as never, plans as never, new ProductionIntentClassifier(), new ProductionRoleProfileRegistry(), new ProductionCapabilityRegistry());
     const input = { userId: 'u', sessionId: 's', prompt: oldPlan.request.originalPrompt, workflowKind: 'music-video' as const, referencedNodeIds: [], canvasRevision: 1, settingsRevision: 1, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
     await expect(service.begin(input)).resolves.toEqual({ id: 'repaired' });
-    expect(plans.createPlanRevision).toHaveBeenCalledWith('u', 's', expect.objectContaining({ request: { ...oldPlan.request, targetDurationMs: 217574 }, artifacts: oldPlan.artifacts, reviewIds: oldPlan.reviewIds }));
+    expect(plans.createPlanRevision).toHaveBeenCalledWith('u', 's', expect.objectContaining({ request: { ...oldPlan.request, targetDurationMs: repairedDuration }, artifacts: oldPlan.artifacts, approvalIds: oldPlan.approvalIds, reviewIds: oldPlan.reviewIds }));
     expect(plans.invalidateActiveArtifacts).not.toHaveBeenCalled();
     plans.createPlanRevision.mockClear();
-    plans.getLatestPlan.mockResolvedValue({ ...oldPlan, request: { ...oldPlan.request, targetDurationMs: 217574 } });
+    plans.getLatestPlan.mockResolvedValue({ ...oldPlan, request: { ...oldPlan.request, targetDurationMs: repairedDuration } });
     await service.begin(input);
     expect(plans.createPlanRevision).not.toHaveBeenCalled();
   });
