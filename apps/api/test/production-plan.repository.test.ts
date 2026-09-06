@@ -60,6 +60,31 @@ function transactionHarness(overrides: Record<string, unknown> = {}) {
 }
 
 describe('ProductionPlanRepository', () => {
+  it.each(['shared-scene', 'shot-keyframe', 'referenced-shot'] as const)('records actual image dependencies without coupling shared scenes to shot batches: %s', async mode => {
+    const content: ImagePromptPackageV1 = {
+      schemaVersion: 'prompt-package.image.v1', mediaType: 'IMAGE', shotId: mode === 'shot-keyframe' ? 'S06' : null,
+      nodeStableKey: mode === 'shot-keyframe' ? 'shot:S06:keyframe' : 'asset:location:future',
+      providerConfigId: 'image-provider', modelId: 'gpt-image-2', purpose: '未来场景', scene: '工作室', subjects: '无人空场', details: '旧门框',
+      composition: '横向全景', camera: '平视', lighting: '日光', color: '暖色', constraints: ['无人'], size: '16:9', resolution: '2k', generationCount: 1, authoredPrompt: '同一工作室。',
+      references: [{ sourceKind: 'CANVAS_NODE', sourceId: mode === 'referenced-shot' ? 'shot:S06:video' : 'asset:location:past', role: 'scene', continuityKey: 'room', description: '来源空间' }],
+    };
+    const inputRecords = [
+      { id: 'bible', kind: 'ASSET_BIBLE', status: 'ACCEPTED', contentHash: sha('a'), content: {}, basedOn: [] },
+      { id: 'shot', kind: 'SHOT_PLAN', status: 'ACCEPTED', contentHash: sha('b'), content: { shotId: 'S06' }, basedOn: [] },
+      { id: 'scene', kind: 'PROMPT_PACKAGE', status: 'ACCEPTED', contentHash: sha('c'), content: { ...content, nodeStableKey: 'asset:location:past' }, basedOn: [] },
+    ];
+    const assignment = { id: 'assignment-1', planId: 'plan-1', role: 'PROMPT_AUTHOR', outputKind: 'PROMPT_PACKAGE', status: 'RUNNING', childThreadId: 'author', inputArtifactIds: inputRecords.map(record => record.id) };
+    const transaction = transactionHarness();
+    transaction.agentRoleAssignment.findFirst.mockResolvedValue(assignment);
+    transaction.agentRoleAssignment.update.mockResolvedValue({ ...assignment, status: 'SUCCEEDED' });
+    transaction.agentArtifact.findMany.mockImplementation(({ where }) => Promise.resolve(where.id?.in ? inputRecords.filter(record => where.id.in.includes(record.id)) : []));
+    transaction.agentArtifact.findFirst.mockResolvedValue(null);
+    transaction.agentArtifact.create.mockImplementation(({ data }) => Promise.resolve({ ...data, createdAt: now, acceptedAt: null, invalidatedAt: null, invalidationReason: null }));
+    const repository = new ProductionPlanRepository({ $transaction: vi.fn(callback => callback(transaction)) } as never);
+    const saved = await repository.ingestAssignmentOutput('user-1', 'session-1', 'assignment-1', 'author', { artifacts: [{ content }] });
+    expect(saved.artifacts[0]!.basedOn.map(reference => reference.artifactId)).toEqual(mode === 'shared-scene' ? ['bible', 'scene'] : ['bible', 'shot', 'scene']);
+  });
+
   it.each([false, true])('keeps image context peers out of dependencies unless a live node is referenced (live=%s)', async live => {
     const image = (key: string): ImagePromptPackageV1 => ({
       schemaVersion: 'prompt-package.image.v1', mediaType: 'IMAGE', shotId: null, nodeStableKey: key,

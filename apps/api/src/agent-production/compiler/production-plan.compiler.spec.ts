@@ -334,6 +334,37 @@ describe('reviewed pilot compilation', () => {
     expect(revised.graph.nodes.find(n => n.id === existing.id)?.selectedOutputAssetId).not.toBe('paid-user-selected-image');
   });
 
+  it('resolves a previous semantic anchor in a new reference-only batch without rewriting its paid branch', () => {
+    const source = { ...fixture(), capabilities: new ProductionCapabilityRegistry().list() };
+    const compiler = new ProductionPlanCompiler();
+    const original = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'IMAGE')!;
+    if (original.kind !== 'PROMPT_PACKAGE' || original.content.mediaType !== 'IMAGE') throw new Error('image fixture');
+    original.content.shotId = null;
+    original.content.nodeStableKey = 'asset:location:loc-key';
+    original.contentHash = hashProductionValue(original.content);
+    source.plan.artifacts.promptPackageIds = [original.id];
+    const baseline = compiler.compile({ ...source, referenceOnly: true, pilotShotIds: ['shot-1'] }).graph;
+    const oldLocation = baseline.nodes.find(node => node.type === 'generate.image' && node.config.continuityKey === 'loc-key')!;
+    oldLocation.selectedOutputAssetId = 'paid-location';
+    const prompt = structuredClone(original);
+    prompt.id = 'next-batch-image';
+    if (prompt.content.mediaType !== 'IMAGE') throw new Error('image fixture');
+    prompt.content.shotId = null;
+    prompt.content.nodeStableKey = 'asset:character:char-key';
+    prompt.content.references = [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:loc-key', role: 'scene', continuityKey: 'loc-key', description: '沿用已有场景' }];
+    prompt.contentHash = hashProductionValue(prompt.content);
+    source.artifacts.push(prompt);
+    source.plan.artifacts.promptPackageIds = [prompt.id];
+    const compiled = compiler.compile({ ...source, graph: baseline, referenceOnly: true, pilotShotIds: ['shot-1'] });
+    const image = compiled.graph.nodes.find(node => node.type === 'generate.image' && node.config.continuityKey === 'char-key')!;
+    expect(compiled.graph.edges.some(edge => edge.source === oldLocation.id && edge.target === image.id)).toBe(true);
+    expect(compiled.graph.nodes.find(node => node.id === oldLocation.id)).toEqual(oldLocation);
+    expect(compiled.mutation.operations.some(op => op.type === 'node.update' && op.node.id === oldLocation.id)).toBe(false);
+    expect(compiled.mutation.summary.deleteNodes).toBe(0);
+    prompt.content.references[0]!.sourceId = 'asset:location:missing';
+    expect(() => compiler.compile({ ...source, graph: baseline, referenceOnly: true, pilotShotIds: ['shot-1'] })).toThrow('无法解析引用');
+  });
+
   it('compiles reviewed reference images before video authoring while preserving existing videos', () => {
     const { compiled: _oldCompiled, ...source } = pilotFixture();
     const prompt = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'IMAGE')!;

@@ -372,9 +372,21 @@ export class ProductionPlanRepository {
           const assetOnlyImage = assignment.outputKind === 'PROMPT_PACKAGE'
             && 'mediaType' in content && content.mediaType === 'IMAGE'
             && content.references.every(reference => reference.sourceKind === 'ASSET');
-          const outputBasedOn = assetOnlyImage
-            ? basedOn.filter(reference => inputRecords.find(record => record.id === reference.artifactId)!.kind !== 'PROMPT_PACKAGE')
-            : basedOn;
+          const sharedImage = assignment.outputKind === 'PROMPT_PACKAGE'
+            && 'mediaType' in content && content.mediaType === 'IMAGE' && content.shotId === null;
+          const outputBasedOn = basedOn.filter(reference => {
+            const record = inputRecords.find(record => record.id === reference.artifactId)!;
+            if (assetOnlyImage && record.kind === 'PROMPT_PACKAGE') return false;
+            // Shot drafts help select a shared scene/costume/prop, but do not
+            // define that asset. Keep actual shot references and keyframe
+            // dependencies; unrelated shot revisions must not invalidate it.
+            if (sharedImage && record.kind === 'SHOT_PLAN') {
+              const shotId = (record.content as { shotId?: string }).shotId;
+              return content.references.some(source => source.sourceKind === 'ARTIFACT' && source.sourceId === record.id
+                || source.sourceKind === 'CANVAS_NODE' && Boolean(shotId) && source.sourceId.startsWith(`shot:${shotId}:`));
+            }
+            return true;
+          });
           const record = await this.createArtifactRecord(transaction, {
             sessionId,
             originPlanId: assignment.planId,

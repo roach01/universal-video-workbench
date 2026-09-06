@@ -314,7 +314,9 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
   const legacyReferenceRoles = (node.data.config.referenceRoles ?? {}) as Record<string, PromptReferenceRole>;
-  const referenceKind = (item: WorkflowNode) => item.data.previewAsset?.kind ?? item.data.output?.kind;
+  const referenceKind = (item: WorkflowNode) => item.data.nodeType === 'asset.reference' && item.data.config.videoFrame ? 'image'
+    : item.data.previewAsset?.kind ?? item.data.output?.kind
+      ?? (item.data.nodeType === 'generate.image' ? 'image' : item.data.nodeType === 'generate.video' ? 'video' : undefined);
   const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
   const selectedReferenceRole = (item: WorkflowNode) => {
     const role = referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item);

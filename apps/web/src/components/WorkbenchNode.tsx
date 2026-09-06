@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
+import { autoDlVideoDimensions, renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
 import { CircleAlert, Film, Image as ImageIcon, LoaderCircle, Play, Type } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import { generatedNodeSize } from '../lib/canvas-layout';
@@ -16,7 +16,11 @@ const plainText = (value: unknown) => typeof value === 'string' ? value.trim() :
 function videoResolutionLabel(config: Record<string, unknown>): string {
   const aspectRatio = videoAspectRatioSchema.safeParse(config.aspectRatio);
   const resolution = videoResolutionSchema.safeParse(config.resolution);
-  const dimensions = videoDimensions(aspectRatio.success ? aspectRatio.data : '16:9', resolution.success ? resolution.data : '480p');
+  const size = resolution.success ? resolution.data : '480p';
+  const aspect = aspectRatio.success ? aspectRatio.data : '16:9';
+  const dimensions = config.provider === 'autodl' && size !== '720p'
+    ? autoDlVideoDimensions(['16:9', '9:16', '1:1'].includes(aspect) ? aspect : '16:9', size)
+    : videoDimensions(aspect, size);
   return `${dimensions.width} × ${dimensions.height}`;
 }
 function videoProviderLabel(config: Record<string, unknown>): string {
@@ -151,7 +155,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const requestedDraws = runtime?.mediaProgress?.requested ?? configuredDraws;
   const completedDraws = Math.min(requestedDraws, runtime?.mediaProgress?.completed ?? mediaArtifacts.length);
   const mediaProgressLabel = `${completedDraws} / ${requestedDraws}`;
-  const placeholderMeta = data.nodeType === 'generate.video'
+  const placeholderMeta = extractedFrame ? '从来源视频提取 · 不调用生图'
+    : data.nodeType === 'generate.video'
     ? `${videoResolutionLabel(data.config)} · ${String(data.config.durationSeconds ?? 5)}s · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
   const runControl = runnable && <AppTooltip content={data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点'}><button

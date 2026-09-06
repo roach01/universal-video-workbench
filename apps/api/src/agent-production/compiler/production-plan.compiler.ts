@@ -32,7 +32,7 @@ import {
 import { hashProductionValue } from '../production-hash.js';
 import { serializeImagePrompt } from '../image-prompt.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v14';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v15';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -565,6 +565,9 @@ export class ProductionPlanCompiler {
       let nodeId = externalSourceIds.get(`${reference.sourceKind}:${reference.sourceId}`);
       if (!nodeId && reference.sourceKind === 'CANVAS_NODE') {
         nodeId = semanticNodeIds.get(reference.sourceId) ?? stableKeyMap[reference.sourceId];
+        // Reference-only batches omit older image drafts. Their semantic anchor
+        // names still identify real baseline nodes that must be reused intact.
+        if (!nodeId && reference.sourceId.startsWith('asset:')) nodeId = existingByStableKey.get(managedStableKey('anchor', reference.sourceId))?.id;
         const shotVideo = /^shot:(.+):video$/u.exec(reference.sourceId);
         if (!nodeId && shotVideo) nodeId = existingByStableKey.get(managedStableKey('shot-video', shotVideo[1]!))?.id;
       }
