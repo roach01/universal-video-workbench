@@ -25,6 +25,7 @@ describe('MV final input invariants', () => {
     const input = { imageCount: 1, audioCount: 1, durationSeconds: 5, performance: true };
     expect(auditH3Prompt(compiled, input).passed).toBe(true);
     expect(auditH3Prompt(compiled, { ...input, performanceMode: 'lip-sync' }).passed).toBe(true);
+    expect(auditH3Prompt(serializeH3Sections({ ...sections, detailed_description: '[Shot 1] <Subject 1> mouths only the existing vocal content of <Audio 1> at its actual timing, without producing a new sung voice.' }), input).passed).toBe(true);
     expect(auditH3Prompt(compiled, { ...input, performanceMode: 'generated-vocal' }).errors.join(' ')).toContain('原语言歌词');
     expect(auditH3Prompt(compiled, { ...input, audioCount: 0 }).passed).toBe(false);
     for (const description of [

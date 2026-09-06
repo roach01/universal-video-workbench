@@ -121,8 +121,8 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
         // speaker IDs, invented lyric transcripts, or copied generated audio.
         const instructions = sections.detailed_description.split(/(?<=[.!?。！？])\s*/u);
         const syncInstruction = instructions.find(line => /<Subject \d+>/.test(line) && /<Audio \d+>/.test(line)
-          && /lip[ -]?sync|(?:mouth|lips|lip movements)[^.!?\n]{0,100}(?:sync|match|follow)|(?:sync|match)[^.!?\n]{0,100}(?:mouth|lips)|对(?:嘴|口)型|口型同步/iu.test(line)
-          && !/(?:\b(?:do not|does not|don't|never|no|without|not yet|not)\b|不能|不要|暂不)[^.!?\n]{0,45}(?:lip[ -]?sync|sync|match|对(?:嘴|口)型|口型同步)/iu.test(line));
+          && /lip[ -]?sync|(?:mouth|lips|lip movements)[^.!?\n]{0,100}(?:sync|match|follow)|(?:sync|match)[^.!?\n]{0,100}(?:mouth|lips)|\bmouths?\b[^.!?\n]{0,180}\b(?:timing|rhythm)\b|对(?:嘴|口)型|口型同步/iu.test(line)
+          && !/(?:\b(?:do not|does not|don't|never|no|without|not yet|not)\b|不能|不要|暂不)[^.!?\n]{0,45}(?:lip[ -]?sync|\bmouths?\b|sync|match|对(?:嘴|口)型|口型同步)/iu.test(line));
         if (!syncInstruction) errors.push('对口型正文须明确人物跟随原曲音频同步嘴部动作（Subject 与 Audio 引用）');
       }
     }
