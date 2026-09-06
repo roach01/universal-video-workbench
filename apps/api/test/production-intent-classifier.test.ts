@@ -22,6 +22,13 @@ describe('ProductionIntentClassifier', () => {
     ['检查已经生成的成片视频是否有连续性问题', 'general', [], 'MEDIA_REVIEW'],
     ['由主导演和专业智能体完整制作并交付《十一年》MV，包括剧本、分镜、生成视频、实际审片和最终原曲合成。不要把文字评审当作实际质量通过。', 'music-video', [], 'MULTI_SHOT'],
     ['检查已经完整制作的成片视频是否有连续性问题', 'general', [], 'MEDIA_REVIEW'],
+    ['程序更新好了，继续制作。人物只跟原曲对嘴型，成片保留原曲；请检查并解除旧稿里等待程序修复的暂停，先把剩余规划和节点补齐。', 'music-video', [], 'MULTI_SHOT'],
+    ['继续制作MV，成片用原曲。检查旧稿并补齐节点。', 'music-video', [], 'MULTI_SHOT'],
+    ['继续制作MV，检查旧稿；成片用原曲。', 'music-video', [], 'MULTI_SHOT'],
+    ['继续制作MV，检查旧稿，成片用原曲。', 'music-video', [], 'MULTI_SHOT'],
+    ['先不要生成。请检查实际视频的连续性。', 'music-video', [], 'MEDIA_REVIEW'],
+    ['Please review the video for continuity.', 'general', [], 'MEDIA_REVIEW'],
+    ['Prepare the video preview.', 'music-video', [], 'MULTI_SHOT'],
   ] as const)('routes %s to %s', (prompt, workflowKind, referencedNodeIds, expected) => {
     expect(classify(prompt, workflowKind, [...referencedNodeIds]).profile).toBe(expected);
   });

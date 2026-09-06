@@ -57,7 +57,10 @@ export class ProductionIntentClassifier {
   classify(input: ProductionIntentInput): RoleAssignmentPlan {
     const prompt = input.prompt.normalize('NFKC');
     const targetDurationMs = input.targetDurationMs ?? this.targetDurationMs(prompt);
-    const mediaReview = /(?:(?:质检|检查|审片|验片|review).{0,24}(?:成片|生成结果|实际(?:图片|视频)|render|video|image)|(?:成片|生成结果|实际(?:图片|视频)).{0,24}(?:质检|检查|审片|验片|review)|media\s*(?:qc|review))/iu.test(prompt);
+    // Review intent must name media within the same clause. Otherwise an
+    // ordinary continuation such as “成片保留原曲；检查旧稿” becomes MEDIA_QC.
+    const mediaReview = prompt.split(/[，,。；;！？!?\n]/u).some(clause =>
+      /(?:(?:质检|检查|审片|验片|\breview\b).{0,24}(?:成片|生成结果|实际(?:图片|视频)|\b(?:render|video|image)\b)|(?:成片|生成结果|实际(?:图片|视频)).{0,24}(?:质检|检查|审片|验片|\breview\b)|\bmedia\s*(?:qc|review)\b)/iu.test(clause));
     const primaryRequest = prompt.split(/[。\n]/u)[0] ?? prompt;
     const primaryReview = /^(?:请|帮我|麻烦)?(?:质检|检查|审片|验片|审查|review)/iu.test(primaryRequest.trim());
     const fullProduction = !primaryReview && /(?:完整(?:制作|生成|合成)(?!的)|制作并交付).{0,40}(?:MV|音乐视频|视频|短剧|成片)|(?:制作|创作).{0,24}(?:MV|音乐视频|短剧).{0,24}(?:生成|交付|导出)/iu.test(primaryRequest);

@@ -86,6 +86,35 @@ describe('ProductionOrchestrationService collaboration reconciliation', () => {
     await service.reopenCommittedPlan('u', 's', { ...plan, state: 'ANALYZING' } as never, { canvasRevision: 12, settingsRevision: 2, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } });
     expect(createPlanRevision).not.toHaveBeenCalled();
   });
+  it('repairs a persisted false media-review route on resume without rewriting production artifacts', async () => {
+    const originalPrompt = '继续制作《十一年》MV，成片保留原曲；请检查并解除旧稿暂停，补齐剩余节点。';
+    const oldPlan = {
+      request: { originalPrompt, targetDurationMs: null, referencedNodeIds: [], userDirectiveHash: 'legacy' },
+      routing: new ProductionIntentClassifier().classify({ prompt: '检查实际视频', workflowKind: 'music-video', referencedNodeIds: [] }),
+      artifacts: { storyId: 'story', editPlanId: 'edit', promptPackageIds: ['saved-prompt'] },
+      approvalIds: ['approval'], reviewIds: ['review'], issueDispositions: [],
+    };
+    const plans = { getLatestPlan: vi.fn().mockResolvedValue(oldPlan), createPlanRevision: vi.fn().mockResolvedValue({ id: 'repaired' }), invalidateActiveArtifacts: vi.fn() };
+    const classifier = new ProductionIntentClassifier();
+    const service = new ProductionOrchestrationService({ getFeatureFlags: () => ({ agentProductionPlanV1: 'on' }) } as never, plans as never, classifier, new ProductionRoleProfileRegistry(), new ProductionCapabilityRegistry());
+    const input = { userId: 'u', sessionId: 's', prompt: '继续', workflowKind: 'music-video' as const, referencedNodeIds: [], canvasRevision: 14, settingsRevision: 1, graph: { nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } } };
+    await expect(service.begin(input)).resolves.toEqual({ id: 'repaired' });
+    const correctedRouting = classifier.classify({ prompt: originalPrompt, workflowKind: 'music-video', referencedNodeIds: [] });
+    expect(plans.createPlanRevision).toHaveBeenCalledWith('u', 's', expect.objectContaining({
+      request: oldPlan.request, routing: correctedRouting, artifacts: oldPlan.artifacts,
+      approvalIds: oldPlan.approvalIds, reviewIds: oldPlan.reviewIds,
+    }));
+    expect(correctedRouting.profile).toBe('MULTI_SHOT');
+    expect(plans.invalidateActiveArtifacts).not.toHaveBeenCalled();
+    plans.createPlanRevision.mockClear();
+    plans.getLatestPlan.mockResolvedValue({ ...oldPlan, routing: correctedRouting });
+    await service.begin(input);
+    expect(plans.createPlanRevision).not.toHaveBeenCalled();
+    const explicitReview = { ...oldPlan, request: { ...oldPlan.request, originalPrompt: '请检查实际视频的连续性' } };
+    plans.getLatestPlan.mockResolvedValue(explicitReview);
+    await expect(service.begin(input)).resolves.toEqual(explicitReview);
+    expect(plans.createPlanRevision).not.toHaveBeenCalled();
+  });
   it('exposes bounded artifact summaries instead of full specialist payloads', async () => {
     const artifact = {
       id: 'story-1', planId: 'plan-1', sessionId: 'session-1', kind: 'STORY', schemaVersion: 'story-plan.v1',
