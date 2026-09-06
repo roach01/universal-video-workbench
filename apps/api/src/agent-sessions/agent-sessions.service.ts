@@ -93,6 +93,7 @@ function parseAssetSearchInput(raw: unknown): z.infer<typeof assetSearchInputSch
   return assetSearchInputSchema.parse(raw);
 }
 const finishInputSchema = z.object({ summary: z.string().trim().max(2_000).optional() }).strict();
+const canvasFinishDescription = '必须显式调用此工具校验并结束本轮编排，纯文字总结不会结束会话。MV 用户初审模式允许通过现有门禁结束规划交接并等待后台生成/人工审片；approved=true 不等于成片已交付，整片完成仍需通过真实导出校验。';
 const canvasCreateInputSchema = z.object({
   requestId: z.string().min(1).max(128),
   sourceNodeId: z.string().min(1).max(128).optional(),
@@ -923,6 +924,7 @@ export class AgentSessionsService {
           Boolean(control.storyApproved),
           control.approvedStoryProposal,
           control.productionPlanMode === 'on' ? control.productionPlan : undefined,
+          selection.runtimeProfile.type,
         )
         : this.directorPrompt(
           continuation?.message ?? record.prompt,
@@ -951,7 +953,7 @@ export class AgentSessionsService {
         if (control.finishRequested) break;
         this.assertCompleted(turn, 'DIRECTOR_TURN_FAILED');
         completionAttempts += 1;
-        nextMessage = `这是应用的自动续跑提醒，不是新的用户指令，也不代表维护已完成或用户已批准下一步。严格遵守最新用户要求：若用户明确要求暂停、等待部署或等通知，调用 user.ask（Responses 模式用 user_ask）保持等待，不得自行解除暂停。否则继续未完成工作；类型化制片只通过 production.prepareAssignment（Responses 模式用 production_prepare_assignment）调度已路由角色。MV用户初审模式在全片节点与提示词落画布、生成任务已提交后即可结束规划回合，待用户初审；不得声称成片完成。其他模式完整MV仍需原曲合成导出。任务真正完成后调用 ${this.finishToolName(selection.runtimeProfile.type)}。`;
+        nextMessage = `这是应用的自动续跑提醒，不是新的用户指令，也不代表维护已完成或用户已批准下一步。严格遵守最新用户要求：若用户明确要求暂停、等待部署或等通知，调用 user.ask（Responses 模式用 user_ask）保持等待，不得自行解除暂停。否则继续未完成工作；类型化制片只通过 production.prepareAssignment（Responses 模式用 production_prepare_assignment）调度已路由角色。${this.directorCompletionProtocol(selection.runtimeProfile.type, control.workflowKind ?? 'general')}`;
       }
       if (!control.finishRequested) throw new DomainError('DIRECTOR_DID_NOT_FINISH', 'Director 未调用 canvas.finish');
       await this.store.complete(userId, sessionId, lease, [...new Set(control.warnings)]);
@@ -2317,7 +2319,7 @@ export class AgentSessionsService {
   private async finishCanvas(
     binding: AgentToolBinding,
     control: DirectorControl,
-  ): Promise<{ approved: boolean; warnings: string[]; corrections: string[] }> {
+  ): Promise<{ approved: boolean; warnings: string[]; corrections: string[]; delivery?: Awaited<ReturnType<MvToolsService['deliveryStatus']>> }> {
     const validation = await this.validateCanvas(
       binding.userId,
       binding.sessionId,
@@ -2326,24 +2328,26 @@ export class AgentSessionsService {
     if (!validation.valid) {
       return { approved: false, warnings: validation.warnings, corrections: ['先修复画布结构错误'] };
     }
+    let delivery: Awaited<ReturnType<MvToolsService['deliveryStatus']>> | undefined;
+    const warnings = [...validation.warnings];
     if (control.mvDeliveryRequired) {
-      const delivery = await this.mvTools?.deliveryStatus(binding.userId, binding.sessionId);
-      if (delivery?.readyForUserReview && !delivery.complete) control.warnings.push(delivery.message);
-      if (!delivery?.complete && !delivery?.readyForUserReview) return { approved: false, warnings: validation.warnings, corrections: [delivery?.message ?? '完整 MV 尚未合成；请继续生成、审片和 mv_export，不能以画布提交代替成片交付。'] };
+      delivery = await this.mvTools?.deliveryStatus(binding.userId, binding.sessionId);
+      if (delivery?.readyForUserReview && !delivery.complete) warnings.push(delivery.message);
+      if (!delivery?.complete && !delivery?.readyForUserReview) return { approved: false, warnings, corrections: [delivery?.message ?? '完整 MV 尚未合成；请继续生成、审片和 mv_export，不能以画布提交代替成片交付。'], ...(delivery ? { delivery } : {}) };
     }
     if (control.productionPlanMode === 'on' && control.productionPlan?.state === 'COMMITTED') {
       control.finishRequested = true;
-      control.warnings.push(...validation.warnings);
-      return { approved: true, warnings: [...new Set(validation.warnings)], corrections: [] };
+      control.warnings.push(...warnings);
+      return { approved: true, warnings: [...new Set(warnings)], corrections: [], ...(delivery ? { delivery } : {}) };
     }
     const { graph } = await this.store.inspectCanvas(binding.userId, binding.sessionId);
     const workflowCorrections = this.workflowCorrections(graph, control);
     if (workflowCorrections.length) {
-      return { approved: false, warnings: validation.warnings, corrections: workflowCorrections };
+      return { approved: false, warnings, corrections: workflowCorrections, ...(delivery ? { delivery } : {}) };
     }
     control.finishRequested = true;
-    control.warnings.push(...validation.warnings);
-    return { approved: true, warnings: [...new Set(validation.warnings)], corrections: [] };
+    control.warnings.push(...warnings);
+    return { approved: true, warnings: [...new Set(warnings)], corrections: [], ...(delivery ? { delivery } : {}) };
   }
 
   private workflowCorrections(graph: CanvasGraph, control: DirectorControl): string[] {
@@ -3233,7 +3237,7 @@ export class AgentSessionsService {
         ] : []),
         ...(authoritativeCompiler ? [{ type: 'function' as const, name: 'canvas_layout', description: canvasLayoutDescription, inputSchema: this.jsonSchema(canvasLayoutInputSchema) }] : []),
         { type: 'function', name: 'canvas_validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-        { type: 'function', name: 'canvas_finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
+        { type: 'function', name: 'canvas_finish', description: canvasFinishDescription, inputSchema: this.jsonSchema(finishInputSchema) },
         { type: 'function', name: 'assets_inspect', description: '读取素材库真实信息；空画布识图直接传 assetId 和 view=image，不要把素材ID当成canvas.image的nodeId。', inputSchema: this.jsonSchema(assetInspectInputSchema) },
         { type: 'function', name: 'assets_search', description: '按名称与类型搜索用户上传的素材。生成素材不参与搜索；已知生成素材可用 assets_inspect 精确读取。', inputSchema: this.jsonSchema(assetSearchInputSchema) },
         ...(workflowKind === 'music-video' ? [{
@@ -3278,7 +3282,7 @@ export class AgentSessionsService {
           ] : []),
           ...(authoritativeCompiler ? [{ type: 'function' as const, name: 'layout', description: canvasLayoutDescription, inputSchema: this.jsonSchema(canvasLayoutInputSchema) }] : []),
           { type: 'function', name: 'validate', description: '校验画布结构，并返回不阻塞保存的可运行性警告。', inputSchema: this.jsonSchema(emptyToolInputSchema) },
-          { type: 'function', name: 'finish', description: '全部渐进修改完成后校验并结束本轮画布编排。', inputSchema: this.jsonSchema(finishInputSchema) },
+          { type: 'function', name: 'finish', description: canvasFinishDescription, inputSchema: this.jsonSchema(finishInputSchema) },
         ],
       },
       {
@@ -3349,9 +3353,7 @@ export class AgentSessionsService {
         '增量视频批次直接复用已有资产节点；IMAGE仅选择本次需要新增或用户明确要求修订的图片稿，不要为了引用已有图片而重新选择其历史修图方案。AssetBible未变且未选择替换IMAGE时，编译器会保留现有锚点及其结果，不生成回退提示词覆盖它。',
         '若 preview.requiresApproval=true，使用 user.ask 明确展示删除、覆盖或结果失效风险并等待用户批准；不得绕过。纯新增且门禁通过可直接 commit。',
         'commit 必须复用成功预览的 requestId、planId、planHash、compileHash 和 baseRevision；当前 Session 租约由服务端注入。提交本身只编排画布。MV 项目已授权执行额度时，随后可用 mv_generate 生成、mv_run_status 检查；必须人工或实际视觉审片，不能把任务成功直接当作质量通过。',
-        workflowKind === 'music-video'
-          ? `用户要求完整成片时，commit 只是生产开始。用户初审模式先完成全片节点和提示词，再按依赖提交生成；全片规划落画布后可结束导演主线，明确告知后台生成与待用户初审、尚无成片。用户采纳后再mv_export。只有mvReviewMode=agent才要求完成自动审片和导出后调用 ${tool('canvas_finish', 'canvas.finish')}。只有用户仅要求规划或节点时才在 commit 后结束；能力缺失或额度不足须准确说明并保留成果。`
-          : `提交成功后调用 ${tool('canvas_finish', 'canvas.finish')} 完成本轮；失败时保留画布不变并根据稳定错误码修订相应 Artifact。`,
+        this.directorCompletionProtocol(runtimeType, workflowKind),
         '每次调用工具或委派前用 1–3 句简短 Markdown 告诉用户当前目标；只公开可核查结果，不公开隐藏推理、内部完整任务提示词或密钥。',
       ].join('\n');
     }
@@ -3445,7 +3447,7 @@ export class AgentSessionsService {
           comfyUiConfigs: context.comfyUiConfigs.map((config) => ({ id: config.id, name: config.name })),
           autoDl: { enabled: context.autoDl.enabled, models: context.autoDl.models.map((model) => ({ id: model.id })) },
         },
-        instruction: `先按 productionPlan 路由调用专业任务工具；每次调用由应用层启动一个隔离只读专家并只返回经 Schema 校验的 Artifact 或 Review ID，不要再调用原生 spawnAgent。按项目质量模式决定是否需要Review；adoption后，用 ${runtimeType === 'responses' ? 'canvas_commit_production_plan' : 'canvas.commitProductionPlan'} 先 preview、再 commit。不要手写节点、连线、Provider 编号或 H3 绑定。MV默认用户初审：先完成全片节点与提示词，再按依赖后台生成，规划回合可结束供用户初审，不自动审片或重生。只有mvReviewMode=agent才自动审片直至导出；不能把规划完成说成成片完成。`,
+        instruction: `先按 productionPlan 路由调用专业任务工具；每次调用由应用层启动一个隔离只读专家并只返回经 Schema 校验的 Artifact 或 Review ID，不要再调用原生 spawnAgent。按项目质量模式决定是否需要Review；adoption后，用 ${runtimeType === 'responses' ? 'canvas_commit_production_plan' : 'canvas.commitProductionPlan'} 先 preview、再 commit。不要手写节点、连线、Provider 编号或 H3 绑定。${this.directorCompletionProtocol(runtimeType, workflowKind)}`,
       });
     }
     const storyWorkflowPolicy = workflowKind === 'music-video'
@@ -3484,6 +3486,7 @@ export class AgentSessionsService {
     storyApproved: boolean,
     approvedStoryProposal: AgentStoryProposal | undefined,
     productionPlan?: ProductionPlanV1,
+    runtimeType: AgentSelection['runtimeProfile']['type'] = 'chatgpt',
   ): string {
     const productionSkill = this.productionSkillContext(workflowKind, prompt);
     if (productionPlan && productionPlan.routing.profile !== 'DIRECT_EDIT') {
@@ -3502,7 +3505,7 @@ export class AgentSessionsService {
         qualityWorkflow: { mode: context.production.project.context?.mvReviewMode ?? 'manual' },
         productionPlan: this.productionPlanPromptSummary(productionPlan),
         referencedNodes,
-        instruction: '沿用原任务和已授权的制作目标，处理本次补充要求并继续未完成工作。先读取当前计划状态；若要求实质改变制片事实，重新调度受影响角色、Review、adopt、preview 和 commit。不得使用低层画布写入。MV默认用户初审：完成全片节点和提示词后用mv_generate按依赖生成，结束规划回合供用户初审；不主动逐张审片或重生，用户采纳后再mv_export导出。其他任务只编排画布。已完成的原曲核验和未变化产物可以复用，不因续跑而重新执行。',
+        instruction: `沿用原任务和已授权的制作目标，处理本次补充要求并继续未完成工作。先读取当前计划状态；若要求实质改变制片事实，重新调度受影响角色、Review、adopt、preview 和 commit。不得使用低层画布写入。${this.directorCompletionProtocol(runtimeType, workflowKind)}其他任务只编排画布。已完成的原曲核验和未变化产物可以复用，不因续跑而重新执行。`,
       });
     }
     return JSON.stringify({
@@ -3553,6 +3556,13 @@ export class AgentSessionsService {
 
   private finishToolName(runtimeType: AgentSelection['runtimeProfile']['type']): string {
     return runtimeType === 'responses' ? 'canvas_finish' : 'canvas.finish';
+  }
+
+  private directorCompletionProtocol(runtimeType: AgentSelection['runtimeProfile']['type'], workflowKind: CanvasWorkflowKind): string {
+    const finish = this.finishToolName(runtimeType);
+    const protocol = `本轮结束必须显式调用 ${finish}；纯文字总结或说“等待用户初审”不会结束会话。只有工具返回 approved=true 才完成本轮交接；approved=false 时按 corrections 修复，不能跳过门禁。`;
+    if (workflowKind !== 'music-video') return `${protocol}完成本轮请求的画布编排后调用该工具。`;
+    return `${protocol}MV 用户初审模式（mvReviewMode=manual 或未设置）：全片节点与提示词已落画布，并已用 mv_generate 提交本轮获授权且依赖就绪的生成后，即使后台视频仍在生成或用户尚未审片，也应调用 ${finish} 请求结束规划回合，由现有用户初审门禁判断是否可交接。此时须明确“全片规划已交接，等待后台生成与用户初审，尚未交付成片”；不得为等待而空转、重复生成、自动审片或提前 mv_export。用户采纳后再继续 mv_export；只有真实导出校验通过才能声称成片完成。mvReviewMode=agent 且用户要求完整成片时，仍须完成生成、实际审片和 mv_export，再调用 ${finish}。用户仅要求规划或节点时按该范围结束；能力缺失、额度不足或需要用户决定时准确说明并保留成果，用 ${runtimeType === 'responses' ? 'user_ask' : 'user.ask'} 等待所需决定。`;
   }
 
   private productionPlanPromptSummary(plan: ProductionPlanV1) {
