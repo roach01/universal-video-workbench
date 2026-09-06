@@ -1,3 +1,4 @@
+import { productionRunDisabledReason } from '../lib/production-run-readiness';
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type Edge, type NodeTypes, type NodeChange } from '@xyflow/react';
 import type { ProductionScriptSummary } from '@uvb/contracts';
@@ -449,16 +450,18 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       return { ...node, data: { ...node.data, name, nameMode: 'manual' } };
     }));
   }, [setNodes]);
-  const requestNodeRun = useCallback((mode: 'NODE' | 'THROUGH', nodeId: string) => {
+  const requestNodeRun = useCallback((mode: 'NODE' | 'THROUGH', nodeId: string, replaceCurrent = false) => {
     const runtime = runtimeByNodeRef.current.get(nodeId);
     const node = contentNodesRef.current.find((item) => item.id === nodeId);
+    const blockedReason = node ? productionRunDisabledReason(node.data.nodeType, node.data.config) : '';
+    if (blockedReason) { onToast(blockedReason); return; }
     const hasCurrentOutput = (runtime?.status === 'SUCCEEDED' && (runtime.artifacts.length > 0 || runtime.output !== null)) || Boolean(node?.data.resultSnapshot);
-    if (hasCurrentOutput) {
+    if (hasCurrentOutput && !replaceCurrent) {
       setPendingRun({ mode, nodeId, nodeName: node?.data.name ?? '当前节点' });
       return;
     }
     onRunRef.current(mode, nodeId);
-  }, []);
+  }, [onToast]);
   const runThroughNode = useCallback((id: string) => requestNodeRun('THROUGH', id), [requestNodeRun]);
   const renderNodes = useMemo<CanvasFlowNode[]>(() => {
     const result = decorateCanvasNodes(nodes, renderNodeCacheRef.current, {
@@ -921,6 +924,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     setContext(null);
   };
   const contextNode = nodes.find((node) => node.id === context?.nodeId);
+  const contextRunDisabledReason = contextNode && isWorkflowNode(contextNode) ? productionRunDisabledReason(contextNode.data.nodeType, contextNode.data.config) : '';
   const contextEdge = edges.find((edge) => edge.id === context?.edgeId);
   const duplicateNodeRef = useRef(duplicateNode);
   const deleteNodeRef = useRef(deleteNode);
@@ -1026,8 +1030,8 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         <div className="canvas-side-content" hidden={rightTab !== 'agent'}>{agentPanel}</div>
       </aside>
       {scriptOpen && productionSessionId && <ProductionShotLibrary sessionId={productionSessionId} reviewVerdicts={{}} onClose={() => setScriptOpen(false)} />}
-      {!readOnly && context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextEdge ? <><span>连线操作</span><button onClick={() => contextAction('delete-edge')}>删除连线 <kbd>Delete</kbd></button></> : contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button>{contextNode.parentId && <button onClick={() => contextAction('remove-from-group')}>移出分组</button>}<button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
-      {pendingRun && <div className="modal-backdrop" role="presentation"><div className="modal confirm-dialog rerun-confirm" role="dialog" aria-modal="true" aria-labelledby="rerun-confirm-title"><div className="rerun-mark"><RotateCcw size={18} /></div><h2 id="rerun-confirm-title">重新运行“{pendingRun.nodeName}”？</h2><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p><footer><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); onRun(request.mode, request.nodeId); }}>覆盖并运行</button></footer></div></div>}
+      {!readOnly && context && <div className="context-menu" style={{ left: context.x, top: context.y }} onClick={(event) => event.stopPropagation()}>{contextEdge ? <><span>连线操作</span><button onClick={() => contextAction('delete-edge')}>删除连线 <kbd>Delete</kbd></button></> : contextNode && isWorkflowGroup(contextNode) ? <><span>分组操作</span><button onClick={() => { ungroup(contextNode.id); setContext(null); }}>解组 <kbd>⇧⌘G</kbd></button></> : contextNode && isWorkflowNode(contextNode) ? <><span>节点操作</span><button disabled={Boolean(contextRunDisabledReason)} title={contextRunDisabledReason || undefined} onClick={() => contextAction('run')}>运行当前节点 <kbd>⌘↵</kbd></button><button disabled={Boolean(contextRunDisabledReason)} title={contextRunDisabledReason || undefined} onClick={() => contextAction('through')}>运行到此节点 <kbd>⇧⌘↵</kbd></button><hr /><button onClick={() => contextAction('duplicate')}>复制节点 <kbd>⌘D</kbd></button>{contextNode.parentId && <button onClick={() => contextAction('remove-from-group')}>移出分组</button>}<button onClick={() => contextAction('delete')}>删除节点 <kbd>Delete</kbd></button></> : <><span>画布操作</span><button onClick={() => contextAction('add-text')}>添加文本输入</button><button onClick={() => contextAction('add-media')}>添加参考素材</button><hr /><button onClick={autoLayout}>自动整理</button><button onClick={() => contextAction('fit')}>适应画布 <kbd>F</kbd></button></>}</div>}
+      {pendingRun && <div className="modal-backdrop" role="presentation"><div className="modal confirm-dialog rerun-confirm" role="dialog" aria-modal="true" aria-labelledby="rerun-confirm-title"><div className="rerun-mark"><RotateCcw size={18} /></div><h2 id="rerun-confirm-title">重新运行“{pendingRun.nodeName}”？</h2><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p><footer><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); requestNodeRun(request.mode, request.nodeId, true); }}>覆盖并运行</button></footer></div></div>}
       {shortcutsOpen && <div className="modal-backdrop"><div className="modal"><header><div><h2>画布快捷键</h2><p>键盘操作不会改变节点内容。</p></div><button className="icon-button" onClick={() => setShortcutsOpen(false)}>×</button></header><div className="shortcut-grid">{[['运行节点','Ctrl/⌘ Enter'],['运行到此','⇧ Ctrl/⌘ Enter'],['复制','Ctrl/⌘ C'],['粘贴','Ctrl/⌘ V'],['快速创建副本','Ctrl/⌘ D'],['打组','Ctrl/⌘ G'],['解组','⇧ Ctrl/⌘ G'],['选择／平移','V / H'],['适应画布','F'],['指针缩放','滚轮']].map(([label, key]) => <div key={label}><span>{label}</span><kbd>{key}</kbd></div>)}</div></div></div>}
       <AssetPicker key={`${assetPickerOpen}-${selectedId}`} open={assetPickerOpen} assets={assets} folders={assetFolders ?? []} initialIds={(selectedNode?.data.assets || []).slice(0, 1)} onImport={onUpload} onCancel={() => setAssetPickerOpen(false)} onConfirm={chooseAsset} {...(selectedNode?.data.previewAsset ? { allowedKinds: [selectedNode.data.previewAsset.kind] } : {})} />
     </div>

@@ -9,6 +9,23 @@ import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowC
 afterEach(cleanup);
 
 describe('WorkflowCanvas node reference context', () => {
+  it('blocks pending video runs through shortcuts and context menus', async () => {
+    const graph = canvasGraphSchema.parse({ nodes: [{ id: 'planned', name: '待摄影视频', type: 'generate.video', position: { x: 0, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', productionReadiness: { status: 'PLANNED', missing: [] } } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const onRun = vi.fn(), onToast = vi.fn();
+    const { container } = render(<MemoryRouter><ReactFlowProvider><div style={{ width: 1200, height: 800 }}>
+      <WorkflowCanvas assets={[]} initialGraph={graph} onGraphChange={vi.fn()} onRun={onRun} onToast={onToast}
+        onUpload={vi.fn(async () => [])} onRenameAsset={vi.fn(async () => undefined)} />
+    </div></ReactFlowProvider></MemoryRouter>);
+    const card = container.querySelector('.react-flow__node[data-id="planned"]')!;
+    fireEvent.click(card);
+    await waitFor(() => expect(card).toHaveClass('selected'));
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    expect(onRun).not.toHaveBeenCalled();
+    expect(onToast).toHaveBeenCalledWith('待摄影方案，完成后才能生成');
+    fireEvent.contextMenu(card);
+    expect(screen.getByRole('button', { name: /运行当前节点/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /运行到此节点.*⇧/ })).toBeDisabled();
+  });
   it('locates reused identities and era costumes without mutating an Agent-owned canvas', async () => {
     const graph = canvasGraphSchema.parse({ nodes: [
       { id: 'identity', name: '人物身份 · 小伟', type: 'asset.reference', position: { x: 80, y: 80 }, config: { assetIds: ['actor'] }, productionContext: { characterIds: ['xiaowei'] } },

@@ -57,6 +57,17 @@ describe('MV shared-graph workbench', () => {
     expect(props.onToast).toHaveBeenCalledWith(expect.stringContaining('六段 H3'));
     expect(props.onChange).not.toHaveBeenCalled();
   });
+  it.each(['PLANNED', 'AWAITING_PROMPT', 'NEEDS_REPAIR', 'AWAITING_REFERENCE'] as const)('uses the same production run gate in MV mode for %s', (status) => {
+    const planned = structuredClone(graph);
+    planned.nodes[0]!.disabled = false;
+    if (planned.nodes[0]!.type === 'generate.video') planned.nodes[0]!.config.productionReadiness = { status, missing: [] };
+    const { props } = setup(planned);
+    const button = screen.getByRole('button', { name: '生成此镜头' });
+    if (status === 'AWAITING_REFERENCE') expect(button).toBeEnabled();
+    else { expect(button).toBeDisabled(); expect(button.title).not.toBe(''); }
+    fireEvent.click(button);
+    expect(props.onRun).toHaveBeenCalledTimes(status === 'AWAITING_REFERENCE' ? 1 : 0);
+  });
   it('writes narrative edits into the same graph and clears stale approval', () => {
     const accepted = structuredClone(graph);
     accepted.nodes[0]!.mediaReview = { assetId: 'old-video', status: 'accepted', findings: [], note: 'old', reviewedAt: '2026-09-05T00:00:00Z' };

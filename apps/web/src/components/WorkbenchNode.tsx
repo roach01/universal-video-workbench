@@ -3,6 +3,7 @@ import { autoDlVideoDimensions, renderRichTextTemplate, videoAspectRatioSchema, 
 import { CircleAlert, Film, Image as ImageIcon, LoaderCircle, Play, Type } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import { generatedNodeSize } from '../lib/canvas-layout';
+import { productionRunDisabledReason } from '../lib/production-run-readiness';
 import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
@@ -118,6 +119,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const running = Boolean(runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(runtime.status));
   const readiness = data.nodeType === 'generate.video' ? data.config.productionReadiness as { status: string; missing: string[] } | undefined : undefined;
   const readinessLabel = ({ PLANNED: '待摄影方案', AWAITING_PROMPT: '待视频提示词', AWAITING_REFERENCE: '等待参考素材', NEEDS_REPAIR: '提示词待修复' } as Record<string, string>)[readiness?.status ?? ''];
+  const productionBlockedReason = productionRunDisabledReason(data.nodeType, data.config);
   const runnable = runnableNodeTypes.has(data.nodeType);
   const videoProvider = plainText(data.config.provider) || 'comfyui';
   const videoUnavailable = data.nodeType === 'generate.video' && (
@@ -161,11 +163,12 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     : data.nodeType === 'generate.video'
     ? `${videoResolutionLabel(data.config)} · ${String(data.config.durationSeconds ?? 5)}s · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
-  const runControl = runnable && <AppTooltip content={data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点'}><button
+  const runControl = runnable && <AppTooltip content={productionBlockedReason || (data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点')}><button
     type="button"
     className={`flow-node-run nodrag nopan ${generatedMediaNode ? 'media-run-control' : ''}`}
     aria-label="运行到此节点"
-    disabled={Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
+    title={productionBlockedReason || undefined}
+    disabled={Boolean(productionBlockedReason) || Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
     onPointerDown={(event) => event.stopPropagation()}
     onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
   >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>;

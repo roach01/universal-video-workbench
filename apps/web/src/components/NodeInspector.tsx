@@ -1,4 +1,5 @@
 import AudioRangeEditor from './AudioRangeEditor';
+import { productionRunDisabledReason } from '../lib/production-run-readiness';
 import {
   AUTO_DL_DEFAULT_MODEL,
   AUTO_DL_MODEL_CAPABILITIES,
@@ -238,7 +239,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
   const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
-  const baseRunDisabledReason = readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
+  const productionBlockedReason = productionRunDisabledReason(node.data.nodeType, node.data.config);
+  const baseRunDisabledReason = productionBlockedReason ? productionBlockedReason : readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
     ? 'Agent 编排期间只能运行图片或视频节点'
     : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'

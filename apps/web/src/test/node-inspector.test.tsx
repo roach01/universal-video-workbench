@@ -31,6 +31,19 @@ const textProviderConfig = {
 afterEach(cleanup);
 
 describe('NodeInspector', () => {
+  it.each(['PLANNED', 'AWAITING_PROMPT', 'NEEDS_REPAIR', 'AWAITING_REFERENCE'])('keeps the inspector run entry consistent for production stage %s', (status) => {
+    const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', durationSeconds: 5, resolution: '768p', aspectRatio: '16:9', productionReadiness: { status, missing: [] } } } } as unknown as WorkflowNode;
+    const reference = { ...node, id: 'reference', data: { ...node.data, nodeType: 'generate.image', config: { prompt: 'portrait' }, output: { kind: 'image' } } } as unknown as WorkflowNode;
+    const onRun = vi.fn();
+    render(<MemoryRouter><NodeInspector node={video} upstream={[reference]} directUpstream={[reference]} assets={[]}
+      autoDlConfig={{ id: 'autodl', enabled: true, apiTokenHint: 'configured', models: ['minimax_h3_image_audio_to_video_v2_15s'], createdAt: '', updatedAt: '' }}
+      onChange={vi.fn()} onRun={onRun} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    const button = screen.getByRole('button', { name: /^运行此节点/ });
+    if (status === 'AWAITING_REFERENCE') expect(button).toBeEnabled();
+    else { expect(button).toBeDisabled(); expect(button.closest('[title]')?.getAttribute('title')).toContain('才能生成'); }
+    fireEvent.click(button);
+    expect(onRun).toHaveBeenCalledTimes(status === 'AWAITING_REFERENCE' ? 1 : 0);
+  });
   it('counts a deferred video frame as an image and gives it the provider Picture slot before generation', () => {
     const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', durationSeconds: 7, resolution: '768p', aspectRatio: '16:9', mv: { takeId: 'S06', mode: 'performance' } }, output: { kind: 'video' } } } as unknown as WorkflowNode;
     const scene = { ...node, id: 'scene', data: { ...node.data, name: '未来工作室', nodeType: 'generate.image', config: {}, output: undefined } } as unknown as WorkflowNode;

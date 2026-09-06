@@ -6,6 +6,7 @@ import { apiJson } from '../lib/api';
 import AudioRangeEditor from './AudioRangeEditor';
 import MvCandidatePlayer from './MvCandidatePlayer';
 import { mvCoverage } from '../lib/mv-coverage';
+import { productionRunDisabledReason } from '../lib/production-run-readiness';
 
 type Shot = Extract<CanvasNode, { type: 'generate.video' }>;
 export default function MvWorkbench({ initialGraph, assets, runtimes, canvasId, projectId, onAssetsChanged, readOnly, onChange, onRun, onSave, onUpload, onToast, directorPanel, onReview }: {
@@ -33,6 +34,7 @@ export default function MvWorkbench({ initialGraph, assets, runtimes, canvasId, 
   useEffect(() => { setGraph(initialGraph); }, [initialGraph]);
   const shots = graph.nodes.filter((node): node is Shot => node.type === 'generate.video').sort((a, b) => (a.config.editMapping?.timelineStartMs ?? 0) - (b.config.editMapping?.timelineStartMs ?? 0));
   const selected = shots.find((node) => node.id === selectedId) ?? shots[0];
+  const productionBlockedReason = selected ? productionRunDisabledReason(selected.type, selected.config) : '';
   useEffect(() => { setReviewNote(selected?.mediaReview?.note ?? ''); }, [selected?.id, selected?.mediaReview?.note]);
   const referenceIds = new Set(graph.edges.filter((edge) => edge.target === selected?.id).map((edge) => edge.source));
   const references = graph.nodes.filter((node) => referenceIds.has(node.id) && (node.type === 'generate.image' || node.type === 'asset.reference'));
@@ -145,7 +147,7 @@ export default function MvWorkbench({ initialGraph, assets, runtimes, canvasId, 
     {showDirector && <div className="mv-director-panel">{directorPanel}</div>}
     <div className="mv-main"><div className="mv-shot-list"><table><thead><tr><th>镜头</th><th>歌曲区间</th><th>剧情与信息</th><th>状态</th></tr></thead><tbody>{shots.map((node, i) => <tr key={node.id} className={node.id === selected?.id ? 'selected' : ''} onClick={() => { selectShot(node.id); setReviewNote(node.mediaReview?.note ?? ''); }}><td><button>{String(i + 1).padStart(2, '0')} {node.name}</button><small>{node.config.mv?.mode === 'performance' ? (node.config.mv.performanceMode === 'generated-vocal' ? '演唱' : '对口型') : '剧情'} · {node.config.mv?.storyTime ?? '待规划'}</small></td><td>{node.config.editMapping ? `${(node.config.editMapping.timelineStartMs / 1000).toFixed(2)}–${(node.config.editMapping.timelineEndMs / 1000).toFixed(2)}` : '未设置'}</td><td>{node.config.mv?.event || node.productionContext?.purpose || '待补充'}<small>{node.config.mv?.audienceInformation}</small></td><td>{node.config.productionReadiness && node.config.productionReadiness.status !== 'READY' ? ({ PLANNED: '等待摄影', AWAITING_PROMPT: '等待提示词', AWAITING_REFERENCE: '等待参考', NEEDS_REPAIR: '需要修订' }[node.config.productionReadiness.status]) : node.disabled ? '待编译 / 已停用' : node.mediaReview?.status === 'accepted' ? '已采纳' : node.mediaReview?.status === 'rejected' ? '待修复' : runtimes.find((item) => item.nodeId === node.id)?.status ?? '未生成'}</td></tr>)}</tbody></table>{!shots.length && <div className="mv-empty">导入原曲后，由 MV 导演规划剧情、人物与分镜。<button className="button secondary" onClick={() => setShowDirector((value) => !value)}>打开 MV 导演</button></div>}</div>
     <aside className="mv-preview">{selected ? <>
-      <header><strong>{selected.name}</strong><button className="button secondary" disabled={busy || selected.disabled} onClick={() => onRun(selected.id)}><Play size={13} />生成此镜头</button></header>
+      <header><strong>{selected.name}</strong><button className="button secondary" title={productionBlockedReason || undefined} disabled={busy || selected.disabled || Boolean(productionBlockedReason)} onClick={() => { if (!productionBlockedReason) onRun(selected.id); }}><Play size={13} />生成此镜头</button></header>
       {previewUrl ? <MvCandidatePlayer key={previewId} url={previewUrl} playerRef={player} requiresOriginalAudio={selected.config.mv?.mode === 'performance'} audioPreview={candidateProvenance?.audioPreview ?? null} timelinePlaying={timelinePlaying} onManualPlay={() => { masterPlayer.current?.pause(); setTimelinePlaying(false); }} /> : <div className="mv-empty">生成后在这里审片</div>}
       {previewId && <small>{candidateProvenance?.audioPreview ? `原曲同步预览 · ${(candidateProvenance.audioPreview.sourceStartMs / 1000).toFixed(2)}–${(candidateProvenance.audioPreview.sourceEndMs / 1000).toFixed(2)} 秒 · 使用此候选提交时的切片` : provenanceError || candidateProvenance?.audioUnavailableReason || '正在读取候选提交记录…'}</small>}
       {candidateIds.length > 1 && <label className="field"><span>查看候选</span><select value={previewId ?? ''} onChange={(event) => { stopTimeline(); setPreviewChoice({ nodeId: selected.id, assetId: event.target.value }); }}>{candidateIds.map((id, i) => <option key={id} value={id}>候选 {i + 1}</option>)}</select></label>}

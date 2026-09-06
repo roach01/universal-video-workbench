@@ -40,6 +40,19 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByText('摄影方案；视频提示词')).toBeVisible();
     expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
   });
+  it.each([
+    ['PLANNED', true, '待摄影方案'], ['AWAITING_PROMPT', true, '待视频提示词'],
+    ['NEEDS_REPAIR', true, '提示词需要修订'], ['AWAITING_REFERENCE', false, ''], ['READY', false, ''],
+  ])('gates the run button by production readiness %s even when the node is enabled', (status, blocked, hint) => {
+    const onRun = vi.fn();
+    renderNode({ name: '视频占位', kind: 'VIDEO API', nodeType: 'generate.video', disabled: false, onRun,
+      config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', productionReadiness: { status, missing: [] } }, summary: '' });
+    const button = screen.getByRole('button', { name: '运行到此节点' });
+    if (blocked) { expect(button).toBeDisabled(); expect(button.title).toContain(hint); }
+    else expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(onRun).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  });
   it.each(['accepted', 'rejected'])('does not apply an old %s review to a new candidate', (status) => {
     const data = { name: '试拍', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image', config: {}, summary: 'generate.image',
       mediaReview: { status, assetId: 'old-candidate', note: '旧图审核' },
