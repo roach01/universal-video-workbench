@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectProductionContextSchema, type CanvasGraph, type NodeRuntimeDto, type ProjectDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 import { ApiClientError } from '../lib/api';
+import { fetchMediaAssets } from '../lib/assets';
 
 const { apiJsonMock, openAgentEventStreamMock, requestCanvasArtifactArchiveMock } = vi.hoisted(() => ({
   apiJsonMock: vi.fn(),
@@ -114,6 +115,37 @@ describe('CanvasPage state continuity', () => {
     runtimes = [{ id: 'completed-image', nodeId: 'image', status: 'SUCCEEDED' }];
     await act(async () => { client.setQueryData(['runs', 'project-1', 'canvas-1'], [{ ...run, status: 'SUCCEEDED', updatedAt: '2026-09-06T00:00:01Z' }]); });
     await waitFor(() => expect(screen.getByRole('status', { name: '画布节点运行' })).toHaveTextContent('completed-image'));
+  });
+
+  it('refreshes assets once per successful attempt even when active runs hide every completed detail', async () => {
+    const base = apiJsonMock.getMockImplementation()!;
+    const queued = Array.from({ length: 9 }, (_, i) => ({ id: `queued-${i}`, status: 'QUEUED', attempt: 1, updatedAt: '2026-09-07T00:00:00Z' }));
+    const target = { id: 'new-video', status: 'RUNNING', attempt: 1, updatedAt: '2026-09-07T00:00:00Z' };
+    let summaries = [...queued, target];
+    apiJsonMock.mockImplementation((path: string, ...args: unknown[]) => {
+      if (path === 'runs?projectId=project-1&canvasId=canvas-1') return Promise.resolve(summaries);
+      // The last visible detail remains RUNNING. Completion is observed only
+      // in the list, which immediately removes this run from visible details.
+      if (/^runs\/(queued-\d+|new-video)$/.test(path)) return Promise.resolve({ id: path.slice(5), status: 'RUNNING', nodeRuns: [], artifacts: [] });
+      return base(path, ...args);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    await waitFor(() => expect(client.getQueryState(['assets', 'project', 'project-1'])?.status).toBe('success'));
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('runs/new-video'));
+    vi.mocked(fetchMediaAssets).mockClear();
+    summaries = [...queued, { ...target, status: 'SUCCEEDED', updatedAt: '2026-09-07T00:01:00Z' }];
+    await act(async () => { client.setQueryData(['runs', 'project-1', 'canvas-1'], summaries); });
+    await waitFor(() => expect(fetchMediaAssets).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('status', { name: '画布运行' })).not.toHaveTextContent('new-video');
+    summaries = [...queued, { ...target, status: 'SUCCEEDED', updatedAt: '2026-09-07T00:01:01Z' }];
+    await act(async () => { client.setQueryData(['runs', 'project-1', 'canvas-1'], summaries); });
+    expect(fetchMediaAssets).toHaveBeenCalledTimes(1);
+    summaries = [...queued, { ...target, status: 'SUCCEEDED', attempt: 2, updatedAt: '2026-09-07T00:02:00Z' }];
+    await act(async () => { client.setQueryData(['runs', 'project-1', 'canvas-1'], summaries); });
+    await waitFor(() => expect(fetchMediaAssets).toHaveBeenCalledTimes(2));
   });
 
   it('keeps the selected node when a focus refetch updates canvas metadata', async () => {

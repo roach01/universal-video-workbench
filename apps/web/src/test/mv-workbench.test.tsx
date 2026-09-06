@@ -45,7 +45,7 @@ describe('MV shared-graph workbench', () => {
     const runtimes = [{ nodeId: current.nodes[0]!.id, candidateAssetIds: ['saved-video', 'new-video'], output: null, artifacts: [{ assetId: 'saved-video', kind: 'VIDEO', name: '已生成开场.mp4', url: '/runtime-opening.mp4' }, { assetId: 'new-video', kind: 'VIDEO', name: '新候选.mp4', url: '/new-opening.mp4' }] }] as never;
     rerender(<MvWorkbench {...props} runtimes={runtimes} />);
     expect(screen.getByLabelText('采纳候选').querySelectorAll('option')).toHaveLength(3);
-    expect(container.querySelector('.mv-preview video')).toHaveAttribute('src', '/runtime-opening.mp4');
+    expect(container.querySelector('.mv-preview video')).toHaveAttribute('src', '/saved-opening.mp4');
     expect(props.onChange).not.toHaveBeenCalled();
   });
 

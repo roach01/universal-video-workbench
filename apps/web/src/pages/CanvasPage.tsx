@@ -201,11 +201,13 @@ export default function CanvasPage() {
     setSelectedRunId(null);
   }, [canvasId, projectId]);
   useEffect(() => {
-    const completed = runtimeRuns.filter((run) => run.status === 'SUCCEEDED' && !syncedArtifactRunsRef.current.has(run.id));
+    // Completion must not depend on the limited set of visible run details:
+    // eight active runs leave no slots for a run that has just completed.
+    const completed = (runs.data ?? []).filter((run) => run.status === 'SUCCEEDED' && !syncedArtifactRunsRef.current.has(`${run.id}:${run.attempt}`));
     if (!completed.length) return;
-    for (const run of completed) syncedArtifactRunsRef.current.add(run.id);
+    for (const run of completed) syncedArtifactRunsRef.current.add(`${run.id}:${run.attempt}`);
     void queryClient.invalidateQueries({ queryKey: ['assets'] });
-  }, [queryClient, runtimeRuns]);
+  }, [queryClient, runs.data]);
 
   useEffect(() => {
     const currentSession = agentSession;
