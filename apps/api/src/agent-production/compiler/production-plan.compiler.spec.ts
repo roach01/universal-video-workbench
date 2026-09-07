@@ -166,7 +166,7 @@ describe('ProductionPlanCompiler', () => {
     const second = compiler.compile(input);
 
     expect(second).toEqual(first);
-    expect(first.mutation.compileHash).toBe('8083256a5f22529a660eb0a1ffd0db37c2a615a8f1e719f7463429e7dccc3c31');
+    expect(first.mutation.compileHash).toBe('64e681998194927e9af8ab61e046287bc5da2ba714a9ad0feea18e698a69f96a');
     expect(first.mutation.summary).toMatchObject({ createNodes: 5, updateNodes: 0, deleteNodes: 0, shotCount: 1, totalDurationMs: 5_000, destructive: false });
     expect(first.mutation.summary.timeline).toEqual([{
       shotId: 'shot-1', editStartMs: 0, editEndMs: 5_000, editDurationMs: 5_000,
@@ -196,6 +196,38 @@ describe('ProductionPlanCompiler', () => {
     expect(second.mutation.summary.createNodes).toBe(0);
     expect(Object.values(second.mutation.stableKeyMap).sort()).toEqual(Object.values(first.mutation.stableKeyMap).sort());
     expect(second.graph.nodes).toHaveLength(first.graph.nodes.length);
+  });
+
+  it('preserves a typed first-frame video reference as an image slot', () => {
+    const source = fixture();
+    const upstream = canvasGraphSchema.parse({
+      ...source.graph,
+      nodes: [...source.graph.nodes, {
+        id: 'upstream-video', type: 'generate.video', name: '上一镜', position: { x: 0, y: 0 },
+        config: { provider: 'autodl', prompt: '上一镜' },
+      }],
+    });
+    const artifacts = source.artifacts.map((artifact) => {
+      if (artifact.kind !== 'PROMPT_PACKAGE' || artifact.content.mediaType !== 'VIDEO') return artifact;
+      const content = {
+        ...artifact.content,
+        references: [...artifact.content.references, {
+          sourceKind: 'CANVAS_NODE' as const, sourceId: 'upstream-video', role: 'first-frame' as const,
+          continuityKey: null, description: '上一镜最终帧',
+        }],
+      };
+      return { ...artifact, content, contentHash: hashProductionValue(content) };
+    });
+    const compiled = new ProductionPlanCompiler().compile({
+      plan: source.plan,
+      graph: upstream,
+      artifacts,
+      capabilities: new ProductionCapabilityRegistry().list(),
+    });
+    const video = compiled.graph.nodes.find((node) => node.type === 'generate.video' && node.config.productionRole === 'shot.video');
+    if (!video || video.type !== 'generate.video') throw new Error('missing compiled shot video');
+    expect(compiled.graph.edges).toContainEqual(expect.objectContaining({ source: 'upstream-video', target: video.id, referenceRole: 'first-frame' }));
+    expect(video.config.prompt).toMatch(/\{\{node:upstream-video\}\} <Picture \d+> is a first-frame/iu);
   });
 
   it('keeps shot keyframe prompts attached to shots when they reference generated anchors', () => {

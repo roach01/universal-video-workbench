@@ -430,8 +430,8 @@ describe('scene graph duplication', () => {
 
     const compiled = compileCanvasProductionContext({ graph, project, scene });
     const video2 = compiled.graph.nodes.find((node): node is Extract<CanvasNode, { type: 'generate.video' }> => node.id === 'video-2');
-    expect(video2?.config.prompt).toContain('首帧引用：本视频 0.00 秒首帧对齐并继承上游视频“镜头一”（{{node:video-1}}）的尾帧');
-    expect(video2?.config.prompt).toContain('首帧调度：继承上游视频“镜头一”（{{node:video-1}}）的尾帧终态作为首帧。');
+    expect(video2?.config.prompt).toContain('首帧引用：本视频 0.00 秒首帧对齐并继承上游视频“镜头一”的尾帧');
+    expect(video2?.config.prompt).toContain('首帧调度：继承上游视频“镜头一”的尾帧终态作为首帧。');
 
     const structuredH3Authored = [
       'subject_definitions:',
@@ -483,9 +483,21 @@ describe('scene graph duplication', () => {
 
     const h3Compiled = compileCanvasProductionContext({ graph: h3Graph, project, scene });
     const h3Video2 = h3Compiled.graph.nodes.find((node): node is Extract<CanvasNode, { type: 'generate.video' }> => node.id === 'video-2');
-    expect(h3Video2?.config.prompt).toContain('Tail-to-first-frame continuity: Maintain visual, posture, and spatial continuity from {{node:video-1}} (镜头一) tail frame into the opening frame.');
-    expect(h3Video2?.config.prompt).toContain('First frame reference: The 0.00-second opening frame strictly references and continues the final tail frame of {{node:video-1}} (镜头一)');
-    expect(h3Video2?.config.prompt).toContain('继承上游视频“镜头一”（{{node:video-1}}）');
+    expect(h3Video2?.config.prompt).toContain('Tail-to-first-frame continuity: Maintain visual, posture, and spatial continuity from the tail frame of 镜头一 into the opening frame.');
+    expect(h3Video2?.config.prompt).toContain('First frame reference: The 0.00-second opening frame strictly references and continues the final tail frame of 镜头一');
+    expect(h3Video2?.config.prompt?.match(/\{\{node:video-1\}\}/gu)).toHaveLength(1);
+  });
+
+  it.each(['motion', 'reference'] as const)('does not inject first-frame continuity for an explicit %s video reference', (referenceRole) => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'source', type: 'generate.video', name: '动作参考', position: { x: 0, y: 0 }, config: { provider: 'autodl', prompt: '动作' } },
+        { id: 'target', type: 'generate.video', name: '目标', position: { x: 1, y: 0 }, config: { provider: 'autodl', prompt: '{{node:source}} 生成' } },
+      ],
+      edges: [{ id: 'edge', source: 'source', target: 'target', referenceRole }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const target = compileCanvasProductionContext({ graph, project, scene }).graph.nodes.find((node): node is Extract<CanvasNode, { type: 'generate.video' }> => node.id === 'target' && node.type === 'generate.video');
+    expect(target?.config.prompt).not.toMatch(/首帧引用|尾帧终态作为首帧|Tail-to-first-frame/iu);
   });
 });
-

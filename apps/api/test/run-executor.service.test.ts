@@ -1,4 +1,9 @@
 import { HttpStatus } from '@nestjs/common';
+import { execFile } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { ProviderSubmissionUncertainError } from '../src/providers/provider-errors.js';
@@ -8,8 +13,11 @@ import {
   AUTO_DL_INLINE_REFERENCE_MAX_BYTES,
   normalizeGeneratedAssetTitle,
   resolveVideoInputAssetIds,
+  resolveVideoInputReferenceRole,
   RunExecutorService,
 } from '../src/worker/run-executor.service.js';
+
+const execFileAsync = promisify(execFile);
 
 const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
 const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
@@ -1381,6 +1389,9 @@ describe('RunExecutorService diagnostics', () => {
       { getOrThrow: () => 6 } as never,
       {} as never,
     );
+    vi.spyOn(service as any, 'extractLastFrameWithFfmpeg').mockImplementation(async (...args: unknown[]) => {
+      await fs.writeFile(String(args[1]), 'extracted-frame');
+    });
 
     const prepared = await (service as any).prepareVideoInputSources(
       { userId: 'user-1', projectId: 'project-1', id: 'run-1' },
@@ -1401,5 +1412,44 @@ describe('RunExecutorService diagnostics', () => {
       }),
     }));
   });
-});
 
+  it('resolves a transitive video role without treating a missing direct edge as first-frame', () => {
+    const graph = {
+      nodes: [
+        { id: 'source', type: 'generate.video', name: '动作', position: { x: 0, y: 0 }, config: { provider: 'autodl', prompt: '动作' } },
+        { id: 'optimizer', type: 'optimize.prompt', name: '优化', position: { x: 1, y: 0 }, config: { prompt: '', targetModel: 'minimax-h3' } },
+        { id: 'target', type: 'generate.video', name: '目标', position: { x: 2, y: 0 }, config: { provider: 'autodl', prompt: '' } },
+      ],
+      edges: [
+        { id: 'source-optimizer', source: 'source', target: 'optimizer', referenceRole: 'motion' },
+        { id: 'optimizer-target', source: 'optimizer', target: 'target', referenceRole: 'context' },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as never;
+    expect(resolveVideoInputReferenceRole(graph, 'source', 'target')).toBe('motion');
+  });
+
+  it('extracts the actual final decoded frame and rejects invalid video data', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uvb-final-frame-test-'));
+    const input = path.join(directory, 'red-blue.mp4');
+    const output = path.join(directory, 'tail.png');
+    const invalid = path.join(directory, 'invalid.mp4');
+    try {
+      await execFileAsync('ffmpeg', [
+        '-f', 'lavfi', '-i', 'color=c=red:s=16x16:d=1:r=1',
+        '-f', 'lavfi', '-i', 'color=c=blue:s=16x16:d=1:r=1',
+        '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', input,
+      ]);
+      await fs.writeFile(invalid, 'not a video');
+      const service = new RunExecutorService({} as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never);
+      await (service as any).extractLastFrameWithFfmpeg(input, output);
+      const { stdout } = await execFileAsync('ffmpeg', ['-i', output, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { encoding: 'buffer' });
+      expect(stdout[2]!).toBeGreaterThan(stdout[0]!);
+      await expect((service as any).extractLastFrameWithFfmpeg(invalid, output)).rejects.toMatchObject({ code: 'VIDEO_TAIL_FRAME_EXTRACTION_FAILED' });
+      await expect(fs.stat(output)).rejects.toThrow();
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+});

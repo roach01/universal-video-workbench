@@ -695,7 +695,7 @@ function productionPromptLines(
   const sceneAnchor = node.type === 'generate.image' && node.config.productionRole === 'scene.anchor';
   const lines: string[] = [];
   if (upstreamVideo) {
-    lines.push(`首帧引用：本视频 0.00 秒首帧对齐并继承上游视频“${upstreamVideo.name}”（{{node:${upstreamVideo.id}}}）的尾帧，保持主体站位、姿态与构图的终态衔接。`);
+    lines.push(`首帧引用：本视频 0.00 秒首帧对齐并继承上游视频“${upstreamVideo.name}”的尾帧，保持主体站位、姿态与构图的终态衔接。`);
   }
   for (const [field, label] of projectPromptFields) {
     if (sceneAnchor && !['visualStyle', 'qualityRules', 'negativePrompt'].includes(field)) continue;
@@ -776,7 +776,7 @@ function compileMinimaxH3ProductionPrompt(
     && externalMasterMusicPattern.test(`${project.audioBaseline}\n${sections.non_diegetic_music}`)
     && (!autoDlCapability || autoDlCapability.maxAudio === 0 || !hasAudioReference);
   const retention = productionConstraintBlock('Production continuity constraints:', [
-    upstreamVideo ? `Tail-to-first-frame continuity: Maintain visual, posture, and spatial continuity from {{node:${upstreamVideo.id}}} (${upstreamVideo.name}) tail frame into the opening frame.` : '',
+    upstreamVideo ? `Tail-to-first-frame continuity: Maintain visual, posture, and spatial continuity from the tail frame of ${upstreamVideo.name} into the opening frame.` : '',
     populated(project.visualStyle) ? `Visual style: ${project.visualStyle}` : '',
     populated(project.qualityRules) ? `Quality rules: ${project.qualityRules}` : '',
     populated(project.negativePrompt) ? `Forbidden elements: ${project.negativePrompt}` : '',
@@ -797,7 +797,7 @@ function compileMinimaxH3ProductionPrompt(
     populated(project.cameraLanguage) ? `Camera-language baseline: ${project.cameraLanguage}` : '',
     populated(variables.purpose) ? `Shot purpose: ${variables.purpose}` : '',
     populated(variables.characterStates) ? `Character state: ${variables.characterStates}` : '',
-    upstreamVideo ? `First frame reference: The 0.00-second opening frame strictly references and continues the final tail frame of {{node:${upstreamVideo.id}}} (${upstreamVideo.name}), preserving the end-state subject position, posture, and composition.` : '',
+    upstreamVideo ? `First frame reference: The 0.00-second opening frame strictly references and continues the final tail frame of ${upstreamVideo.name}, preserving the end-state subject position, posture, and composition.` : '',
     populated(variables.firstFrameBlocking) ? `Initial state and blocking: ${variables.firstFrameBlocking}` : '',
     populated(variables.timing) ? `Timeline and beat budget: ${variables.timing}` : '',
     populated(variables.action) ? `Action: ${variables.action}` : '',
@@ -872,18 +872,15 @@ export function compileCanvasProductionContext(input: {
       ...(!sceneAnchor && group?.productionContext ? { group: group.productionContext } : {}),
       ...(effectiveNodeContext ? { node: effectiveNodeContext } : {}),
     });
-    const referencedNodeIds = new Set(canvasNodeReferenceIds(node));
     const upstreamVideoEdge = graph.edges.find((edge) => (
       edge.target === node.id && graph.nodes.some((n) => n.id === edge.source && n.type === 'generate.video')
-      && (edge.referenceRole === 'first-frame' || !edge.referenceRole)
+      && edge.referenceRole === 'first-frame'
     ));
     const upstreamVideo = node.type === 'generate.video'
-      ? (upstreamVideoEdge
-        ? graph.nodes.find((candidate): candidate is Extract<CanvasNode, { type: 'generate.video' }> => candidate.id === upstreamVideoEdge.source && candidate.type === 'generate.video')
-        : graph.nodes.find((candidate): candidate is Extract<CanvasNode, { type: 'generate.video' }> => referencedNodeIds.has(candidate.id) && candidate.type === 'generate.video'))
+      ? graph.nodes.find((candidate): candidate is Extract<CanvasNode, { type: 'generate.video' }> => candidate.id === upstreamVideoEdge?.source && candidate.type === 'generate.video')
       : undefined;
     if (upstreamVideo && !resolved.effective.variables.firstFrameBlocking) {
-      resolved.effective.variables.firstFrameBlocking = `继承上游视频“${upstreamVideo.name}”（{{node:${upstreamVideo.id}}}）的尾帧终态作为首帧。`;
+      resolved.effective.variables.firstFrameBlocking = `继承上游视频“${upstreamVideo.name}”的尾帧终态作为首帧。`;
     }
     const authoredPrompt = node.config.content?.template ?? node.config.prompt;
     const inherited = productionPromptLines(node, resolved, upstreamVideo);

@@ -142,6 +142,26 @@ export function resolveVideoInputSources(
     });
 }
 
+export function resolveVideoInputReferenceRole(
+  graph: CanvasGraph,
+  sourceNodeId: string,
+  targetNodeId: string,
+): PromptReferenceRole | undefined {
+  const roles = new Set<PromptReferenceRole>();
+  const visit = (nodeId: string, inheritedRole: PromptReferenceRole | undefined, visited: Set<string>): void => {
+    if (nodeId === targetNodeId) {
+      if (inheritedRole) roles.add(inheritedRole);
+      return;
+    }
+    for (const edge of graph.edges.filter((candidate) => candidate.source === nodeId)) {
+      if (visited.has(edge.target)) continue;
+      visit(edge.target, inheritedRole ?? edge.referenceRole, new Set([...visited, edge.target]));
+    }
+  };
+  visit(sourceNodeId, undefined, new Set([sourceNodeId]));
+  return roles.size === 1 ? [...roles][0] : undefined;
+}
+
 export const AUTO_DL_INLINE_REFERENCE_MAX_BYTES = 50 * 1024 * 1024;
 
 export function assertAutoDlInlineReferenceLimit(references: Array<{ value: string; sizeBytes: number }>): void {
@@ -925,8 +945,8 @@ export class RunExecutorService {
 
     for (const source of rawSources) {
       const sourceNode = graph.nodes.find((candidate) => candidate.id === source.nodeId);
-      const edge = graph.edges.find((candidate) => candidate.source === source.nodeId && candidate.target === node.id);
-      const isFirstFrameVideo = sourceNode?.type === 'generate.video' && (edge?.referenceRole === 'first-frame' || !edge?.referenceRole);
+      const referenceRole = resolveVideoInputReferenceRole(graph, source.nodeId, node.id);
+      const isFirstFrameVideo = sourceNode?.type === 'generate.video' && referenceRole === 'first-frame';
 
       if (isFirstFrameVideo && source.assetIds.length > 0) {
         const imageAssetIds: string[] = [];
@@ -972,12 +992,10 @@ export class RunExecutorService {
         ? (await this.assets.materializeReadyAssets(run.userId, [videoAssetId], temporaryDirectory))[0]
         : undefined;
       const tailFramePath = path.join(temporaryDirectory, 'tail-frame.png');
-      if (materialized?.filePath) {
-        await this.extractLastFrameWithFfmpeg(materialized.filePath, tailFramePath);
-      } else {
-        const dummyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-        await fsPromises.writeFile(tailFramePath, dummyPng);
+      if (!materialized?.filePath) {
+        throw new DomainError('VIDEO_TAIL_FRAME_SOURCE_UNAVAILABLE', '无法读取首帧引用的上游视频素材', HttpStatus.UNPROCESSABLE_ENTITY, { videoAssetId });
       }
+      await this.extractLastFrameWithFfmpeg(materialized.filePath, tailFramePath);
       const asset = await this.assets.storeGeneratedFile({
         userId: run.userId,
         projectId: run.projectId,
@@ -1002,20 +1020,28 @@ export class RunExecutorService {
 
   private async extractLastFrameWithFfmpeg(inputVideoPath: string, outputImagePath: string): Promise<void> {
     const runFfmpeg = (args: string[]) => new Promise<void>((resolve, reject) => {
-      execFile('ffmpeg', args, (error) => {
-        if (error) return reject(error);
+      execFile('ffmpeg', args, (error, _stdout, stderr) => {
+        if (error) return reject(Object.assign(error, { stderr }));
         resolve();
       });
     });
     try {
-      await runFfmpeg(['-sseof', '-0.5', '-i', inputVideoPath, '-update', '1', '-frames:v', '1', '-y', outputImagePath]);
-    } catch {
-      try {
-        await runFfmpeg(['-i', inputVideoPath, '-update', '1', '-y', outputImagePath]);
-      } catch {
-        const dummyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-        await fsPromises.writeFile(outputImagePath, dummyPng);
-      }
+      await runFfmpeg(['-version']);
+    } catch (error) {
+      throw new DomainError('FFMPEG_UNAVAILABLE', '运行环境未安装或无法执行 ffmpeg，不能提取视频尾帧', HttpStatus.SERVICE_UNAVAILABLE, { cause: error instanceof Error ? error.message : String(error) });
+    }
+    try {
+      // Decode the full primary video stream and continuously replace one image.
+      // The file left on disk is therefore the final decoded frame, including VFR inputs.
+      await runFfmpeg(['-i', inputVideoPath, '-map', '0:v:0', '-vsync', '0', '-update', '1', '-y', outputImagePath]);
+      const stat = await fsPromises.stat(outputImagePath);
+      if (!stat.isFile() || stat.size === 0) throw new Error('ffmpeg did not produce an image');
+    } catch (error) {
+      await fsPromises.rm(outputImagePath, { force: true });
+      throw new DomainError('VIDEO_TAIL_FRAME_EXTRACTION_FAILED', '无法从上游视频提取最终帧', HttpStatus.UNPROCESSABLE_ENTITY, {
+        inputVideoPath,
+        cause: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
