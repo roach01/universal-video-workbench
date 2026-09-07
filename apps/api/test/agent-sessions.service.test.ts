@@ -153,7 +153,7 @@ describe('AgentSessionsService', () => {
     const mv = JSON.parse(directorPrompt('制作一支剧情与演唱交错的 MV', context, [], 'codex', 'music-video', false, true, undefined));
     const general = JSON.parse(directorPrompt('整理画布', context, [], 'codex', 'general', false, true, undefined));
 
-    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '2.4.0' });
+    expect(mv.productionSkill).toMatchObject({ name: 'mv-production-directing', version: '2.5.0' });
     expect(mv.productionSkill.instructions).toContain('编辑镜头');
     expect(mv.productionSkill.instructions).toContain('剧情 × 表演穿插型');
     expect(mv.productionSkill.instructions).toContain('purpose=lyrics-lookup');
@@ -2348,7 +2348,7 @@ describe('AgentSessionsService', () => {
     expect(corrections.join('\n')).toContain('机位');
   });
 
-  it('rejects an AutoDL sequence that habitually maxes every clip to 15 seconds', () => {
+  it('does not force supported 15-second continuous shots to be split', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const workflowCorrections = (service as unknown as {
       workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
@@ -2390,11 +2390,11 @@ describe('AgentSessionsService', () => {
       referenceAssetNodeIds: new Set<string>(),
     });
 
-    expect(corrections.join('\n')).toContain('不能统一拉满 15 秒');
-    expect(corrections.join('\n')).toContain('5–6 秒');
+    expect(corrections.join('\n')).not.toContain('不能统一拉满 15 秒');
+    expect(corrections.join('\n')).not.toContain('5–6 秒');
   });
 
-  it('rejects a non-one-take MV made almost entirely from 11–15 second generation clips', () => {
+  it('allows normal narrative MVs to use 11–15 second shots without declaring the whole film one-take', () => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const workflowCorrections = (service as unknown as {
       workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
@@ -2435,8 +2435,8 @@ describe('AgentSessionsService', () => {
       completedShotReviewSubagentIds: new Set(['shot-reviewer']),
     });
 
-    expect(corrections.join('\n')).toContain('生成片段与编辑镜头不能一比一铺满整首歌');
-    expect(corrections.join('\n')).toContain('11–15 秒');
+    expect(corrections.join('\n')).not.toContain('生成片段与编辑镜头不能一比一铺满整首歌');
+    expect(corrections.join('\n')).not.toContain('11–15 秒');
   });
 
   it('requires state 0/1 definitions for a state-changing prop anchor', () => {
@@ -2501,17 +2501,18 @@ describe('AgentSessionsService', () => {
     expect(corrections.join('\n')).toContain('母版歌曲后期回铺');
   });
 
-  it('rejects frame-bound roles on ComfyUI omni-reference videos', () => {
+  it.each(['first-frame', 'last-frame', 'keyframe'] as const)('allows explicit %s picture roles on scene anchors without requiring a Subject', referenceRole => {
     const service = new AgentSessionsService({} as never, {} as never, {} as never, {} as never, {} as never);
     const workflowCorrections = (service as unknown as {
       workflowCorrections: (graph: CanvasGraph, control: unknown) => string[];
     }).workflowCorrections.bind(service);
+    const prompt = 'subject_definitions:\n{{node:shot}} <Picture 1> is the opening frame.\nsummary:\nA continuous shot.\nretention_analysis:\n<Picture 1>: fully_preserved at 0.00 seconds.\ndetailed_description:\n[Shot 1] The actor walks across the room.\noverall_soundscape:\nFootsteps.\nnon_diegetic_music:\nN/A.';
     const graph: CanvasGraph = {
       nodes: [
-        { id: 'shot', type: 'generate.image', name: '镜头关键画面', groupId: 'shot-group', position: { x: 20, y: 50 }, config: { prompt: '关键画面', size: '1:1', resolution: '1k', imageAssetIds: [], productionRole: 'shot.keyframe', continuityKeys: [] } },
-        { id: 'video', type: 'generate.video', name: 'ComfyUI 视频', groupId: 'shot-group', position: { x: 320, y: 50 }, config: { prompt: '', provider: 'comfyui', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } } },
+        { id: 'shot', type: 'generate.image', name: '镜头关键画面', groupId: 'shot-group', position: { x: 20, y: 50 }, config: { prompt: '关键画面', size: '1:1', resolution: '1k', imageAssetIds: [], productionRole: 'scene.anchor', continuityKeys: [] } },
+        { id: 'video', type: 'generate.video', name: 'ComfyUI 视频', groupId: 'shot-group', position: { x: 320, y: 50 }, config: { prompt, content: { template: prompt, mentions: ['shot'], html: '<p><span data-type="mention" data-id="shot"></span></p>' }, provider: 'comfyui', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, productionRole: 'shot.video', promptOptimization: { targetModel: 'minimax-h3' } } },
       ],
-      edges: [{ id: 'shot-video', source: 'shot', target: 'video', referenceRole: 'first-frame' }],
+      edges: [{ id: 'shot-video', source: 'shot', target: 'video', referenceRole }],
       groups: [{ id: 'shot-group', name: '镜头', position: { x: 0, y: 0 }, width: 620, height: 420 }],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
@@ -2524,7 +2525,8 @@ describe('AgentSessionsService', () => {
       referenceAssetNodeIds: new Set<string>(),
     });
 
-    expect(corrections.join('\n')).toContain('ComfyUI 全能参考 referenceRole 应为 keyframe，不得使用 first-frame');
+    expect(corrections.join('\n')).not.toContain('referenceRole 应为');
+    expect(corrections.join('\n')).not.toContain('derived from');
   });
 
   it('refuses to finish a short-drama canvas made from analysis text stages instead of production nodes', async () => {
@@ -2793,7 +2795,10 @@ describe('AgentSessionsService', () => {
       referenceAssetNodeIds: new Set<string>(),
     }).join('\n');
     expect(overloaded).toContain('只能提供一个选定图片');
-    expect(overloaded).toContain('默认只使用 1–3 张图片输入，最多 4 张');
+    expect(overloaded).not.toContain('上限');
+    costume.config.generationCount = 8;
+    const beyondModelLimit = workflowCorrections(graph, { workflowKind: 'story-video', createdNodeIds: new Set(graph.nodes.map(node => node.id)), referenceAssetNodeIds: new Set<string>() }).join('\n');
+    expect(beyondModelLimit).toContain('预计 10 张，上限 9 张');
 
     costume.config.generationCount = 1;
     scene.config.generationCount = 1;
@@ -3222,8 +3227,9 @@ describe('AgentSessionsService', () => {
     expect(director.input.baseInstructions).toContain('只有 referenceRole=style 的输入可以定义画风');
     expect(director.input.baseInstructions).toContain('每镜只有一个主运镜或明确固定机位');
     expect(director.input.baseInstructions).toContain('动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe');
-    expect(director.input.baseInstructions).toContain('默认只使用 1–3 张、最多 4 张图片');
-    expect(director.input.baseInstructions).toContain('禁止统一写成 15 秒');
+    expect(director.input.baseInstructions).toContain('必要时按所选模型上限增加');
+    expect(director.input.baseInstructions).toContain('需要连续行动时直接使用 10–15 秒长镜头');
+    expect(director.input.baseInstructions).not.toContain('禁止统一写成 15 秒');
     expect(director.input.baseInstructions).toContain('服务端也会自动补齐无重复、无环的连线');
     expect(director.input.baseInstructions).toContain('{{node:节点ID}}');
     expect(director.input.baseInstructions).toContain('<Subject N>');

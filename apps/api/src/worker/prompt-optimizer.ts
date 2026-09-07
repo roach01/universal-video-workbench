@@ -215,9 +215,7 @@ export function buildMinimaxH3SystemPrompt(
     ? references.map((reference) => ({ ...reference, role: normalizeComfyUiReferenceRole(reference.role) }))
     : references;
   const roles = [...new Set(effectiveReferences.map((reference) => reference.role))]
-    .map((role) => `- ${role}: ${omniReference && role === 'keyframe'
-      ? '画面/构图参考：使用 <Picture N> 参考构图、主体位置和视觉状态；不得绑定 0 秒、结束时刻或任何指定时间。'
-      : roleInstructions[role]}`)
+    .map((role) => `- ${role}: ${roleInstructions[role]}`)
     .join('\n');
 
   return [
@@ -237,7 +235,7 @@ export function buildMinimaxH3SystemPrompt(
     '- 动作终态以分镜设计为准，不强制冻结末尾；不得把尚未发生的前史补成视频开头。',
     '- 静态图片只约束其声明的人物、物件、场景或构图事实，不提供动作过程或运镜；只有 <Video N> motion 引用才能作为时间运动参考。',
     omniReference
-      ? '- 当前是 ComfyUI 全能参考模式，AutoDL 多参考也遵循同一规则：有图片时一律按 Ref2VA / 多参考编写；所有图片都是平等的参考输入，不存在首帧或尾帧插槽。'
+      ? '- 当前是 ComfyUI 全能参考模式，AutoDL 多参考也遵循同一规则：有图片时按 Ref2VA / 多参考编写。图片经参考图槽位输入，<Picture N> 与提示词共同定义人物、构图、首帧或尾帧用途；没有独立首尾帧参数不代表不能约束起止画面。'
       : '- 只有文字上下文时按 T2VA 编写；存在 subject/style/scene/reference 图片且没有 first-frame 时按 Ref2VA 编写；只有显式 first-frame 才按 I2VA 编写。不要在正文前打印模式名称。',
     '- Ref2VA / 多参考必须依次使用 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music 六个字段，不要附加字段解释。',
     ...(constraints ? [
@@ -258,8 +256,11 @@ export function buildMinimaxH3SystemPrompt(
     '- 对带 subjectTag 的引用，在 subject_definitions 中使用“<Subject N> is ... derived from <Picture N>”结构；如果来源是视频或音频，则改用清单给出的 <Video N> 或 <Audio N>。不要把 Subject 编号当作媒体输入编号。',
     '- 使用某个引用时必须逐字保留它的 token，并紧挨清单给出的 subjectTag 与 mediaTags；不得自行重新编号或编造 token。',
     ...(omniReference ? [
-      '- 不得输出 I2VA，也不得将任何图片声明为起始画面、结束画面或与具体时刻对齐。',
-      '- keyframe 只表示不绑定时间的画面构图参考；动作仍须描述清楚初始状态、连续变化和最终状态。',
+      '- 保持 Ref2VA 六段格式，不切换为 I2VA/FL2VA 三段格式或添加正文前缀。显式首尾帧参考仍使用独立 <Picture N>，不要改成人物 <Subject N>。',
+      '- first-frame 在 subject_definitions 中声明为 [Shot 1] 的首帧并对齐 0.00 秒；last-frame 声明为最后一个 [Shot N] 的尾帧并对齐本视频结束时刻。使用清单中的真实 Picture 编号，不能固定假设 Picture 1/2。',
+      '- 有首帧、尾帧或明确关键帧时，summary 加入 [keyframe completion] 任务类型，retention_analysis 为对应 Picture 声明 fully_preserved 及其具体时刻。',
+      '- detailed_description 明确从首帧画面开始、通过可见连续动作发展、在最后时刻到达尾帧；初始站位、持物、视线和机位与图片一致。静态图片提供起止状态，不代表已有连续运动。',
+      '- 普通 keyframe 按用户声明的画面或时间职责使用；人物、服装、场景参考不自动变成首帧或尾帧。首尾画面约束通过模型提示词生效，不能承诺每个像素完全一致。',
     ] : [
       '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.',
       '- first-frame 与 last-frame 同时存在时，先声明 Picture 1 对齐 0.00 秒、尾帧 Picture N 对齐视频结束时刻，再描述连续过渡。',

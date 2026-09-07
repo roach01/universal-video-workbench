@@ -103,13 +103,15 @@ describe('canvas contract', () => {
     }).success).toBe(false);
   });
 
-  it('normalizes legacy ComfyUI frame semantics without changing Picture order', () => {
-    expect(normalizeComfyUiReferenceRole('first-frame')).toBe('keyframe');
-    expect(normalizeComfyUiReferenceRole('last-frame')).toBe('keyframe');
+  it('preserves explicit ComfyUI frame timing and Picture order in omni-reference mode', () => {
+    expect(normalizeComfyUiReferenceRole('first-frame')).toBe('first-frame');
+    expect(normalizeComfyUiReferenceRole('last-frame')).toBe('last-frame');
     expect(normalizeComfyUiReferenceRole('subject')).toBe('subject');
     expect(normalizeComfyUiOmniReferencePrompt(
       '<Picture 2> For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头推进',
-    )).toBe('<Picture 2> <Picture 1> 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 镜头推进');
+    )).toBe('<Picture 2> For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头推进');
+    const endpoints = 'subject_definitions:\n<Picture 3> is the first frame of [Shot 1].\n<Picture 5> is the last frame of [Shot 1] at 15.00 seconds.\ndetailed_description:\n[Shot 1] 从首帧持续运动到尾帧；keep the first-frame and last-frame composition.';
+    expect(normalizeComfyUiOmniReferencePrompt(endpoints)).toBe(endpoints);
   });
 
   it('allows LibTV configuration on the canvas but leaves execution policy to the API', () => {

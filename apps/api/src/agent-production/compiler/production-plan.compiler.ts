@@ -34,8 +34,9 @@ import { productionNodeStableKey as managedStableKey, productionReferenceStableK
 import { serializeImagePrompt } from '../image-prompt.js';
 import { assertMvEditSlotDurations, projectProductionVideoSlots } from '../production-video-projection.js';
 import { preflightH3CanvasNode } from '../../mv/h3-preflight.js';
+import { resolveSceneLooks, sceneLookBibleIssues, type BoundCharacterLook } from '../production-scene-looks.js';
 
-export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v19';
+export const PRODUCTION_COMPILER_VERSION = 'production-plan-compiler.v20';
 const MANAGED_STABLE_KEY_PREFIX = 'production:';
 const H3_TAG_PATTERN = /<(?:Subject|Picture|Video|Audio)\s+\d+>/giu;
 const NODE_TOKEN_PATTERN = /\{\{node:[^{}]+\}\}/gu;
@@ -63,6 +64,7 @@ interface ResolvedReference {
   description: string;
   mediaKind: 'image' | 'video' | 'audio' | 'context';
   frameAnchor?: 'first' | 'last';
+  appearanceScope?: 'identity-only' | 'look';
 }
 
 interface DesiredEdge {
@@ -124,6 +126,12 @@ function canonicalEqual(left: unknown, right: unknown): boolean {
 
 function characterDisplayName(name: string): string {
   return name.replace(/^(?:(?:人物身份|人物锚点|人物参考)\s*[·:：-]\s*)+/u, '').trim() || name;
+}
+
+function isAssetSource(kind: string): boolean { return kind === 'USER_ASSET' || kind === 'PROJECT_ASSET'; }
+
+function sourceReferenceKind(kind: 'USER_ASSET' | 'PROJECT_ASSET' | 'CANVAS_NODE'): 'ASSET' | 'CANVAS_NODE' {
+  return kind === 'CANVAS_NODE' ? 'CANVAS_NODE' : 'ASSET';
 }
 
 function escapeHtml(value: string): string {
@@ -204,9 +212,13 @@ function imagePromptText(
       artifact.content.authoredPrompt,
     ].filter(Boolean).join('\n')
     : fallback;
-  const bindings = references.map((reference) => (
-    `参考 {{node:${reference.nodeId}}}：${reference.description || reference.role}；职责=${reference.role}。`
-  ));
+  const bindings = references.map((reference) => {
+    const appearance = reference.appearanceScope === 'identity-only'
+      ? '只保留演员脸部身份与体态，不继承原图服装、妆发、背景或版式；采用本场次指定的造型。'
+      : reference.appearanceScope === 'look'
+        ? '本场次选定造型：保持服装与妆发，多视图代表同一人物，不增加人数或复制三视图版式。' : '';
+    return `参考 {{node:${reference.nodeId}}}：${reference.description || reference.role}；职责=${reference.role}。${appearance}`;
+  });
   const aliases = new Map(references.flatMap(reference => [
     [reference.nodeId, reference.nodeId] as const,
     ...(reference.logicalId ? [[reference.logicalId, reference.nodeId] as const] : []),
@@ -230,15 +242,22 @@ function videoPromptText(
   let pictureIndex = 0;
   let videoIndex = 0;
   let audioIndex = 0;
+  const finalShotNumber = [...artifact.content.sections.detailed_description.matchAll(/^\s*\[Shot\s+(\d+)\]/gm)].at(-1)?.[1] ?? '1';
+  const endSeconds = (artifact.content.generationDurationMs / 1000).toFixed(2);
   const labels = new Map<string, string>();
   const bindings = references.map((reference) => {
     const assign = (label: string) => { labels.set(reference.nodeId, label); if (reference.logicalId) labels.set(reference.logicalId, label); return label; };
     const token = `{{node:${reference.nodeId}}}`;
     if (reference.mediaKind === 'image') {
       const picture = `<Picture ${++pictureIndex}>`;
-      if (reference.frameAnchor) return `${token} ${assign(picture)} is the ${reference.frameAnchor} frame reference of [Shot 1]. Preserve its visible composition and state ${reference.frameAnchor === 'first' ? 'at the opening before continuing the described action' : 'at the ending as the described action settles'}.`;
+      if (reference.frameAnchor) {
+        const moment = reference.frameAnchor === 'first' ? '[Shot 1] at 0.00 seconds' : `[Shot ${finalShotNumber}] at ${endSeconds} seconds`;
+        return `${token} ${assign(picture)} is the ${reference.frameAnchor} frame reference of ${moment}; fully_preserved. Preserve its visible composition and state ${reference.frameAnchor === 'first' ? 'at the opening before continuing the described action' : 'at the ending as the described action settles'}.`;
+      }
       if (['subject', 'scene', 'style'].includes(reference.role)) {
-        return `${token} ${assign(`<Subject ${++subjectIndex}>`)} is the ${reference.role} shown in ${picture}.`;
+        const scope = reference.appearanceScope === 'identity-only' ? ' Use only facial identity and body proportions from this picture; clothing, hair styling, makeup and background come from the selected scene look, not this identity source.'
+          : reference.appearanceScope === 'look' ? ' This is the selected scene look. Preserve its wardrobe and styling on one actor; multiple reference views depict that same actor, never additional people or a sheet layout.' : '';
+        return `${token} ${assign(`<Subject ${++subjectIndex}>`)} is the ${reference.role} shown in ${picture}.${scope}`;
       }
       return `${token} ${assign(picture)} is a ${reference.role} composition and visual-state reference.`;
     }
@@ -361,6 +380,19 @@ export class ProductionPlanCompiler {
     }
     const totalDurationMs = edit?.content.totalDurationMs ?? shots[0]!.content.editDurationMs;
     const musicVideo = plan.routing.reasonCodes.includes('MUSIC_VIDEO_WORKFLOW') || shots.some(shot => Boolean(shot.content.mv));
+    const shotLooks = new Map<string, BoundCharacterLook[]>();
+    if (bible) {
+      const issue = sceneLookBibleIssues(bible.content)[0];
+      if (issue) throw new ProductionCompileError(issue.code, issue.message, bible.id, issue.targetPath);
+      for (const shot of shots) {
+        const resolved = resolveSceneLooks(bible.content, shot.content);
+        const issue = resolved.issues[0];
+        if (issue) throw new ProductionCompileError(issue.code, issue.message, shot.id, issue.targetPath);
+        shotLooks.set(shot.content.shotId, resolved.looks);
+      }
+    } else if (shots.some(shot => shot.content.characterLooks !== undefined || shot.content.sceneInstanceId !== undefined)) {
+      throw new ProductionCompileError('PRODUCTION_LOOK_BIBLE_REQUIRED', '场次造型绑定需要 AssetBible');
+    }
     if (musicVideo && edit) assertMvEditSlotDurations(edit);
     if (musicVideo) for (const shot of shots) if (shot.content.editDurationMs < 5_000 || shot.content.generationDurationMs < 5_000) {
       throw new ProductionCompileError('PRODUCTION_MV_SHOT_TOO_SHORT', `镜头 ${shot.content.shotId} 的独立剪辑槽位和生成母片均须至少5秒`, shot.id, 'content.editDurationMs');
@@ -433,13 +465,16 @@ export class ProductionPlanCompiler {
     ];
     const userAssetSources = [
       ...shots.flatMap(shot => shot.content.audioSlice ? [shot.content.audioSlice.assetId] : []),
-      ...(bible?.content.characters.flatMap((entry) => entry.identitySource.sourceKind === 'USER_ASSET' && entry.identitySource.sourceId ? [entry.identitySource.sourceId] : []) ?? []),
-      ...(bible?.content.costumes.flatMap((entry) => entry.source.sourceKind === 'USER_ASSET' && entry.source.sourceId ? [entry.source.sourceId] : []) ?? []),
+      ...(bible?.content.characters.flatMap((entry) => isAssetSource(entry.identitySource.sourceKind) && entry.identitySource.sourceId ? [entry.identitySource.sourceId] : []) ?? []),
+      ...(bible?.content.costumes.flatMap((entry) => isAssetSource(entry.source.sourceKind) && entry.source.sourceId ? [entry.source.sourceId] : []) ?? []),
       ...allReferenceAssignments.flatMap((entry) => entry.sourceKind === 'ASSET' ? [entry.sourceId] : []),
     ];
     for (const [index, assetId] of [...new Set(userAssetSources)].sort().entries()) {
-      const identityCharacters = bible?.content.characters.filter(character => character.identitySource.sourceKind === 'USER_ASSET' && character.identitySource.sourceId === assetId) ?? [];
+      const identityCharacters = bible?.content.characters.filter(character => isAssetSource(character.identitySource.sourceKind) && character.identitySource.sourceId === assetId) ?? [];
       const identityName = identityCharacters.length ? `人物身份 · ${identityCharacters.map(character => characterDisplayName(character.name)).join(' / ')}` : null;
+      const assetLooks = bible?.content.costumes.filter(look => !look.turnaroundRequired && isAssetSource(look.source.sourceKind) && look.source.sourceId === assetId) ?? [];
+      const lookName = assetLooks.length ? `造型参考 · ${assetLooks.map(look => look.name ?? look.id).join(' / ')}` : null;
+      const referenceCharacterIds = [...new Set([...identityCharacters.map(character => character.id), ...assetLooks.map(look => look.characterId)])];
       const existing = baseline.nodes.find((node) => node.type === 'asset.reference' && node.config.assetIds.includes(assetId))
         ?? baseline.nodes.find(node => {
           // Deferred video frames keep their extracted image in resultSnapshot,
@@ -455,12 +490,12 @@ export class ProductionPlanCompiler {
         externalSourceIds.set(`USER_ASSET:${assetId}`, existing.id);
         // Restore the meaning of compiler-owned generic labels without changing
         // media inputs, provenance, user names or already paid descendants.
-        if (identityName && existing.stableKey && isManagedStableKey(existing.stableKey)) {
+        if ((identityName || lookName) && existing.stableKey && isManagedStableKey(existing.stableKey)) {
           addNode(existing.stableKey, canvasNodeSchema.parse({ ...existing,
             ...(/^参考素材 \d+$/u.test(existing.name)
               || existing.name === `人物身份 · ${identityCharacters.map(character => character.name).join(' / ')}`
-              ? { name: identityName } : {}),
-            productionContext: { ...existing.productionContext, characterIds: identityCharacters.map(character => character.id) },
+              ? { name: identityName ?? lookName! } : {}),
+            productionContext: { ...existing.productionContext, characterIds: referenceCharacterIds },
           }));
         }
         if (identityName) visibleIdentityNodeIds.add(existing.id);
@@ -471,12 +506,12 @@ export class ProductionPlanCompiler {
       const node = canvasNodeSchema.parse({
         id: allocated.id,
         stableKey,
-        name: identityName ?? `参考素材 ${String(index + 1).padStart(2, '0')}`,
+        name: identityName ?? lookName ?? `参考素材 ${String(index + 1).padStart(2, '0')}`,
         nameMode: 'manual',
         type: 'asset.reference',
         position: allocated.existing?.position ?? { x: 80, y: 220 + index * 180 },
         config: { assetIds: [assetId] },
-        ...(identityCharacters.length ? { productionContext: { purpose: identityName, characterIds: identityCharacters.map(character => character.id) } } : {}),
+        ...(referenceCharacterIds.length ? { productionContext: { purpose: identityName ?? lookName!, characterIds: referenceCharacterIds } } : {}),
         productionSource: productionSource(plan, bible ? [artifactRef(bible)] : []),
       });
       addNode(stableKey, node);
@@ -564,7 +599,7 @@ export class ProductionPlanCompiler {
           role: 'character-costume.turnaround',
           continuityKey: costume.continuityKey,
           characterIds: [costume.characterId],
-          promptFallback: `制作角色穿搭正面、侧面、背面三视图。服装：${costume.description}。随身物：${costume.carriedItems.join('、') || '无'}。保持人物身份、服装结构和比例一致。`,
+          promptFallback: `制作同一角色“${characterDisplayName(character.name)}”的正面、侧面、背面全身造型三视图，三格是同一个人的不同视角，不是三名人物。场次：${bible.content.sceneInstances?.filter(scene => costume.sceneInstanceIds?.includes(scene.id)).map(scene => `${scene.name}（${scene.periodLabel}）`).join('、') || costume.eraLabel || '按剧情场景'}。服装与妆发：${costume.description}。随身物：${costume.carriedItems.join('、') || '无'}。${costume.designMode === 'scene-designed' ? '演员原图只锁定脸部身份与体态，不沿用原图服装、妆发、背景或版式；必须采用本场次设计。' : ''}保持身份、服装结构与比例一致，干净背景。`,
           sourceReferences: [],
           artifactRefs: [artifactRef(bible)],
         });
@@ -653,7 +688,7 @@ export class ProductionPlanCompiler {
         return { nodeId: allocated.id, logicalId: reference.sourceId, role, description: reference.description, mediaKind: 'image', ...(reference.frameAnchor ? { frameAnchor: reference.frameAnchor } : {}) };
       }
       if (reference.frameAnchor && (role !== 'keyframe' || nodeMediaKind(node, role) !== 'image')) throw new ProductionCompileError('PRODUCTION_FRAME_ROLE_INVALID', '首尾画面参考必须使用图片keyframe角色');
-      return { nodeId, logicalId: reference.sourceId, role, description: reference.description, mediaKind: nodeMediaKind(node, role), ...(reference.frameAnchor ? { frameAnchor: reference.frameAnchor } : {}) };
+      return { nodeId, logicalId: reference.sourceId, role, description: reference.description, mediaKind: nodeMediaKind(node, role), ...(reference.frameAnchor ? { frameAnchor: reference.frameAnchor } : {}), ...(reference.appearanceScope ? { appearanceScope: reference.appearanceScope } : {}) };
     };
     const sourceReferencesForAnchor = (anchor: AnchorDescriptor, promptArtifact?: Extract<ProductionArtifactV1, { kind: 'PROMPT_PACKAGE' }>) => {
       const references = [...anchor.sourceReferences, ...(promptArtifact?.content.references ?? [])];
@@ -661,7 +696,7 @@ export class ProductionPlanCompiler {
         for (const assignment of bible.content.referenceAssignments.filter((entry) => entry.continuityKey === anchor.continuityKey)) references.push(assignment);
         const character = bible.content.characters.find((entry) => entry.continuityKey === anchor.continuityKey);
         if (character?.identitySource.sourceId && character.identitySource.sourceKind !== 'GENERATED_ANCHOR') references.push({
-          sourceKind: character.identitySource.sourceKind === 'USER_ASSET' ? 'ASSET' : character.identitySource.sourceKind,
+          sourceKind: sourceReferenceKind(character.identitySource.sourceKind),
           sourceId: character.identitySource.sourceId,
           role: 'subject', continuityKey: character.continuityKey,
           description: character.identitySource.facts.join('；'),
@@ -671,9 +706,10 @@ export class ProductionPlanCompiler {
         if (costumeCharacter) {
           const identity = costumeCharacter.identitySource;
           if (identity.sourceId && identity.sourceKind !== 'GENERATED_ANCHOR') references.push({
-            sourceKind: identity.sourceKind === 'USER_ASSET' ? 'ASSET' : identity.sourceKind,
+            sourceKind: sourceReferenceKind(identity.sourceKind),
             sourceId: identity.sourceId, role: 'subject', continuityKey: costumeCharacter.continuityKey,
-            description: `保持${costumeCharacter.name}的身份：${identity.facts.join('；')}`,
+            ...(costume?.designMode === 'scene-designed' ? { appearanceScope: 'identity-only' as const } : {}),
+            description: `保持${costumeCharacter.name}的脸部身份与体态。${costume?.designMode === 'scene-designed' ? '原图不规定本场次服装、妆发或背景，以本套造型设计为准。' : ''}${identity.facts.join('；')}`,
           });
           else if (costumeCharacter.needsBaseTurnaround) references.push({
             sourceKind: 'CANVAS_NODE', sourceId: `asset:character:${costumeCharacter.continuityKey}`,
@@ -681,8 +717,9 @@ export class ProductionPlanCompiler {
           });
           else throw new ProductionCompileError('PRODUCTION_COSTUME_IDENTITY_REQUIRED', `造型 ${costume!.name ?? costume!.id} 缺少可用人物身份来源`, bible.id, 'content.costumes');
         }
-        if (costume?.source.sourceId && costume.source.sourceKind !== 'GENERATED_ANCHOR') references.push({
-          sourceKind: costume.source.sourceKind === 'USER_ASSET' ? 'ASSET' : costume.source.sourceKind,
+        if (costume?.source.sourceId && costume.source.sourceKind !== 'GENERATED_ANCHOR'
+          && !(costume.designMode === 'scene-designed' && costume.source.sourceId === costumeCharacter?.identitySource.sourceId)) references.push({
+          sourceKind: sourceReferenceKind(costume.source.sourceKind),
           sourceId: costume.source.sourceId,
           role: 'subject', continuityKey: costume.continuityKey,
           description: costume.source.facts.join('；'),
@@ -792,6 +829,31 @@ export class ProductionPlanCompiler {
 
     for (const shotArtifact of (referenceOnly ? [] : shots)) {
       const shot = shotArtifact.content;
+      const looks = shotLooks.get(shot.shotId) ?? [];
+      const lookAssignments: ProductionReferenceAssignment[] = looks.map(({ character, costume }) => ({
+        sourceKind: costume.turnaroundRequired ? 'CANVAS_NODE' : sourceReferenceKind(costume.source.sourceKind as 'USER_ASSET' | 'PROJECT_ASSET' | 'CANVAS_NODE'),
+        sourceId: costume.turnaroundRequired ? `asset:costume:${costume.continuityKey}` : costume.source.sourceId!,
+        role: 'subject', continuityKey: costume.continuityKey, appearanceScope: 'look',
+        description: `${characterDisplayName(character.name)}在本场次的唯一造型：${costume.description}。参考中的多个视图描述同一个人，视频不得复制三视图版式或增加演员。`,
+      }));
+      const resolveShotReferences = (references: ProductionReferenceAssignment[], targetId: string): ResolvedReference[] => references.map(reference => {
+        const resolved = resolveReference(reference, targetId);
+        for (const [index, { character, costume }] of looks.entries()) {
+          const expected = resolveReference(lookAssignments[index]!, targetId);
+          const otherLooks = bible!.content.costumes.filter(candidate => candidate.characterId === character.id && candidate.id !== costume.id);
+          const referencesIdentity = reference.continuityKey === character.continuityKey
+            || (reference.sourceId === character.identitySource.sourceId && reference.sourceKind === (character.identitySource.sourceKind === 'CANVAS_NODE' ? 'CANVAS_NODE' : 'ASSET'))
+            || resolved.nodeId === semanticNodeIds.get(`asset:character:${character.continuityKey}`);
+          const referencesOtherLook = otherLooks.some(candidate => reference.continuityKey === candidate.continuityKey
+            || resolved.nodeId === semanticNodeIds.get(`asset:costume:${candidate.continuityKey}`)
+            || (!candidate.turnaroundRequired && reference.sourceId === candidate.source.sourceId && resolved.nodeId !== expected.nodeId));
+          if (referencesOtherLook || (referencesIdentity && resolved.nodeId !== expected.nodeId && reference.appearanceScope !== 'identity-only')) throw new ProductionCompileError(
+            'PRODUCTION_SHOT_LOOK_REFERENCE_CONFLICT', `镜头 ${shot.shotId} 的 ${characterDisplayName(character.name)} 已选造型 ${costume.name ?? costume.id}；图片/视频稿必须引用该造型，不能继续引用原穿搭或其他场次造型`, shotArtifact.id, 'content.characterLooks');
+          if ((referencesIdentity || resolved.nodeId === expected.nodeId) && reference.role !== 'subject') throw new ProductionCompileError('PRODUCTION_SHOT_LOOK_REFERENCE_ROLE_INVALID', `人物身份/造型 ${costume.name ?? costume.id} 必须作为 subject 引用`, shotArtifact.id, 'content.characterLooks');
+          if (resolved.nodeId === expected.nodeId) resolved.appearanceScope = 'look';
+        }
+        return resolved;
+      });
       // Incremental batches must share the full-film row, rather than restarting
       // at row zero and hiding previously committed shots underneath new ones.
       const shotIndex = shot.order - 1;
@@ -808,7 +870,7 @@ export class ProductionPlanCompiler {
           .filter((id): id is string => Boolean(id));
         return matches;
       });
-      const continuityReferences = continuityNodes.map((nodeId) => {
+      const continuityReferences = continuityNodes.filter(nodeId => !looks.some(({ character }) => nodeId === semanticNodeIds.get(`asset:character:${character.continuityKey}`))).map((nodeId) => {
         const node = [...desiredNodes.values()].find((candidate) => candidate.id === nodeId)!;
         const role: PromptReferenceRole = node.type === 'generate.image' && node.config.productionRole === 'scene.anchor' ? 'scene' : 'subject';
         return { nodeId, role, description: node.name, mediaKind: 'image' as const };
@@ -822,9 +884,9 @@ export class ProductionPlanCompiler {
         const keyframeAllocated = allocateNode(keyframeStableKey);
         semanticNodeIds.set(`shot:${shot.shotId}:keyframe`, keyframeAllocated.id);
         const keyframePackageReferences = keyframePromptArtifact
-          ? keyframePromptArtifact.content.references.map((reference) => resolveReference(reference, keyframeAllocated.id))
+          ? resolveShotReferences(keyframePromptArtifact.content.references, keyframeAllocated.id)
           : [];
-        const keyframeReferences = [...new Map([...continuityReferences, ...keyframePackageReferences]
+        const keyframeReferences = [...new Map([...continuityReferences, ...lookAssignments.map(reference => resolveReference(reference, keyframeAllocated.id)), ...keyframePackageReferences]
           .map((reference) => [`${reference.nodeId}:${reference.role}`, reference])).values()];
         const keyframePrompt = imagePromptText(
           keyframePromptArtifact,
@@ -872,7 +934,7 @@ export class ProductionPlanCompiler {
       const authoredReferences = [...videoPromptArtifact.content.references];
       const performerId = shot.mv?.mode === 'performance'
         ? shot.mv.performerCharacterId ?? (shot.characterIds.length === 1 ? shot.characterIds[0] : undefined) : undefined;
-      if (performerId && bible) {
+      if (performerId && bible && !looks.length) {
         const performer = bible.content.characters.find(character => character.id === performerId);
         const costume = bible.content.costumes.find(entry => entry.characterId === performerId && shot.continuityKeys.includes(entry.continuityKey) && entry.turnaroundRequired);
         const performerNode = costume ? semanticNodeIds.get(`asset:costume:${costume.continuityKey}`) : undefined;
@@ -883,17 +945,19 @@ export class ProductionPlanCompiler {
         if (!hasPerformer && performer) {
           if (performerNode) authoredReferences.push({ sourceKind: 'CANVAS_NODE', sourceId: `asset:costume:${costume!.continuityKey}`, role: 'subject', continuityKey: costume!.continuityKey, description: `${performer.name}的本镜年代造型` });
           else if (performer.identitySource.sourceId && performer.identitySource.sourceKind !== 'GENERATED_ANCHOR') authoredReferences.push({
-            sourceKind: performer.identitySource.sourceKind === 'USER_ASSET' ? 'ASSET' : performer.identitySource.sourceKind,
+            sourceKind: sourceReferenceKind(performer.identitySource.sourceKind),
             sourceId: performer.identitySource.sourceId, role: 'subject', continuityKey: performer.continuityKey, description: `${performer.name}的身份参考`,
           });
           else if (performer.needsBaseTurnaround) authoredReferences.push({ sourceKind: 'CANVAS_NODE', sourceId: `asset:character:${performer.continuityKey}`, role: 'subject', continuityKey: performer.continuityKey, description: `${performer.name}的身份锚点` });
         }
       }
       if (shot.audioSlice && !authoredReferences.some((reference) => reference.sourceKind === 'ASSET' && reference.sourceId === shot.audioSlice!.assetId && reference.role === 'audio')) authoredReferences.push({ sourceKind: 'ASSET', sourceId: shot.audioSlice.assetId, role: 'audio', continuityKey: null, description: 'Original song excerpt' });
-      const packageReferences = authoredReferences.map((reference) => ({ ...resolveReference(reference, videoAllocated.id), logicalId: reference.sourceId }));
+      const packageReferences = resolveShotReferences(authoredReferences, videoAllocated.id);
+      const requiredLookReferences = lookAssignments.map(reference => resolveReference(reference, videoAllocated.id));
       const videoReferences = [...new Map([
         ...(shot.mv ? (keyframeNode || packageReferences.length ? [] : continuityReferences) : continuityReferences.filter((reference) => reference.role === 'subject')),
         ...(keyframeNode ? [{ nodeId: keyframeNode.id, role: 'keyframe' as const, description: keyframeNode.name, mediaKind: 'image' as const }] : []),
+        ...requiredLookReferences,
         ...packageReferences,
       ].map((reference) => [`${reference.nodeId}:${reference.role}`, reference])).values()];
       const videoPrompt = videoPromptText(videoPromptArtifact, videoReferences);

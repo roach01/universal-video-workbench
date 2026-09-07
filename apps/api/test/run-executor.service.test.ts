@@ -1421,7 +1421,7 @@ describe('RunExecutorService diagnostics', () => {
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.aspect_ratio).toBe('9:16 (Portrait Widescreen)');
     expect((submittedWorkflow['3'] as { inputs: Record<string, unknown> }).inputs.megapixels).toBe(0.4);
     expect(invocation).toMatchObject({
-      prompt: '<Picture 2> <Picture 1> 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 镜头缓慢推进',
+      prompt: '<Picture 2> For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced. 镜头缓慢推进',
       promptBinding: { nodeId: '1', inputName: 'value' },
       assets: [
         { binding: { nodeId: '10', kind: 'image' }, filePath: 'C:\\tmp\\image-a.png' },
@@ -1429,7 +1429,7 @@ describe('RunExecutorService diagnostics', () => {
       ],
     });
     expect(assets.materializeReadyAssets).toHaveBeenCalledWith('user-1', ['image-a', 'image-b'], expect.any(String));
-    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('不绑定起始或结束时刻') }));
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'deepseek-v4-flash', timeoutMs: 30_000, prompt: expect.stringContaining('at 0.00 seconds into the target video') }));
     expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ name: '双人篮球对决.mp4' }));
     expect(workflow).toEqual(frozenWorkflow);
   });

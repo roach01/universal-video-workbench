@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { serializeH3Sections } from '@uvb/contracts';
+import { assetBibleV1Schema, serializeH3Sections } from '@uvb/contracts';
 import { mvSpecialistInstructions } from '../src/skills/mv-production-system-skill.js';
 import { scopeInputArtifacts, scopePromptAuthorInputs, selectAssignmentScope, PRODUCTION_TASK_MAX_CHARS } from '../src/agent-production/assignment-scope.js';
 import { DomainError } from '../src/common/domain-error.js';
@@ -287,6 +287,27 @@ describe('ProductionRoleProfileRegistry', () => {
   it('parses a strict specialist artifact batch', () => {
     const output = registry.parseOutput('STORY_EDITOR', JSON.stringify({ artifacts: [{ content: story }] }));
     expect(output).toMatchObject({ artifacts: [{ content: { title: '夜班车' } }] });
+  });
+  it('requires explicit scene looks from new continuity authors while retaining legacy schema readability', () => {
+    const bible = assetBibleV1Schema.parse({
+      schemaVersion: 'asset-bible.v1', characters: [{ id: 'actor', continuityKey: 'actor', name: '小伟',
+        identitySource: { sourceKind: 'USER_ASSET', sourceId: 'uploaded-actor', facts: [] }, visualDescription: '短发演员', needsBaseTurnaround: false }],
+      costumes: [{ id: 'rain-look', continuityKey: 'rain-look', characterId: 'actor', sceneIds: ['street'],
+        description: '本场黑色雨衣', source: { sourceKind: 'GENERATED_ANCHOR', sourceId: null, facts: [] }, turnaroundRequired: true }],
+      locations: [{ id: 'location', continuityKey: 'street', sceneLocationId: 'street', name: '街道', location: '雨夜街道', geo: '街道纵深', lighting: '路灯', axis: '东西方向' }],
+      props: [], continuityGraph: [],
+    });
+    const raw = () => JSON.stringify({ artifacts: [{ content: bible }] });
+    expect(assetBibleV1Schema.safeParse(bible).success).toBe(true);
+    expect(() => registry.parseOutput('CONTINUITY_DESIGNER', raw())).toThrow('sceneInstances');
+    bible.sceneInstances = [{ id: 'night', locationId: 'street', name: '雨夜追赶', periodLabel: '现在' }];
+    bible.costumes[0]!.designMode = 'scene-designed';
+    bible.costumes[0]!.sceneInstanceIds = ['night'];
+    expect(() => registry.parseOutput('CONTINUITY_DESIGNER', raw())).not.toThrow();
+    bible.costumes[0]!.designMode = 'preserve-source';
+    expect(() => registry.parseOutput('CONTINUITY_DESIGNER', raw())).toThrow('retentionReason');
+    bible.costumes[0]!.retentionReason = '用户明确要求保留上传的黑色雨衣';
+    expect(() => registry.parseOutput('CONTINUITY_DESIGNER', raw())).not.toThrow();
   });
 
   it('accepts one enclosing json fence but rejects explanatory prose', () => {

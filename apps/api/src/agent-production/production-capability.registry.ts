@@ -12,7 +12,7 @@ export class ProductionCapabilityRegistry {
     const autoDl = Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([modelId, capability]) => productionProviderCapabilitySchema.parse({
       provider: 'autodl',
       modelId,
-      revision: 'autodl-contract.v1',
+      revision: 'autodl-contract.v2-ref2va-frame-anchors',
       minDurationMs: capability.minDurationSeconds * 1_000,
       maxDurationMs: capability.maxDurationSeconds * 1_000,
       supportedDurationMs: null,
@@ -23,6 +23,10 @@ export class ProductionCapabilityRegistry {
       maxAudio: capability.maxAudio,
       imageRequired: capability.imageRequired,
       referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'audio'],
+      // Official H3 Ref2VA guide §2.2/§5.3: Picture inputs can anchor either
+      // endpoint through the prompt, without separate transport fields.
+      promptFirstFrame: true,
+      promptLastFrame: true,
       strictFirstFrame: false,
       strictLastFrame: false,
       motionReference: false,
@@ -33,7 +37,7 @@ export class ProductionCapabilityRegistry {
       productionProviderCapabilitySchema.parse({
         provider: 'comfyui',
         modelId: 'configured-workflow',
-        revision: 'comfyui-dynamic-inputs.v1',
+        revision: 'comfyui-dynamic-inputs.v2-ref2va-frame-anchors',
         minDurationMs: 5_000,
         maxDurationMs: 15_000,
         supportedDurationMs: null,
@@ -44,6 +48,8 @@ export class ProductionCapabilityRegistry {
         maxAudio: 3,
         imageRequired: false,
         referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'motion', 'audio'],
+        promptFirstFrame: true,
+        promptLastFrame: true,
         strictFirstFrame: false,
         strictLastFrame: false,
         motionReference: true,

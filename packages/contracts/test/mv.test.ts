@@ -45,6 +45,17 @@ describe('MV final input invariants', () => {
     expect(parseH3Sections(serialized)!.summary).toBe('[reference generation + keyframe completion] Retain this framing.');
     expect(serializeH3Sections(parseH3Sections(serialized)!)).toBe(serialized);
   });
+  it('accepts prompt-defined opening and ending pictures in full-reference format', () => {
+    const sections = parseH3Sections(prompt)!;
+    sections.subject_definitions += '\n<Picture 2> is the first frame of [Shot 1] at 0.00 seconds.\n<Picture 3> is the last frame of [Shot 1] at 15.00 seconds.';
+    sections.summary = '[keyframe completion + reference generation + audio reference] Begin from <Picture 2>, continue the action, and end on <Picture 3>.';
+    sections.retention_analysis += '\n<Picture 2> ([Shot 1] first frame): fully_preserved - preserve the opening composition.\n<Picture 3> ([Shot 1] last frame): fully_preserved - reach the planned final position.';
+    sections.detailed_description = '[Shot 1] The shot begins from <Picture 2>. <Subject 1> walks across the room continuously while <Audio 1> plays. The shot ends on <Picture 3> at 15.00 seconds.';
+    const serialized = serializeH3Sections(sections);
+    expect(auditH3Prompt(serialized, { imageCount: 3, audioCount: 1, durationSeconds: 15 }).passed).toBe(true);
+    expect(parseH3Sections(serialized)).toEqual(sections);
+    expect(auditH3Prompt(serialized, { imageCount: 2, audioCount: 1, durationSeconds: 15 }).errors.join(' ')).toContain('<Picture 3> 没有对应的实际输入');
+  });
   it('rejects unbound pictures, missing original audio and unresolved variables', () => {
     const audit = auditH3Prompt(prompt + '\n<Picture 2> {{missing}}', { imageCount: 1, audioCount: 0, durationSeconds: 5, performance: true });
     expect(audit.passed).toBe(false);

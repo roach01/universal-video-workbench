@@ -5,7 +5,7 @@ import { parseSyncedLyrics } from '../agent-sessions/lyrics-lookup.js';
 
 export const PRODUCTION_TASK_MAX_CHARS = 96_000;
 export const PRODUCTION_SHOT_BATCH_SIZE = 6;
-export interface AssignmentScope { shotIds: string[]; reviewArtifactIds: string[]; remainingShotIds: string[]; revisionArtifactIds?: string[]; promptTask?: 'REFERENCE_IMAGES'; }
+export interface AssignmentScope { shotIds: string[]; reviewArtifactIds: string[]; remainingShotIds: string[]; revisionArtifactIds?: string[]; promptTask?: 'REFERENCE_IMAGES' | 'VIDEO'; }
 
 /** Omit only a byte-reproducible copy, never divergent legacy text or creative sections. */
 export function specialistArtifactView(artifact: ProductionArtifactV1) {
@@ -124,12 +124,34 @@ export function scopeInputArtifacts(artifacts: ProductionArtifactV1[], scope?: A
  */
 export function scopePromptAuthorInputs(artifacts: ProductionArtifactV1[], scope: AssignmentScope): ProductionArtifactV1[] {
   const inputs = scopeInputArtifacts(artifacts.filter(artifact => ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN'].includes(artifact.kind)), scope);
-  const continuityKeys = new Set(inputs.flatMap(artifact => artifact.kind === 'SHOT_PLAN' && scope.shotIds.includes(artifact.content.shotId) ? artifact.content.continuityKeys ?? [] : []));
+  const continuityKeys = scopedContinuityKeys(inputs, scope.shotIds);
   const anchors = artifacts.filter(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE' && artifact.content.shotId === null
     && [...continuityKeys].some(key => artifact.content.nodeStableKey.endsWith(`:${key}`)));
-  const dependencies = scopeInputArtifacts(artifacts, { ...scope, reviewArtifactIds: anchors.map(artifact => artifact.id) });
+  // Include exact per-shot producers as well as shared continuity anchors.
+  // Treating anchors alone as review targets used to drop a shot's existing
+  // keyframe/prop dependency whenever any shared anchor was also present.
+  const localPrompts = artifacts.filter(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.shotId && scope.shotIds.includes(artifact.content.shotId));
+  const dependencies = scopeInputArtifacts(artifacts, { ...scope, reviewArtifactIds: [...new Set([...scope.reviewArtifactIds, ...anchors.map(artifact => artifact.id), ...localPrompts.map(artifact => artifact.id)])] });
   inputs.push(...dependencies.filter(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE' && !inputs.some(input => input.id === artifact.id)));
   return inputs;
+}
+
+/** Explicit scene/look bindings are authoritative even when a legacy or
+ * partially repaired continuityKeys array omits the corresponding record. */
+export function scopedContinuityKeys(artifacts: ProductionArtifactV1[], shotIds: string[]): Set<string> {
+  const shots = artifacts.filter((artifact): artifact is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => artifact.kind === 'SHOT_PLAN' && shotIds.includes(artifact.content.shotId));
+  const keys = new Set(shots.flatMap(artifact => artifact.content.continuityKeys ?? []));
+  if (!shots.length) return keys;
+  const costumeIds = new Set(shots.flatMap(artifact => artifact.content.characterLooks?.map(look => look.costumeId) ?? []));
+  const sceneIds = new Set(shots.flatMap(artifact => artifact.content.sceneInstanceId ? [artifact.content.sceneInstanceId] : []));
+  const locationIds = new Set(shots.map(artifact => artifact.content.locationId));
+  for (const artifact of artifacts) {
+    if (artifact.kind !== 'ASSET_BIBLE') continue;
+    for (const scene of artifact.content.sceneInstances ?? []) if (sceneIds.has(scene.id)) locationIds.add(scene.locationId);
+    for (const costume of artifact.content.costumes ?? []) if (costumeIds.has(costume.id) || costume.sceneInstanceIds?.some(id => sceneIds.has(id))) keys.add(costume.continuityKey);
+    for (const location of artifact.content.locations ?? []) if (locationIds.has(location.id) || locationIds.has(location.sceneLocationId)) keys.add(location.continuityKey);
+  }
+  return keys;
 }
 
 /** Use edit order, not shot ID arithmetic, to retain both sides of each cut. */
@@ -152,12 +174,9 @@ function localBibleView(artifact: Extract<ProductionArtifactV1, { kind: 'ASSET_B
   const graph = bible.continuityGraph.filter(shot => selected.has(shot.shotId));
   // Incomplete legacy mappings cannot establish a safe local slice.
   if (!selected.size || [...selected].some(id => !graph.some(shot => shot.shotId === id))) return undefined;
-  const keys = new Set(graph.flatMap(shot => shot.continuityKeys));
-  const shots = artifacts.filter((a): a is Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }> => a.kind === 'SHOT_PLAN' && selected.has(a.content.shotId));
-  for (const shot of shots) for (const key of shot.content.continuityKeys ?? []) keys.add(key);
+  const keys = scopedContinuityKeys(artifacts, [...selected]);
+  for (const shot of graph) for (const key of shot.continuityKeys) keys.add(key);
   for (const a of artifacts) if (a.kind === 'PROMPT_PACKAGE') for (const ref of a.content.references ?? []) if (ref.continuityKey) keys.add(ref.continuityKey);
-  const locationIds = new Set(shots.map(a => a.content.locationId));
-  for (const location of bible.locations ?? []) if (locationIds.has(location.id) || locationIds.has(location.sceneLocationId)) keys.add(location.continuityKey);
   const categories = ['costumes', 'locations', 'props'] as const;
   const deferred = categories.flatMap(category => (bible[category] ?? []).filter(record => !keys.has(record.continuityKey)).map(record => ({
     category, id: record.id, continuityKey: record.continuityKey,
@@ -208,6 +227,7 @@ export function specialistArtifactViews(role: ProductionRole, artifacts: Product
       const shot = artifact.content;
       return { ...view, excerpt: { ...excerpt, purpose: 'adjacent cut evidence; target artifacts remain complete' }, content: {
         shotId: shot.shotId, order: shot.order, editRange: shot.editRange, sourceRange: shot.sourceRange,
+        sceneInstanceId: shot.sceneInstanceId, characterLooks: shot.characterLooks, locationId: shot.locationId, characterIds: shot.characterIds,
         generationDurationMs: shot.generationDurationMs, narrativePurpose: shot.narrativePurpose,
         generationTiming: shot.generationTiming, camera: shot.camera, startState: shot.startState, endState: shot.endState, mv: shot.mv,
       } };

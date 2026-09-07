@@ -18,6 +18,133 @@ import { projectProductionVideoSlots } from '../production-video-projection.js';
 const hash = (value: string) => hashProductionValue(value);
 const createdAt = '2026-09-04T00:00:00.000Z';
 
+function sceneLookFixture() {
+  const source = fixture();
+  const bible = source.artifacts.find(a => a.kind === 'ASSET_BIBLE')!;
+  const shot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
+  const video = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'VIDEO')!;
+  if (bible.kind !== 'ASSET_BIBLE' || shot.kind !== 'SHOT_PLAN' || video.kind !== 'PROMPT_PACKAGE' || video.content.mediaType !== 'VIDEO') throw new Error('fixture');
+  bible.content.sceneInstances = [{ id: 'past', locationId: 'loc-1', name: '排练', periodLabel: '十一年前' }, { id: 'now', locationId: 'loc-1', name: '重逢演出', periodLabel: '现在' }];
+  bible.content.characters[0]!.identitySource = { sourceKind: 'USER_ASSET', sourceId: 'identity-upload', facts: ['演员五官与体态'] };
+  bible.content.characters[0]!.needsBaseTurnaround = false;
+  bible.content.costumes = ['past', 'now'].map(period => ({
+    id: `look-${period}`, name: `${period}造型`, continuityKey: `look-${period}`, characterId: 'char-1', designMode: 'scene-designed',
+    eraLabel: period, sceneIds: ['loc-1'], sceneInstanceIds: [period], description: period === 'now' ? '深蓝舞台外套与成熟妆发' : '浅色排练服', carriedItems: [],
+    source: { sourceKind: 'GENERATED_ANCHOR', sourceId: null, facts: [] }, turnaroundRequired: true,
+  }));
+  shot.content.sceneInstanceId = 'now'; shot.content.characterLooks = [{ characterId: 'char-1', costumeId: 'look-now' }];
+  shot.content.continuityKeys = ['char-key', 'loc-key', 'look-now'];
+  shot.content.mv = { takeId: 'shot-1', section: '', mode: 'story', storyTime: '现在', event: '走到台前', audienceInformation: '人物回来演出', startState: '', endState: '', transition: 'cut', lyrics: '' };
+  shot.content.keyframe = { required: false, reason: '' };
+  video.content.references = [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:loc-key', role: 'scene', continuityKey: 'loc-key', description: '场景' }];
+  video.content.sections.detailed_description = '[Shot 1] From 0-5s, the performer walks to the stage.';
+  source.artifacts = source.artifacts.filter(a => a.id !== 'prompt-image-1');
+  source.plan.artifacts.promptPackageIds = [video.id];
+  return { ...source, bible, shot, video, capabilities: new ProductionCapabilityRegistry().list() };
+}
+
+describe('scene look compilation', () => {
+  it.each(['story', 'performance'] as const)('binds the selected scene look for %s without using the upload as wardrobe', mode => {
+    const source = sceneLookFixture();
+    source.shot.content.mv!.mode = mode;
+    if (mode === 'performance') source.shot.content.audioSlice = { assetId: 'song', startMs: 0, endMs: 5000 };
+    const result = new ProductionPlanCompiler().compile(source);
+    const video = result.graph.nodes.find(n => n.type === 'generate.video')!;
+    const identity = result.graph.nodes.find(n => n.type === 'asset.reference' && n.config.assetIds.includes('identity-upload'))!;
+    const selectedLook = result.graph.nodes.find(n => n.name === '造型锚点 · 信使 · now造型')!;
+    const oldLook = result.graph.nodes.find(n => n.name === '造型锚点 · 信使 · past造型');
+    expect(result.graph.edges.some(e => e.source === identity.id && e.target === selectedLook.id)).toBe(true);
+    expect(result.graph.edges.some(e => e.source === selectedLook.id && e.target === video.id && e.referenceRole === 'subject')).toBe(true);
+    expect(result.graph.edges.some(e => e.source === identity.id && e.target === video.id)).toBe(false);
+    expect(result.graph.edges.some(e => e.source === oldLook?.id && e.target === video.id)).toBe(false);
+    expect(selectedLook.type === 'generate.image' && selectedLook.config.prompt).toContain('正面、侧面、背面');
+    expect(selectedLook.type === 'generate.image' && selectedLook.config.prompt).toContain('不沿用原图服装');
+    expect(video.type === 'generate.video' && video.config.prompt).toContain('selected scene look');
+  });
+
+  it('also binds every selected look into a generated keyframe', () => {
+    const source = sceneLookFixture();
+    source.shot.content.keyframe = { required: true, reason: '构图连续性' };
+    const result = new ProductionPlanCompiler().compile(source);
+    const keyframe = result.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'shot.keyframe')!;
+    const look = result.graph.nodes.find(n => n.name === '造型锚点 · 信使 · now造型')!;
+    expect(result.graph.edges.some(e => e.source === look.id && e.target === keyframe.id)).toBe(true);
+  });
+
+  it('preserves identity-only and look duties in authored keyframe image prompts', () => {
+    const source = sceneLookFixture();
+    source.shot.content.keyframe = { required: true, reason: '构图连续性' };
+    const image = fixture().artifacts.find(a => a.id === 'prompt-image-1')!;
+    if (image.kind !== 'PROMPT_PACKAGE' || image.content.mediaType !== 'IMAGE') throw new Error('fixture');
+    image.content.references = [
+      { sourceKind: 'ASSET', sourceId: 'identity-upload', role: 'subject', appearanceScope: 'identity-only', continuityKey: 'char-key', description: '信使' },
+      { sourceKind: 'CANVAS_NODE', sourceId: 'asset:costume:look-now', role: 'subject', continuityKey: 'look-now', description: '演出造型' },
+    ];
+    source.artifacts.push(image);
+    source.plan.artifacts.promptPackageIds.push(image.id);
+    const result = new ProductionPlanCompiler().compile(source);
+    const keyframe = result.graph.nodes.find(n => n.type === 'generate.image' && n.config.productionRole === 'shot.keyframe')!;
+    if (keyframe.type !== 'generate.image') throw new Error('keyframe');
+    expect(keyframe.config.prompt).toContain('只保留演员脸部身份与体态，不继承原图服装');
+    expect(keyframe.config.prompt).toContain('本场次选定造型：保持服装与妆发');
+    expect(result.graph.edges.filter(e => e.target === keyframe.id && e.referenceRole === 'subject')).toHaveLength(2);
+  });
+
+  it('rejects an unqualified original outfit or a different scene look in authored references', () => {
+    const source = sceneLookFixture();
+    source.video.content.references = [{ sourceKind: 'ASSET', sourceId: 'identity-upload', role: 'subject', continuityKey: 'char-key', description: '原身份图' }];
+    expect(() => new ProductionPlanCompiler().compile(source)).toThrow('不能继续引用原穿搭');
+    source.video.content.references = [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:costume:look-past', role: 'subject', continuityKey: 'look-past', description: '过去造型' }];
+    expect(() => new ProductionPlanCompiler().compile(source)).toThrow('不能继续引用原穿搭');
+  });
+
+  it('allows explicitly scoped face identity support alongside the required look', () => {
+    const source = sceneLookFixture();
+    source.video.content.references = [{ sourceKind: 'ASSET', sourceId: 'identity-upload', role: 'subject', appearanceScope: 'identity-only', continuityKey: 'char-key', description: '只锁身份' }];
+    const result = new ProductionPlanCompiler().compile(source);
+    const video = result.graph.nodes.find(n => n.type === 'generate.video')!;
+    const incoming = result.graph.edges.filter(e => e.target === video.id && e.referenceRole === 'subject');
+    expect(incoming).toHaveLength(2);
+    expect(video.type === 'generate.video' && video.config.prompt).toContain('Use only facial identity and body proportions');
+    expect(video.type === 'generate.video' && video.config.prompt).toContain('selected scene look');
+  });
+
+  it('reuses an explicitly selected project look asset without creating another costume image', () => {
+    const source = sceneLookFixture();
+    source.bible.content.costumes = [source.bible.content.costumes[1]!];
+    source.bible.content.costumes[0]!.source = { sourceKind: 'PROJECT_ASSET', sourceId: 'ready-scene-look', facts: ['已确认演出造型'] };
+    source.bible.content.costumes[0]!.turnaroundRequired = false;
+    const result = new ProductionPlanCompiler().compile(source);
+    const video = result.graph.nodes.find(n => n.type === 'generate.video')!;
+    const look = result.graph.nodes.find(n => n.type === 'asset.reference' && n.config.assetIds.includes('ready-scene-look'))!;
+    expect(look.productionContext?.characterIds).toEqual(['char-1']);
+    expect(result.graph.nodes.some(n => n.type === 'generate.image' && n.config.productionRole === 'character-costume.turnaround')).toBe(false);
+    expect(result.graph.edges.some(e => e.source === look.id && e.target === video.id)).toBe(true);
+  });
+
+  it('allows the original outfit only when preservation is explicitly recorded', () => {
+    const source = sceneLookFixture();
+    source.bible.content.costumes = [source.bible.content.costumes[1]!];
+    const look = source.bible.content.costumes[0]!;
+    look.source = source.bible.content.characters[0]!.identitySource;
+    look.turnaroundRequired = false;
+    expect(() => new ProductionPlanCompiler().compile(source)).toThrow('只绑定了演员身份原图');
+    look.designMode = 'preserve-source'; look.retentionReason = '用户明确要求保留原图服装';
+    const result = new ProductionPlanCompiler().compile(source);
+    const identity = result.graph.nodes.find(n => n.type === 'asset.reference' && n.config.assetIds.includes('identity-upload'))!;
+    const video = result.graph.nodes.find(n => n.type === 'generate.video')!;
+    expect(result.graph.edges.some(e => e.source === identity.id && e.target === video.id)).toBe(true);
+  });
+
+  it('blocks missing or wrong scene bindings in both compiler and structural gate', () => {
+    const source = sceneLookFixture();
+    source.shot.content.sceneInstanceId = 'past';
+    expect(() => new ProductionPlanCompiler().compile(source)).toThrow('不适用于本场次');
+    const result = new ProductionGateEngine().evaluate({ ...source, reviews: [], approvals: [], assignments: [], canvasRevision: 0, settingsRevision: 0, capabilityRevision: new ProductionCapabilityRegistry().revision(), manualMvReview: true });
+    expect(result.issues.some(issue => issue.code === 'PRODUCTION_SHOT_LOOK_SCENE_MISMATCH')).toBe(true);
+  });
+});
+
 describe('MV identity references and visible edit slots', () => {
   it.each(['小伟', '人物身份·小伟', '人物身份 · 人物身份·小伟'])('normalizes the display prefix of identity %s without editing authored names', name => {
     const source = fixture();
@@ -331,6 +458,21 @@ function pilotFixture() {
 }
 
 describe('reviewed pilot compilation', () => {
+  it.each([1, 2])('binds the last frame to the final shot (%s) and actual video duration', shotCount => {
+    const source = fixture();
+    const prompt = source.artifacts.find(a => a.kind === 'PROMPT_PACKAGE' && a.content.mediaType === 'VIDEO')!;
+    if (prompt.kind !== 'PROMPT_PACKAGE' || prompt.content.mediaType !== 'VIDEO') throw new Error('fixture');
+    prompt.content.generationDurationMs = 15000;
+    prompt.content.sections.detailed_description = '[Shot 1] The actor crosses the room.'
+      + (shotCount === 2 ? '\n[Shot 2] At 00:08.000, the camera cuts to the doorway as she arrives.' : ' One uninterrupted continuous shot, no cuts.');
+    prompt.content.references = [{ sourceKind: 'ASSET', sourceId: 'ending-picture', role: 'keyframe', frameAnchor: 'last', description: 'The final doorway composition', continuityKey: null }];
+    const result = new ProductionPlanCompiler().compile({ ...source, capabilities: new ProductionCapabilityRegistry().list() });
+    const video = result.graph.nodes.find(n => n.type === 'generate.video')!;
+    if (video.type !== 'generate.video') throw new Error('video');
+    expect(video.config.prompt).toContain(`last frame reference of [Shot ${shotCount}] at 15.00 seconds; fully_preserved`);
+    expect(video.config.prompt).toContain(prompt.content.sections.detailed_description);
+  });
+
   it.each(['video', 'keyframe', 'camera-preview'] as const)('validates and compiles an existing previous-batch %s through its semantic reference', referenceKind => {
     const { compiled: _compiled, ...source } = pilotFixture();
     const firstShot = source.artifacts.find(a => a.kind === 'SHOT_PLAN')!;
@@ -386,7 +528,7 @@ describe('reviewed pilot compilation', () => {
     expect(frame).toMatchObject({ type: 'asset.reference', config: { assetIds: [], videoFrame: { sourceNodeId: 'previous-video', selection: { position: 'last', timeMs: 8000 } } } });
     expect(result.graph.edges).toEqual(expect.arrayContaining([expect.objectContaining({ source: 'previous-video', target: frame.id }), expect.objectContaining({ source: frame.id, target: video.id })]));
     if (video.type !== 'generate.video') throw new Error('video');
-    expect(video.config.prompt).toContain('first frame reference of [Shot 1]');
+    expect(video.config.prompt).toContain('first frame reference of [Shot 1] at 0.00 seconds; fully_preserved');
     expect(video.config.prompt).toContain(`{{node:${frame.id}}}`);
     expect(result.graph.nodes.find(n => n.id === 'previous-video')?.selectedOutputAssetId).toBe('paid-take');
   });
@@ -911,6 +1053,23 @@ describe('ProductionPlanCompiler', () => {
 });
 
 describe('ProductionGateEngine', () => {
+  it('manual MV review cannot bypass a current independent major finding by omitting its review id', () => {
+    const { compiled: _compiled, ...source } = gateFixture();
+    const review: ReviewReport = { ...source.reviews[0]! };
+    review.verdict = 'CHANGES_REQUIRED';
+    review.issues = [{ id: 'causality', severity: 'MAJOR', code: 'MISSING_CAUSE', targetPath: 'content.ending',
+      message: '未发生险情却出现救援，关键因果缺失', suggestedFix: '修订事件及消费该事件的后续镜头' }];
+    source.plan.reviewIds = [];
+    const { planHash: _hash, ...body } = source.plan;
+    source.plan.planHash = hashProductionValue(body);
+    const input = { ...source, reviews: [review], manualMvReview: true, canvasRevision: 0, settingsRevision: 0,
+      capabilityRevision: new ProductionCapabilityRegistry().revision() };
+    const gates = new ProductionGateEngine();
+    expect(gates.evaluate(input).issues.some(issue => issue.code === 'PRODUCTION_REVIEW_BLOCKING')).toBe(true);
+    review.targetContentHash = hashProductionValue('previous version');
+    expect(gates.evaluate(input).issues.some(issue => issue.code === 'PRODUCTION_REVIEW_BLOCKING')).toBe(false);
+  });
+
   it('manual MV mode compiles without Critic reviews but retains schema, timing and binding gates', () => {
     const source = gateFixture();
     const gates = new ProductionGateEngine();

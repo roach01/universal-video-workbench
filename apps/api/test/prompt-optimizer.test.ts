@@ -69,6 +69,27 @@ describe('MiniMax H3 prompt optimizer', () => {
     expect(systemPrompt).toContain('retention_analysis');
   });
 
+  it('keeps first/last-frame intent alongside identity references in six-section Ref2VA', () => {
+    const references: PromptReferenceManifestItem[] = [
+      { token: '{{node:person}}', nodeId: 'person', nodeName: '人物', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>' },
+      { token: '{{node:end}}', nodeId: 'end', nodeName: '终态', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'last-frame', mediaTags: [{ kind: 'image', tag: '<Picture 2>' }] },
+      { token: '{{node:previous-tail}}', nodeId: 'previous-tail', nodeName: '上镜实际尾帧', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'first-frame', mediaTags: [{ kind: 'image', tag: '<Picture 3>' }] },
+    ];
+    const prompt = buildMinimaxH3SystemPrompt(references, { durationSeconds: 15, aspectRatio: '16:9', resolution: '768p', width: 1344, height: 768 }, { referenceMode: 'omni-reference' });
+    expect(prompt).toContain('保持 Ref2VA 六段格式');
+    expect(prompt).toContain('[keyframe completion]');
+    expect(prompt).toContain('last-frame 声明为最后一个 [Shot N] 的尾帧');
+    expect(prompt).toContain('不能固定假设 Picture 1/2');
+    expect(prompt).toContain(JSON.stringify(references));
+    expect(prompt).not.toContain('不得将任何图片声明为起始画面');
+    expect(prompt).not.toContain('不得绑定 0 秒');
+    expect(prompt).not.toContain('keyframe 只表示不绑定时间');
+    // The adapter preserves asset roles; it must not promote a portrait into
+    // the opening frame merely because it occupies the first image slot.
+    expect(references[0]!.role).toBe('subject');
+    expect(references[2]!.mediaTags[0]!.tag).toBe('<Picture 3>');
+  });
+
   it.each([
     [5, '16:9', '480p'],
     [15, '9:16', '720p'],

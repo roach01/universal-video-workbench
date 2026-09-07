@@ -1,4 +1,4 @@
-import { PRODUCTION_SHOT_BATCH_SIZE, adjacentShotIds, selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, type AssignmentScope } from './assignment-scope.js';
+import { PRODUCTION_SHOT_BATCH_SIZE, adjacentShotIds, selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, scopedContinuityKeys, type AssignmentScope } from './assignment-scope.js';
 import { materializeArtifactReuse, reuseSourceCode, type RevisionSourceRef } from './artifact-reuse.js';
 import { unchangedUpstreamRecovery } from './artifact-recovery.js';
 import { splitProductionDirectives, type ProductionDirectiveContext } from './production-directives.js';
@@ -34,6 +34,7 @@ import { ProductionCapabilityRegistry } from './production-capability.registry.j
 import { ProductionIntentClassifier } from './production-intent-classifier.js';
 import { canonicalSpecialistArtifactKey, ProductionPlanRepository } from './production-plan.repository.js';
 import {
+  PRODUCTION_ROLE_INSTRUCTIONS_REVISION,
   ProductionRoleProfileRegistry,
   type ProductionGenerationTargets,
   type SpecialistOutput,
@@ -62,8 +63,8 @@ export const prepareProductionAssignmentInputSchema = z.object({
     .describe('仅CRITIC使用；当前已采纳的待审产物ID，每批最多6份，更多目标分批审核。'),
   revisionArtifactIds: z.array(z.string().min(1).max(128)).min(1).max(6).optional()
     .describe('仅PROMPT_AUTHOR定向修订提示词原稿时使用，并同时指定对应shotIds；不是摄影或其他角色的通用修订参数。'),
-  promptTask: z.literal('REFERENCE_IMAGES').optional()
-    .describe('仅PROMPT_AUTHOR使用的独立参考图阶段，指定关联shotIds，不传视频revisionArtifactIds。'),
+  promptTask: z.enum(['REFERENCE_IMAGES', 'VIDEO']).optional()
+    .describe('仅PROMPT_AUTHOR使用；REFERENCE_IMAGES独立补图且不传revisionArtifactIds；VIDEO只写指定shotIds的视频，共享参考图只读，可修订对应视频原稿。并行作者必须显式VIDEO。'),
 }).strict();
 
 export const inspectProductionPlanInputSchema = z.object({
@@ -299,15 +300,17 @@ export class ProductionOrchestrationService {
     const acceptedArtifacts = latestSemanticArtifacts(allArtifacts.filter((artifact) => artifact.status === 'ACCEPTED'));
     const scope = selectAssignmentScope(input.role, acceptedArtifacts, contextSummary.manualMvReview ? [] : reviews, input);
     if (input.promptTask) {
-      if (input.role !== 'PROMPT_AUTHOR' || !input.shotIds?.length || !scope || input.revisionArtifactIds) {
-        throw new DomainError('PRODUCTION_SCOPE_INVALID', '补参考图请使用 PROMPT_AUTHOR、关联 shotIds 和 promptTask=REFERENCE_IMAGES，不指定视频 revisionArtifactIds');
+      if (input.role !== 'PROMPT_AUTHOR' || !input.shotIds?.length || !scope || input.promptTask === 'REFERENCE_IMAGES' && input.revisionArtifactIds) {
+        throw new DomainError('PRODUCTION_SCOPE_INVALID', 'promptTask 须使用 PROMPT_AUTHOR 和明确 shotIds；REFERENCE_IMAGES 不指定 revisionArtifactIds，VIDEO 只能修订对应视频');
       }
       scope.promptTask = input.promptTask;
     }
     if (input.revisionArtifactIds) {
       if (input.role !== 'PROMPT_AUTHOR' || !input.shotIds?.length || !scope) throw new DomainError('PRODUCTION_SCOPE_INVALID', '指定提示词原稿修订须使用PROMPT_AUTHOR及对应shotIds');
       const latest = latestSemanticArtifacts(allArtifacts);
-      if (new Set(input.revisionArtifactIds).size !== input.revisionArtifactIds.length || input.revisionArtifactIds.some(id => !latest.some(artifact => artifact.id === id && artifact.kind === 'PROMPT_PACKAGE' && (artifact.content.shotId === null || scope.shotIds.includes(artifact.content.shotId))))) throw new DomainError('PRODUCTION_SCOPE_INVALID', '修订目标必须是本范围内的最新提示词原稿');
+      if (new Set(input.revisionArtifactIds).size !== input.revisionArtifactIds.length || input.revisionArtifactIds.some(id => !latest.some(artifact => artifact.id === id && artifact.kind === 'PROMPT_PACKAGE'
+        && (scope.promptTask !== 'VIDEO' || artifact.content.mediaType === 'VIDEO')
+        && (artifact.content.shotId === null || scope.shotIds.includes(artifact.content.shotId))))) throw new DomainError('PRODUCTION_SCOPE_INVALID', '修订目标必须是本范围内的最新提示词原稿；VIDEO 任务不能修订共享参考图');
       scope.revisionArtifactIds = input.revisionArtifactIds;
     }
     const inputArtifacts = input.role === 'PROMPT_AUTHOR' && scope ? scopePromptAuthorInputs(acceptedArtifacts, scope)
@@ -316,9 +319,10 @@ export class ProductionOrchestrationService {
       const boundary = adjacentShotIds(acceptedArtifacts, new Set(scope.shotIds));
       inputArtifacts.push(...acceptedArtifacts.filter((artifact) => artifact.kind === 'SHOT_PLAN' && boundary.has(artifact.content.shotId)));
     }
-    const continuityKeys = new Set(inputArtifacts.flatMap(artifact => artifact.kind === 'SHOT_PLAN' ? artifact.content.continuityKeys ?? [] : []));
+    const continuityKeys = scopedContinuityKeys(inputArtifacts, scope?.shotIds ?? []);
     const revisionSources = latestSemanticArtifacts(allArtifacts).filter(artifact => artifact.kind === route.outputKind
       && (scope?.promptTask !== 'REFERENCE_IMAGES' || artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE')
+      && (scope?.promptTask !== 'VIDEO' || artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'VIDEO')
       && (artifact.status === 'ACCEPTED' || artifact.status === 'DRAFT' || (artifact.status === 'INVALIDATED' && artifact.invalidationReason === 'UPSTREAM_SUPERSEDED'))
       && (scope?.revisionArtifactIds ? scope.revisionArtifactIds.includes(artifact.id) : (!scope?.shotIds.length || ('shotId' in artifact.content && artifact.content.shotId && scope.shotIds.includes(artifact.content.shotId))
         || (input.role === 'PROMPT_AUTHOR' && artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE' && artifact.content.shotId === null
@@ -327,6 +331,9 @@ export class ProductionOrchestrationService {
     if (scope?.revisionArtifactIds) {
       if (revisionSources.length !== scope.revisionArtifactIds.length) throw new DomainError('PRODUCTION_SCOPE_INVALID', '该原稿状态不可用于修订');
       for (let i = inputArtifacts.length - 1; i >= 0; i--) if (scope.revisionArtifactIds.includes(inputArtifacts[i]!.id)) inputArtifacts.splice(i, 1);
+    }
+    if (scope?.promptTask === 'VIDEO' && revisionSources.some(artifact => artifact.kind === 'PROMPT_PACKAGE' && artifact.content.nodeStableKey !== `shot:${artifact.content.shotId}:video`)) {
+      throw new DomainError('PRODUCTION_SCOPE_INVALID', '该镜头的历史视频稿使用自定义稳定键。请单独 prepareAssignment 并省略 promptTask 修订原稿，保留其引用关系；不能纳入 VIDEO 并行任务');
     }
     const revisionSourceRefs = revisionSources.map(artifact => ({ sourceArtifactId: artifact.id, sourceContentHash: artifact.contentHash }));
     const batchReason = scope ? `BATCH:${hashProductionValue({ shotIds: scope.shotIds, reviewArtifactIds: scope.reviewArtifactIds, ...(scope.revisionArtifactIds ? { revisionArtifactIds: scope.revisionArtifactIds } : {}), ...(scope.promptTask ? { promptTask: scope.promptTask } : {}) })}` : undefined;
@@ -416,9 +423,10 @@ export class ProductionOrchestrationService {
       role: input.role,
       required: route.required,
       reasonCodes: [...route.reasonCodes, ...(batchReason ? [batchReason] : []), ...revisionSourceRefs.map(reuseSourceCode), `CONTEXT:${hashProductionValue({
+        instructionsRevision: PRODUCTION_ROLE_INSTRUCTIONS_REVISION,
         executionBudget: contextSummary.executionBudget ?? null,
         userFeedback: contextSummary.userFeedback ?? [],
-        revisionFeedback, gateFeedback, generationTargets, revisionSourceRefs, mediaReviewEvidence: contextSummary.mediaReviewEvidence ?? [],
+        revisionFeedback, gateFeedback, generationTargets, revisionSourceRefs, mediaReviewEvidence: mediaReviewEvidence ?? [],
       })}`],
       inputArtifactIds,
       outputKind: route.outputKind,
@@ -432,7 +440,8 @@ export class ProductionOrchestrationService {
       visibleName: profile.visibleName,
       attempt: created.assignment.attempt,
       taskPrompt: created.taskPrompt,
-      taskSummary: scope?.promptTask === 'REFERENCE_IMAGES' ? '仅为本批镜头补齐实际需要的服装、场景和道具参考图提示词，复用已有身份素材；不改写视频。' : profile.goal,
+      taskSummary: scope?.promptTask === 'REFERENCE_IMAGES' ? '仅为本批镜头补齐实际需要的服装、场景和道具参考图提示词，复用已有身份素材；不改写视频。'
+        : scope?.promptTask === 'VIDEO' ? '仅完成指定镜头的视频提示词，复用已采纳的摄影稿和参考图规划；不写入共享参考图或其他镜头。' : profile.goal,
       ...(plan.routing.reasonCodes?.includes('MUSIC_VIDEO_WORKFLOW') ? { minimumSegmentDurationMs: 5_000 } : {}),
       inputArtifactIds: [...new Set([...inputArtifactIds, ...revisionSources.map(artifact => artifact.id)])],
       availableAssetIds: contextSummary.availableAssetFacts.map(asset => asset.id),
@@ -480,6 +489,13 @@ export class ProductionOrchestrationService {
   }
 
   private assertPromptTask(assignment: PreparedProductionAssignment, parsed: SpecialistOutput): void {
+    if (assignment.scope?.promptTask === 'VIDEO') {
+      if (!('artifacts' in parsed) || parsed.artifacts.some(({ content }) => !('mediaType' in content) || content.mediaType !== 'VIDEO'
+        || !assignment.scope!.shotIds.includes(content.shotId) || content.nodeStableKey !== `shot:${content.shotId}:video`)) {
+        throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', 'VIDEO 任务只能提交指定镜头的 VIDEO PromptPackage，nodeStableKey 必须为 shot:<shotId>:video；共享 IMAGE 仅作只读输入');
+      }
+      return;
+    }
     if (assignment.scope?.promptTask !== 'REFERENCE_IMAGES') return;
     if (!('artifacts' in parsed) || parsed.artifacts.length > 6 || parsed.artifacts.some(({ content }) => !('mediaType' in content) || content.mediaType !== 'IMAGE')) {
       throw new DomainError('PRODUCTION_OUTPUT_OUT_OF_SCOPE', '参考图任务只能提交本批需要的 1–6 份 IMAGE PromptPackage，不能用 VIDEO 稿替代或重写已有视频');

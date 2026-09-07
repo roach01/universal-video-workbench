@@ -12,6 +12,20 @@ beforeAll(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('production artifact inspection', () => {
+  it('resolves an explicit generated scene look as media and shows its applicable scene', async () => {
+    vi.mocked(apiJson).mockResolvedValue({ items: [{ id: 'generated-look', originalName: '小伟演出造型.png', kind: 'image', sourceType: 'GENERATED', accessUrl: 'https://example.com/look.png' }] });
+    const artifact = { id: 'bible', artifactVersion: 1, kind: 'ASSET_BIBLE', content: {
+      characters: [{ id: 'actor', name: '小伟', continuityKey: 'identity', visualDescription: '演员身份', identitySource: { sourceKind: 'USER_ASSET', sourceId: null } }],
+      sceneInstances: [{ id: 'scene-internal', name: '重逢演出', periodLabel: '现在', locationId: 'hall' }],
+      costumes: [{ id: 'look-internal', name: '深蓝演出服', characterId: 'actor', continuityKey: 'stage-look', description: '深蓝外套', designMode: 'scene-designed', sceneInstanceIds: ['scene-internal'], source: { sourceKind: 'PROJECT_ASSET', sourceId: 'generated-look' } }],
+      locations: [], props: [], referenceAssignments: [],
+    } } as unknown as ProductionArtifactV1;
+    render(<ProductionArtifactContent artifact={artifact} />);
+    expect(await screen.findByText('小伟演出造型.png')).toBeVisible();
+    expect(screen.getByText(/适用场次：重逢演出 · 现在/)).toBeVisible();
+    expect(apiJson).toHaveBeenCalledWith('assets/resolve', expect.objectContaining({ json: { assetIds: ['generated-look'] } }));
+    expect(screen.queryByText('scene-internal')).not.toBeInTheDocument();
+  });
   it('shows the current canvas node and its generated preview from a node reference', async () => {
     vi.mocked(apiJson).mockResolvedValue({ items: [{ id: 'generated-preview', originalName: '车站首帧.png', kind: 'image', sourceType: 'GENERATED', accessUrl: 'https://example.com/generated.png' }] });
     const artifact = { id: 'prompt-artifact', artifactVersion: 1, kind: 'PROMPT_PACKAGE', content: {
@@ -46,15 +60,20 @@ describe('production artifact inspection', () => {
   it('separates generated duration, selected range and action timing', () => {
     const artifact = { kind: 'SHOT_PLAN', content: {
       editRange: { startMs: 30_000, endMs: 32_000 }, generationDurationMs: 5_000, sourceRange: { startMs: 500, endMs: 2_500 },
+      sceneInstanceId: 'scene-internal', characterLooks: [{ characterId: 'actor-internal', costumeId: 'look-internal' }],
       narrativePurpose: '看清人物选择', firstFrameBlocking: '左手空闲', generationTiming: [{ range: { startMs: 0, endMs: 2_500 }, action: '从凳面取垫再承托' }],
       action: '正常速度', camera: { primaryMove: '固定机位', framing: '中景', axisRule: '同侧' }, performance: '', dialogue: '', audio: '',
       startState: { characterStates: [], propStates: [], screenDirection: '' }, endState: { characterStates: [], propStates: [], screenDirection: '' },
     } } as unknown as ProductionArtifactV1;
-    render(<ProductionArtifactContent artifact={artifact} />);
+    render(<ProductionArtifactContent artifact={artifact} referenceNames={{ 'scene-internal': '雨夜重逢', 'actor-internal': '小伟', 'look-internal': '黑色风衣' }} />);
     expect(screen.getByText('母片 5s')).toBeVisible();
     expect(screen.getByText('取用 0.5s–2.5s')).toBeVisible();
     expect(screen.getByText('成片位置 30s–32s')).toBeVisible();
     expect(screen.getByText('从凳面取垫再承托')).toBeVisible();
+    expect(screen.getByText('雨夜重逢')).toBeVisible();
+    expect(screen.getByText('小伟')).toBeVisible();
+    expect(screen.getByText('黑色风衣')).toBeVisible();
+    expect(screen.queryByText('look-internal')).not.toBeInTheDocument();
   });
   it('shows read failures, allows retry, and closes without any mutation call', async () => {
     vi.mocked(apiJson).mockRejectedValueOnce(new Error('连接暂时中断')).mockResolvedValueOnce([]);

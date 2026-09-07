@@ -40,6 +40,26 @@ describe('AutoDlService', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('sends full-reference endpoint instructions with the corresponding ordered Picture inputs', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'Success', data: { task_id: 'frame-task' } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    const prompt = [
+      'subject_definitions:', '<Picture 1> is the first frame of [Shot 1]. <Picture 2> is the last frame of [Shot 1].',
+      'summary:', '[keyframe completion] Continue from <Picture 1> to <Picture 2>.',
+      'retention_analysis:', '<Picture 1> ([Shot 1] first frame): fully_preserved. <Picture 2> ([Shot 1] last frame): fully_preserved.',
+      'detailed_description:', '[Shot 1] The shot begins from <Picture 1>. The person walks through the doorway continuously and the shot ends on <Picture 2> at 15.00 seconds.',
+      'overall_soundscape:', 'Footsteps.', 'non_diegetic_music:', 'N/A',
+    ].join('\n');
+    await new AutoDlService(config() as never).submit('test-token', {
+      model: 'minimax_h3_lightx2v_v5_15s', prompt, durationSeconds: 15, resolution: '768p横',
+      imageUrls: ['https://example.test/extracted-previous-tail.png', 'https://example.test/planned-ending.png'], audioUrls: [],
+    });
+    const body = JSON.parse(fetch.mock.calls[0]![1].body as string);
+    expect(body).toEqual({ prompt, duration: 15, resolution: '768p横',
+      ref_image_0: 'https://example.test/extracted-previous-tail.png', ref_image_1: 'https://example.test/planned-ending.png' });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('marks a completed task failed when its video URL is still missing', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [] } }), { status: 200 }))

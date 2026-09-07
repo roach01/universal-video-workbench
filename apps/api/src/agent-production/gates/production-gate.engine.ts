@@ -24,6 +24,7 @@ import {
 } from '@uvb/contracts';
 import { hashProductionValue } from '../production-hash.js';
 import { productionReferenceStableKey } from '../production-reference.js';
+import { resolveSceneLooks, sceneLookBibleIssues } from '../production-scene-looks.js';
 
 export interface ProductionGateAssignment {
   id: string;
@@ -241,6 +242,7 @@ export class ProductionGateEngine {
     }
 
     if (bible) {
+      for (const issue of sceneLookBibleIssues(bible.content)) add('CONTINUITY', issue.code, issue.message, { artifactId: bible.id, targetPath: issue.targetPath });
       const keys = new Set([
         ...bible.content.characters.map((entry) => entry.continuityKey),
         ...bible.content.costumes.map((entry) => entry.continuityKey),
@@ -326,6 +328,7 @@ export class ProductionGateEngine {
         }
       }
       for (const shot of shots) {
+        for (const issue of resolveSceneLooks(bible.content, shot.content).issues) add('CONTINUITY', issue.code, issue.message, { artifactId: shot.id, targetPath: issue.targetPath });
         for (const key of shot.content.continuityKeys) {
           if (!keys.has(key)) add('CONTINUITY', 'PRODUCTION_CONTINUITY_KEY_MISSING', `镜头 ${shot.content.shotId} 引用了不存在的 continuityKey ${key}`, { artifactId: shot.id, targetPath: 'content.continuityKeys' });
         }
@@ -471,10 +474,12 @@ export class ProductionGateEngine {
       }
     }
 
-    for (const artifact of input.manualMvReview ? [] : selected) {
+    for (const artifact of selected) {
       const currentReviews = reviews.filter((review) => review.targetArtifactId === artifact.id
-        && review.targetContentHash === artifact.contentHash && plan.reviewIds.includes(review.id));
-      if (!currentReviews.length) add('REVIEW', 'PRODUCTION_FRESH_REVIEW_REQUIRED', `Artifact ${artifact.id} 缺少当前 Hash 的采纳 Review`, { artifactId: artifact.id });
+        && review.targetContentHash === artifact.contentHash && (input.manualMvReview || plan.reviewIds.includes(review.id)));
+      // Manual review avoids mandatory per-draft reviews, but cannot erase an
+      // independent review that already found a problem in this exact version.
+      if (!input.manualMvReview && !currentReviews.length) add('REVIEW', 'PRODUCTION_FRESH_REVIEW_REQUIRED', `Artifact ${artifact.id} 缺少当前 Hash 的采纳 Review`, { artifactId: artifact.id });
       for (const review of currentReviews) {
         if (review.reviewerThreadId === artifact.authorThreadId) add('REVIEW', 'PRODUCTION_REVIEWER_NOT_INDEPENDENT', 'Reviewer 不能评审自己创建的 Artifact', { artifactId: artifact.id });
         if (review.verdict === 'CHANGES_REQUIRED' || review.issues.some((issue) => issue.severity === 'BLOCKER' || issue.severity === 'MAJOR')) {

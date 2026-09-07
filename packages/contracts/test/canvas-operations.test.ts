@@ -259,19 +259,19 @@ describe('canvas agent operations', () => {
     ]);
   });
 
-  it('normalizes first and last frame roles into untimed ComfyUI keyframes', () => {
+  it.each(['first-frame', 'last-frame'] as const)('preserves %s intent when connecting ComfyUI references', referenceRole => {
     const ids = ['image-real', 'video-real', 'edge-real'];
     const result = applyCanvasOperationBatch(emptyGraph, {
       requestId: 'create-comfy-omni-reference',
       operations: [
         { type: 'node.add', node: { id: 'tmp-image', type: 'generate.image', name: '关键画面', position: { x: 0, y: 0 }, config: { prompt: '关键画面', size: '1:1', resolution: '1k', imageAssetIds: [] } } },
         { type: 'node.add', node: { id: 'tmp-video', type: 'generate.video', name: '视频', position: { x: 320, y: 0 }, config: { prompt: '', provider: 'comfyui', libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5 } } },
-        { type: 'edge.connect', edge: { id: 'tmp-edge', source: 'tmp-image', target: 'tmp-video', referenceRole: 'last-frame' } },
+        { type: 'edge.connect', edge: { id: 'tmp-edge', source: 'tmp-image', target: 'tmp-video', referenceRole } },
       ],
     }, { createId: () => ids.shift()! });
 
-    expect(result.graph.edges).toEqual([{ id: 'edge-real', source: 'image-real', target: 'video-real', referenceRole: 'keyframe' }]);
-    expect(result.operations[2]).toEqual({ type: 'edge.connect', edge: { id: 'edge-real', source: 'image-real', target: 'video-real', referenceRole: 'keyframe' } });
+    expect(result.graph.edges).toEqual([{ id: 'edge-real', source: 'image-real', target: 'video-real', referenceRole }]);
+    expect(result.operations[2]).toEqual({ type: 'edge.connect', edge: { id: 'edge-real', source: 'image-real', target: 'video-real', referenceRole } });
   });
 
   it('auto-connects missing Agent edges from node references without duplicating existing pairs', () => {

@@ -594,11 +594,11 @@ describe('NodeInspector', () => {
     expect(within(container.querySelector('.video-optimizer-reference-roles') as HTMLElement).queryByText('@未被视频引用')).not.toBeInTheDocument();
     expect(screen.getByText('先连接参考并用 @ 选择；H3 标签由引用用途和工作流输入顺序确定')).toBeInTheDocument();
     expect(screen.getByText('全能参考映射')).toBeInTheDocument();
-    expect(screen.getByText('所有图片均为全能参考，不绑定首帧或尾帧；Picture 编号按工作流输入顺序')).toBeInTheDocument();
+    expect(screen.getByText('可将图片指定为首帧或尾帧，并在提示词中写明连续动作；Picture 编号按实际输入顺序')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('combobox', { name: '全能参考 引用用途' }));
     expect(screen.getByText('画面 / 构图')).toBeInTheDocument();
-    expect(screen.queryByText('首帧')).not.toBeInTheDocument();
-    expect(screen.queryByText('尾帧')).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '首帧' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '尾帧' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('option', { name: '画面 / 构图' }));
     expect(screen.getByText('仅改写提示词，不改变视频模型')).toBeInTheDocument();
     expect(screen.getByText('MiniMax H3 · DeepSeek / deepseek-v4-flash')).toBeInTheDocument();

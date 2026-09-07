@@ -17,24 +17,15 @@ export const promptReferenceRoleSchema = z.enum(['context', 'subject', 'first-fr
 export type PromptReferenceRole = z.infer<typeof promptReferenceRoleSchema>;
 
 export function normalizeComfyUiReferenceRole(role: PromptReferenceRole): PromptReferenceRole {
-  return role === 'first-frame' || role === 'last-frame' ? 'keyframe' : role;
+  // Ref2VA accepts first/last-frame roles through Picture definitions even
+  // though the transport uses the same reference-image slots for all images.
+  return role;
 }
 
 export function normalizeComfyUiOmniReferencePrompt(value: string): string {
-  return value
-    .replace(
-      /For the target video,\s*at 0\.00 seconds into the target video,\s*(<Picture\s+\d+>)\s*(?:\(from\s+\[Shot\s+\d+\]\))?\s*is fully referenced\.\s*/gi,
-      '$1 作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 ',
-    )
-    .replace(
-      /How the reference pictures align with the target video\s*[—-]\s*Picture\s+(\d+)[^;]*?0\.00-second mark of the target video;\s*Picture\s+(\d+)[^.]*?(?:second mark|end) of the target video\.\s*/gi,
-      '<Picture $1> 与 <Picture $2> 均作为目标视频的画面构图与视觉状态参考，不绑定起始或结束时刻。 ',
-    )
-    .replace(/首帧/g, '关键画面')
-    .replace(/尾帧/g, '关键画面')
-    .replace(/\bfirst-frame\b/gi, 'keyframe')
-    .replace(/\blast-frame\b/gi, 'keyframe')
-    .trim();
+  // Preserve authored temporal anchors. MiniMax's full-reference guide §2.2
+  // and §5.3 explicitly support a Picture as an opening or ending frame.
+  return value.trim();
 }
 
 export const videoProviderSchema = z.enum(['comfyui', 'autodl', 'libtv']);

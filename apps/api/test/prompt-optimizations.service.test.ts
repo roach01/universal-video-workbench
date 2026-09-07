@@ -64,7 +64,7 @@ describe('PromptOptimizationsService', () => {
     }));
   });
 
-  it('compiles ComfyUI video references as untimed Ref2VA inputs', async () => {
+  it('preserves an explicit opening frame when optimizing ComfyUI Ref2VA inputs', async () => {
     const graph = {
       nodes: [
         { id: 'keyframe', type: 'asset.reference', name: '镜头关键画面', position: { x: 0, y: 0 }, config: { assetIds: ['image-1'] } },
@@ -92,7 +92,10 @@ describe('PromptOptimizationsService', () => {
 
     const systemPrompt = textProviders.generate.mock.calls[0]?.[0].systemPrompt as string;
     expect(systemPrompt).toContain('ComfyUI 全能参考模式');
-    expect(systemPrompt).toContain('"role":"keyframe"');
+    expect(systemPrompt).toContain('"role":"first-frame"');
+    expect(systemPrompt).toContain('first-frame 在 subject_definitions 中声明为 [Shot 1] 的首帧并对齐 0.00 秒');
+    expect(systemPrompt).toContain('保持 Ref2VA 六段格式');
+    expect(systemPrompt).not.toContain('不得将任何图片声明为起始画面');
     expect(systemPrompt).not.toContain('first-frame 必须使用');
     expect(systemPrompt).not.toContain('0.00 seconds');
   });

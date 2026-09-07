@@ -1,4 +1,4 @@
-import { PRODUCTION_TASK_MAX_CHARS, selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, specialistArtifactView, specialistArtifactViews, specialistMusicEvidence, imageReferenceIndex, type AssignmentScope } from '../assignment-scope.js';
+import { PRODUCTION_SHOT_BATCH_SIZE, PRODUCTION_TASK_MAX_CHARS, selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, scopedContinuityKeys, specialistArtifactView, specialistArtifactViews, specialistMusicEvidence, imageReferenceIndex, type AssignmentScope } from '../assignment-scope.js';
 import { H3_REFERENCE_GUIDE, H3_GUIDE_REVISION } from '../../skills/h3-official-guide.js';
 import { mvSpecialistInstructions } from '../../skills/mv-production-system-skill.js';
 import { HttpStatus, Injectable } from '@nestjs/common';
@@ -7,6 +7,7 @@ import {
   editPlanV1Schema,
   promptPackageV1Schema,
   imagePromptPackageV1Schema,
+  videoPromptPackageV1Schema,
   minimaxH3SectionsSchema,
   serializeH3Sections,
   reviewIssueSchema,
@@ -23,7 +24,11 @@ import {
 import { z } from 'zod';
 import { DomainError } from '../../common/domain-error.js';
 import { artifactReuseSchema } from '../artifact-reuse.js';
+import { sceneLookBibleIssues } from '../production-scene-looks.js';
 import { assertCreativeProductionContent, splitProductionDirectives, type ProductionDirectiveContext } from '../production-directives.js';
+
+// Instructions evolve independently of persisted routing/schema versions.
+export const PRODUCTION_ROLE_INSTRUCTIONS_REVISION = '2026-09-07-scene-looks-long-shots';
 
 const normalizeProviderJsonSchema = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(normalizeProviderJsonSchema);
@@ -114,8 +119,17 @@ const storyOutputSchema = z.object({
   artifacts: z.array(z.object({ content: storyPlanV1Schema }).strict()).length(1),
 }).strict();
 
+// Stored v1 artifacts remain readable. Newly authored bibles must explicitly
+// distinguish actor identity from the looks designed for this production.
+const authoredAssetBibleSchema = assetBibleV1Schema.safeExtend({
+  sceneInstances: assetBibleV1Schema.shape.sceneInstances.unwrap(),
+  costumes: z.array(assetBibleV1Schema.shape.costumes.element.safeExtend({
+    designMode: assetBibleV1Schema.shape.costumes.element.shape.designMode.unwrap(),
+    sceneInstanceIds: assetBibleV1Schema.shape.costumes.element.shape.sceneInstanceIds.unwrap(),
+  })).max(96),
+});
 const assetBibleOutputSchema = z.object({
-  artifacts: z.array(z.object({ content: assetBibleV1Schema }).strict()).length(1),
+  artifacts: z.array(z.object({ content: authoredAssetBibleSchema }).strict()).length(1),
 }).strict();
 
 const editPlanOutputSchema = z.object({
@@ -231,35 +245,35 @@ const profiles: Record<Exclude<ProductionRole, 'DIRECTOR'>, ProductionRoleProfil
     role: 'CONTINUITY_DESIGNER', visibleName: '连续性设计师', version: 'continuity-designer.v2', outputKind: 'ASSET_BIBLE', inputKinds: ['STORY', 'EDIT_PLAN'], maxAttempts: 2,
     outputSchema: assetBibleOutputSchema,
     goal: '在全片剪辑槽位确定后，建立人物、穿搭、地点、剧情道具、参考职责和逐镜连续性图，只规划真正会影响跨镜一致性的锚点。',
-    checklist: ['continuityKey 全局唯一', 'continuityGraph[].shotId 必须逐一使用 EditPlan.shots[].shotId，不得自创缩写', 'costumes[].sceneIds 与 props[].sceneIds 必须逐字使用 locations[].sceneLocationId，不得使用自创的场景简称', '已有身份素材时不重复要求基础人物三视图', 'referenceAssignments 只绑定 availableAssetFacts 中真实素材或 focusedNodeIds 中现有节点；生成锚点不伪装成 ASSET', '状态道具具备状态 0/1、触发动作、固定结构和尺度', '每个镜头只引用实际消费的锚点'],
+    checklist: ['continuityKey 全局唯一', 'continuityGraph[].shotId 必须逐一使用 EditPlan.shots[].shotId，不得自创缩写', 'costumes[].sceneIds 与 props[].sceneIds 指 locations[].sceneLocationId；新稿用sceneInstances区分同地点不同时期/事件，costumes用sceneInstanceIds限定适用场次', '每套costume填写designMode：scene-designed生成场景造型，preserve-source必须有记录用户要求的retentionReason', '已有身份素材时复用脸与体型；按实际场次设计服装妆发并生成场景造型三视图，只有用户明确要求时保留原穿搭', 'referenceAssignments 只绑定 availableAssetFacts 中真实素材或 focusedNodeIds 中现有节点；生成锚点不伪装成 ASSET', '状态道具具备状态 0/1、触发动作、固定结构和尺度', '每个镜头只引用实际消费的锚点'],
     forbidden: ['写画布、运行生成或调用未授权工具', '把纯布景物件全部升级为独立道具', '让非 style 参考改变画风'],
   },
   EDITOR: {
     role: 'EDITOR', visibleName: '剪辑与节奏设计师', version: 'editor-rhythm.v1', outputKind: 'EDIT_PLAN', inputKinds: ['STORY'], maxAttempts: 2,
     outputSchema: editPlanOutputSchema,
     goal: '把故事、平台和总时长转成精确覆盖全片的整数毫秒节拍图与镜头槽位。',
-    checklist: ['beats 和成片 shots 都从 0 连续覆盖总时长', '无空档、重叠或浮点累积', '每个成片槽位时长有进入、退出与持续理由，遵守当前工作流及用户规定的最短时长；内部切点不等于独立生产槽位', '节奏有变化且不机械统一为 15 秒', '模型内声音与后期母版职责明确'],
+    checklist: ['beats 和成片 shots 都从 0 连续覆盖总时长', '无空档、重叠或浮点累积', '每个成片槽位时长有进入、退出与持续理由，遵守当前工作流及用户规定的最短时长；内部切点不等于独立生产槽位', '时长按行动需要决定，连续行动可直接用10–15秒，不设置长镜头占比限制或额外自动剪辑任务', '模型内声音与后期母版职责明确'],
     forbidden: ['写画布、运行生成或调用未授权工具', '改变已批准故事事实', '用浮点秒作为内部时间基准'],
   },
   CINEMATOGRAPHER: {
     role: 'CINEMATOGRAPHER', visibleName: '摄影与场面调度', version: 'cinematographer.v2', outputKind: 'SHOT_PLAN', inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN'], maxAttempts: 2,
     outputSchema: shotPlanOutputSchema,
-    goal: '逐镜把成片剪辑槽位映射为 5–15 秒生成母片，定义取用区间、0 秒调度、连续动作预算、单一主运镜、表演、声音和可衔接的稳定终态。',
-    checklist: ['editRange/editDurationMs 精确匹配 EditPlan，遵守当前工作流及用户规定的最短时长；内部切点不等于独立生产槽位', 'locationId、startState.locationId 与 endState.locationId 必须逐字使用 AssetBible.locations[].sceneLocationId，不得使用 locations[].id 或 continuityKey', 'generationDurationMs 为 5–15 秒整数秒，sourceRange 位于母片内且长度等于 editDurationMs', 'generationTiming 从 0 连续覆盖完整生成母片；未取用尾部保持可剪辑稳定状态', '一个主运镜或明确固定机位', '同地点同时间且连续动作的镜头必须衔接状态；回忆、跳时与蒙太奇须明确转场意图', '终态按剪辑需要设置，不强制静止', 'keyframe.required 只在精确构图、遮挡或匹配剪辑确有需要时为 true，并写明 reason；动作或运镜主导默认 false', 'camera.preview 只在复杂运镜确有必要时启用'],
-    forbidden: ['写画布、运行生成或调用未授权工具', '发明新故事事实', '为静态参考承诺严格首帧或尾帧能力'],
+    goal: '一段生成视频对应一个镜头；需要连续行动时直接选择10–15秒，定义0秒调度、动作推进、人物反应、连续运镜和可衔接的终态。sourceRange只用于必要的边界与原曲对齐。',
+    checklist: ['editRange/editDurationMs 精确匹配 EditPlan，遵守当前工作流及用户规定的最短时长；内部切点不等于独立生产槽位', 'locationId、startState.locationId 与 endState.locationId 必须逐字使用 AssetBible.locations[].sceneLocationId，不得使用 locations[].id 或 continuityKey', 'generationDurationMs 为 5–15 秒整数秒，sourceRange 位于母片内且长度等于 editDurationMs', 'generationTiming从0连续覆盖完整时长，明确行动→反应→结果；连续长镜头不强制切镜', '新稿sceneInstanceId与characterLooks明确每位出镜人物的costumeId；同一连续场次沿用同套造型', '一个主运镜或明确固定机位', '同地点同时间且连续动作的镜头必须衔接状态；回忆、跳时与蒙太奇须明确转场意图', '终态按剪辑需要设置，不强制静止', 'keyframe.required 只在精确构图、遮挡或匹配剪辑确有需要时为 true，并写明 reason；动作或运镜主导默认 false', 'cameraPreview只在复杂运镜确有必要时启用'],
+    forbidden: ['写画布、运行生成或调用未授权工具', '发明新故事事实', '把首尾帧提示词约束宣称为未经审片的像素级硬锁'],
   },
   PROMPT_AUTHOR: {
     role: 'PROMPT_AUTHOR', visibleName: '生成提示词设计师', version: 'prompt-author.v2', outputKind: 'PROMPT_PACKAGE', inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN'], maxAttempts: 2,
     outputSchema: promptPackageOutputSchema,
     goal: '把已批准制片事实转成结构化图片或视频 PromptPackage。正文使用 {{ref:sourceId}} 指向 references 中真实的 sourceId，编译器分配 Subject/Picture/Audio 编号；动作正文必须引用对应主体。',
-    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频只创作 content.sections 的完整六段，服务端确定性生成 authoredPrompt；不要重复创作正文副本，也不要把 authoredPrompt 放进 sections', '视频 generationDurationMs 与 ShotPlan 生成母片精确一致，并覆盖完整 generationTiming；retention_analysis 区分成片时间与 sourceRange 对应的母片时间，不得把取用偏移写反', 'references 只列真正会成为媒体输入的来源；逻辑连续性事实写入 authored 字段，不伪装成素材', '真实素材仅使用 sourceKind=ASSET 且 sourceId 必须来自 availableAssetFacts.id；计划内锚点/关键帧使用 sourceKind=CANVAS_NODE 与稳定键', '仅当 ShotPlan.keyframe.required=true 时写镜头关键帧 IMAGE 包及 CANVAS_NODE + shot:<shotId>:keyframe 引用；否则直接引用人物、场景等必要素材，不重复接入关键帧已承载的锚点。生成锚点使用 asset:character|costume|location|prop:<continuityKey>', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、生成时长与数量明确'],
-    forbidden: ['写画布、运行生成或调用未授权工具', '改变故事、资产或镜头事实', '填写 targetToken、{{node:...}} 或 <Subject/Picture/Video/Audio N>；这些绑定由编译器生成', '把静态图声明成模型保证的首帧或尾帧', '伪造 Provider 能力'],
+    checklist: ['图片描述画面、主体、构图、镜头、光色与约束，不发明视频动作', 'H3 视频只创作 content.sections 的完整六段，服务端确定性生成 authoredPrompt；不要重复创作正文副本，也不要把 authoredPrompt 放进 sections', '视频 generationDurationMs 与 ShotPlan 生成母片精确一致，并覆盖完整 generationTiming；retention_analysis 区分成片时间与 sourceRange 对应的母片时间，不得把取用偏移写反', 'references 只列真正会成为媒体输入的来源；逻辑连续性事实写入 authored 字段，不伪装成素材', '真实素材仅使用 sourceKind=ASSET 且 sourceId 必须来自 availableAssetFacts.id；计划内锚点/关键帧使用 sourceKind=CANVAS_NODE 与稳定键', '仅当 ShotPlan.keyframe.required=true 时写镜头关键帧 IMAGE 包及 CANVAS_NODE + shot:<shotId>:keyframe 引用；否则直接引用人物、场景等必要素材，不重复接入关键帧已承载的锚点。生成锚点使用 asset:character|costume|location|prop:<continuityKey>', '人物视频直接绑定所选asset:costume:<continuityKey>；原身份图用于造型图。视频确需身份辅助时标appearanceScope=identity-only，只保留脸/体态，同时保留所选造型输入，不继承原服装', 'nodeStableKey 使用 asset:<type>:<continuityKey> 或 shot:<shotId>:keyframe/video', 'Provider、模型、画幅、分辨率、生成时长与数量明确'],
+    forbidden: ['写画布、运行生成或调用未授权工具', '改变故事、资产或镜头事实', '填写 targetToken、{{node:...}} 或 <Subject/Picture/Video/Audio N>；这些绑定由编译器生成', '抹除实际首尾帧引用的时间语义，或把提示词约束冒充像素级硬锁', '伪造 Provider 能力'],
   },
   CRITIC: {
     role: 'CRITIC', visibleName: '独立制片质检', version: 'independent-critic.v1', outputKind: null, inputKinds: ['STORY', 'ASSET_BIBLE', 'EDIT_PLAN', 'SHOT_PLAN', 'PROMPT_PACKAGE'], maxAttempts: 2,
     outputSchema: criticOutputSchema,
     goal: '独立检查指定 Artifact 的故事、资产、节奏、镜头、提示词或最终预检质量，并把每个问题绑定到明确字段路径。',
-    checklist: ['只评审 assignment 指定的 Artifact', '问题分级准确', 'AssetBible 的 costume/prop sceneIds 必须引用 locations[].sceneLocationId', 'Prompt references 必须是实际素材、现有/计划内节点或真实 Artifact，不能把 continuityKey 当作素材 ID', '视频 retention_analysis 必须正确表达 editRange 到 sourceRange 的时间偏移', 'CHANGES_REQUIRED 至少含一个 Blocker 或 Major', 'PASS 不带问题', '建议可由作者角色直接执行'],
+    checklist: ['只评审 assignment 指定的 Artifact', '问题分级准确：观众无法理解人物目标、关键险情缺失却继续救援、已成立反转被无故撤销属于Major；画面漂亮不能抵消因果错误', 'AssetBible 的 costume/prop sceneIds 必须引用 locations[].sceneLocationId', 'Prompt references 必须是实际素材、现有/计划内节点或真实 Artifact，不能把 continuityKey 当作素材 ID', '视频 retention_analysis 必须正确表达 editRange 到 sourceRange 的时间偏移', 'CHANGES_REQUIRED 至少含一个 Blocker 或 Major', 'PASS 不带问题', '建议可由作者角色直接执行'],
     forbidden: ['写画布、运行生成或调用未授权工具', '修改或替代目标 Artifact', '评审自己创建的 Artifact', '用泛泛审美意见冒充结构问题'],
   },
   MEDIA_QC: {
@@ -320,6 +334,11 @@ export class ProductionRoleProfileRegistry {
     }
     if ('artifacts' in parsed.data) for (const [index, artifact] of parsed.data.artifacts.entries()) {
       assertCreativeProductionContent(artifact.content, `artifacts.${index}.content`);
+      if (role === 'CONTINUITY_DESIGNER' && artifact.content.schemaVersion === 'asset-bible.v1') {
+        const issues = sceneLookBibleIssues(artifact.content);
+        if (issues.length) throw new DomainError('PRODUCTION_SCENE_LOOKS_INVALID',
+          issues.slice(0, 8).map(issue => `${issue.targetPath}: ${issue.message}`).join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
+      }
     }
     if (role === 'PROMPT_AUTHOR' && 'artifacts' in parsed.data) {
       for (const [index, artifact] of parsed.data.artifacts.entries()) {
@@ -345,7 +364,9 @@ export class ProductionRoleProfileRegistry {
   ): Record<string, unknown> {
     const sourceSchema = role === 'PROMPT_AUTHOR' && promptTask === 'REFERENCE_IMAGES'
       ? z.object({ artifacts: z.array(z.object({ content: imagePromptPackageV1Schema }).strict()).min(1).max(6) }).strict()
-      : this.get(role).outputSchema;
+      : role === 'PROMPT_AUTHOR' && promptTask === 'VIDEO'
+        ? z.object({ artifacts: z.array(z.object({ content: videoPromptPackageV1Schema }).strict()).min(1).max(PRODUCTION_SHOT_BATCH_SIZE) }).strict()
+        : this.get(role).outputSchema;
     const normalized = normalizeProviderJsonSchema(z.toJSONSchema(sourceSchema));
     if (role === 'PROMPT_AUTHOR') {
       const omitDerivedVideoText = (value: unknown): void => {
@@ -410,7 +431,8 @@ export class ProductionRoleProfileRegistry {
         videoNodesPerShotPlan: 1,
         editMappingsPerVideoNode: 1,
         sharedGenerationByTakeId: false,
-        videoFrameReferences: { sourceId: 'shot:previousShotId:video or an existing video node', role: 'keyframe', frameAnchor: 'first or last', videoFrame: { position: 'first, last, or at', timeMs: 'optional exclusive cut end for last; required timestamp for at' }, behavior: 'Creates a visible deferred frame node. Only this branch waits for upstream video; actual extracted image occupies a Picture slot. AutoDL has no strict first/last frame slots.' },
+        shotStrategy: 'One generated video per shot. Use 10–15 seconds directly for a continuous action when supported; describe the complete action, reaction, camera path and end state. No automatic source recutting or long-shot ratio limit.',
+        videoFrameReferences: { sourceId: 'shot:previousShotId:video or an existing video node', role: 'keyframe', frameAnchor: 'first or last', videoFrame: { position: 'first, last, or at', timeMs: 'optional exclusive cut end for last; required timestamp for at' }, behavior: 'Creates a visible deferred frame node. Only this branch waits for upstream video; actual extracted image occupies a Picture slot. H3 full-reference supports prompt-defined first and last frames via actual Picture inputs and explicit timestamps. Preserve frameAnchor; prompt adherence is not a pixel-exact provider guarantee.' },
         costBasis: 'Sum every independent video node generationDurationMs; equal takeId does not deduplicate generation.',
         promptStage: 'UNCOMPILED_PROMPT_PACKAGE',
         referenceSyntax: '{{ref:sourceId}}',
@@ -437,6 +459,7 @@ export class ProductionRoleProfileRegistry {
       'SCOPED_CONTEXT.creativeDirectives只含创作要求。生成暂停、程序维护、排队、试拍审批和扣费核对由导演执行控制处理，不写入Story、EditPlan、AssetBible、ShotPlan或PromptPackage任何字段。历史原稿含这些语句时按校验定位定向修订；不要把“解除暂停”改写成另一段正文，也不要因此改写故事或生成无关新稿。新草稿不会替换已采纳稿；仅导演采纳改变后的内容时相应下游才失效。',
       ...(h3Consumer ? [h3GenerationContentBoundary] : []),
       ...(context.scope ? ['scope.shotIds 或 scope.reviewArtifactIds 是唯一输出范围。相邻镜头正文仅供检查切点两侧的手位、站位、视线、道具及动作状态；不得重写或追加相邻镜头产物。连续动作应承接实际 ShotPlan 的取用终态，不能只依据 AssetBible 的概括重新猜测。'] : []),
+      ...(context.scope?.promptTask === 'VIDEO' ? ['本次为仅VIDEO写作任务，只能输出本批shotIds的VIDEO PromptPackage，稳定键必须为shot:<shotId>:video。共享IMAGE原稿只读，不改写、不复用、不追加IMAGE；缺少共享参考稿时说明缺失的稳定键，由独立REFERENCE_IMAGES任务补齐后继续。本规则覆盖首批可补锚点的通用建议。'] : []),
       ...(context.scope?.revisionArtifactIds ? ['scope.revisionArtifactIds 是本次唯一要替换的提示词原稿。shotIds只提供关联镜头上下文；必须且只能提交这些原稿对应的完整新版本或正式复用，不追加其他VIDEO或IMAGE。修订对象本身不是新版本依赖，避免自依赖。'] : []),
       ...(context.contextSummary.mediaReviewEvidence ? ['mediaReviewEvidence是已保存的真实媒体审查记录，包含具体候选和可见问题。将问题交给本职责处理，修正导致实际画面不符的表达；不能仅复用存在未解决问题的原稿。它是审片观察，不表示你已直接看见图片。'] : []),
       ...(context.revisionSources?.length ? ['revisionSources 是本次可定向修订的只读原稿。带readMore的图片仅提供索引，必须先读取完整原稿再决定是否涉及或复用；不要因图片修订候选的存在而自动追加修图任务。视频目标原文完整保留；与inputArtifacts完全相同的原稿只保留一次。保留评审问题以外的动作、取用范围和状态，不从概述重写；这些原稿不是新版本的上游依赖，不写入basedOn。'] : []),
@@ -463,7 +486,7 @@ export class ProductionRoleProfileRegistry {
         ? [`以下是确定性编译门禁对你当前已采纳版本的阻塞反馈。它是服务端事实，优先级高于自然语言推断；必须逐条修复后输出完整替代版本，不得只解释或复述。同时间地点的连续动作须衔接状态；明确闪回、跳时和蒙太奇不可机械复制相邻镜头状态：${JSON.stringify(context.gateFeedback).slice(0, 8_000)}`]
         : []),
       '只返回一个 JSON 对象。不要 Markdown 代码块或解释。输出必须符合本次原生 outputSchema；无需复述 Schema。',
-      ...(context.scope ? ['SCOPED_CONTEXT.scope 是本次写作范围。摄影和提示词作者只输出 shotIds 中的镜头；首批可附加尚缺的全片锚点提示词。带 excerpt 的上游保留全片故事、宏观 beat、本批与相邻镜头的精确资产定义及状态规则；deferredRecords 列出未随本次展开的其他资产，涉及这些资产或跨场景核验时必须先按 readMore 使用 production_read_artifact 读取完整原稿，不能猜测。contentHash 属于完整存储原件，不能对摘录重算。不得重新输出其他镜头。Critic 的审核目标保留完整正文，非目标上下文可以是明确标记的摘录；只为 reviewArtifactIds 中的目标输出审核。'] : []),
+      ...(context.scope ? ['SCOPED_CONTEXT.scope 是本次写作范围。摄影和提示词作者只输出 shotIds 中的镜头；仅未设置promptTask的兼容任务可附加尚缺的锚点提示词；promptTask=VIDEO严格禁止任何IMAGE输出或复用。带 excerpt 的上游保留全片故事、宏观 beat、本批与相邻镜头的精确资产定义及状态规则；deferredRecords 列出未随本次展开的其他资产，涉及这些资产或跨场景核验时必须先按 readMore 使用 production_read_artifact 读取完整原稿，不能猜测。contentHash 属于完整存储原件，不能对摘录重算。不得重新输出其他镜头。Critic 的审核目标保留完整正文，非目标上下文可以是明确标记的摘录；只为 reviewArtifactIds 中的目标输出审核。'] : []),
       `SCOPED_CONTEXT=${JSON.stringify(scopedContext)}`,
     ].join('\n\n');
     if (prompt.length > PRODUCTION_TASK_MAX_CHARS) {
@@ -479,7 +502,7 @@ export class ProductionRoleProfileRegistry {
   /** Measure real sub-batches once instead of asking the Director to guess. */
   private authorBatchRecovery(context: RolePromptContext) {
     if (context.role !== 'PROMPT_AUTHOR' || !context.scope || context.scope.shotIds.length < 2 || context.scope.revisionArtifactIds?.length) return null;
-    const suggestedAssignments: Array<{ arguments: { role: 'PROMPT_AUTHOR'; shotIds: string[]; promptTask?: 'REFERENCE_IMAGES' }; contextCharacters: number }> = [];
+    const suggestedAssignments: Array<{ arguments: { role: 'PROMPT_AUTHOR'; shotIds: string[]; promptTask?: AssignmentScope['promptTask'] }; contextCharacters: number }> = [];
     const blockedShotIds: string[] = [];
     const measure = (ids: string[]) => {
       const scope = context.authorBatchArtifacts
@@ -489,8 +512,8 @@ export class ProductionRoleProfileRegistry {
       // its target shot, as in prepareAssignment's actual revision selection.
       try {
         const inputs = scopePromptAuthorInputs(context.authorBatchArtifacts?.accepted ?? context.inputArtifacts, scope);
-        const continuityKeys = new Set(inputs.flatMap(artifact => artifact.kind === 'SHOT_PLAN' ? artifact.content.continuityKeys ?? [] : []));
-        const revisionSources = (context.authorBatchArtifacts?.revisionSources ?? context.revisionSources)?.filter(artifact => (scope.promptTask !== 'REFERENCE_IMAGES' || artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE') && 'shotId' in artifact.content
+        const continuityKeys = scopedContinuityKeys(inputs, ids);
+        const revisionSources = (context.authorBatchArtifacts?.revisionSources ?? context.revisionSources)?.filter(artifact => (!scope.promptTask || artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === (scope.promptTask === 'VIDEO' ? 'VIDEO' : 'IMAGE')) && 'shotId' in artifact.content
           && (artifact.content.shotId ? ids.includes(artifact.content.shotId) : artifact.kind === 'PROMPT_PACKAGE' && artifact.content.mediaType === 'IMAGE'
             && !inputs.some(input => input.id === artifact.id) && [...continuityKeys].some(key => artifact.content.nodeStableKey.endsWith(`:${key}`))));
         const candidate = this.buildPrompt({ ...context, scope, inputArtifacts: inputs, ...(revisionSources ? { revisionSources } : {}) }, false);

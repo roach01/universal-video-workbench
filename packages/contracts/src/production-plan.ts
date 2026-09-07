@@ -73,6 +73,7 @@ export const productionReferenceAssignmentSchema = z.object({
   role: productionReferenceRoleSchema,
   continuityKey: z.string().trim().min(1).max(120).nullable(),
   description: z.string().trim().max(1_000).default(''),
+  appearanceScope: z.enum(['identity-only', 'look']).optional(),
   frameAnchor: z.enum(['first', 'last']).optional(),
   videoFrame: videoFrameSelectionSchema.optional(),
 }).strict();
@@ -160,13 +161,21 @@ export type StoryPlanV1 = z.infer<typeof storyPlanV1Schema>;
 
 const continuityKeySchema = z.string().trim().min(1).max(120);
 const assetSourceSchema = z.object({
-  sourceKind: z.enum(['USER_ASSET', 'CANVAS_NODE', 'GENERATED_ANCHOR']),
+  sourceKind: z.enum(['USER_ASSET', 'PROJECT_ASSET', 'CANVAS_NODE', 'GENERATED_ANCHOR']),
   sourceId: productionIdSchema.nullable(),
   facts: z.array(z.string().trim().min(1).max(1_000)).max(32).default([]),
 }).strict();
 
 export const assetBibleV1Schema = z.object({
   schemaVersion: z.literal('asset-bible.v1'),
+  // Optional without defaults: historical artifacts keep their original hashes.
+  // A scene instance is a story occasion, not merely a physical location.
+  sceneInstances: z.array(z.object({
+    id: productionIdSchema,
+    locationId: productionIdSchema,
+    name: z.string().trim().min(1).max(120),
+    periodLabel: z.string().trim().min(1).max(120),
+  }).strict()).min(1).max(192).optional(),
   characters: z.array(z.object({
     id: productionIdSchema,
     continuityKey: continuityKeySchema,
@@ -182,8 +191,11 @@ export const assetBibleV1Schema = z.object({
     continuityKey: continuityKeySchema,
     name: z.string().trim().min(1).max(120).optional(),
     eraLabel: z.string().trim().min(1).max(80).optional(),
+    designMode: z.enum(['scene-designed', 'preserve-source']).optional(),
+    retentionReason: z.string().trim().min(1).max(1_000).optional(),
     characterId: productionIdSchema,
     sceneIds: z.array(productionIdSchema).min(1).max(48),
+    sceneInstanceIds: z.array(productionIdSchema).min(1).max(192).optional(),
     description: productionShortTextSchema,
     carriedItems: z.array(z.string().trim().min(1).max(240)).max(24).default([]),
     source: assetSourceSchema,
@@ -223,6 +235,13 @@ export const assetBibleV1Schema = z.object({
   }).strict()).max(256),
 }).strict().superRefine((bible, context) => {
   const characterIds = new Set(bible.characters.map((entry) => entry.id));
+  for (const [field, entries] of [['characters', bible.characters], ['costumes', bible.costumes], ['sceneInstances', bible.sceneInstances ?? []]] as const) {
+    const ids = new Set<string>();
+    entries.forEach((entry, index) => {
+      if (ids.has(entry.id)) context.addIssue({ code: 'custom', message: `${field} id 不能重复`, path: [field, index, 'id'] });
+      ids.add(entry.id);
+    });
+  }
   const keys = new Set<string>();
   const registerKey = (key: string, path: Array<string | number>) => {
     if (keys.has(key)) context.addIssue({ code: 'custom', message: 'continuityKey 不能重复', path });
@@ -332,6 +351,11 @@ export const shotPlanV1Schema = z.object({
   narrativePurpose: productionShortTextSchema,
   locationId: productionIdSchema,
   characterIds: z.array(productionIdSchema).max(48),
+  sceneInstanceId: productionIdSchema.optional(),
+  characterLooks: z.array(z.object({
+    characterId: productionIdSchema,
+    costumeId: productionIdSchema,
+  }).strict()).max(48).optional(),
   continuityKeys: z.array(continuityKeySchema).min(1).max(48),
   firstFrameBlocking: productionShortTextSchema,
   generationTiming: z.array(z.object({
@@ -356,6 +380,14 @@ export const shotPlanV1Schema = z.object({
   keyframe: z.object({ required: z.boolean(), reason: z.string().trim().max(1_000) }).strict().optional(),
   cameraPreview: z.object({ required: z.boolean(), reason: z.string().trim().max(1_000) }).strict(),
 }).strict().superRefine((shot, context) => {
+  if (shot.characterLooks) {
+    const boundCharacters = new Set<string>();
+    shot.characterLooks.forEach((entry, index) => {
+      if (!shot.characterIds.includes(entry.characterId)) context.addIssue({ code: 'custom', message: '造型绑定的人物不在本镜出场人物中', path: ['characterLooks', index, 'characterId'] });
+      if (boundCharacters.has(entry.characterId)) context.addIssue({ code: 'custom', message: '同一镜头人物只能绑定一套造型', path: ['characterLooks', index, 'characterId'] });
+      boundCharacters.add(entry.characterId);
+    });
+  }
   if (shot.editRange.endMs - shot.editRange.startMs !== shot.editDurationMs) {
     context.addIssue({ code: 'custom', message: 'editDurationMs 必须等于成片镜头时间范围', path: ['editDurationMs'] });
   }
@@ -607,6 +639,10 @@ export const productionProviderCapabilitySchema = z.object({
   maxAudio: z.number().int().nonnegative(),
   imageRequired: z.boolean(),
   referenceRoles: z.array(productionReferenceRoleSchema).min(1),
+  // Optional: older persisted capability snapshots keep their original hashes.
+  // Prompt-conditioned endpoints do not imply dedicated pixel-lock inputs.
+  promptFirstFrame: z.boolean().optional(),
+  promptLastFrame: z.boolean().optional(),
   strictFirstFrame: z.boolean(),
   strictLastFrame: z.boolean(),
   motionReference: z.boolean(),

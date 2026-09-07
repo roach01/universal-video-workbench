@@ -22,7 +22,7 @@ export function collectReferencedAssetIds(value: unknown): string[] {
     // assets.search and canvas inspection return the named media DTO form.
     if (typeof record.id === 'string' && typeof record.kind === 'string' && ['image', 'audio', 'video'].includes(record.kind.toLowerCase())
       && typeof record.mimeType === 'string' && record.mimeType.startsWith(`${record.kind.toLowerCase()}/`) && record.id.trim()) found.add(record.id.trim());
-    if ((record.sourceKind === 'ASSET' || record.sourceKind === 'USER_ASSET') && typeof record.sourceId === 'string' && record.sourceId.trim()) found.add(record.sourceId.trim());
+    if (['ASSET', 'USER_ASSET', 'PROJECT_ASSET'].includes(String(record.sourceKind)) && typeof record.sourceId === 'string' && record.sourceId.trim()) found.add(record.sourceId.trim());
   };
   visit(value, 0);
   return [...found];

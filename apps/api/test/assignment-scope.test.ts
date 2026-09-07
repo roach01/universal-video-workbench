@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { serializeH3Sections, type ProductionArtifactV1, type ReviewReport } from '@uvb/contracts';
-import { selectAssignmentScope, scopeInputArtifacts, specialistArtifactView, specialistArtifactViews, specialistMusicEvidence } from '../src/agent-production/assignment-scope.js';
+import { selectAssignmentScope, scopeInputArtifacts, scopePromptAuthorInputs, specialistArtifactView, specialistArtifactViews, specialistMusicEvidence } from '../src/agent-production/assignment-scope.js';
 import { serializeImagePrompt } from '../src/agent-production/image-prompt.js';
 import { parseSyncedLyrics } from '../src/agent-sessions/lyrics-lookup.js';
 
@@ -12,6 +12,54 @@ const fixture = () => [
 ] as unknown as ProductionArtifactV1[];
 
 describe('bounded specialist assignments', () => {
+  it('keeps a video scope\'s exact image dependency closure alongside shared anchors without importing unrelated prompts', () => {
+    const artifacts = fixture();
+    const target = artifacts.find(a => a.id === 'shot-10')! as Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }>;
+    target.content.continuityKeys = ['room'];
+    artifacts.push(...[
+      { id: 'room', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:location:room', references: [] } },
+      { id: 'keyframe', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: 'T10', nodeStableKey: 'shot:T10:keyframe', references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:prop:letter' }] } },
+      { id: 'letter', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:prop:letter', references: [] } },
+      { id: 'video-10', kind: 'PROMPT_PACKAGE', content: { mediaType: 'VIDEO', shotId: 'T10', nodeStableKey: 'shot:T10:video', references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'shot:T10:keyframe' }] } },
+      { id: 'other-video', kind: 'PROMPT_PACKAGE', content: { mediaType: 'VIDEO', shotId: 'T20', nodeStableKey: 'shot:T20:video', references: [{ sourceKind: 'CANVAS_NODE', sourceId: 'asset:location:other' }] } },
+      { id: 'other-room', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:location:other', references: [] } },
+    ] as unknown as ProductionArtifactV1[]);
+    const before = JSON.stringify(artifacts);
+    const inputs = scopePromptAuthorInputs(artifacts, { shotIds: ['T10'], reviewArtifactIds: [], remainingShotIds: [], promptTask: 'VIDEO' });
+    expect(inputs.map(a => a.id)).toEqual(['story', 'edit', 'bible', 'shot-9', 'shot-10', 'shot-11', 'room', 'keyframe', 'letter']);
+    expect(JSON.stringify(artifacts)).toBe(before);
+  });
+  it('retains explicit scene looks and their reference images when continuity keys are incomplete', () => {
+    const artifacts = fixture();
+    const bible = artifacts.find(a => a.kind === 'ASSET_BIBLE')! as Extract<ProductionArtifactV1, { kind: 'ASSET_BIBLE' }>;
+    Object.assign(bible.content, {
+      characters: [{ id: 'person', continuityKey: 'person' }],
+      sceneInstances: [{ id: 'night', locationId: 'warehouse', name: '夜访', periodLabel: '现在' }, { id: 'morning', locationId: 'warehouse', name: '往事', periodLabel: '昨日' }],
+      costumes: [
+        { id: 'night-look', continuityKey: 'costume.night', characterId: 'person', designMode: 'scene-designed', sceneInstanceIds: ['night'], description: '为夜访设计的短外套' },
+        { id: 'morning-look', continuityKey: 'costume.morning', characterId: 'person', designMode: 'preserve-source', retentionReason: '叙事内同一天', sceneInstanceIds: ['morning'] },
+        { id: 'unused-look', continuityKey: 'costume.unused', characterId: 'person', sceneInstanceIds: ['elsewhere'] },
+      ],
+      locations: [{ id: 'warehouse', sceneLocationId: 'warehouse', continuityKey: 'room' }], props: [],
+      continuityGraph: ['T9', 'T10', 'T11'].map(shotId => ({ shotId, continuityKeys: ['person'] })),
+    });
+    const target = artifacts.find(a => a.id === 'shot-10')! as Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }>;
+    Object.assign(target.content, { sceneInstanceId: 'night', characterLooks: [{ characterId: 'person', costumeId: 'night-look' }], continuityKeys: ['person'] });
+    const previous = artifacts.find(a => a.id === 'shot-9')! as Extract<ProductionArtifactV1, { kind: 'SHOT_PLAN' }>;
+    Object.assign(previous.content, { sceneInstanceId: 'morning', characterLooks: [{ characterId: 'person', costumeId: 'morning-look' }] });
+    artifacts.push(...[
+      { id: 'night-image', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:costume:costume.night', references: [] } },
+      { id: 'morning-image', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:costume:costume.morning', references: [] } },
+      { id: 'room-image', kind: 'PROMPT_PACKAGE', content: { mediaType: 'IMAGE', shotId: null, nodeStableKey: 'asset:location:room', references: [] } },
+    ] as unknown as ProductionArtifactV1[]);
+    const scope = { shotIds: ['T10'], reviewArtifactIds: [], remainingShotIds: [], promptTask: 'VIDEO' as const };
+    const inputs = scopePromptAuthorInputs(artifacts, scope);
+    expect(inputs.filter(a => a.kind === 'PROMPT_PACKAGE').map(a => a.id)).toEqual(['night-image', 'room-image']);
+    const views = specialistArtifactViews('PROMPT_AUTHOR', inputs, scope);
+    expect(views.find(a => a.id === 'bible')!.content).toMatchObject({ sceneInstances: bible.content.sceneInstances, costumes: bible.content.costumes.slice(0, 2), locations: bible.content.locations });
+    expect(views.find(a => a.id === 'shot-9')!.content).toMatchObject({ sceneInstanceId: 'morning', characterLooks: previous.content.characterLooks });
+    expect(views.find(a => a.id === 'shot-10')!.content).toEqual(target.content);
+  });
   it('keeps exact local and adjacent asset states and a readable index of deferred records', () => {
     const artifacts = fixture();
     const bible = artifacts.find(a => a.kind === 'ASSET_BIBLE')! as Extract<ProductionArtifactV1, { kind: 'ASSET_BIBLE' }>;

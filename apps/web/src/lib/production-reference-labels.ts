@@ -54,6 +54,8 @@ export function productionReferenceNames(artifacts: ProductionArtifactV1[]): Rec
         names[entry.id] = entry.name;
         names[entry.continuityKey] = entry.name;
       }
+      for (const location of bible.locations) if (location.sceneLocationId) names[location.sceneLocationId] = location.name;
+      for (const scene of bible.sceneInstances ?? []) names[scene.id] = `${scene.name} · ${scene.periodLabel}`;
       for (const costume of bible.costumes) {
         const label = costume.name || `${names[costume.characterId] || '人物'}的服装${costume.eraLabel ? ` · ${costume.eraLabel}` : ''}`;
         names[costume.id] = label;
