@@ -35,15 +35,22 @@ export class ApiMartService {
   async submit(input: ImageSubmission, connection: ImageProviderConnection): Promise<string> {
     const apiKey = connection.apiKey;
     if (input.imageReferences && input.imageReferences.length > 16) throw new DomainError('TOO_MANY_REFERENCE_IMAGES', '图生图最多支持 16 张参考图');
+    const imageReferences = [];
+    for (const reference of input.imageReferences ?? []) {
+      imageReferences.push(isApiMartGptImage25(connection.model) && reference.startsWith('data:')
+        ? await this.uploadReference(reference, connection)
+        : reference);
+    }
     const body = {
-      model: connection.model,
+      // The pricing-page alias is not a routable image model on APIMart.
+      model: connection.model === 'gpt-image-2.5' ? 'gpt-image-2.5-flare' : connection.model,
       prompt: input.prompt,
       n: 1,
       size: input.size,
       resolution: input.resolution,
       // Avoid the provider's auto quality, which reserves funds at the max tier.
       ...(isApiMartGptImage25(connection.model) ? { quality: input.quality ?? 'high' } : {}),
-      ...(input.imageReferences?.length ? { image_urls: input.imageReferences } : {}),
+      ...(imageReferences.length ? { image_urls: imageReferences } : {}),
     };
     let response: Response;
     try {
@@ -56,12 +63,41 @@ export class ApiMartService {
       throw new ProviderSubmissionUncertainError('APIMart', { cause: error });
     }
     if (!response.ok) {
-      const body = await response.text();
-      throw new DomainError('APIMART_SUBMISSION_REJECTED', externalHttpFailure(connection.name, '提交生图任务', response.status, body), HttpStatus.BAD_GATEWAY, { status: response.status });
+      const responseBody = await response.text();
+      const upstreamError = z.object({ error: z.object({ code: z.string() }) }).safeParse((() => {
+        try { return JSON.parse(responseBody) as unknown; } catch { return null; }
+      })());
+      if (upstreamError.success && upstreamError.data.error.code === 'model_not_found') {
+        throw new DomainError('IMAGE_PROVIDER_MODEL_UNAVAILABLE', `${connection.name} 不支持生图模型“${body.model}”（model_not_found）。请在生图服务中配置该账号 /v1/models 返回的模型名称，再重新运行。`, HttpStatus.UNPROCESSABLE_ENTITY, { status: response.status, model: body.model, providerCode: 'model_not_found' });
+      }
+      throw new DomainError('APIMART_SUBMISSION_REJECTED', externalHttpFailure(connection.name, '提交生图任务', response.status, responseBody), HttpStatus.BAD_GATEWAY, { status: response.status });
     }
     const parsed = submissionSchema.safeParse(await response.json());
     if (!parsed.success) throw new ProviderSubmissionUncertainError('APIMart', { cause: parsed.error });
     return parsed.data.data[0]!.task_id;
+  }
+
+  private async uploadReference(reference: string, connection: ImageProviderConnection): Promise<string> {
+    const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/\s]+={0,2})$/.exec(reference);
+    if (!match) throw new DomainError('IMAGE_PROVIDER_REFERENCE_INVALID', 'APIMart 2.5 参考图必须是 PNG、JPEG、WebP 或 GIF 图片');
+    const bytes = Buffer.from(match[2]!, 'base64');
+    if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw new DomainError('IMAGE_PROVIDER_REFERENCE_INVALID', 'APIMart 参考图不能为空，且不能超过 20 MB');
+    const form = new FormData();
+    form.append('file', new Blob([bytes], { type: match[1]! }), `reference.${match[1]!.split('/')[1]}`);
+    let response: Response;
+    try {
+      response = await fetch(`${connection.baseUrl}/uploads/images`, {
+        method: 'POST', headers: { Authorization: `Bearer ${connection.apiKey}` }, body: form,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      // No generation has been submitted yet; retrying an upload cannot duplicate a paid task.
+      throw new DomainError('IMAGE_PROVIDER_REFERENCE_UPLOAD_FAILED', externalNetworkFailure(connection.name, '上传参考图', error), HttpStatus.BAD_GATEWAY);
+    }
+    if (!response.ok) throw new DomainError('IMAGE_PROVIDER_REFERENCE_UPLOAD_FAILED', externalHttpFailure(connection.name, '上传参考图', response.status, await response.text()), HttpStatus.BAD_GATEWAY);
+    const parsed = z.object({ url: z.url().refine((url) => ['http:', 'https:'].includes(new URL(url).protocol)) }).safeParse(await response.json().catch(() => null));
+    if (!parsed.success) throw new DomainError('IMAGE_PROVIDER_REFERENCE_UPLOAD_FAILED', `${connection.name} 上传参考图后未返回有效图片 URL，尚未提交生图任务。`, HttpStatus.BAD_GATEWAY);
+    return parsed.data.url;
   }
 
   async poll(taskId: string, shouldContinue: (() => Promise<boolean>) | undefined, connection: ImageProviderConnection): Promise<string> {
