@@ -355,10 +355,6 @@ export class RunsService {
     if (unconfiguredComfyNode) {
       throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', `节点“${unconfiguredComfyNode.name}”尚未选择 ComfyUI 配置`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    const disabledLibTvNode = selectedVideoNodes.find((node) => node.config.provider === 'libtv');
-    if (disabledLibTvNode) {
-      throw new DomainError('LIBTV_PROVIDER_DISABLED', `节点“${disabledLibTvNode.name}”已配置 LibTV，但 LibTV 暂未开放运行`, HttpStatus.UNPROCESSABLE_ENTITY);
-    }
     const autoDlNodes = selectedVideoNodes.filter((node) => node.config.provider === 'autodl');
     const autoDlConfig = autoDlNodes.length ? await this.prisma.autoDlConfig.findUnique({
       where: { userId }, select: { id: true, enabled: true, apiTokenHint: true },

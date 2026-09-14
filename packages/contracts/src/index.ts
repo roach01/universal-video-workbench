@@ -1,5 +1,7 @@
 export * from './production-summary.js';
 import { z } from 'zod';
+import { videoIntegrationOptionsSchema } from './video-integrations.js';
+export * from './video-integrations.js';
 import { audioSliceSpecSchema, mvShotSchema, mediaReviewSchema, parseH3Sections, serializeH3Sections, videoFrameSourceSchema } from './mv.js';
 export * from './mv.js';
 import { productionGateIssueSchema, productionGateResultSchema, productionHashSchema, mvShotPlanningSchema } from './production-plan.js';
@@ -34,7 +36,7 @@ export function normalizeComfyUiOmniReferencePrompt(value: string): string {
   return value.trim();
 }
 
-export const videoProviderSchema = z.enum(['comfyui', 'autodl', 'libtv']);
+export const videoProviderSchema = z.enum(['comfyui', 'autodl', 'libtv', 'wan', 'scail']);
 export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const comfyUiVideoModeSchema = z.enum(['draw', 'replay']);
 export type ComfyUiVideoMode = z.infer<typeof comfyUiVideoModeSchema>;
@@ -68,7 +70,7 @@ export const AUTO_DL_MODEL_CAPABILITIES: Record<AutoDlModel, {
     minDurationSeconds: 5, maxDurationSeconds: 10, resolutions: ['480p', '768p', '1080p'], aspectRatios: ['16:9', '9:16', '1:1'],
   },
 };
-export const libTvModelSchema = z.enum(['seedance-2.5', 'wan-3.0']);
+export const libTvModelSchema = z.string().trim().min(1).max(200);
 export type LibTvModel = z.infer<typeof libTvModelSchema>;
 export const videoAspectRatioSchema = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']);
 export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;
@@ -495,6 +497,7 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       replaySourceAssetId: idSchema.optional(),
       autoDlModel: autoDlModelSchema.optional(),
       libtvModel: libTvModelSchema.default('seedance-2.5'),
+      integration: videoIntegrationOptionsSchema.optional(),
       aspectRatio: videoAspectRatioSchema.default('16:9'),
       resolution: videoResolutionSchema.default('480p'),
       durationSeconds: videoDurationSecondsSchema.default(5),
@@ -2782,6 +2785,8 @@ export const generationDefaultsSchema = z.object({
     z.object({ provider: z.literal('comfyui'), comfyUiConfigId: idSchema }),
     z.object({ provider: z.literal('autodl'), autoDlModel: autoDlModelSchema }),
     z.object({ provider: z.literal('libtv'), libtvModel: libTvModelSchema }),
+    z.object({ provider: z.literal('wan'), integration: videoIntegrationOptionsSchema.optional() }),
+    z.object({ provider: z.literal('scail'), integration: videoIntegrationOptionsSchema.optional() }),
   ]).nullable(),
 });
 export type GenerationDefaults = z.infer<typeof generationDefaultsSchema>;
@@ -2793,7 +2798,9 @@ export const capabilitiesSchema = z.object({
   video: z.object({
     comfyui: z.object({ enabled: z.boolean(), reason: z.string().nullable() }),
     autodl: z.object({ enabled: z.boolean(), reason: z.string().nullable(), models: z.array(autoDlModelSchema) }),
-    libtv: z.object({ enabled: z.literal(false), reason: z.string(), models: z.array(libTvModelSchema) }),
+    libtv: z.object({ enabled: z.boolean(), reason: z.string().nullable(), models: z.array(z.string()) }),
+    wan: z.object({ enabled: z.boolean(), reason: z.string().nullable(), models: z.array(z.string()) }).optional(),
+    scail: z.object({ enabled: z.boolean(), reason: z.string().nullable(), models: z.array(z.string()) }).optional(),
   }),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;

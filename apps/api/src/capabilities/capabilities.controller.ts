@@ -24,7 +24,9 @@ export class CapabilitiesController {
           reason: autoDlConfig?.enabled ? null : '请先在系统设置中配置并启用 AutoDL Token。',
           models: Object.keys(AUTO_DL_MODEL_CAPABILITIES),
         },
-        libtv: { enabled: false as const, reason: 'LibTV 暂时只允许配置，尚未开放运行。', models: ['seedance-2.5', 'wan-3.0'] as const },
+        libtv: { enabled: true, reason: '使用宿主机 CLI，登录状态见设置。模型目录在选择服务时实时读取。', models: [] },
+        wan: { enabled: true, reason: '使用宿主机 CLI，登录状态见设置。', models: ['wan3.0'] },
+        scail: { enabled: true, reason: '需要在设置中配置 Scail Web 外部 API Token。', models: ['scail'] },
       },
     };
   }

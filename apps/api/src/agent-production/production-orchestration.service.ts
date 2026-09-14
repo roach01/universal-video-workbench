@@ -1117,8 +1117,8 @@ export class ProductionOrchestrationService {
           }
           : {
             provider: defaults.video.provider,
-            modelId: defaults.video.libtvModel,
-            capability: this.capabilities.find(defaults.video.provider, defaults.video.libtvModel),
+            modelId: defaults.video.provider === 'libtv' ? defaults.video.libtvModel : defaults.video.integration?.model ?? defaults.video.provider,
+            capability: this.capabilities.find(defaults.video.provider, defaults.video.provider === 'libtv' ? defaults.video.libtvModel : defaults.video.integration?.model ?? defaults.video.provider),
           }
       : null;
     return {

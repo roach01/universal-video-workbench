@@ -1,6 +1,7 @@
 .git
 .env
 data
+.host-cli
 node_modules
 **/node_modules
 **/dist

@@ -1727,3 +1727,12 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 
 .agent-trace-prompt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-size-caption); max-height: 360px; overflow: auto; }
 .agent-trace-progress { font-size: var(--font-size-caption); color: var(--muted); padding: 8px 0; }
+
+.video-integration-card { grid-template-columns: 42px minmax(0, 1fr) auto; }
+.video-integration-card .button { white-space: nowrap; }
+.video-integration-fields { display: grid; gap: 10px; }
+.video-integration-fields .field { margin: 0; }
+.video-integration-fields input { min-height: 34px; padding: 6px 9px; font-size: 13px; }
+.video-integration-fields input[type="checkbox"] { width: 15px; height: 15px; min-height: 0; padding: 0; margin: 4px 0; accent-color: var(--accent); }
+.video-integration-fields .field small { color: var(--muted); font-size: var(--font-size-caption); }
+.video-integration-help { font-size: var(--font-size-caption); font-weight: 400; line-height: 1.6; }

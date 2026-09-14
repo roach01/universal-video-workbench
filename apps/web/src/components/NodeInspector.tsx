@@ -43,6 +43,8 @@ import NodeReferenceText from './NodeReferenceText';
 import ProductionVariablesEditor from './ProductionVariablesEditor';
 import RichTextEditor, { richTextContentFromTemplate } from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
+import VideoIntegrationFields from './VideoIntegrationFields';
+import type { VideoIntegrationOptions } from '@uvb/contracts';
 import { NodeReferenceButton } from './ui/NodeReference';
 import { referencePreviewForNode } from './ui/ReferenceTooltip';
 
@@ -246,7 +248,6 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     ? 'Agent 编排期间只能运行图片或视频节点'
     : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'
-      : node.data.nodeType === 'generate.video' && videoProvider === 'libtv' ? 'LibTV 暂不可运行'
         : node.data.nodeType === 'generate.video' && videoProvider === 'autodl' && !autoDlEnabled ? '请先配置并启用 AutoDL'
           : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
           : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && comfyUiMode === 'replay' && !replaySourceAssetId ? '请先从抽卡产物中选择一条视频'
@@ -473,7 +474,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容
             {node.data.nodeType === 'input.text' && <small>可连接图片、音频、视频或文本，再用 @ 插入引用</small>}
-            {node.data.nodeType === 'generate.video' && <small>先连接参考并用 @ 选择；H3 标签由引用用途和工作流输入顺序确定</small>}
+            {node.data.nodeType === 'generate.video' && <small>{['wan','libtv','scail'].includes(videoProvider) ? '先连接参考并用 @ 选择；运行时转换为服务所需的引用格式' : '先连接参考并用 @ 选择；H3 标签由引用用途和工作流输入顺序确定'}</small>}
           </span>
           <RichTextEditor key={node.id} {...(richContent ? { value: richContent } : {})} fallback={fallbackContent} upstream={upstream} replacementCandidates={replacementCandidates} skills={skills} enableSkills={node.data.nodeType === 'generate.text'} externalRevision={editorRevision} onChange={updateContent} onHighlight={onHighlight} {...(onReplaceReference ? { onReplaceReference } : {})} />
         </div>
@@ -512,7 +513,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         {isAigc && <details className="inspector-section" open key={`${node.id}-generation`}>
           <summary><span>生成设置</span><small>模型、参数与优化</small><ChevronDown size={14} /></summary>
           <div className="inspector-section-body inspector-generation-settings">
-        {node.data.nodeType === 'generate.video' && <>
+        {node.data.nodeType === 'generate.video' && !['wan','libtv','scail'].includes(videoProvider) && <>
         <AudioRangeEditor assets={assets} value={node.data.config.audioSlice as import('@uvb/contracts').AudioSliceSpec | undefined} durationSeconds={videoDurationSeconds} disabled={readOnly} onChange={(audioSlice) => updateConfig({ audioSlice, ...(audioSlice ? { autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s' } : {}) })} />
         {mvConfig?.mode === 'performance' && <div className="field"><span>表演方式</span><AppSelect ariaLabel="表演方式" value={mvConfig.performanceMode ?? 'lip-sync'} onValueChange={(performanceMode) => updateConfig({ mv: { ...mvConfig, performanceMode } })} options={[{ value: 'lip-sync', label: '跟原曲对口型', description: '仅制作嘴部表演，成片使用原曲' }, { value: 'generated-vocal', label: '生成新歌声', description: '需要明确的歌词与声源' }]} /></div>}
         <section className="video-prompt-optimizer">
@@ -568,20 +569,20 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
               : replaySourceAssetId ? '固定使用所选抽卡结果的随机种，以 1080p 单条生成。' : '请先从下方抽卡产物中选择一条视频作为复现来源。'}</div>
           </div>}
           <header className="video-settings-section-header"><span>生成参数</span><small>控制实际视频生成</small></header>
-          <div className="video-parameter-grid">
+          {!['wan', 'libtv', 'scail'].includes(videoProvider) && <div className="video-parameter-grid">
             <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoProvider === 'autodl' ? videoAspectRatioOptions.filter((option) => autoDlCapability.aspectRatios.includes(option.value as '16:9' | '9:16' | '1:1')) : videoAspectRatioOptions} /></div>
             <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} disabled={videoProvider === 'comfyui'} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
             <div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={videoGenerationCount} disabled={videoProvider === 'comfyui' && comfyUiMode === 'replay'} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
-          </div>
-          <label className="field video-duration-field">
+          </div>}
+          {!['wan', 'libtv', 'scail'].includes(videoProvider) && <label className="field video-duration-field">
             <span className="video-duration-heading"><span>时长</span><output>{videoDurationSeconds} 秒</output></span>
             <input aria-label="视频时长" type="range" min={videoMinDurationSeconds} max={videoMaxDurationSeconds} step="1" value={videoDurationSeconds} onChange={(event) => updateConfig({ durationSeconds: Number(event.target.value) })} />
             <span className="video-duration-scale" aria-hidden="true"><span>{videoMinDurationSeconds}</span><span>{Math.round((videoMinDurationSeconds + videoMaxDurationSeconds) / 2)}</span><span>{videoMaxDurationSeconds} 秒</span></span>
-          </label>
+          </label>}
           <div className="field"><span>视频 Provider</span><AppSelect ariaLabel="视频 Provider" value={videoProvider} onValueChange={(value) => updateConfig(value === 'autodl'
             ? { provider: value, autoDlModel: AUTO_DL_DEFAULT_MODEL, resolution: '768p', aspectRatio: '16:9', durationSeconds: Math.min(videoDurationSeconds, 15) }
             : value === 'comfyui' ? { provider: value, resolution: '480p', durationSeconds: Math.max(5, videoDurationSeconds) }
-              : { provider: value, resolution: videoResolution === '768p' ? '480p' : videoResolution, durationSeconds: Math.max(5, videoDurationSeconds) })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'autodl', label: 'AutoDL' }, { value: 'libtv', label: 'LibTV' }]} /></div>
+              : { provider: value, integration: undefined, resolution: '720p', durationSeconds: 5 })} options={[{ value: 'comfyui', label: 'ComfyUI' }, { value: 'autodl', label: 'AutoDL' }, { value: 'libtv', label: 'LibTV CLI' }, { value: 'wan', label: 'Wan CLI' }, { value: 'scail', label: 'Scail Web' }]} /></div>
           {videoProvider === 'comfyui' ? <>
             <div className="field"><span>ComfyUI 配置</span><AppSelect ariaLabel="ComfyUI 配置" value={hasSelectedComfyUiConfig ? selectedComfyUiConfigId : 'unconfigured'} onValueChange={(value) => updateConfig({ comfyUiConfigId: value })} options={[{ value: 'unconfigured', label: '请选择工作站' }, ...comfyUiConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]} /></div>
             {selectedComfyUiConfig && <><div className="comfy-input-capacity"><span>本次引用</span>{(['image', 'video', 'audio'] as const).map((kind) => {
@@ -603,10 +604,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
             <div className="comfy-input-capacity"><span>本次引用</span><small className={referencedMediaCounts.image > autoDlCapability.maxImages || (autoDlCapability.imageRequired && !referencedMediaCounts.image) ? 'over-limit' : ''}>图片 {referencedMediaCounts.image} / {autoDlCapability.maxImages}</small><small className={referencedMediaCounts.audio > autoDlCapability.maxAudio ? 'over-limit' : ''}>音频 {referencedMediaCounts.audio} / {autoDlCapability.maxAudio}</small></div>
             {autoDlInputViolation && <div className="provider-note error" role="alert"><CircleAlert size={13} />无法运行：{autoDlInputViolation}</div>}
             <div className={`provider-note${autoDlEnabled ? '' : ' muted'}`}>{autoDlEnabled ? `使用已保存 Token ${autoDlConfig?.apiTokenHint}；参考素材会通过对象存储临时 HTTPS 地址提交。` : <>尚未配置可用 Token，<Link to="/settings">前往系统设置</Link>。</>}</div>
-          </> : <>
-            <div className="field"><span>LibTV 模型</span><AppSelect ariaLabel="LibTV 模型" value={String(node.data.config.libtvModel ?? 'seedance-2.5')} onValueChange={(value) => updateConfig({ libtvModel: value })} options={[{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]} /></div>
-            <div className="provider-note muted">LibTV 当前仅保存节点配置，执行逻辑尚未开放。</div>
-          </>}
+          </> : <><VideoIntegrationFields key={videoProvider} provider={videoProvider} value={node.data.config.integration as VideoIntegrationOptions | undefined} legacyModel={String(node.data.config.libtvModel ?? '')} references={referencedInputs.filter(item => ['asset.reference','generate.image','generate.video'].includes(item.data.nodeType)).map(item => ({ id: item.id, name: item.data.name }))} onChange={integration => updateConfig({ integration })} /><div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={videoGenerationCount} onValueChange={value => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div></>}
         </div>}
           </div>
         </details>}

@@ -1,4 +1,6 @@
 import { resolveVideoInputSources } from './video-inputs.js';
+import { VideoIntegrationsService } from '../providers/video-integrations.service.js';
+import { videoIntegrationOptionsSchema, type ExternalVideoProvider } from '@uvb/contracts';
 import { compileH3PromptForNode, isManagedH3Node } from '../mv/h3-preflight.js';
 import { assertMvLipSyncPilotAccess } from '../mv/mv-lip-sync-pilots.js';
 import { assertMvReferencesReviewed } from '../mv/mv-reference-review.js';
@@ -7,7 +9,7 @@ import { H3QualityService } from './h3-quality.service.js';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import { MediaProcessingService } from '../assets/media-processing.service.js';
+import { MediaProcessingService, mediaCommand } from '../assets/media-processing.service.js';
 import path from 'node:path';
 import { HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -179,6 +181,7 @@ export class RunExecutorService {
     @Optional() private readonly autoDl?: AutoDlService,
     @Optional() private readonly media?: MediaProcessingService,
     @Optional() private readonly quality?: H3QualityService,
+    @Optional() private readonly videoIntegrations?: VideoIntegrationsService,
   ) {
     const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 6;
     this.nodeLimit = pLimit(concurrency);
@@ -383,6 +386,79 @@ export class RunExecutorService {
     }
   }
 
+  private async executeIntegratedVideo(
+    run: { id: string; userId: string; projectId: string },
+    node: Extract<CanvasNode, { type: 'generate.video' }>, state: ExecutionNodeState,
+    upstream: ExecutionNodeState[], graph: CanvasGraph, workerId: string, onProgress: () => Promise<void>,
+  ): Promise<Record<string, unknown>> {
+    if (!this.videoIntegrations) throw new DomainError('VIDEO_INTEGRATIONS_UNAVAILABLE', '视频服务未加载');
+    const provider = node.config.provider as ExternalVideoProvider;
+    const prompt = this.renderVideoReferenceContent(node, upstream, graph);
+    const sources = resolveVideoInputSources(node.id, prompt, graph, upstream);
+    const legacyModel = node.config.libtvModel === 'seedance-2.5' ? 'star-video2.5' : node.config.libtvModel === 'wan-3.0' ? 'wanx3.0' : node.config.libtvModel;
+    const options = videoIntegrationOptionsSchema.parse(node.config.integration ?? {
+      model: provider === 'libtv' ? legacyModel : provider === 'wan' ? 'wan3.0' : 'scail',
+      parameters: {},
+    });
+    await this.recordInput(state.id, { provider, prompt, integration: options, references: sources });
+    const progress = await this.recoverMediaProgress(state, 'VIDEO');
+    const assetIds = [...progress.assetIds];
+    let completedDraws = progress.completedDraws;
+    const generationCount = node.config.generationCount ?? 1;
+    let billing: Record<string, unknown> | undefined;
+    const output = () => ({ kind: 'assets', assetIds, provider, integration: options, generationCount, ...(billing ? { billing } : {}) });
+    if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
+    while (completedDraws < generationCount) {
+      if (!state.providerTaskId) {
+        const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-video-input-'));
+        try {
+          const ids = [...new Set(sources.flatMap(s => s.assetIds))];
+          const materialized = await this.assets.materializeReadyAssets(run.userId, ids, directory);
+          const durations = new Map<string, number>();
+          if (provider === 'wan') for (const file of materialized.filter(f => f.kind !== 'image')) {
+            const { stdout } = await mediaCommand('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', file.filePath]);
+            const seconds = Number((JSON.parse(stdout) as { format: { duration: string } }).format.duration);
+            if (!Number.isFinite(seconds) || seconds <= 0) throw new DomainError('MEDIA_DURATION_UNKNOWN', '参考媒体时长无法识别');
+            durations.set(file.id, seconds);
+          }
+          const records = await this.prisma.asset.findMany({ where: { id: { in: ids }, userId: run.userId }, select: { id: true, metadata: true } });
+          const media = sources.flatMap(source => source.assetIds.map(assetId => {
+            const file = materialized.find(m => m.id === assetId);
+            if (!file) throw new DomainError('ASSET_NOT_FOUND', '参考素材不存在');
+            const metadata = records.find(r => r.id === assetId)?.metadata as { durationMs?: number; mediaProbe?: { durationMs: number } } | null;
+            const durationMs = durations.has(assetId) ? durations.get(assetId)! * 1000 : metadata?.mediaProbe?.durationMs ?? metadata?.durationMs;
+            return { nodeId: source.nodeId, assetId, kind: file.kind, filePath: file.filePath, ...(durationMs ? { duration: durationMs / 1000 } : {}) };
+          }));
+          await this.markSubmitting(run.id, workerId, state.id, provider);
+          const id = await this.videoIntegrations.submit(run.userId, `${state.id}-${completedDraws + 1}`, provider, prompt, options, media);
+          if (!id) throw new ProviderSubmissionUncertainError(provider);
+          await this.prisma.nodeRun.update({ where: { id: state.id }, data: { status: 'RUNNING', providerTaskId: id, heartbeatAt: new Date() } });
+          state.providerTaskId = id;
+        } finally { await fsPromises.rm(directory, { recursive: true, force: true }); }
+      }
+      const result = await this.videoIntegrations.wait(run.userId, provider, state.providerTaskId, () => this.controlState(run.id, workerId));
+      billing = result.billing;
+      const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-video-output-'));
+      try {
+        const name = await this.generatedAssetBaseName(run.userId, node, prompt);
+        for (const [index, video] of result.outputs.entries()) {
+          const filePath = path.join(directory, `${index}.mp4`);
+          await video.saveTo(filePath);
+          if ((await fsPromises.stat(filePath)).size > this.config.getOrThrow('ASSET_VIDEO_MAX_BYTES')) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', '生成视频超过大小限制');
+          const asset = await this.assets.storeGeneratedFile({ userId: run.userId, projectId: run.projectId, runId: run.id, nodeRunId: state.id,
+            name: `${name}-${assetIds.length + 1}.mp4`, mimeType: 'video/mp4', filePath,
+            metadata: JSON.parse(JSON.stringify({ provider, integration: options, providerTaskId: state.providerTaskId, ...(billing ? { billing } : {}) })) as Prisma.InputJsonValue,
+          });
+          assetIds.push(asset.id);
+        }
+      } finally { await fsPromises.rm(directory, { recursive: true, force: true }); }
+      completedDraws++;
+      await this.checkpointMediaProgress(state, output(), completedDraws);
+      await this.persistArtifact(run.id, state.id, node, output()); await onProgress();
+    }
+    return output();
+  }
+
   private async executeNode(
     run: { id: string; userId: string; projectId: string; canvasId: string; inputSnapshot: unknown },
     node: CanvasNode,
@@ -418,7 +494,7 @@ export class RunExecutorService {
       return { kind: 'output', values: upstream.map((item) => item.output), ...(content ? { text: content } : {}) };
     }
     if (node.type === 'generate.video') {
-      if (node.config.provider === 'libtv') throw new DomainError('LIBTV_PROVIDER_DISABLED', 'LibTV 暂未开放运行；当前配置已保留');
+      if (['libtv', 'wan', 'scail'].includes(node.config.provider)) return this.executeIntegratedVideo(run, node, state, upstream, graph, workerId, onProgress);
       if (node.config.provider === 'autodl') return this.executeAutoDlVideo(run, node, state, upstream, graph, workerId, content, onProgress);
       const configId = node.config.comfyUiConfigId;
       if (!configId) throw new DomainError('COMFYUI_CONFIG_NOT_FOUND', '视频节点尚未选择 ComfyUI 配置');

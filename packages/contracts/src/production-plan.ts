@@ -458,7 +458,7 @@ export const videoPromptPackageV1Schema = z.object({
   mediaType: z.literal('VIDEO'),
   shotId: productionIdSchema,
   nodeStableKey: productionIdSchema,
-  provider: z.enum(['comfyui', 'autodl', 'libtv']),
+  provider: z.enum(['comfyui', 'autodl', 'libtv', 'wan', 'scail']),
   modelId: z.string().trim().min(1).max(255),
   aspectRatio: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']),
   resolution: z.enum(['480p', '720p', '768p', '1080p']),
@@ -592,7 +592,7 @@ export const productionPlanV1Schema = z.object({
     referencedNodeIds: z.array(productionIdSchema).max(40),
     targetDurationMs: z.number().int().min(5_000).max(3_600_000).nullable(),
     aspectRatio: z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']).nullable(),
-    requestedProvider: z.enum(['comfyui', 'autodl', 'libtv']).nullable(),
+    requestedProvider: z.enum(['comfyui', 'autodl', 'libtv', 'wan', 'scail']).nullable(),
   }).strict(),
   baseline: z.object({
     canvasRevision: z.number().int().nonnegative(),
@@ -626,7 +626,7 @@ export const productionPlanV1Schema = z.object({
 export type ProductionPlanV1 = z.infer<typeof productionPlanV1Schema>;
 
 export const productionProviderCapabilitySchema = z.object({
-  provider: z.enum(['comfyui', 'autodl', 'libtv']),
+  provider: z.enum(['comfyui', 'autodl', 'libtv', 'wan', 'scail']),
   modelId: z.string().trim().min(1).max(255),
   revision: z.string().trim().min(1).max(128),
   minDurationMs: z.number().int().positive(),

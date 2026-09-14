@@ -4,6 +4,8 @@ x-api-environment: &api-environment
   SERVER_DATA_DIR: /app/data
   API_HOST: 0.0.0.0
   API_PORT: 55001
+  HOST_CLI_BRIDGE_URL: http://host.docker.internal:55102
+  HOST_CLI_BRIDGE_TOKEN_FILE: /host-cli/access-token
   TRUST_PROXY: "true"
   AGENT_PRODUCTION_PLAN_V1: ${AGENT_PRODUCTION_PLAN_V1:-on}
   AGENT_PRODUCTION_MEDIA_QC: ${AGENT_PRODUCTION_MEDIA_QC:-false}
@@ -21,6 +23,7 @@ services:
     environment: *api-environment
     volumes:
       - uvb_data:/app/data
+      - ./.host-cli:/host-cli:ro
     ports:
       - "0.0.0.0:55001:55001"
     extra_hosts:
@@ -44,6 +47,7 @@ services:
     environment: *api-environment
     volumes:
       - uvb_data:/app/data
+      - ./.host-cli:/host-cli:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
