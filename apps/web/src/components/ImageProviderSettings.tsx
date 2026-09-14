@@ -28,7 +28,7 @@ const defaults: ProviderForm = {
   protocol: 'apimart-async',
   baseUrl: 'https://api.apimart.ai/v1',
   apiKey: '',
-  models: 'gpt-image-2',
+  models: 'gpt-image-2.5',
   enabled: true,
 };
 
@@ -114,11 +114,12 @@ export default function ImageProviderSettings({ notify, isAdmin }: { notify: (me
       <label className="field"><span>接口协议</span><AppSelect ariaLabel="生图接口协议" disabled={Boolean(editing)} value={form.watch('protocol')} onValueChange={(value) => {
         const protocol = value as ImageProviderProtocol;
         form.setValue('protocol', protocol);
-        if (protocol === 'apimart-async' && !editing) { form.setValue('baseUrl', 'https://api.apimart.ai/v1'); form.setValue('models', 'gpt-image-2'); }
+        if (protocol === 'apimart-async' && !editing) { form.setValue('baseUrl', defaults.baseUrl); form.setValue('models', defaults.models); }
       }} options={[{ value: 'apimart-async', label: 'APIMart 异步任务', description: '提交后轮询 task_id' }, { value: 'openai-images', label: 'OpenAI Images 兼容', description: '同步返回 URL 或 Base64' }]} /></label>
       <label className="field"><span>Base URL</span><input spellCheck={false} placeholder="https://provider.example/v1" {...form.register('baseUrl')} />{form.formState.errors.baseUrl && <small>{form.formState.errors.baseUrl.message}</small>}</label>
       <label className="field"><span>API Key{editing && <small> 留空保持原值</small>}</span><input type="password" autoComplete="new-password" {...form.register('apiKey')} /></label>
       <label className="field"><span>模型列表</span><textarea rows={4} spellCheck={false} placeholder="每行一个模型" {...form.register('models')} />{form.formState.errors.models && <small>{form.formState.errors.models.message}</small>}</label>
+      {form.watch('protocol') === 'apimart-async' && <div className="image-provider-model-presets"><span>GPT Image 2.5 默认 high（高质量）。</span><button type="button" onClick={() => form.setValue('models', modelsFrom(`gpt-image-2.5\n${form.getValues('models')}\ngpt-image-2.5-flare\ngpt-image-2.5-sunburst`).join('\n'), { shouldDirty: true })}>添加 2.5 模型</button></div>}
       <label className="provider-enabled-toggle"><input type="checkbox" {...form.register('enabled')} /><span>启用此服务</span></label>
       {testMessage && <div className="setup-test-result"><RefreshCw size={13} /><span>{testMessage}</span></div>}
       {(save.error || test.error) && <div className="form-error"><CircleAlert size={14} />{(save.error || test.error)?.message}</div>}

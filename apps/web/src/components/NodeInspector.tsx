@@ -5,6 +5,7 @@ import {
   AUTO_DL_MODEL_CAPABILITIES,
   autoDlModelSchema,
   autoDlVideoDimensions,
+  isApiMartGptImage25,
   VIDEO_RESOLUTION_MEGAPIXELS,
   normalizeComfyUiReferenceRole,
   productionVariablesSchema,
@@ -538,7 +539,19 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           <ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} />
           <div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div>
           <div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div>
-          <div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '1k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div>
+          <div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '2k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div>
+          {(() => {
+            const provider = node.data.config.imageProviderConfigId
+              ? imageProviderConfigs.find((config) => config.id === node.data.config.imageProviderConfigId)
+              : imageProviderConfigs.find((config) => config.enabled);
+            const model = String(node.data.config.imageModelId ?? provider?.models[0] ?? '');
+            return provider?.protocol === 'apimart-async' && isApiMartGptImage25(model)
+              ? <div className="field"><span>图片质量</span><AppSelect ariaLabel="图片质量" value={String(node.data.config.quality ?? 'high')} onValueChange={(value) => updateConfig({ quality: value })} options={[
+                { value: 'low', label: '低 · 最省费用' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' },
+                { value: 'xhigh', label: '超高' }, { value: 'max', label: '最高' }, { value: 'auto', label: '自动', description: '按最高档预占余额，实际用量结算' },
+              ]} /></div>
+              : null;
+          })()}
           <div className="field"><span>生成数量</span><AppSelect ariaLabel="图片生成数量" value={mediaGenerationCount} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
         </>}
         {node.data.nodeType === 'skill.prompt' && <><div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div><TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} /></>}

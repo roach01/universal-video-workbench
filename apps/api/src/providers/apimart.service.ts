@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isApiMartGptImage25, type ImageQuality } from '@uvb/contracts';
 import { fileTypeFromBuffer } from 'file-type';
 import pRetry, { AbortError } from 'p-retry';
 import { z } from 'zod';
@@ -20,6 +21,7 @@ export interface ImageSubmission {
   prompt: string;
   size: string;
   resolution: string;
+  quality?: ImageQuality;
   imageReferences?: string[];
 }
 
@@ -39,6 +41,8 @@ export class ApiMartService {
       n: 1,
       size: input.size,
       resolution: input.resolution,
+      // Avoid the provider's auto quality, which reserves funds at the max tier.
+      ...(isApiMartGptImage25(connection.model) ? { quality: input.quality ?? 'high' } : {}),
       ...(input.imageReferences?.length ? { image_urls: input.imageReferences } : {}),
     };
     let response: Response;
