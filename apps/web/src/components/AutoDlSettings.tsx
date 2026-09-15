@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AUTO_DL_MODEL_CAPABILITIES, autoDlConfigSchema, type AutoDlConfigDto } from '@uvb/contracts';
-import { CircleAlert, Cloud, ExternalLink, KeyRound, Pencil, Trash2, X } from 'lucide-react';
+import { CircleAlert, Cloud, ExternalLink, KeyRound, Pencil, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { apiJson, apiVoid } from '../lib/api';
+import AppModal from './ui/AppModal';
 
 export default function AutoDlSettings({ notify }: { notify: (message: string) => void }) {
   const queryClient = useQueryClient();
@@ -71,9 +72,12 @@ export default function AutoDlSettings({ notify }: { notify: (message: string) =
     </article> : !config.isLoading && <div className="portal-empty settings-empty"><Cloud size={30} /><strong>尚未配置 AutoDL</strong><p>添加 ComfyUI 分组 Token 后，视频节点即可选择三个 H3 工作流。</p></div>}
     {config.error && <div className="form-error"><CircleAlert size={14} />{config.error.message}</div>}
 
-    {editing && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="autodl-config-title">
-      <div className="modal comfy-config-modal autodl-config-modal">
-        <header><div><h2 id="autodl-config-title">{config.data ? '编辑 AutoDL' : '配置 AutoDL'}</h2><p>Token 在 AutoDL 令牌管理中创建，分组必须选择 ComfyUI。支持配置多个 Token 并发负载均衡。</p></div><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="关闭"><X size={16} /></button></header>
+    {editing && <AppModal title={config.data ? '编辑 AutoDL' : '配置 AutoDL'} description="Token 在 AutoDL 令牌管理中创建，分组必须选择 ComfyUI。支持配置多个 Token 并发负载均衡。" className="comfy-config-modal autodl-config-modal" onClose={() => setEditing(false)}
+      footer={<>
+        <button type="button" className="button secondary" onClick={() => test.mutate()} disabled={test.isPending || (!canUseSavedToken && !apiToken.trim())}>{test.isPending ? '测试中…' : '测试连接'}</button>
+        <button type="button" className="button secondary" onClick={() => setEditing(false)}>取消</button>
+        <button type="button" className="button primary" onClick={() => save.mutate()} disabled={save.isPending || (!canUseSavedToken && !apiToken.trim())}>{save.isPending ? '保存中…' : '保存配置'}</button>
+      </>}>
         <div className="settings-form-grid">
           <label className="field">
             <span>AutoDL Token（支持多个，换行分隔）</span>
@@ -93,14 +97,8 @@ export default function AutoDlSettings({ notify }: { notify: (message: string) =
           <div className="provider-note">支持：{Object.values(AUTO_DL_MODEL_CAPABILITIES).map((model) => model.label).join('、')}。<a href="https://autodl.art/docs/comfyui_api/" target="_blank" rel="noreferrer">查看官方 API 文档 <ExternalLink size={12} /></a></div>
         </div>
         {actionError && <div className="form-error"><CircleAlert size={14} />{actionError.message}</div>}
-        <footer>
-          <button type="button" className="button secondary" onClick={() => test.mutate()} disabled={test.isPending || (!canUseSavedToken && !apiToken.trim())}>{test.isPending ? '测试中…' : '测试连接'}</button>
-          <button type="button" className="button secondary" onClick={() => setEditing(false)}>取消</button>
-          <button type="button" className="button primary" onClick={() => save.mutate()} disabled={save.isPending || (!canUseSavedToken && !apiToken.trim())}>{save.isPending ? '保存中…' : '保存配置'}</button>
-        </footer>
-      </div>
-    </div>}
+    </AppModal>}
 
-    {deleting && <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal confirm-dialog"><span className="danger-mark"><Trash2 size={18} /></span><h2>删除 AutoDL 配置？</h2><p>已有节点会保留模型选择，但再次运行前必须重新配置 Token。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}<footer><button className="button secondary" onClick={() => setDeleting(false)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? '删除中…' : '删除配置'}</button></footer></div></div>}
+    {deleting && <AppModal title="删除 AutoDL 配置？" className="confirm-dialog" onClose={() => setDeleting(false)} footer={<><button className="button secondary" onClick={() => setDeleting(false)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? '删除中…' : '删除配置'}</button></>}><p>已有节点会保留模型选择，但再次运行前必须重新配置 Token。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}</AppModal>}
   </section>;
 }

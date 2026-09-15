@@ -13,6 +13,7 @@ import MediaPreview from '../components/MediaPreview';
 import ComfyUiSettings from '../components/ComfyUiSettings';
 import SkillInstaller from '../components/SkillInstaller';
 import AppSelect from '../components/ui/AppSelect';
+import AppModal from '../components/ui/AppModal';
 import { apiJson, apiVoid } from '../lib/api';
 import { assetKindForFile, fetchMediaAssets, formatBytes, uploadMediaFiles, type MediaUploadPhase } from '../lib/assets';
 import { useSessionStore } from '../store/session';
@@ -481,7 +482,7 @@ function SkillsView({ skills, onRefresh, notify }: { skills: SkillDto[]; onRefre
 function ConfirmDialog({ action, onClose }: { action: ConfirmAction; onClose: () => void }) {
   const [pending, setPending] = useState(false);
   if (!action) return null;
-  return <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal confirm-dialog"><span className="danger-mark"><Trash2 size={18} /></span><h2>{action.title}</h2><p>{action.message}</p><footer><button className="button secondary" onClick={onClose}>取消</button><button className="button danger-button" disabled={pending} onClick={async () => { setPending(true); try { await action.run(); onClose(); } finally { setPending(false); } }}>{pending ? '处理中' : action.confirmLabel}</button></footer></div></div>;
+  return <AppModal title={action.title} className="confirm-dialog" onClose={onClose} footer={<><button className="button secondary" onClick={onClose}>取消</button><button className="button danger-button" disabled={pending} onClick={async () => { setPending(true); try { await action.run(); onClose(); } finally { setPending(false); } }}>{pending ? '处理中' : action.confirmLabel}</button></>}><p>{action.message}</p></AppModal>;
 }
 
 export default function PortalPage({ view }: { view: PortalView }) {

@@ -6,12 +6,13 @@ import {
   type ImageProviderConfigDto,
   type ImageProviderProtocol,
 } from '@uvb/contracts';
-import { CircleAlert, Cloud, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { CircleAlert, Cloud, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { apiJson, apiVoid } from '../lib/api';
 import AppSelect from './ui/AppSelect';
+import AppModal from './ui/AppModal';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -108,8 +109,8 @@ export default function ImageProviderSettings({ notify, isAdmin }: { notify: (me
       {!configs.isLoading && !providerConfigs.length && <div className="portal-empty settings-empty"><Cloud size={30} /><strong>尚未配置生图服务</strong><p>{isAdmin ? '添加 APIMart 或 OpenAI Images 兼容服务。' : '请联系管理员添加生图服务。'}</p></div>}
     </div>
 
-    {editing !== undefined && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="image-provider-title"><form className="modal text-provider-modal" onSubmit={form.handleSubmit((values) => save.mutate(values))}>
-      <header><div><h2 id="image-provider-title">{editing ? '编辑生图服务' : '新增生图服务'}</h2><p>协议决定请求与任务查询方式，保存后不可切换。</p></div><button type="button" className="icon-button" onClick={() => setEditing(undefined)} aria-label="关闭"><X size={16} /></button></header>
+    {editing !== undefined && <AppModal title={editing ? '编辑生图服务' : '新增生图服务'} description="协议决定请求与任务查询方式，保存后不可切换。" className="text-provider-modal" onClose={() => setEditing(undefined)} onSubmit={form.handleSubmit((values) => save.mutate(values))}
+      footer={<><button type="button" className="button secondary" disabled={test.isPending} onClick={() => void form.handleSubmit((values) => test.mutate(values))()}>{test.isPending ? '测试中' : '测试连接'}</button><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? '保存中' : '保存配置'}</button></>}>
       <label className="field"><span>名称</span><input autoFocus {...form.register('name')} />{form.formState.errors.name && <small>{form.formState.errors.name.message}</small>}</label>
       <label className="field"><span>接口协议</span><AppSelect ariaLabel="生图接口协议" disabled={Boolean(editing)} value={form.watch('protocol')} onValueChange={(value) => {
         const protocol = value as ImageProviderProtocol;
@@ -123,9 +124,8 @@ export default function ImageProviderSettings({ notify, isAdmin }: { notify: (me
       <label className="provider-enabled-toggle"><input type="checkbox" {...form.register('enabled')} /><span>启用此服务</span></label>
       {testMessage && <div className="setup-test-result"><RefreshCw size={13} /><span>{testMessage}</span></div>}
       {(save.error || test.error) && <div className="form-error"><CircleAlert size={14} />{(save.error || test.error)?.message}</div>}
-      <footer><button type="button" className="button secondary" disabled={test.isPending} onClick={() => void form.handleSubmit((values) => test.mutate(values))()}>{test.isPending ? '测试中' : '测试连接'}</button><button className="button primary" disabled={save.isPending}>{save.isPending ? '保存中' : '保存配置'}</button></footer>
-    </form></div>}
+    </AppModal>}
 
-    {deleting && <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal confirm-dialog"><span className="danger-mark"><Trash2 size={18} /></span><h2>删除生图配置？</h2><p>使用该配置的画布节点会保留原引用，但再次运行前必须选择其他服务。</p><footer><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中' : '删除配置'}</button></footer></div></div>}
+    {deleting && <AppModal title="删除生图配置？" className="confirm-dialog" onClose={() => setDeleting(null)} footer={<><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中' : '删除配置'}</button></>}><p>使用该配置的画布节点会保留原引用，但再次运行前必须选择其他服务。</p></AppModal>}
   </>;
 }

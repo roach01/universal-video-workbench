@@ -2,6 +2,7 @@ import type { CanvasSummaryDto } from '@uvb/contracts';
 import { Check, ChevronDown, Copy, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import InlineEdit from './ui/InlineEdit';
+import AppModal from './ui/AppModal';
 
 interface SceneSelectorProps {
   scenes: CanvasSummaryDto[];
@@ -51,10 +52,9 @@ export default function SceneSelector({ scenes, current, disabled = false, onRen
         </div>
       </div>}
     </div>
-    {confirmDelete && <div className="modal-backdrop" role="presentation"><div className="modal confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-scene-title">
-      <h2 id="delete-scene-title">删除“{current.name}”？</h2>
+    {confirmDelete && <AppModal title={`删除“${current.name}”？`} className="confirm-dialog" onClose={() => setConfirmDelete(false)} closeDisabled={busy}
+      footer={<><button type="button" className="button secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button><button type="button" className="button danger-button" disabled={busy} onClick={() => void act(async () => { await onDelete(); setConfirmDelete(false); })}>删除场景</button></>}>
       <p>场景会移入回收状态，不再出现在项目中。项目素材不会被删除。</p>
-      <footer><button type="button" className="button secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button><button type="button" className="button danger-button" disabled={busy} onClick={() => void act(async () => { await onDelete(); setConfirmDelete(false); })}>删除场景</button></footer>
-    </div></div>}
+    </AppModal>}
   </>;
 }

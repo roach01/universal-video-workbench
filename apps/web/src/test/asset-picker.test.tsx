@@ -45,12 +45,12 @@ describe('AssetPicker', () => {
   });
 
   it('locks replacement candidates to the existing asset kind', () => {
-    const { container } = render(<AssetPicker open assets={assets} folders={folders} initialIds={['image-1']} onImport={vi.fn()} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    render(<AssetPicker open assets={assets} folders={folders} initialIds={['image-1']} onImport={vi.fn()} onCancel={vi.fn()} onConfirm={vi.fn()} />);
 
     expect(screen.getByRole('heading', { name: '替换图片素材' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '声音' })).not.toBeInTheDocument();
     expect(screen.queryByText('旁白.mp3')).not.toBeInTheDocument();
-    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    const input = screen.getByRole('dialog').querySelector<HTMLInputElement>('input[type="file"]');
     expect(input).toHaveAttribute('accept', 'image/*');
     expect(input).not.toHaveAttribute('multiple');
   });

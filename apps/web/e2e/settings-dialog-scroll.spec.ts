@@ -42,6 +42,65 @@ const editors = [
   { button: '编辑 验收 ComfyUI', dialog: '编辑 ComfyUI', field: '名称' },
 ];
 
+test('keeps actions visible while long dialog content scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 600 });
+  await page.goto('/settings');
+  await page.getByRole('button', { name: '编辑 验收 ComfyUI', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑 ComfyUI', exact: true });
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeInViewport();
+  await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeInViewport();
+  const footer = dialog.locator('footer');
+  const before = await footer.boundingBox();
+  const body = dialog.locator('.modal-body');
+  await body.hover({ position: { x: 5, y: 40 } });
+  await page.mouse.wheel(0, 1500);
+  await expect.poll(() => body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  expect(await footer.boundingBox()).toEqual(before);
+});
+
+test('blocks background scrolling while a dialog is open and restores it on close', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.goto('/settings');
+  const content = page.locator('.portal-content');
+  const opener = page.getByRole('button', { name: '配置 Scail Web', exact: true });
+  await opener.scrollIntoViewIfNeeded();
+  const scrollTop = await content.evaluate(element => element.scrollTop);
+  await opener.click();
+  const dialog = page.getByRole('dialog', { name: '配置 Scail Web', exact: true });
+  await expect(dialog).toBeVisible();
+  await page.mouse.move(250, 100);
+  await page.mouse.wheel(0, -600);
+  // Wheel dispatch returns before the browser applies scrolling.
+  await page.waitForTimeout(250);
+  expect(await content.evaluate(element => element.scrollTop)).toBe(scrollTop);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  expect(await content.evaluate(element => element.scrollTop)).toBe(scrollTop);
+  await page.mouse.move(400, 200);
+  await page.mouse.wheel(0, -600);
+  await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeLessThan(scrollTop);
+});
+
+test('keeps keyboard focus inside the modal and supports its portaled select menu', async ({ page }) => {
+  await page.goto('/settings');
+  const opener = page.getByRole('button', { name: '新增生图服务', exact: true });
+  await opener.click();
+  const dialog = page.getByRole('dialog', { name: '新增生图服务', exact: true });
+  await dialog.getByRole('button', { name: '关闭', exact: true }).focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeFocused();
+  await dialog.getByRole('combobox', { name: '生图接口协议' }).click();
+  await page.getByRole('option', { name: /^OpenAI Images 兼容/ }).click();
+  await expect(dialog.getByRole('combobox', { name: '生图接口协议' })).toContainText('OpenAI Images 兼容');
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
+
 for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
   for (const editor of editors) {
     test(`${editor.dialog} preserves settings scroll when opened and closed at ${viewport.width}px`, async ({ page }) => {
@@ -62,7 +121,10 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       const dialog = page.getByRole('dialog', { name: editor.dialog, exact: true });
       await expect(dialog).toBeVisible();
       await expect.poll(() => content.evaluate(element => element.scrollTop)).toBe(scrollTop);
-      expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+      expect(await page.locator('.modal-backdrop').boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+      const footer = (await dialog.locator('footer').boundingBox())!;
+      expect(footer.y).toBeGreaterThan(0);
+      expect(footer.y + footer.height).toBeLessThan(viewport.height);
       const field = dialog.getByLabel(editor.field, { exact: true });
       await expect(field).toBeFocused();
       await field.fill('修改草稿');

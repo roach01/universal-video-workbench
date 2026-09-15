@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { comfyUiWorkflowSchema, compileComfyUiWorkflowTemplate, createComfyUiConfigInputSchema, type ComfyUiConfigDto, type ComfyUiWorkflowTemplate } from '@uvb/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CircleAlert, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
+import { CircleAlert, Pencil, Plus, Server, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
@@ -11,6 +11,7 @@ import GenerationDefaultsSettings from './GenerationDefaultsSettings';
 import TextProviderSettings from './TextProviderSettings';
 import AutoDlSettings from './AutoDlSettings';
 import VideoIntegrationSettings from './VideoIntegrationSettings';
+import AppModal from './ui/AppModal';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -113,9 +114,8 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
       </div>
 
       {editing !== undefined && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="comfy-config-title">
-          <form className="modal comfy-config-modal" onSubmit={handleSubmit((values) => save.mutate(values))}>
-            <header><div><h2 id="comfy-config-title">{editing ? '编辑 ComfyUI' : '新增 ComfyUI'}</h2><p>支持原生 ComfyUI（通常为 8188）和官方 API v2 Proxy（通常为 8189），运行时自动识别。</p></div><button type="button" className="icon-button" onClick={() => setEditing(undefined)} aria-label="关闭"><X size={16} /></button></header>
+        <AppModal title={editing ? '编辑 ComfyUI' : '新增 ComfyUI'} description="支持原生 ComfyUI（通常为 8188）和官方 API v2 Proxy（通常为 8189），运行时自动识别。" className="comfy-config-modal" onClose={() => setEditing(undefined)} onSubmit={handleSubmit((values) => save.mutate(values))}
+          footer={<><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? '保存中…' : '保存配置'}</button></>}>
             <div className="settings-form-grid">
               <label className="field"><span>名称</span><input autoFocus placeholder="例如：4090 工作站" {...register('name')} />{errors.name && <small className="field-error">{errors.name.message}</small>}</label>
               <label className="field"><span>服务器地址</span><input placeholder="http://127.0.0.1:8188" {...register('serverUrl')} />{errors.serverUrl && <small className="field-error">{errors.serverUrl.message}</small>}</label>
@@ -123,12 +123,10 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
               {parsedTemplate && <TemplateSummary template={parsedTemplate} />}
             </div>
             {save.error && <div className="form-error"><CircleAlert size={14} />{save.error.message}</div>}
-            <footer><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? '保存中…' : '保存配置'}</button></footer>
-          </form>
-        </div>
+        </AppModal>
       )}
 
-      {deleting && <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal confirm-dialog"><span className="danger-mark"><Trash2 size={18} /></span><h2>删除 ComfyUI 配置？</h2><p>画布中的节点会保留配置引用，但之后创建运行会提示重新选择。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}<footer><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中…' : '删除配置'}</button></footer></div></div>}
+      {deleting && <AppModal title="删除 ComfyUI 配置？" className="confirm-dialog" onClose={() => setDeleting(null)} footer={<><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中…' : '删除配置'}</button></>}><p>画布中的节点会保留配置引用，但之后创建运行会提示重新选择。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}</AppModal>}
     </section>
   );
 }

@@ -7,10 +7,11 @@ import {
   type TextProviderKind,
 } from '@uvb/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CircleAlert, Pencil, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Bot, CircleAlert, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiJson, apiVoid } from '../lib/api';
 import AppSelect from './ui/AppSelect';
+import AppModal from './ui/AppModal';
 
 interface TextProviderForm {
   kind: TextProviderKind;
@@ -155,8 +156,8 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
       {refresh.error && <div className="form-error"><CircleAlert size={14} />{refresh.error.message}</div>}
     </div>
 
-    {editing !== undefined && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="text-provider-title"><form className="modal text-provider-modal" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
-      <header><div><h2 id="text-provider-title">{editing ? `编辑 ${editing.name}` : '新增生文模型'}</h2><p>先连接供应商获取模型，再按模型分别确认图片输入能力。</p></div><button type="button" className="icon-button" onClick={() => setEditing(undefined)} aria-label="关闭"><X size={16} /></button></header>
+    {editing !== undefined && <AppModal title={editing ? `编辑 ${editing.name}` : '新增生文模型'} description="先连接供应商获取模型，再按模型分别确认图片输入能力。" className="text-provider-modal" onClose={() => setEditing(undefined)} onSubmit={(event) => { event.preventDefault(); save.mutate(); }}
+      footer={<><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? editing ? '保存中…' : '连接并获取模型…' : editing ? '保存模型能力' : '保存并获取模型'}</button></>}>
       {!editing && <div className="provider-kind-picker"><button type="button" className={form.kind === 'deepseek' ? 'active' : ''} disabled={hasDeepSeek} onClick={() => setForm((value) => ({ ...value, kind: 'deepseek' }))}><strong>DeepSeek</strong><small>{hasDeepSeek ? '已添加' : '官方自动对接，仅填写 API Key'}</small></button><button type="button" className={form.kind === 'openai-compatible' ? 'active' : ''} onClick={() => setForm((value) => ({ ...value, kind: 'openai-compatible' }))}><strong>OpenAI 通用</strong><small>自定义名称、Base URL 和 API Key</small></button></div>}
       <div className="settings-form-grid">
         {form.kind === 'openai-compatible' && <><label className="field"><span>配置名称</span><input autoFocus={!editing} value={form.name} maxLength={120} placeholder="例如：公司网关" onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))} /></label><label className="field"><span>Base URL</span><input value={form.baseUrl} placeholder="https://api.openai.com/v1" onChange={(event) => setForm((value) => ({ ...value, baseUrl: event.target.value }))} /></label></>}
@@ -178,9 +179,8 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
         </section>}
       </div>
       {save.error && <div className="form-error"><CircleAlert size={14} />{save.error.message}</div>}
-      <footer><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? editing ? '保存中…' : '连接并获取模型…' : editing ? '保存模型能力' : '保存并获取模型'}</button></footer>
-    </form></div>}
+    </AppModal>}
 
-    {deleting && <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal confirm-dialog"><span className="danger-mark"><Trash2 size={18} /></span><h2>删除生文配置？</h2><p>密钥会立即删除；画布节点会保留引用，但运行前必须重新选择生文服务。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}<footer><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中…' : '删除配置'}</button></footer></div></div>}
+    {deleting && <AppModal title="删除生文配置？" className="confirm-dialog" onClose={() => setDeleting(null)} footer={<><button className="button secondary" onClick={() => setDeleting(null)}>取消</button><button className="button danger-button" disabled={remove.isPending} onClick={() => remove.mutate(deleting.id)}>{remove.isPending ? '删除中…' : '删除配置'}</button></>}><p>密钥会立即删除；画布节点会保留引用，但运行前必须重新选择生文服务。</p>{remove.error && <div className="form-error">{remove.error.message}</div>}</AppModal>}
   </>;
 }

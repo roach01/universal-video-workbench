@@ -1,9 +1,10 @@
 import type { AssetFolderDto } from '@uvb/contracts';
-import { Check, ChevronRight, Folder, FolderOpen, Inbox, LoaderCircle, Search, Upload, X } from 'lucide-react';
+import { Check, ChevronRight, Folder, FolderOpen, Inbox, LoaderCircle, Search, Upload } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { assetKindForFile, formatBytes, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import type { AssetKind, MediaAsset } from '../types';
 import MediaPreview from './MediaPreview';
+import AppModal from './ui/AppModal';
 
 interface AssetPickerProps {
   open: boolean;
@@ -111,15 +112,14 @@ export default function AssetPicker({ open, assets, folders = [], initialIds, on
   const typeLabel = kindLabel(lockedKind ?? kind);
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="asset-picker-title">
-      <div className="modal wide asset-picker-modal">
-        <header>
-          <div>
-            <h2 id="asset-picker-title">{lockedKind ? `替换${typeLabel}素材` : '选择素材'}</h2>
-            <p>{lockedKind ? `选择已上传的${typeLabel}替换当前素材。` : '从用户上传的素材中选择一个文件。生成产物可通过画布节点继续引用。'}</p>
-          </div>
-          <button className="icon-button" onClick={onCancel} aria-label="关闭"><X size={16} /></button>
-        </header>
+    <AppModal title={lockedKind ? `替换${typeLabel}素材` : '选择素材'} description={lockedKind ? `选择已上传的${typeLabel}替换当前素材。` : '从用户上传的素材中选择一个文件。生成产物可通过画布节点继续引用。'} className="wide asset-picker-modal" onClose={onCancel}
+      footer={<>
+        {error
+          ? <span className="inline-error">{error}</span>
+          : uploading && uploadProgress && <span className="picker-upload-progress"><LoaderCircle className="spin" size={14} />{uploadProgress.phase === 'verifying' ? '正在校验' : '正在上传'} {uploadProgress.percent}%<small>{formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)}</small></span>}
+        <button className="button secondary" onClick={onCancel}>取消</button>
+        <button className="button primary" disabled={!selectedAsset || uploading} onClick={() => selectedAsset && onConfirm(selectedAsset.id)}>使用该素材</button>
+      </>}>
 
         <div
           className={`asset-browser ${dragging ? 'dragging' : ''}`}
@@ -221,14 +221,6 @@ export default function AssetPicker({ open, assets, folders = [], initialIds, on
           </div>
         </div>
 
-        <footer>
-          {error
-            ? <span className="inline-error">{error}</span>
-            : uploading && uploadProgress && <span className="picker-upload-progress"><LoaderCircle className="spin" size={14} />{uploadProgress.phase === 'verifying' ? '正在校验' : '正在上传'} {uploadProgress.percent}%<small>{formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)}</small></span>}
-          <button className="button secondary" onClick={onCancel}>取消</button>
-          <button className="button primary" disabled={!selectedAsset || uploading} onClick={() => selectedAsset && onConfirm(selectedAsset.id)}>使用该素材</button>
-        </footer>
-      </div>
-    </div>
+    </AppModal>
   );
 }

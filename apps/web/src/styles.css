@@ -955,19 +955,17 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-card p.nodrag, .flow-card pre.nodrag { user-select: text; cursor: text; }
 .context-menu kbd { color: var(--muted); font-size: var(--font-size-caption); }
 .context-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
-.modal-backdrop { position: fixed; z-index: 90; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(5, 7, 6, .72); backdrop-filter: blur(8px); }
-.modal { width: min(500px, 100%); max-height: min(760px, calc(100vh - 48px)); overflow: auto; padding: 23px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface-raised); box-shadow: var(--shadow); }
+.modal-backdrop { position: fixed; z-index: 90; inset: 0; display: grid; place-items: center; overflow: hidden; overscroll-behavior: none; padding: 24px; background: rgba(5, 7, 6, .72); backdrop-filter: blur(8px); }
+.modal { display: flex; flex-direction: column; width: min(500px, 100%); min-height: 0; max-height: min(760px, calc(100dvh - 48px)); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--surface-raised); box-shadow: var(--shadow); }
 .modal.wide { width: min(820px, 100%); }
-.modal > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.modal > header { display: flex; flex: 0 0 auto; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 23px 23px 16px; }
 .modal h2 { margin-bottom: 5px; font-size: 22px; font-weight: 560; letter-spacing: -.025em; }
 .modal p { margin-bottom: 0; color: var(--muted); }
-.modal > footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+.modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 23px 20px; }
+.modal > footer { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 14px 23px; border-top: 1px solid var(--border); }
 .settings-empty { margin: 0; padding: 18px; border: 1px dashed var(--border); border-radius: 9px; color: var(--muted); font-size: var(--font-size-label); text-align: center; }
 .confirm-dialog { width: min(430px, 100%); }
-.confirm-dialog > h2 { margin: 15px 0 6px; }
-.rerun-mark { display: grid; width: 40px; height: 40px; place-items: center; border: 1px solid rgba(72, 169, 131, .34); border-radius: 10px; background: var(--accent-soft); color: var(--accent-strong); }
-.rerun-confirm p { line-height: 1.65; }
-.danger-mark { display: grid; width: 40px; height: 40px; place-items: center; border: 1px solid rgba(215, 119, 98, .34); border-radius: 10px; background: var(--danger-soft); color: var(--danger); }
+.confirm-dialog p { line-height: 1.65; }
 .segmented { display: inline-flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); }
 .segmented button { min-height: 32px; padding: 0 11px; border-radius: 7px; background: transparent; color: var(--muted); }
 .segmented button.active { background: var(--surface-raised); color: var(--fg); }

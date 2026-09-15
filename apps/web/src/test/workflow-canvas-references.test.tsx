@@ -401,9 +401,10 @@ describe('WorkflowCanvas node reference context', () => {
 
     fireEvent.click(container.querySelector('.react-flow__node')!);
     fireEvent.click(await within(container).findByRole('button', { name: '运行此节点' }));
-    expect(await within(container).findByRole('dialog', { name: '重新运行“分镜图”？' })).toBeVisible();
+    const dialog = await screen.findByRole('dialog', { name: '重新运行“分镜图”？' });
+    expect(dialog).toBeVisible();
 
-    fireEvent.click(within(container).getByRole('button', { name: '覆盖并运行' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '覆盖并运行' }));
     expect(onRun).toHaveBeenCalledWith('NODE', 'image-node');
   });
 
