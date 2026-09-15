@@ -1,0 +1,12 @@
+# Run an isolated acceptance instance alongside the main workbench.
+# docker compose -p uvb-canvas-agent -f compose.yaml -f compose.agent.yaml up -d --build
+services:
+  api:
+    ports: !override
+      - "0.0.0.0:55011:55001"
+  web:
+    ports: !override
+      - "0.0.0.0:55010:55000"
+volumes:
+  uvb_data:
+    name: uvb_canvas_agent_acceptance_20260915

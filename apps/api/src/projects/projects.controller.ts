@@ -4,6 +4,7 @@ import {
   createProjectInputSchema,
   duplicateCanvasInputSchema,
   saveCanvasInputSchema,
+  canvasCommitInputSchema, type CanvasCommitInput,
   updateCanvasSettingsInputSchema,
   updateProjectSettingsInputSchema,
   type CreateCanvasInput,
@@ -83,6 +84,17 @@ export class ProjectsController {
   @Patch(':projectId/canvases/:canvasId/settings')
   updateCanvasSettings(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Body(new ZodValidationPipe(updateCanvasSettingsInputSchema)) input: UpdateCanvasSettingsInput) {
     return this.canvas.updateSettings(user.id, projectId, canvasId, input);
+  }
+
+  @Post(':projectId/canvases/:canvasId/operations')
+  operations(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string,
+    @Body(new ZodValidationPipe(canvasCommitInputSchema)) input: CanvasCommitInput) {
+    return this.canvas.commit(user.id, projectId, canvasId, input);
+  }
+
+  @Get(':projectId/canvases/:canvasId/changes')
+  changes(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Query('after') after?: string) {
+    return this.canvas.changes(user.id, projectId, canvasId, Math.max(0, Number.parseInt(after ?? '0', 10) || 0));
   }
 
   @Post(':projectId/canvases/:canvasId/duplicate')

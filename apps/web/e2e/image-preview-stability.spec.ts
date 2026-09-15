@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { canvasGraphSchema, runDetailSchema } from '@uvb/contracts';
+import { applyCanvasChanges, canvasGraphSchema, diffCanvasGraphs, runDetailSchema, type CanvasChangeSet } from '@uvb/contracts';
 
 for (const count of [1, 4]) {
   test(`${count} image results keep the large preview loaded while run URLs refresh`, async ({ page }) => {
@@ -10,6 +10,7 @@ for (const count of [1, 4]) {
       edges: [], viewport: { x: 0, y: 0, zoom: 1 },
     });
     const canvas = { id: 'canvas', projectId: 'project', name: '图片画布', sortOrder: 0, revision: 0, productionContext: {}, deletedAt: null, graph, updatedAt: now };
+    const changes: CanvasChangeSet[] = [];
     const detail = () => runDetailSchema.parse({
       id: 'run', projectId: 'project', canvasId: 'canvas', mode: 'NODE', targetNodeId: 'image', status: 'RUNNING', progress: 90, attempt: 1,
       errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now,
@@ -28,6 +29,17 @@ for (const count of [1, 4]) {
       if (path.startsWith('auth/')) return route.fulfill({ json: { id: 'user', email: 'test@example.com', role: 'USER', displayName: 'Test' } });
       if (path === 'projects') return route.fulfill({ json: [{ id: 'project', name: '图片预览', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }] });
       if (path === 'projects/project/canvases') return route.fulfill({ json: [canvas] });
+      if (path === 'projects/project/canvases/canvas/changes') {
+        const after = Number(new URL(route.request().url()).searchParams.get('after'));
+        return route.fulfill({ json: changes.filter(change => change.revision > after) });
+      }
+      if (path === 'projects/project/canvases/canvas/operations') {
+        const input = route.request().postDataJSON();
+        canvas.graph = applyCanvasChanges(canvas.graph, input.changes);
+        const result = { requestId: input.requestId, baseRevision: canvas.revision, revision: ++canvas.revision, changes: input.changes, idMap: {}, diagnostics: [] };
+        changes.push(result);
+        return route.fulfill({ json: result });
+      }
       if (path === 'projects/project/canvases/canvas') {
         if (route.request().method() === 'PUT') {
           canvas.graph = canvasGraphSchema.parse(route.request().postDataJSON().graph);
@@ -76,6 +88,12 @@ for (const count of [1, 4]) {
     const openedImage = await image.elementHandle();
     const source = await image.getAttribute('src');
     const openedRevision = revision;
+    const remoteGraph = canvasGraphSchema.parse({ ...canvas.graph, nodes: [...canvas.graph.nodes, { id: 'agent-added', name: 'Agent 新节点', type: 'input.text', position: { x: 420, y: 150 }, config: { text: '并发新增' } }] });
+    changes.push({ requestId: 'agent-create', baseRevision: canvas.revision, revision: ++canvas.revision, changes: diffCanvasGraphs(canvas.graph, remoteGraph), idMap: {}, diagnostics: [] });
+    canvas.graph = remoteGraph;
+    const viewportBefore = await page.locator('.react-flow__viewport').getAttribute('style');
+    await expect(page.locator('.react-flow__node[data-id="agent-added"]')).toBeAttached();
+    expect(await page.locator('.react-flow__viewport').getAttribute('style')).toBe(viewportBefore);
     await expect.poll(() => revision, { timeout: 12_000 }).toBeGreaterThanOrEqual(openedRevision + 3);
     expect(await openedImage!.evaluate(element => element.isConnected)).toBe(true);
     await expect(image).toHaveAttribute('src', source!);

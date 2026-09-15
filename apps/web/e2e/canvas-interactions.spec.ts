@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { canvasGraphSchema, type CanvasNode } from '@uvb/contracts';
+import { applyCanvasChanges, canvasGraphSchema, diffCanvasGraphs, type CanvasNode, type CanvasChangeSet } from '@uvb/contracts';
 
 async function openCanvas(page: Page, type: CanvasNode['type'] = 'input.text') {
+  const changes: CanvasChangeSet[] = [];
   const now = new Date().toISOString();
   const config = {
     'input.text': { text: '复制这段正文，不复制节点。' },
@@ -25,6 +26,14 @@ async function openCanvas(page: Page, type: CanvasNode['type'] = 'input.text') {
     if (path.startsWith('auth/')) return route.fulfill({ json: { id: 'user', email: 'test@example.com', role: 'USER', displayName: 'Test' } });
     if (path === 'projects') return route.fulfill({ json: [{ id: 'project', name: '验收项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }] });
     if (path === 'projects/project/canvases') return route.fulfill({ json: [canvas] });
+    if (path === 'projects/project/canvases/canvas/operations') {
+      const input = route.request().postDataJSON();
+      canvas.graph = applyCanvasChanges(canvas.graph, input.changes);
+      const result = { requestId: input.requestId, baseRevision: canvas.revision, revision: ++canvas.revision, changes: input.changes, idMap: {}, diagnostics: [] };
+      changes.push(result);
+      return route.fulfill({ json: result });
+    }
+    if (path === 'projects/project/canvases/canvas/changes') return route.fulfill({ json: changes.filter(change => change.revision > Number(new URL(route.request().url()).searchParams.get('after'))) });
     if (path === 'projects/project/canvases/canvas') {
       if (route.request().method() === 'PUT') { const body = route.request().postDataJSON(); canvas = { ...canvas, graph: body.graph, revision: body.revision + 1 }; }
       return route.fulfill({ json: canvas });
@@ -36,8 +45,33 @@ async function openCanvas(page: Page, type: CanvasNode['type'] = 'input.text') {
   });
   await page.goto('/projects/project/canvases/canvas');
   await expect(page.locator('.react-flow__node[data-id="source"]')).toBeVisible();
-  return () => canvas.graph;
+  return Object.assign(() => canvas.graph, { remoteMove: () => {
+    const next = structuredClone(canvas.graph);
+    next.nodes[0]!.position.x += 40;
+    changes.push({ requestId: 'agent-move', baseRevision: canvas.revision, revision: ++canvas.revision, changes: diffCanvasGraphs(canvas.graph, next), idMap: {}, diagnostics: [] });
+    canvas.graph = next;
+  } });
 }
+
+test('keeps selection, editor focus, text and viewport during an Agent update', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const graph = await openCanvas(page);
+  const source = page.locator('.react-flow__node[data-id="source"]');
+  await source.click({ position: { x: 8, y: 8 } });
+  const name = page.getByRole('textbox', { name: '节点名称', exact: true });
+  await name.fill('正在编辑的名字');
+  const viewport = await page.locator('.react-flow__viewport').getAttribute('style');
+  const before = await source.getAttribute('style');
+  graph.remoteMove();
+  await expect(source).not.toHaveAttribute('style', before!);
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue('正在编辑的名字');
+  await expect(source).toHaveClass(/selected/);
+  expect(await page.locator('.react-flow__viewport').getAttribute('style')).toBe(viewport);
+  await expect.poll(() => graph().nodes[0]!.name).toBe('正在编辑的名字');
+  expect(errors).toEqual([]);
+});
 
 async function dragReferenceToBlank(page: Page) {
   const handle = page.locator('.react-flow__node[data-id="source"] .react-flow__handle.source');

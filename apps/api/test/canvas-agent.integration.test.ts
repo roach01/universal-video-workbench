@@ -1,0 +1,198 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js';
+import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
+import { canvasDatabase } from './helpers/canvas-database.js';
+import type { CanvasAgentBrain } from '@uvb/contracts';
+
+class Harness {
+  listeners: Array<(method: string, params: unknown) => void> = [];
+  closeListeners: Array<(error: Error) => void> = [];
+  handler!: (method: string, params: unknown, requestId: unknown) => Promise<unknown>;
+  threads = new Map<string, { id: string; parentThreadId: string | null; model: string; modelProvider: string; reasoningEffort: string; turnId?: string }>();
+  starts: Record<string, any>[] = [];
+  interrupted: string[] = [];
+  beforeTurnResponse?: () => Promise<void>;
+  onNotification(listener: typeof this.listeners[number]) { this.listeners.push(listener); return () => {}; }
+  onClose(listener: typeof this.closeListeners[number]) { this.closeListeners.push(listener); return () => {}; }
+  setRequestHandler(handler: typeof this.handler) { this.handler = handler; }
+  emit(method: string, params: unknown) { this.listeners.forEach(listener => listener(method, params)); }
+  async request(method: string, params: Record<string, any>) {
+    if (method === 'thread/start') {
+      this.starts.push(params);
+      const thread = { id: randomUUID(), parentThreadId: null, model: params.model, modelProvider: params.modelProvider, reasoningEffort: params.config.model_reasoning_effort };
+      this.threads.set(thread.id, thread); return { thread };
+    }
+    if (method === 'thread/read' || method === 'thread/resume') {
+      const thread = this.threads.get(params.threadId)!;
+      return { thread, initialTurnsPage: params.initialTurnsPage && thread.turnId ? { data: [{ id: thread.turnId, status: 'inProgress', items: [] }] } : null };
+    }
+    if (method === 'turn/start') {
+      const thread = this.threads.get(params.threadId)!;
+      thread.turnId = randomUUID();
+      this.emit('turn/started', { threadId: thread.id, turn: { id: thread.turnId, status: 'inProgress' } });
+      await this.beforeTurnResponse?.();
+      return { turn: { id: thread.turnId } };
+    }
+    if (method === 'turn/interrupt') { this.interrupted.push(params.turnId); return {}; }
+    throw new Error('Unexpected method ' + method);
+  }
+  spawn(parentThreadId: string) {
+    const thread = { ...this.threads.get(parentThreadId)!, id: randomUUID(), parentThreadId, turnId: randomUUID() };
+    this.threads.set(thread.id, thread);
+    this.emit('thread/started', { thread });
+    this.emit('turn/started', { threadId: thread.id, turn: { id: thread.turnId, status: 'inProgress' } });
+    return thread;
+  }
+  call(threadId: string, tool: string, args: unknown, callId: string = randomUUID()) {
+    return this.handler('item/tool/call', { threadId, turnId: this.threads.get(threadId)!.turnId, callId, tool, arguments: args }, callId);
+  }
+  ask(threadId: string, itemId: string = randomUUID()) {
+    return this.handler('item/tool/requestUserInput', {
+      threadId, turnId: this.threads.get(threadId)!.turnId, itemId,
+      isBlocking: true, autoResolutionMs: 1,
+      questions: [{ id: 'direction', header: '颗粒度', question: '三个方案指什么？', isOther: true, isSecret: false, options: [{ label: '三个风格', description: '改变视觉风格' }, { label: '三个构图', description: '改变画面构图' }] }],
+    }, itemId);
+  }
+}
+
+describe('canvas Agent lifecycle with durable questions and team state', () => {
+  let db: Awaited<ReturnType<typeof canvasDatabase>> | undefined;
+  const services: CanvasAgentService[] = [];
+  afterEach(async () => { services.forEach(service => service.onModuleDestroy()); services.length = 0; await db?.close(); db = undefined; });
+  async function setup(provider: 'codex' | 'deepseek' = 'codex') {
+    db = await canvasDatabase();
+    const harness = new Harness();
+    const runtime = { retain: async () => () => {}, withClient: async (_user: string, work: (client: Harness) => unknown) => work(harness) };
+    const codex = { getStatus: async () => ({ state: 'CONNECTED' }), models: async () => [{ id: 'test-model', supportedReasoningEfforts: [{ effort: 'high' }], inputModalities: ['text'] }] };
+    const textProviders = { connection: () => ({ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'not-used' }) };
+    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never);
+    const makeService = () => {
+      const service = new CanvasAgentService(db!.prisma, db!.service, runtime as never, codex as never, textProviders as never, tools);
+      services.push(service); return service;
+    };
+    const agent = makeService();
+    const brain: CanvasAgentBrain = { provider, modelId: 'test-model', reasoningEffort: 'high' };
+    if (provider === 'deepseek') {
+      const config = await db.prisma.textProviderConfig.create({ data: { userId: db.userId, kind: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', apiKeyCiphertext: 'not-used', apiKeyIv: 'not-used', apiKeyAuthTag: 'not-used', apiKeyHint: 'test', discoveredModels: ['test-model'], manualModels: [], visionModelIds: [] } });
+      brain.providerConfigId = config.id;
+    }
+    const session = await agent.create(db.userId, { projectId: db.projectId, canvasId: db.canvasId, brain });
+    await agent.message(db.userId, session.id, { text: '基于参考做三个方案', selectedNodeIds: [] });
+    const root = (await agent.get(db.userId, session.id)).threads.find(thread => !thread.parentThreadId)!;
+    return { ...db, agent, makeService, harness, sessionId: session.id, root };
+  }
+  it.each(['codex', 'deepseek'] as const)('%s uses the same four dynamic tools and native answers, including child writes', async provider => {
+    const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
+    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply']);
+    expect(harness.starts[0]!.config['agents.default_subagent_model']).toBe('test-model');
+    expect(harness.starts[0]!.config['features.multi_agent_v2.multi_agent_mode_hint_text']).toContain('允许自主分工');
+    expect(await harness.call(root.id, 'canvas_capabilities', { nodeTypes: ['generate.image'] })).toMatchObject({ success: true });
+    const child = harness.spawn(root.id);
+    const questionPromise = harness.ask(child.id).catch(error => error);
+    await expect.poll(async () => (await agent.get(userId, sessionId)).status).toBe('WAITING');
+    const pending = (await agent.get(userId, sessionId)).questions[0]!;
+    const operation = { baseRevision: 0, operations: [{ type: 'node.create', ref: 'image', nodeType: 'generate.image', content: [{ type: 'text', text: '第一种风格' }] }] };
+    expect(await harness.call(root.id, 'canvas_apply', operation)).toMatchObject({ success: false });
+    expect(await harness.call(child.id, 'canvas_apply', operation)).toMatchObject({ success: false });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect((await agent.get(userId, sessionId)).questions).toHaveLength(1);
+    await expect(agent.answer(userId, sessionId, pending.id, { answers: {} })).rejects.toMatchObject({ code: 'CANVAS_ANSWER_REQUIRED' });
+    const answer = { answers: { direction: { answers: ['三个风格'] } } };
+    await agent.answer(userId, sessionId, pending.id, answer);
+    expect(await questionPromise).toEqual(answer);
+    const first = await harness.call(child.id, 'canvas_apply', operation, 'create-image');
+    expect(first).toMatchObject({ success: true });
+    expect(await harness.call(child.id, 'canvas_apply', operation, 'create-image')).toEqual(first);
+    expect((await service.getById(userId, projectId, canvasId)).graph.nodes).toHaveLength(1);
+    expect((await agent.get(userId, sessionId)).threads.map(thread => thread.id)).toContain(child.id);
+  });
+  it('keeps multiple pending questions blocking the team until every real answer arrives', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const child = harness.spawn(root.id);
+    const one = harness.ask(root.id).catch(error => error), two = harness.ask(child.id).catch(error => error);
+    await expect.poll(async () => (await agent.get(userId, sessionId)).questions.length).toBe(2);
+    const pending = (await agent.get(userId, sessionId)).questions;
+    await agent.answer(userId, sessionId, pending[0]!.id, { answers: { direction: { answers: ['用户自定义方向'] } } });
+    expect((await agent.get(userId, sessionId)).status).toBe('WAITING');
+    await agent.answer(userId, sessionId, pending[1]!.id, { answers: { direction: { answers: ['三个构图'] } } });
+    await Promise.all([one, two]);
+    expect((await agent.get(userId, sessionId)).status).toBe('RUNNING');
+  });
+  it('does not resume stopped work merely because its pending question is answered', async () => {
+    const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup();
+    const question = harness.ask(root.id).catch(error => error);
+    await expect.poll(async () => (await agent.get(userId, sessionId)).questions.length).toBe(1);
+    const pending = (await agent.get(userId, sessionId)).questions[0]!;
+    await agent.stop(userId, sessionId);
+    expect(await question).toBeInstanceOf(Error);
+    await agent.answer(userId, sessionId, pending.id, { answers: { direction: { answers: ['三个构图'] } } });
+    expect((await agent.get(userId, sessionId)).status).toBe('STOPPED');
+    await expect(harness.call(root.id, 'canvas_apply', { baseRevision: 0, operations: [{ type: 'node.create', ref: 'late', nodeType: 'input.text' }] })).rejects.toThrow();
+    expect((await service.getById(userId, projectId, canvasId)).revision).toBe(0);
+  });
+  it('restores a persisted pending question after process restart and continues with its actual answer', async () => {
+    const { harness, root, agent, makeService, userId, sessionId } = await setup();
+    const native = harness.ask(root.id).catch(error => error);
+    await expect.poll(async () => (await agent.get(userId, sessionId)).questions.length).toBe(1);
+    const pending = (await agent.get(userId, sessionId)).questions[0]!;
+    agent.onModuleDestroy();
+    expect(await native).toBeInstanceOf(Error);
+    const restored = makeService(); await restored.onModuleInit();
+    expect((await restored.get(userId, sessionId)).questions[0]!.id).toBe(pending.id);
+    await restored.resume(userId, sessionId);
+    expect((await restored.get(userId, sessionId)).status).toBe('WAITING');
+    await restored.answer(userId, sessionId, pending.id, { answers: { direction: { answers: ['三个风格'] } } });
+    expect((await restored.get(userId, sessionId)).status).toBe('RUNNING');
+    expect(harness.starts).toHaveLength(1);
+  });
+  it('handles the native server clearing a question without inventing an answer', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const native = harness.ask(root.id, 'native-question').catch(error => error);
+    await expect.poll(async () => (await agent.get(userId, sessionId)).questions.length).toBe(1);
+    harness.emit('serverRequest/resolved', { threadId: root.id, requestId: 'native-question' });
+    expect(await native).toBeInstanceOf(Error);
+    const pending = (await agent.get(userId, sessionId)).questions[0]!;
+    expect((await agent.get(userId, sessionId)).status).toBe('WAITING');
+    await agent.answer(userId, sessionId, pending.id, { answers: { direction: { answers: ['三个构图'] } } });
+    expect((await agent.get(userId, sessionId)).status).toBe('RUNNING');
+  });
+  it('rejects a child that overrides the selected model before any canvas mutation', async () => {
+    const { harness, root, service, userId, projectId, canvasId } = await setup();
+    const child = harness.spawn(root.id); child.model = 'different-model';
+    await expect(harness.call(child.id, 'canvas_apply', { baseRevision: 0, operations: [{ type: 'node.create', ref: 'bad', nodeType: 'input.text' }] })).rejects.toThrow('继承');
+    expect((await service.getById(userId, projectId, canvasId)).revision).toBe(0);
+    expect(harness.interrupted).toContain(child.turnId);
+  });
+  it('attaches native v2 subAgentActivity children before their first official question', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const child = { ...harness.threads.get(root.id)!, id: randomUUID(), parentThreadId: root.id, turnId: randomUUID() };
+    harness.threads.set(child.id, child);
+    harness.emit('item/started', { threadId: root.id, item: { type: 'subAgentActivity', kind: 'started', agentThreadId: child.id, agentPath: '/root/方案设计' } });
+    const question = harness.ask(child.id).catch(error => error);
+    await expect.poll(async () => (await agent.get(userId, sessionId)).questions.length).toBe(1);
+    const pending = (await agent.get(userId, sessionId)).questions[0]!;
+    await agent.answer(userId, sessionId, pending.id, { answers: { direction: { answers: ['三个风格'] } } });
+    expect(await question).toEqual({ answers: { direction: { answers: ['三个风格'] } } });
+    expect((await agent.get(userId, sessionId)).threads).toContainEqual(expect.objectContaining({ id: child.id, name: '方案设计' }));
+  });
+  it('interrupts a turn whose start response arrives after Stop', async () => {
+    const { harness, agent, userId, sessionId, root } = await setup();
+    await agent.stop(userId, sessionId);
+    harness.beforeTurnResponse = async () => { await agent.stop(userId, sessionId); };
+    await agent.message(userId, sessionId, { text: '再来一次', selectedNodeIds: [] });
+    expect((await agent.get(userId, sessionId)).status).toBe('STOPPED');
+    expect((await agent.get(userId, sessionId)).threads.find(thread => thread.id === root.id)?.status).toBe('INTERRUPTED');
+    expect(harness.interrupted).toContain(harness.threads.get(root.id)!.turnId);
+  });
+
+  it('keeps the actual thread ancestry when a child sends a message back to its parent', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const child = harness.spawn(root.id);
+    harness.emit('item/started', { threadId: child.id, item: { type: 'subAgentActivity', kind: 'interacted', agentThreadId: root.id, agentPath: '/root' } });
+    await harness.call(root.id, 'canvas_inspect', {});
+    const threads = (await agent.get(userId, sessionId)).threads;
+    expect(threads.find(thread => thread.id === root.id)).toMatchObject({ parentThreadId: null, name: '主智能体' });
+    expect(threads.find(thread => thread.id === child.id)?.parentThreadId).toBe(root.id);
+  });
+});

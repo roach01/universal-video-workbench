@@ -379,6 +379,61 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .system-skill-badge { padding: 3px 6px; border: 1px solid rgba(72, 169, 131, .26); border-radius: 5px; background: var(--accent-soft); }
 .skill-readonly { min-width: 90px; justify-content: center; }
 
+.canvas-agent-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; background: var(--surface); }
+.canvas-agent-panel[hidden] { display: none; }
+.canvas-agent-panel select, .canvas-agent-composer textarea, .canvas-agent-free > input { border: 1px solid var(--border); border-radius: 5px; outline: 0; background: var(--bg); color: var(--fg); }
+.canvas-agent-panel select:focus, .canvas-agent-composer textarea:focus, .canvas-agent-free > input:focus { border-color: var(--accent); }
+.canvas-agent-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
+.canvas-agent-header > span, .canvas-agent-header > div { display: flex; align-items: center; gap: 7px; }
+.canvas-agent-header strong { font-size: 12px; }
+.canvas-agent-header small { color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-header .icon-button { width: 26px; height: 26px; }
+.canvas-agent-models { display: grid; grid-template-columns: 80px minmax(0, 1fr) 64px; gap: 5px; padding: 10px 12px; }
+.canvas-agent-models select, .canvas-agent-history { min-width: 0; height: 30px; padding: 3px 5px; font-size: var(--font-size-caption); }
+.canvas-agent-history { margin: 0 12px 10px; }
+.canvas-agent-team { padding: 8px 12px; border-block: 1px solid var(--border); font-size: var(--font-size-caption); }
+.canvas-agent-team summary { cursor: pointer; color: var(--muted); }
+.canvas-agent-team > div { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.canvas-agent-team small { color: var(--muted); }
+.canvas-agent-conversation { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
+.canvas-agent-empty { color: var(--muted); font-size: 12px; line-height: 1.7; }
+.canvas-agent-message { margin: 0 0 14px; }
+.canvas-agent-message > small { color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-message > p { margin: 4px 0 0; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.canvas-agent-message.user { padding: 9px 10px; border-radius: 6px; background: var(--fg-soft); }
+.canvas-agent-message.operation > p { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-message.operation svg { flex-shrink: 0; color: var(--accent); }
+.canvas-agent-message.error, .canvas-agent-error { color: var(--danger); }
+.canvas-agent-working { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-error, .canvas-agent-connection { padding: 6px 12px; font-size: var(--font-size-caption); overflow-wrap: anywhere; }
+.canvas-agent-connection { color: var(--muted); }
+.canvas-agent-composer { flex-shrink: 0; padding: 10px 12px; border-top: 1px solid var(--border); }
+.canvas-agent-composer textarea { width: 100%; min-height: 66px; max-height: 160px; padding: 8px; resize: vertical; font-size: 12px; }
+.canvas-agent-composer footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 7px; }
+.canvas-agent-composer footer small { color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-composer footer > div { display: flex; gap: 5px; }
+.canvas-agent-composer .button { min-height: 29px; padding: 5px 8px; font-size: var(--font-size-caption); }
+.canvas-agent-question { margin: 12px 0; padding: 11px; border: 1px solid var(--border-strong); border-radius: 7px; }
+.canvas-agent-question fieldset { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
+.canvas-agent-question legend { margin-bottom: 8px; font-size: 12px; font-weight: 600; line-height: 1.6; }
+.canvas-agent-question label { display: flex; align-items: flex-start; gap: 7px; margin: 6px 0; padding: 7px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+.canvas-agent-question label:has(input:checked) { background: var(--accent-soft); }
+.canvas-agent-question label input { width: auto; margin-top: 2px; flex-shrink: 0; }
+.canvas-agent-question label small { display: block; margin-top: 3px; color: var(--muted); font-size: var(--font-size-caption); line-height: 1.5; }
+.canvas-agent-question .canvas-agent-free { flex-direction: column; cursor: default; }
+.canvas-agent-free > span { display: flex; align-items: center; gap: 7px; }
+.canvas-agent-question .canvas-agent-free > input { width: 100%; min-height: 32px; padding: 6px 8px; font-size: 12px; }
+.canvas-agent-question footer { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.canvas-agent-question footer small { align-self: flex-start; color: var(--muted); font-size: var(--font-size-caption); line-height: 1.6; }
+.canvas-agent-question .button { min-height: 30px; padding: 5px 10px; font-size: var(--font-size-caption); }
+.canvas-agent-account p { color: var(--muted); font-size: 12px; }
+.canvas-agent-setting-note { margin: 7px 0 18px; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-account-actions { display: flex; gap: 8px; margin: 12px 0 18px; }
+.canvas-agent-device { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.canvas-agent-device code { width: fit-content; padding: 8px 12px; border: 1px solid var(--border); border-radius: 4px; font-size: 18px; letter-spacing: 2px; user-select: all; }
+.canvas-agent-device small { color: var(--muted); }
+.canvas-conflict-value { max-height: 150px; overflow: auto; padding: 8px; background: var(--bg); white-space: pre-wrap; user-select: text; }
+
 /* Project canvas shell */
 .canvas-shell { display: flex; height: 100%; min-height: 0; flex-direction: column; background: var(--bg); }
 .canvas-header { position: relative; z-index: 30; display: flex; min-height: 64px; flex: 0 0 64px; align-items: center; justify-content: space-between; padding: 0 16px; border-bottom: 1px solid var(--border); background: rgba(19, 23, 22, .95); backdrop-filter: blur(16px); }

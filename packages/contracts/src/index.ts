@@ -529,6 +529,12 @@ export const canvasNodeSchema = z.preprocess((value) => {
 }, currentCanvasNodeSchema);
 export type CanvasNode = z.infer<typeof canvasNodeSchema>;
 
+export function canvasNodeParameterSchema(type: CanvasNode['type'], fields: readonly string[]) {
+  const definition = currentCanvasNodeSchema.options.find(option => option.shape.type.value === type)!;
+  const shape = definition.shape.config.shape as Record<string, z.ZodType>;
+  return z.object(Object.fromEntries(fields.filter(field => shape[field]).map(field => [field, shape[field]!.optional()]))).strict();
+}
+
 export function selectCoverArtifact<T extends { assetId: string | null }>(artifacts: readonly T[], coverAssetId?: string): T | undefined {
   return artifacts.find(artifact => artifact.assetId === coverAssetId) ?? artifacts[0];
 }
@@ -2021,3 +2027,6 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
 export function renderRichTextTemplate(template: string, resolveMention: (nodeId: string) => string): string {
   return template.replace(/\{\{node:([^{}]+)\}\}/g, (_token, nodeId: string) => resolveMention(nodeId));
 }
+export * from './canvas-operations.js';
+export * from './canvas-agent.js';
+export * from './canvas-layout.js';

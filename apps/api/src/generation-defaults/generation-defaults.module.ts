@@ -8,5 +8,6 @@ import { GenerationDefaultsService } from './generation-defaults.service.js';
   imports: [AuthModule, ImageProviderConfigsModule],
   controllers: [GenerationDefaultsController],
   providers: [GenerationDefaultsService],
+  exports: [GenerationDefaultsService],
 })
 export class GenerationDefaultsModule {}

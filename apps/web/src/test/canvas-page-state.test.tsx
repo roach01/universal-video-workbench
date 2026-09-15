@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { useState } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type CanvasGraph, type NodeRuntimeDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
+import { applyCanvasChanges, type CanvasChange, type CanvasGraph, type NodeRuntimeDto, type RunDetailDto, type RunDto } from '@uvb/contracts';
 import CanvasPage from '../pages/CanvasPage';
 import { ApiClientError } from '../lib/api';
 import { fetchMediaAssets } from '../lib/assets';
@@ -30,12 +30,15 @@ vi.mock('../store/session', () => ({
 
 
 vi.mock('../components/WorkflowCanvas', () => ({
-  default: (props: { runs?: Array<{ id: string }>; nodeRuntimes?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void }) => {
+  default: (props: { initialGraph: CanvasGraph; runs?: Array<{ id: string }>; nodeRuntimes?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void; graphSnapshotRef?: { current: (() => CanvasGraph) | null } }) => {
     const [selected, setSelected] = useState(false);
     const runtimeRuns = props.runs ?? [];
     return <>
       <button type="button" onClick={() => setSelected(true)}>{selected ? '测试节点已选中' : '选择测试节点'}</button>
       <button type="button" onClick={() => props.onGraphChange({ ...graph, nodes: graph.nodes.map((node) => ({ ...node, config: { text: 'changed' } })) })}>修改测试画布</button>
+      <button type="button" onClick={() => props.onGraphChange({ ...graph, nodes: graph.nodes.map((node) => ({ ...node, config: { text: 'changed again' } })) })}>继续编辑画布</button>
+      <button type="button" onClick={() => { if (props.graphSnapshotRef) props.graphSnapshotRef.current = () => ({ ...graph, nodes: graph.nodes.map(node => ({ ...node, config: { text: 'changed' } })) }); }}>只更新编辑器草稿</button>
+      <button type="button" onClick={() => props.onGraphChange(props.initialGraph)}>上报当前画布</button>
       <output aria-label="画布运行">{runtimeRuns.map((run) => run.id).join(',')}</output>
       <output aria-label="画布节点运行">{(props.nodeRuntimes ?? []).map((runtime) => runtime.id).join(',')}</output>
     </>;
@@ -304,15 +307,17 @@ describe('CanvasPage state continuity', () => {
     await waitFor(() => expect(within(view.container).getByRole('status', { name: '画布节点运行' })).toHaveTextContent('node-run-old'));
   });
 
-  it('saves the latest local graph immediately when requested', async () => {
+  it.each(['修改测试画布', '只更新编辑器草稿'])('saves the latest local graph immediately after %s', async editButton => {
     const now = '2026-08-25T00:00:00.000Z';
-    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { graph: CanvasGraph } }) => {
+    let savedGraph: CanvasGraph = graph, revision = 1;
+    apiJsonMock.mockImplementation((path: string, options?: { method?: string; json?: { changes: CanvasChange[]; requestId: string } }) => {
       if (path === 'projects?includeDeleted=true') return Promise.resolve([{ id: 'project-1', name: '测试项目', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }]);
       if (path === 'projects/project-1/canvases') return Promise.resolve([{ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, updatedAt: now }]);
-      if (path === 'projects/project-1/canvases/canvas-1' && options?.method === 'put') {
-        return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 2, productionContext: {}, deletedAt: null, graph: options.json?.graph, updatedAt: now });
+      if (path === 'projects/project-1/canvases/canvas-1/operations' && options?.method === 'post') {
+        savedGraph = applyCanvasChanges(savedGraph, options.json!.changes); revision++;
+        return Promise.resolve({ requestId: options.json!.requestId, baseRevision: revision - 1, revision, changes: options.json!.changes, idMap: {}, diagnostics: [] });
       }
-      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now });
+      if (path === 'projects/project-1/canvases/canvas-1') return Promise.resolve({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision, productionContext: {}, deletedAt: null, graph: savedGraph, updatedAt: now });
       if (path === 'skills' || path === 'asset-folders' || path.startsWith('runs?') || path.startsWith('runs/node-runtimes?')) return Promise.resolve([]);
       throw new Error(`Unexpected request: ${path}`);
     });
@@ -326,16 +331,42 @@ describe('CanvasPage state continuity', () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(await within(view.container).findByRole('button', { name: '修改测试画布' }));
+    fireEvent.click(await within(view.container).findByRole('button', { name: editButton }));
     fireEvent.click(within(view.container).getByRole('button', { name: '立即保存' }));
 
-    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/canvases/canvas-1', expect.objectContaining({
-      method: 'put',
-      json: expect.objectContaining({ revision: 1, graph: expect.objectContaining({ nodes: [expect.objectContaining({ config: { text: 'changed' } })] }) }),
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('projects/project-1/canvases/canvas-1/operations', expect.objectContaining({
+      method: 'post',
+      json: expect.objectContaining({ baseRevision: 1, changes: expect.arrayContaining([expect.objectContaining({ id: 'node-1', path: ['config', 'text'], before: 'hello', after: 'changed' })]) }),
     })));
     expect(within(view.container).getByText('已自动保存')).toBeVisible();
   });
 
+
+  it('keeps an editor change that has not reached debounced autosave when a remote move arrives', async () => {
+    const base = apiJsonMock.getMockImplementation()!;
+    const saved = await base('projects/project-1/canvases/canvas-1');
+    let remote = false;
+    const move = { entity: 'node' as const, id: 'node-1', path: ['position', 'x'], before: 0, after: 420 };
+    apiJsonMock.mockImplementation(async (path: string, options?: { json?: { requestId: string; changes: CanvasChange[] } }) => {
+      if (path.includes('/changes?after=')) return remote && path.endsWith('after=1') ? [{ requestId: 'remote-move', baseRevision: 1, revision: 2, changes: [move], idMap: {}, diagnostics: [] }] : [];
+      if (path.endsWith('/operations')) {
+        saved.graph = applyCanvasChanges(saved.graph, options!.json!.changes);
+        return { requestId: options!.json!.requestId, baseRevision: saved.revision, revision: ++saved.revision, changes: options!.json!.changes, idMap: {}, diagnostics: [] };
+      }
+      if (path === 'projects/project-1/canvases/canvas-1') return structuredClone(saved);
+      return base(path, options);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: '只更新编辑器草稿' }));
+    saved.graph = applyCanvasChanges(saved.graph, [move]); saved.revision = 2; remote = true;
+    await waitFor(() => expect(client.getQueryData<{ revision: number }>(['canvas', 'project-1', 'canvas-1'])?.revision).toBe(2), { timeout: 2500 });
+    // Let the existing autosave debounce commit the preserved draft.
+    fireEvent.click(screen.getByRole('button', { name: '上报当前画布' }));
+    await waitFor(() => expect(saved.graph.nodes[0]).toMatchObject({ position: { x: 420 }, config: { text: 'changed' } }));
+  });
 
   it('opens the node canvas even when the retired MV view was saved', async () => {
     localStorage.setItem('uvb-view:project-1', 'mv');
@@ -349,5 +380,55 @@ describe('CanvasPage state continuity', () => {
     expect(screen.queryByRole('button', { name: '停止 Agent' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'MV 生成额度' })).not.toBeInTheDocument();
     expect(apiJsonMock.mock.calls.some(([path]) => /agent-sessions|agent-providers|mv-execution/.test(path))).toBe(false);
+  });
+
+  it.each(['commit response', 'snapshot response'])('retries a lost %s without overwriting newer local text or a remote move', async failureAt => {
+    const base = apiJsonMock.getMockImplementation()!;
+    const saved = await base('projects/project-1/canvases/canvas-1');
+    const committed = new Map<string, unknown>();
+    const bodies: Array<{ requestId: string; changes: CanvasChange[] }> = [];
+    let rejectResponse!: (reason: Error) => void;
+    let first = true, loseSnapshot = false;
+    apiJsonMock.mockImplementation(async (path: string, options?: { json?: { requestId: string; changes: CanvasChange[] } }) => {
+      if (path.endsWith('/changes?after=1') || path.includes('/changes?after=')) return [];
+      if (path === 'projects/project-1/canvases/canvas-1/operations') {
+        const input = options!.json!;
+        bodies.push(input);
+        if (committed.has(input.requestId)) return committed.get(input.requestId);
+        saved.graph = applyCanvasChanges(saved.graph, input.changes);
+        const result = { requestId: input.requestId, baseRevision: saved.revision, revision: ++saved.revision, changes: input.changes, idMap: {}, diagnostics: [] };
+        committed.set(input.requestId, result);
+        if (first) {
+          first = false;
+          saved.graph.nodes[0].position = { x: 420, y: 100 };
+          saved.revision++;
+          if (failureAt === 'commit response') return new Promise((_resolve, reject) => { rejectResponse = reject; });
+          loseSnapshot = true;
+        }
+        return result;
+      }
+      if (path === 'projects/project-1/canvases/canvas-1') {
+        if (loseSnapshot) { loseSnapshot = false; return new Promise((_resolve, reject) => { rejectResponse = reject; }); }
+        return structuredClone(saved);
+      }
+      return base(path, options);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: '修改测试画布' }));
+    fireEvent.click(screen.getByRole('button', { name: '立即保存' }));
+    await waitFor(() => expect(rejectResponse).toBeTypeOf('function'));
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑画布' }));
+    await act(async () => { rejectResponse(new Error('连接中断')); });
+    await screen.findByText('保存失败');
+    fireEvent.click(screen.getByRole('button', { name: '立即保存' }));
+    await waitFor(() => expect(saved.graph.nodes[0].config.text).toBe('changed again'));
+    expect(saved.graph.nodes[0].position).toEqual({ x: 420, y: 100 });
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(committed.size).toBe(2);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await screen.findByText('已自动保存');
   });
 });

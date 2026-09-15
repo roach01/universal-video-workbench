@@ -10,5 +10,5 @@
     "types": ["node", "express", "multer", "vitest/globals"]
   },
   "include": ["src", "test", "prisma.config.ts"],
-  "exclude": ["src/codex"]
+  "exclude": ["src/codex/generated"]
 }

@@ -5,6 +5,6 @@ export default defineConfig({
   fullyParallel: true,
   retries: process.env.CI ? 2 : 0,
   reporter: 'list',
-  use: { baseURL: 'http://127.0.0.1:55000', trace: 'on-first-retry', actionTimeout: 10_000 },
+  use: { baseURL: process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:55000', trace: 'on-first-retry', actionTimeout: 10_000 },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], channel: 'chrome' } }],
 });

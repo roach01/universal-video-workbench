@@ -23,6 +23,7 @@ import { SetupModule } from './setup/setup.module.js';
 import { SetupRequiredGuard } from './setup/setup-required.guard.js';
 import { SkillsModule } from './skills/skills.module.js';
 import { TextProviderConfigsModule } from './text-provider-configs/text-provider-configs.module.js';
+import { CanvasAgentModule } from './canvas-agent/canvas-agent.module.js';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { TextProviderConfigsModule } from './text-provider-configs/text-provider
     ComfyUiConfigsModule,
     GenerationDefaultsModule,
     CapabilitiesModule,
+    CanvasAgentModule,
   ],
   controllers: [HealthController, VideoIntegrationsController],
   providers: [{ provide: APP_GUARD, useClass: SetupRequiredGuard }],

@@ -69,6 +69,13 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get refreshSession(): PrismaClient['refreshSession'] { return this.requireClient().refreshSession; }
   get project(): PrismaClient['project'] { return this.requireClient().project; }
   get canvas(): PrismaClient['canvas'] { return this.requireClient().canvas; }
+  get canvasVersion(): PrismaClient['canvasVersion'] { return this.requireClient().canvasVersion; }
+  get canvasMutation(): PrismaClient['canvasMutation'] { return this.requireClient().canvasMutation; }
+  get canvasAgentSession(): PrismaClient['canvasAgentSession'] { return this.requireClient().canvasAgentSession; }
+  get canvasAgentThread(): PrismaClient['canvasAgentThread'] { return this.requireClient().canvasAgentThread; }
+  get canvasAgentQuestion(): PrismaClient['canvasAgentQuestion'] { return this.requireClient().canvasAgentQuestion; }
+  get canvasAgentEvent(): PrismaClient['canvasAgentEvent'] { return this.requireClient().canvasAgentEvent; }
+  get agentProviderSetting(): PrismaClient['agentProviderSetting'] { return this.requireClient().agentProviderSetting; }
   get asset(): PrismaClient['asset'] { return this.requireClient().asset; }
   get assetFolder(): PrismaClient['assetFolder'] { return this.requireClient().assetFolder; }
   get assetReference(): PrismaClient['assetReference'] { return this.requireClient().assetReference; }

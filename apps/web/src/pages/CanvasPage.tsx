@@ -9,6 +9,10 @@ import { motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import WorkflowCanvas from '../components/WorkflowCanvas';
+import CanvasAgentPanel from '../components/CanvasAgentPanel';
+import AppModal from '../components/ui/AppModal';
+import { applyCanvasChanges, CanvasEditConflict, diffCanvasGraphs, type CanvasChangeSet, type CanvasChange } from '@uvb/contracts';
+import { Bot } from 'lucide-react';
 import SceneSelector from '../components/SceneSelector';
 import InlineEdit from '../components/ui/InlineEdit';
 import { ApiClientError, apiJson, apiVoid } from '../lib/api';
@@ -35,8 +39,19 @@ export default function CanvasPage() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [runControlBusy, setRunControlBusy] = useState(false);
   const [authoritativeRevision, setAuthoritativeRevision] = useState<number>();
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentSelection, setAgentSelection] = useState<string[]>([]);
+  const [canvasConflict, setCanvasConflict] = useState<{ remote: CanvasDto; changes: CanvasChange[]; conflicts: CanvasChange[] } | null>(null);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const conflictRef = useRef(canvasConflict);
+  conflictRef.current = canvasConflict;
+  const saveQueue = useRef<Promise<boolean>>(Promise.resolve(true));
+  const inFlightDrafts = useRef(new Map<string, { graph: CanvasGraph; baseRevision: number; changes: CanvasChange[] }>());
+  const syncingRef = useRef(false);
   const canvasRef = useRef<CanvasDto | null>(null);
   const latestGraphRef = useRef<{ canvasId: string; graph: CanvasGraph } | null>(null);
+  const graphSnapshotRef = useRef<(() => CanvasGraph) | null>(null);
+  const capturedSnapshotRef = useRef<(() => CanvasGraph) | null>(null);
   const syncedArtifactRunsRef = useRef(new Set<string>());
   const creatingRunKeysRef = useRef(new Set<string>());
   const notify = useCallback((message: string) => setToast(message), []);
@@ -118,12 +133,16 @@ export default function CanvasPage() {
   const focusedRunDetail = runtimeRuns.find((run) => run.id === focusedRun?.id);
 
   useEffect(() => {
-    if (canvas.data) {
+    if (canvas.data && canvasRef.current?.id !== canvas.data.id) {
       const graph = canvasGraphSchema.parse(canvas.data.graph);
       canvasRef.current = { ...canvas.data, graph };
-      if (latestGraphRef.current?.canvasId !== canvas.data.id) {
-        latestGraphRef.current = { canvasId: canvas.data.id, graph };
-      }
+      latestGraphRef.current = { canvasId: canvas.data.id, graph };
+      inFlightDrafts.current.clear();
+      conflictRef.current = null;
+      setCanvasConflict(null);
+      setAgentSelection([]);
+    } else if (canvas.data && canvasRef.current && canvas.data.revision > canvasRef.current.revision && isEqual(canvas.data.graph, canvasRef.current.graph)) {
+      canvasRef.current = canvas.data;
     }
   }, [canvas.data]);
   useEffect(() => {
@@ -138,43 +157,152 @@ export default function CanvasPage() {
     void queryClient.invalidateQueries({ queryKey: ['assets'] });
   }, [queryClient, runs.data]);
 
-  const persistCanvas = useCallback(async (graph: CanvasGraph) => {
-    const current = canvasRef.current;
-    if (!current || isEqual(current.graph, graph)) {
-      setSaveStatus('saved');
-      return true;
+  const captureEditorDraft = useCallback(() => {
+    const snapshot = graphSnapshotRef.current;
+    if (!snapshot || snapshot === capturedSnapshotRef.current || !canvasRef.current) return;
+    // Read each committed editor state once. Multiple remote revisions can arrive
+    // before React renders their merged result, so never reread the older state.
+    capturedSnapshotRef.current = snapshot;
+    latestGraphRef.current = { canvasId: canvasRef.current.id, graph: snapshot() };
+  }, []);
+
+  const receiveCanvas = useCallback((saved: CanvasDto, requestId?: string) => {
+    if (canvasRef.current?.id === saved.id) captureEditorDraft();
+    const current = canvasRef.current, latest = latestGraphRef.current;
+    if (!current || !latest || current.id !== saved.id || saved.revision < current.revision) return;
+    if (conflictRef.current) {
+      const next = { ...conflictRef.current, remote: saved };
+      conflictRef.current = next; setCanvasConflict(next);
+      return;
     }
-    setSaveStatus('saving');
+    const acknowledged = requestId ? inFlightDrafts.current.get(requestId)?.graph : undefined;
+    const changes = diffCanvasGraphs(acknowledged ?? current.graph, latest.graph);
+    if (requestId) inFlightDrafts.current.delete(requestId);
     try {
-      const saved = await apiJson<CanvasDto>(`projects/${current.projectId}/canvases/${current.id}`, {
-        method: 'put', json: { revision: current.revision, graph },
-      });
+      const graph = applyCanvasChanges(saved.graph, changes);
+      const changed = !isEqual(latest.graph, graph);
       canvasRef.current = saved;
-      if (latestGraphRef.current?.graph === graph) latestGraphRef.current = { ...latestGraphRef.current, graph: saved.graph };
-      queryClient.setQueryData(['canvas', current.projectId, current.id], saved);
-      setSaveStatus('saved');
-      return true;
+      latestGraphRef.current = { canvasId: saved.id, graph };
+      queryClient.setQueryData(['canvas', saved.projectId, saved.id], saved);
+      if (changed) setAuthoritativeRevision(value => (value ?? 0) + 1);
+      setSaveStatus(changes.length && !isEqual(graph, saved.graph) ? 'saving' : 'saved');
     } catch (error) {
-      setSaveStatus('error');
-      notify(error instanceof Error ? error.message : '画布保存失败');
-      if (error instanceof ApiClientError && error.status === 409) {
-        await queryClient.invalidateQueries({ queryKey: ['canvas', current.projectId, current.id] });
-      }
-      return false;
+      if (error instanceof CanvasEditConflict) {
+        const next = { remote: saved, changes, conflicts: error.conflicts };
+        conflictRef.current = next; setCanvasConflict(next); setConflictOpen(true); setSaveStatus('error');
+      } else notify(error instanceof Error ? error.message : '画布同步失败');
     }
-  }, [notify, queryClient]);
+  }, [captureEditorDraft, notify, queryClient]);
+
+  const syncCanvas = useCallback(async () => {
+    const current = conflictRef.current?.remote ?? canvasRef.current;
+    if (!current || syncingRef.current) return;
+    syncingRef.current = true;
+    try {
+      const updates = await apiJson<CanvasChangeSet[]>('projects/' + current.projectId + '/canvases/' + current.id + '/changes?after=' + current.revision);
+      let base = current;
+      for (const update of updates) {
+        if (canvasRef.current?.id !== current.id) return;
+        if (update.revision <= base.revision) continue;
+        if (update.baseRevision !== base.revision || !update.changes.length) {
+          receiveCanvas(await apiJson<CanvasDto>('projects/' + current.projectId + '/canvases/' + current.id), updates.find(item => inFlightDrafts.current.has(item.requestId))?.requestId);
+          return;
+        }
+        base = { ...base, revision: update.revision, graph: applyCanvasChanges(base.graph, update.changes, false) };
+        receiveCanvas(base, update.requestId);
+      }
+    } catch (error) {
+      // Auto-save reports connection failures; background synchronization retries on its next tick.
+      if (error instanceof ApiClientError && error.status === 404) notify('当前画布已删除');
+    } finally { syncingRef.current = false; }
+  }, [notify, receiveCanvas]);
+  useEffect(() => {
+    if (!canvasId) return;
+    const timer = window.setInterval(() => { void syncCanvas(); }, 1_000);
+    return () => clearInterval(timer);
+  }, [canvasId, syncCanvas]);
+
+  const persistCanvas = useCallback(async (_graph: CanvasGraph) => {
+    const target = canvasRef.current?.id;
+    const save = async () => {
+      while (true) {
+        const current = canvasRef.current, latest = latestGraphRef.current;
+        if (!current || !latest || current.id !== target || latest.canvasId !== current.id || conflictRef.current) return false;
+        const changes = diffCanvasGraphs(current.graph, latest.graph);
+        const pending = inFlightDrafts.current.entries().next().value;
+        if (!changes.length && !pending) { setSaveStatus('saved'); return true; }
+        setSaveStatus('saving');
+        const [requestId, draft] = pending ?? [crypto.randomUUID(), { graph: latest.graph, baseRevision: current.revision, changes }];
+        inFlightDrafts.current.set(requestId, draft);
+        let acknowledged = false;
+        try {
+          await apiJson<CanvasChangeSet>('projects/' + current.projectId + '/canvases/' + current.id + '/operations', {
+            method: 'post', json: { requestId, baseRevision: draft.baseRevision, changes: draft.changes },
+          });
+          acknowledged = true;
+          const saved = await apiJson<CanvasDto>('projects/' + current.projectId + '/canvases/' + current.id);
+          receiveCanvas(saved, requestId);
+          if (conflictRef.current) return false;
+          // Changes made while this request was in flight still need saving.
+        } catch (error) {
+          setSaveStatus('error');
+          notify(error instanceof Error ? error.message : '画布保存失败');
+          // An uncertain response can mean the transaction committed. Retry its
+          // original ID and payload, retaining the newer local draft until ACK.
+          if (!acknowledged && error instanceof ApiClientError && error.status >= 400 && error.status < 500) inFlightDrafts.current.delete(requestId);
+          if (error instanceof ApiClientError && error.status === 409) {
+            try { receiveCanvas(await apiJson<CanvasDto>('projects/' + current.projectId + '/canvases/' + current.id)); } catch { /* Keep the local draft until reconnect. */ }
+          }
+          return false;
+        }
+      }
+    };
+    const pending = saveQueue.current.then(save, save);
+    saveQueue.current = pending;
+    return pending;
+  }, [notify, receiveCanvas]);
   const saveCanvas = useMemo(() => debounce(persistCanvas, 700), [persistCanvas]);
   useEffect(() => () => saveCanvas.cancel(), [saveCanvas]);
   const onGraphChange = useCallback((graph: CanvasGraph) => {
     if (canvasId) latestGraphRef.current = { canvasId, graph };
+    if (conflictRef.current && canvasRef.current) {
+      const next = { ...conflictRef.current, changes: diffCanvasGraphs(canvasRef.current.graph, graph) };
+      conflictRef.current = next;
+      setCanvasConflict(next);
+      return;
+    }
     saveCanvas(graph);
   }, [canvasId, saveCanvas]);
   const saveNow = useCallback(async () => {
+    captureEditorDraft();
     const latest = latestGraphRef.current;
     if (!canvasId || latest?.canvasId !== canvasId) return;
     saveCanvas.cancel();
     if (await persistCanvas(latest.graph)) notify('画布已手动保存');
-  }, [canvasId, notify, persistCanvas, saveCanvas]);
+  }, [canvasId, captureEditorDraft, notify, persistCanvas, saveCanvas]);
+
+  const beforeAgentSend = useCallback(async () => {
+    saveCanvas.cancel();
+    captureEditorDraft();
+    const latest = latestGraphRef.current;
+    return latest ? persistCanvas(latest.graph) : false;
+  }, [captureEditorDraft, persistCanvas, saveCanvas]);
+
+  const resolveCanvasConflict = useCallback(async (keepLocal: boolean) => {
+    const conflict = conflictRef.current;
+    if (!conflict) return;
+    try {
+      const remote = await apiJson<CanvasDto>('projects/' + conflict.remote.projectId + '/canvases/' + conflict.remote.id);
+      const graph = keepLocal ? applyCanvasChanges(remote.graph, conflict.changes, false) : remote.graph;
+      canvasRef.current = remote;
+      latestGraphRef.current = { canvasId: remote.id, graph };
+      conflictRef.current = null; setCanvasConflict(null);
+      queryClient.setQueryData(['canvas', remote.projectId, remote.id], remote);
+      setAuthoritativeRevision(value => (value ?? 0) + 1);
+      if (keepLocal) await persistCanvas(graph);
+      else setSaveStatus('saved');
+    } catch (error) { notify(error instanceof Error ? error.message : '冲突处理失败'); }
+  }, [notify, persistCanvas, queryClient]);
 
   const uploadAssets = useCallback(async (files: File[], onProgress?: MediaUploadProgressHandler, folderId?: string): Promise<MediaAsset[]> => {
     const uploaded = await uploadMediaFiles(files, { ...(projectId ? { projectId } : {}), ...(folderId ? { folderId } : {}) }, onProgress);
@@ -371,6 +499,8 @@ export default function CanvasPage() {
           <div><InlineEdit value={project.name} label="项目名称" onCommit={(name) => void renameProject(name)} /><small>节点画布</small></div>
         </div>
         <div className="canvas-header-actions">
+          {canvasConflict && <button type="button" className="button secondary" onClick={() => setConflictOpen(true)}>处理保存冲突</button>}
+          <button type="button" className="button secondary" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}><Bot size={15} />智能体</button>
           <span className={`save-state ${saveStatus}`}>{saveIcon}{saveStatus === 'saving' ? '保存中' : saveStatus === 'error' ? '保存失败' : '已自动保存'}</span>
           <button type="button" className="save-now-button" disabled={saveStatus === 'saving'} onClick={() => void saveNow()}><Save size={13} />立即保存</button>
           <div className="run-history-wrap">
@@ -395,7 +525,11 @@ export default function CanvasPage() {
         <ReactFlowProvider>
           <WorkflowCanvas
             key={canvas.data.id}
-            initialGraph={latestGraphRef.current?.graph ?? canvasGraphSchema.parse(canvas.data.graph)}
+            initialGraph={latestGraphRef.current?.canvasId === canvas.data.id ? latestGraphRef.current.graph : canvasGraphSchema.parse(canvas.data.graph)}
+            sidePanelOpen={agentOpen}
+            sidePanel={<CanvasAgentPanel key={canvas.data.id} projectId={projectId!} canvasId={canvas.data.id} open={agentOpen} onClose={() => setAgentOpen(false)} textProviderConfigs={textProviderConfigs.data ?? []} selectedNodeIds={agentSelection} beforeSend={beforeAgentSend} onCanvasChange={() => { void syncCanvas(); }} />}
+            onSelectionChange={setAgentSelection}
+            graphSnapshotRef={graphSnapshotRef}
             paletteHeader={<SceneSelector
               scenes={scenes.data ?? []}
               current={currentScene}
@@ -427,6 +561,9 @@ export default function CanvasPage() {
           />
         </ReactFlowProvider>
       </div>
+      {canvasConflict && conflictOpen && <AppModal title="画布修改发生冲突" description="本地草稿已保留。可先复制需要的内容，再选择保留本地修改或采用最新画布。" onClose={() => setConflictOpen(false)} footer={<><button type="button" className="button secondary" onClick={() => setConflictOpen(false)}>稍后处理</button><button type="button" className="button secondary" onClick={() => void resolveCanvasConflict(false)}>采用最新画布</button><button type="button" className="button primary" onClick={() => void resolveCanvasConflict(true)}>保留本地修改</button></>}>
+        <ul>{canvasConflict.conflicts.map((conflict, index) => <li key={index}>{nodeNames.get(conflict.id) ?? conflict.id} · {conflict.path.join('.') || '节点'}<pre className="canvas-conflict-value">{typeof conflict.after === 'string' ? conflict.after : JSON.stringify(conflict.after, null, 2) ?? '删除'}</pre></li>)}</ul>
+      </AppModal>}
       {toast && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>{toast}</motion.div>}
     </main>
   );

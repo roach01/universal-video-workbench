@@ -85,12 +85,14 @@ describe('CanvasService', () => {
     expect(transaction.canvas.update).not.toHaveBeenCalled();
   });
 
-  it('saves a manual canvas despite a historical Agent project lock', async () => {
+  it('accepts an unchanged manual canvas despite a historical Agent project lock without increasing its revision', async () => {
     const record = { id: 'canvas-1', projectId: 'project-1', name: '场景', sortOrder: 0, revision: 1, graph,
       productionContext: {}, deletedAt: null, updatedAt: new Date() };
     const transaction = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'old-session' }) },
+      canvasMutation: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn() },
       canvas: {
+        findFirst: vi.fn().mockResolvedValue(record),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUniqueOrThrow: vi.fn().mockResolvedValue({ ...record, revision: 2 }),
       },
@@ -101,8 +103,8 @@ describe('CanvasService', () => {
       $transaction: (work: (client: typeof transaction) => unknown) => work(transaction),
     };
     await expect(new CanvasService(prisma as never).save('user-1', 'project-1', { revision: 1, graph }))
-      .resolves.toMatchObject({ revision: 2, graph: { nodes: [{ id: 'input-1', config: { text: 'hello' } }] } });
-    expect(transaction.canvas.updateMany).toHaveBeenCalledOnce();
+      .resolves.toMatchObject({ revision: 1, graph: { nodes: [{ id: 'input-1', config: { text: 'hello' } }] } });
+    expect(transaction.canvas.updateMany).not.toHaveBeenCalled();
     expect(transaction.agentProjectLock.findUnique).not.toHaveBeenCalled();
   });
 
@@ -136,16 +138,21 @@ describe('CanvasService', () => {
         },
       }],
     };
+    const original = { id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 1, productionContext: {}, deletedAt: null, graph, updatedAt: now };
     const transaction = {
       agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      canvasMutation: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn() },
+      canvasVersion: { upsert: vi.fn() },
+      asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-copy', kind: 'IMAGE' }]) },
       canvas: {
+        findFirst: vi.fn().mockResolvedValue(original),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'canvas-1', projectId: 'project-1', name: '默认场景', sortOrder: 0, revision: 2, productionContext: {}, deletedAt: null, graph: graphWithSnapshot, updatedAt: now }),
       },
       assetReference: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
     };
     const prisma = {
-      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1 }) },
+      canvas: { findFirst: vi.fn().mockResolvedValue(original) },
       asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-copy', kind: 'IMAGE' }]) },
       $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     };

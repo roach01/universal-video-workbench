@@ -1,5 +1,6 @@
 import { submissionRunBlockedReason } from './SubmissionReviewAction';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { defaultCanvasNodeConfig } from '@uvb/contracts';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode, type RefObject } from 'react';
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type OnConnectEnd, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
@@ -87,6 +88,10 @@ interface WorkflowCanvasProps {
   onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
   readOnly?: boolean;
   authoritativeGraphRevision?: number;
+  sidePanel?: ReactNode;
+  sidePanelOpen?: boolean;
+  onSelectionChange?: (nodeIds: string[]) => void;
+  graphSnapshotRef?: RefObject<(() => CanvasGraph) | null>;
   paletteHeader?: ReactNode;
 }
 
@@ -100,26 +105,7 @@ const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output:
   'generate.video': { kind: 'VIDEO API', glyph: 'VID', output: 'video' },
 };
 
-const defaultConfig = (type: CanvasNode['type'], generationDefaults?: GenerationDefaults): Record<string, unknown> => {
-  const textDefaults = generationDefaults?.text ?? {};
-  const imageDefaults = generationDefaults?.image ?? {};
-  const videoDefaults = generationDefaults?.video?.provider === 'comfyui'
-    ? { provider: 'comfyui', comfyUiConfigId: generationDefaults.video.comfyUiConfigId }
-    : generationDefaults?.video?.provider === 'autodl'
-      ? { provider: 'autodl', autoDlModel: generationDefaults.video.autoDlModel, resolution: '768p' }
-      : generationDefaults?.video?.provider === 'libtv'
-      ? { provider: 'libtv', libtvModel: generationDefaults.video.libtvModel }
-      : generationDefaults?.video ? { ...generationDefaults.video } : {};
-  return ({
-  'input.text': { text: '' },
-  'asset.reference': { assetIds: [] },
-  'generate.text': { prompt: '请填写提示词', ...textDefaults },
-  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '2k', generationCount: 1, imageAssetIds: [], ...imageDefaults },
-  'skill.prompt': { skillVersionId: 'unconfigured', input: '', ...textDefaults },
-  output: {},
-  'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', autoDlModel: AUTO_DL_DEFAULT_MODEL, libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, generationCount: 1, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
-  }[type]);
-};
+const defaultConfig = defaultCanvasNodeConfig;
 
 export function mediaFilesFromClipboard(data: DataTransfer | null): File[] {
   if (!data) return [];
@@ -255,7 +241,7 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
   });
 };
 
-export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader, sidePanel, sidePanelOpen, onSelectionChange, graphSnapshotRef }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -266,6 +252,11 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     ...(referenceRole ? { data: { referenceRole } } : {}),
   })));
   const [canvasViewport, setCanvasViewport] = useState(initialGraph.viewport);
+  useLayoutEffect(() => {
+    if (!graphSnapshotRef) return;
+    graphSnapshotRef.current = () => toCanvasGraph(nodes, edges, canvasViewport);
+    return () => { graphSnapshotRef.current = null; };
+  }, [graphSnapshotRef, nodes, edges, canvasViewport]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [panMode, setPanMode] = useState(false);
@@ -330,18 +321,32 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     }
     if (!readOnly && !authoritativeChange) return;
     authoritativeGraphRevisionRef.current = authoritativeGraphRevision;
+    const previousGraph = externalGraphRef.current;
     externalGraphRef.current = initialGraph;
     const nextNodes: CanvasFlowNode[] = [
       ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
       ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
     ];
     setNodes((current) => {
-      const selected = new Set(current.filter((node) => node.selected).map((node) => node.id));
-      return nextNodes.map((node) => ({ ...node, selected: selected.has(node.id) }));
+      const existing = new Map(current.map(node => [node.id, node]));
+      return nextNodes.map((node) => {
+        const previous = existing.get(node.id);
+        const before = previousGraph.nodes.find(item => item.id === node.id) ?? previousGraph.groups?.find(item => item.id === node.id);
+        const after = initialGraph.nodes.find(item => item.id === node.id) ?? initialGraph.groups?.find(item => item.id === node.id);
+        if (previous && isEqual(before, after) && (isWorkflowNode(previous) || isEqual(previous.data, node.data))) return previous;
+        return { ...node, selected: previous?.selected ?? false };
+      });
     });
-    setEdges(initialGraph.edges.map(({ referenceRole, ...edge }) => ({ ...edge, ...(referenceRole ? { data: { referenceRole } } : {}) })));
+    setEdges(current => initialGraph.edges.map(({ referenceRole, ...edge }) => {
+      const next = { ...edge, ...(referenceRole ? { data: { referenceRole } } : {}) };
+      const existing = current.find(item => item.id === edge.id);
+      return existing && isEqual(previousGraph.edges.find(item => item.id === edge.id), { ...edge, ...(referenceRole ? { referenceRole } : {}) }) ? existing : next;
+    }));
     setCanvasViewport(initialGraph.viewport);
   }, [assets, authoritativeGraphRevision, initialGraph, readOnly, setEdges, setNodes]);
+
+  const selectedNodeKey = JSON.stringify(selectedIds.filter(id => nodes.some(node => node.id === id && isWorkflowNode(node))));
+  useEffect(() => { onSelectionChange?.(JSON.parse(selectedNodeKey) as string[]); }, [onSelectionChange, selectedNodeKey]);
 
   useEffect(() => {
     if (!runtimeByNode.size) return;
@@ -1001,7 +1006,8 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
       <aside className="canvas-side-panel">
-        <div className="canvas-side-content">{selectedGroup
+        {sidePanel}
+        <div className="canvas-side-content" style={sidePanelOpen ? { display: 'none' } : undefined}>{selectedGroup
           ? <GroupInspector group={selectedGroup} readOnly={readOnly} onUngroup={() => ungroup(selectedGroup.id)} />
           : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
       </aside>
