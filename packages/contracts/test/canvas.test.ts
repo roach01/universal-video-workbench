@@ -10,6 +10,17 @@ const textNode = {
 };
 
 describe('canvas contract', () => {
+  it('defaults images to 2K while preserving explicit resolution and quality', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'default-image', type: 'generate.image', name: '默认', position: { x: 0, y: 0 }, config: { prompt: '城市' } },
+        { id: 'explicit-image', type: 'generate.image', name: '自定义', position: { x: 220, y: 0 }, config: { prompt: '城市', resolution: '1k', quality: 'xhigh' } },
+      ], edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    expect(graph.nodes[0]?.config).toMatchObject({ resolution: '2k' });
+    expect(graph.nodes[1]?.config).toMatchObject({ resolution: '1k', quality: 'xhigh' });
+  });
+
   it('accepts an acyclic supported graph and returns execution order', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [

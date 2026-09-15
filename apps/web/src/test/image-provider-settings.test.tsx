@@ -19,6 +19,7 @@ describe('ImageProviderSettings', () => {
     render(<QueryClientProvider client={queryClient}><ImageProviderSettings notify={vi.fn()} isAdmin /></QueryClientProvider>);
 
     fireEvent.click(screen.getByRole('button', { name: '新增生图服务' }));
+    expect(screen.getByLabelText('模型列表')).toHaveValue('gpt-image-2.5-flare');
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'APIMart 主账号' } });
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'sk-apimart-secret' } });
     fireEvent.change(screen.getByLabelText('模型列表'), { target: { value: 'gpt-image-2\nimage-backup' } });

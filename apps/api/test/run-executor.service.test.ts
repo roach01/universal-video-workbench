@@ -620,7 +620,7 @@ describe('RunExecutorService diagnostics', () => {
         {
           id: 'image-node', type: 'generate.image', name: '生图', position: { x: 200, y: 0 },
           config: {
-            prompt: '{{node:asset-node}} 西装定妆照', size: '1:1', resolution: '1k', imageAssetIds: [],
+            prompt: '{{node:asset-node}} 西装定妆照', size: '1:1', resolution: '2k', quality: 'high', imageAssetIds: [],
             content: { html: '<p></p>', template: '{{node:asset-node}} 西装定妆照', mentions: ['asset-node'] },
           },
         },
@@ -668,7 +668,7 @@ describe('RunExecutorService diagnostics', () => {
 
     await service.execute('run-1', 'worker-1');
 
-    expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining('Image 1: 人物参考\n\n@人物参考 西装定妆照'), imageReferences: ['https://r2.example/reference.png'] }), expect.any(Function));
+    expect(apiMart.submit).toHaveBeenCalledWith(expect.objectContaining({ prompt: expect.stringContaining('Image 1: 人物参考\n\n@人物参考 西装定妆照'), resolution: '2k', quality: 'high', imageReferences: ['https://r2.example/reference.png'] }), expect.any(Function));
   });
 
   it('resolves media and text references through an input text node', async () => {

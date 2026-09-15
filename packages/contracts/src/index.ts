@@ -11,6 +11,12 @@ export const textProviderKindSchema = z.enum(['deepseek', 'openai-compatible']);
 export type TextProviderKind = z.infer<typeof textProviderKindSchema>;
 export const textModelIdSchema = z.string().trim().min(1).max(255);
 
+export const imageQualitySchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'auto']);
+export type ImageQuality = z.infer<typeof imageQualitySchema>;
+export function isApiMartGptImage25(model: string): boolean {
+  return ['gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'].includes(model);
+}
+
 export const promptOptimizerTargetSchema = z.enum(['minimax-h3']);
 export type PromptOptimizerTarget = z.infer<typeof promptOptimizerTargetSchema>;
 export const promptReferenceRoleSchema = z.enum(['context', 'subject', 'first-frame', 'last-frame', 'keyframe', 'style', 'scene', 'motion', 'audio', 'reference']);
@@ -455,7 +461,8 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
       imageProviderConfigId: idSchema.optional(),
       imageModelId: textModelIdSchema.optional(),
       size: z.enum(['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16', '2:1', '1:2', '21:9', '9:21']).default('1:1'),
-      resolution: z.enum(['1k', '2k', '4k']).default('1k'),
+      resolution: z.enum(['1k', '2k', '4k']).default('2k'),
+      quality: imageQualitySchema.optional(),
       generationCount: mediaGenerationCountSchema.optional(),
       imageAssetIds: z.array(z.string()).max(16).default([]),
       productionRole: canvasImageProductionRoleSchema.optional(),

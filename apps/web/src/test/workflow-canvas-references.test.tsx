@@ -144,7 +144,7 @@ describe('WorkflowCanvas node reference context', () => {
       const graph = onGraphChange.mock.calls.at(-1)?.[0];
       expect(graph.nodes).toHaveLength(3);
       expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.text')?.config).toMatchObject({ textProviderConfigId: 'text-config', textModelId: 'text-model' });
-      expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.image')?.config).toMatchObject({ imageProviderConfigId: 'image-config', imageModelId: 'image-model' });
+      expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.image')?.config).toMatchObject({ imageProviderConfigId: 'image-config', imageModelId: 'image-model', resolution: '2k' });
       expect(graph.nodes.find((node: { type: string }) => node.type === 'generate.video')?.config).toMatchObject({
         provider: 'comfyui',
         comfyUiConfigId: 'video-config',

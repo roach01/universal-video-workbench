@@ -126,7 +126,7 @@ const defaultConfig = (type: CanvasNode['type'], generationDefaults?: Generation
   'asset.reference': { assetIds: [] },
   'generate.text': { prompt: '请填写提示词', ...textDefaults },
   'optimize.prompt': { targetModel: 'minimax-h3', prompt: '描述希望生成的视频', referenceRoles: {}, ...textDefaults },
-  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '1k', generationCount: 1, imageAssetIds: [], ...imageDefaults },
+  'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '2k', generationCount: 1, imageAssetIds: [], ...imageDefaults },
   'skill.prompt': { skillVersionId: 'unconfigured', input: '', ...textDefaults },
   output: {},
   'generate.video': { prompt: '', provider: 'comfyui', comfyUiConfigId: 'unconfigured', autoDlModel: AUTO_DL_DEFAULT_MODEL, libtvModel: 'seedance-2.5', aspectRatio: '16:9', resolution: '480p', durationSeconds: 5, generationCount: 1, ...videoDefaults, promptOptimization: { targetModel: 'minimax-h3', ...textDefaults } },
