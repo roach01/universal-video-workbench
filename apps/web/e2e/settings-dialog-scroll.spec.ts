@@ -1,0 +1,78 @@
+import { expect, test } from '@playwright/test';
+import { AUTO_DL_MODEL_CAPABILITIES, compileComfyUiWorkflowTemplate } from '@uvb/contracts';
+
+test.beforeEach(async ({ page }) => {
+  const now = new Date().toISOString();
+  const user = { id: 'admin', email: 'test@example.com', displayName: 'Test', role: 'ADMIN', createdAt: now };
+  const workflow = { '1': { class_type: 'CLIPTextEncode', inputs: { text: '测试提示词' } } };
+  const responses: Record<string, unknown> = {
+    'setup/status': { state: 'READY', runtime: 'docker', databaseKind: 'sqlite', storageKind: 'local', issue: null },
+    'auth/refresh': { accessToken: 'test-token', user },
+    'auth/me': user,
+    'generation-defaults': { text: null, image: null, video: null },
+    'text-provider-configs/media-naming-preference': { textProviderConfigId: null, textModelId: null },
+    'text-provider-configs': [{
+      id: 'text', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: 'test-***',
+      models: [], modelsFetchedAt: null, createdAt: now, updatedAt: now,
+    }],
+    'image-provider-configs': [{
+      id: 'image', name: '验收生图', protocol: 'openai-images', baseUrl: 'https://image.example/v1',
+      apiKeyHint: 'test-***', models: ['test-image'], enabled: true,
+    }],
+    'autodl-config': {
+      id: 'autodl', apiTokenHint: 'test-***', enabled: true, models: Object.keys(AUTO_DL_MODEL_CAPABILITIES), createdAt: now, updatedAt: now,
+    },
+    'video-integrations/scail/config': { baseUrl: 'http://host.docker.internal:8000', enabled: true, hasToken: true },
+    'comfyui-configs': [{
+      id: 'comfy', name: '验收 ComfyUI', serverUrl: 'http://localhost:8188', workflow,
+      template: compileComfyUiWorkflowTemplate(workflow), createdAt: now, updatedAt: now,
+    }],
+  };
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname.replace('/api/v1/', '');
+    return route.fulfill({ json: path in responses ? responses[path] : [] });
+  });
+});
+
+const editors = [
+  { button: '编辑 DeepSeek', dialog: '编辑 DeepSeek', field: 'API Key' },
+  { button: '编辑 验收生图', dialog: '编辑生图服务', field: '名称' },
+  { button: '编辑 AutoDL', dialog: '编辑 AutoDL', field: 'AutoDL Token' },
+  { button: '配置 Scail Web', dialog: '配置 Scail Web', field: 'Scail Web 地址' },
+  { button: '编辑 验收 ComfyUI', dialog: '编辑 ComfyUI', field: '名称' },
+];
+
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+  for (const editor of editors) {
+    test(`${editor.dialog} preserves settings scroll when opened and closed at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.goto('/settings');
+      const content = page.locator('.portal-content');
+      const opener = page.getByRole('button', { name: editor.button, exact: true }).last();
+      await expect(opener).toBeVisible();
+      await content.evaluate(async element => {
+        await Promise.all(element.getAnimations().map(animation => animation.finished));
+      });
+      await opener.evaluate(element => element.scrollIntoView({ block: 'center' }));
+      const scrollTop = await content.evaluate(element => element.scrollTop);
+      expect(scrollTop).toBeGreaterThan(100);
+      await opener.click();
+
+      const dialog = page.getByRole('dialog', { name: editor.dialog, exact: true });
+      await expect(dialog).toBeVisible();
+      await expect.poll(() => content.evaluate(element => element.scrollTop)).toBe(scrollTop);
+      expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, ...viewport });
+      const field = dialog.getByLabel(editor.field, { exact: true });
+      await expect(field).toBeFocused();
+      await field.fill('修改草稿');
+      await page.keyboard.press('Tab');
+      expect(await content.evaluate(element => element.scrollTop)).toBe(scrollTop);
+
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(await content.evaluate(element => element.scrollTop)).toBe(scrollTop);
+      await expect(opener).toBeInViewport();
+    });
+  }
+}

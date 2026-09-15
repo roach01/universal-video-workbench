@@ -159,7 +159,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media (prefers-reduced-motion: no-preference) {
   .portal-content { animation: portal-content-enter .16s cubic-bezier(.22, 1, .36, 1) both; }
 }
-@keyframes portal-content-enter { from { opacity: 0; transform: translateY(5px); } }
+/* Keep this scroll container untransformed so fixed dialogs stay relative to the viewport. */
+@keyframes portal-content-enter { from { opacity: 0; } }
 .settings-section-heading { display: flex; max-width: 980px; align-items: end; justify-content: space-between; gap: 28px; margin: 0 auto 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
 .settings-section-heading h2 { margin: 6px 0 0; font-size: 18px; font-weight: 580; letter-spacing: -.02em; }
 .settings-section-heading p { max-width: 470px; margin: 0; color: var(--muted); font-size: var(--font-size-label); line-height: 1.65; text-align: right; }
