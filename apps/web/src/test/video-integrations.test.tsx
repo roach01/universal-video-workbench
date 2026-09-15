@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 const { apiJson } = vi.hoisted(() => ({ apiJson: vi.fn() }));
 vi.mock('../lib/api', () => ({ apiJson }));
@@ -17,13 +17,26 @@ it('shows dynamic model fields and uses schema defaults when changing parameters
   expect(change).toHaveBeenCalledWith(expect.objectContaining({ model: 'custom-model', mode: 'text2video', parameters: { duration: 12, resolution: '720P' } }));
   expect(await screen.findByText(/官方 CLI 不提供报价/)).toBeInTheDocument();
 });
-it('shows all three statuses and saves Scail token without displaying its saved value', async () => {
+it('edits Scail in a dialog, discards canceled changes and closes after saving without displaying the saved token', async () => {
   apiJson.mockImplementation((url: string, options?: {method?: string}) => Promise.resolve(url.endsWith('/status') ? [{ provider: 'wan', available: true, message: '已登录', credits: 752 }, { provider: 'libtv', available: true, message: '已登录' }, { provider: 'scail', available: false, message: '未配置' }] : { baseUrl: 'http://host.docker.internal:8000', enabled: options?.method === 'put', hasToken: false }));
   render(wrap(<VideoIntegrationSettings notify={vi.fn()} />));
   expect(await screen.findByText('可用积分：752')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '配置' }));
-  fireEvent.change(screen.getByLabelText('外部 API Token'), { target: { value: 'scail_pat_private' } });
-  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  expect(screen.queryByLabelText('Scail Web 地址')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '配置 Scail Web' }));
+  const canceled = screen.getByRole('dialog', { name: '配置 Scail Web' });
+  fireEvent.change(within(canceled).getByLabelText('Scail Web 地址'), { target: { value: 'http://draft.example.test:8000' } });
+  fireEvent.change(within(canceled).getByLabelText('外部 API Token'), { target: { value: 'discarded-token' } });
+  fireEvent.click(within(canceled).getByRole('button', { name: '取消' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(apiJson.mock.calls.some(([, options]) => options?.method === 'put')).toBe(false);
+
+  fireEvent.click(screen.getByRole('button', { name: '配置 Scail Web' }));
+  const dialog = screen.getByRole('dialog', { name: '配置 Scail Web' });
+  expect(within(dialog).getByLabelText('Scail Web 地址')).toHaveValue('http://host.docker.internal:8000');
+  expect(within(dialog).getByLabelText('外部 API Token')).toHaveValue('');
+  fireEvent.change(within(dialog).getByLabelText('外部 API Token'), { target: { value: 'scail_pat_private' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: '保存配置' }));
   await waitFor(() => expect(apiJson).toHaveBeenCalledWith('video-integrations/scail/config', expect.objectContaining({ method: 'put', json: expect.objectContaining({ token: 'scail_pat_private' }) })));
   await waitFor(() => expect(screen.queryByDisplayValue('scail_pat_private')).not.toBeInTheDocument());
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });

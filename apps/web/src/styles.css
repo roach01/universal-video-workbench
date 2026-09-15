@@ -201,6 +201,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .comfy-config-modal header p { margin-top: 4px; font-size: var(--font-size-label); }
 .comfy-config-modal header code { color: var(--accent-strong); }
 .text-provider-modal { width: min(680px, 100%); }
+.provider-enabled-toggle { display: flex; align-items: center; gap: 8px; margin-top: 17px; color: var(--muted-strong); font-size: var(--font-size-label); }
+.provider-enabled-toggle input { margin: 0; accent-color: var(--accent); }
 .provider-kind-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .provider-kind-picker button { display: grid; min-height: 72px; gap: 4px; padding: 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--muted-strong); text-align: left; }
 .provider-kind-picker button:hover, .provider-kind-picker button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--fg); }
