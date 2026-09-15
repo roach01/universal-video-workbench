@@ -915,12 +915,12 @@ export class RunExecutorService {
       throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `当前 AutoDL 模型支持 ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
-    const inputSources = await this.prepareVideoInputSources(run, state.id, node, referencePrompt, graph, upstream);
+    const inputSources = await this.prepareVideoInputSources(run, state.id, node, referencePrompt, graph, upstream, { deduplicateAssets: false });
     for (const source of inputSources) {
       const sourceNode = graph.nodes.find((item) => item.id === source.nodeId);
       if ((node.config.mv || node.config.promptOptimization) && sourceNode?.type === 'generate.image' && source.assetIds.length > 1) throw new DomainError('REFERENCE_SELECTION_REQUIRED', `${sourceNode.name} 有多个候选，请先采纳一张再生成视频`);
     }
-    const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
+    const upstreamAssetIds = uniq(inputSources.flatMap((source) => source.assetIds));
     const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
       where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
       select: { id: true, kind: true, size: true },
@@ -935,7 +935,7 @@ export class RunExecutorService {
     if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, manualMvReview, run.canvasId);
     // Transport uploads each asset once, while the manifest keeps every authored
     // node token as a semantic alias of that same provider media slot.
-    const semanticSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream, { deduplicateAssets: false });
+    const semanticSources = inputSources;
     const references = buildPromptReferenceManifest(graph, node.id, semanticSources.map((source) => ({
       nodeId: source.nodeId,
       mediaKinds: uniq(source.assetIds.map((assetId) => kinds[byId.get(assetId)!.kind])),
@@ -1225,8 +1225,9 @@ export class RunExecutorService {
     referencePrompt: string,
     graph: CanvasGraph,
     upstream: VideoInputState[],
+    options: { deduplicateAssets?: boolean } = {},
   ): Promise<Array<{ nodeId: string; assetIds: string[] }>> {
-    const rawSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    const rawSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream, options);
     const preparedSources: Array<{ nodeId: string; assetIds: string[] }> = [];
 
     for (const source of rawSources) {

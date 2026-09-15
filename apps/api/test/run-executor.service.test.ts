@@ -859,20 +859,21 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it.each([
-    { cancelBeforeSubmit: false, sharedReference: false },
-    { cancelBeforeSubmit: true, sharedReference: false },
-    { cancelBeforeSubmit: false, sharedReference: true },
-  ])('prepares AutoDL references and respects cancellation before submission ($cancelBeforeSubmit, shared reference $sharedReference)', async ({ cancelBeforeSubmit, sharedReference }) => {
+    { cancelBeforeSubmit: false, sharedReference: false, tailFrame: false },
+    { cancelBeforeSubmit: true, sharedReference: false, tailFrame: false },
+    { cancelBeforeSubmit: false, sharedReference: true, tailFrame: false },
+    { cancelBeforeSubmit: false, sharedReference: false, tailFrame: true },
+  ])('prepares AutoDL references ($cancelBeforeSubmit, shared $sharedReference, tail frame $tailFrame)', async ({ cancelBeforeSubmit, sharedReference, tailFrame }) => {
     const authoredPrompt = [
       'subject_definitions:',
-      '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
+      tailFrame ? '{{node:reference}} <Picture 9> is the previous shot tail frame.' : '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
       ...(sharedReference ? ['{{node:costume}} <Subject 10> is the same character and costume, derived from <Picture 10>.'] : []),
       '',
       'summary:',
-      '<Subject 9> walks toward the camera.',
+      tailFrame ? 'Continue walking from <Picture 9>.' : '<Subject 9> walks toward the camera.',
       '',
       'retention_analysis:',
-      'Keep <Subject 9> identity stable.',
+      tailFrame ? 'Preserve the posture in <Picture 9>.' : 'Keep <Subject 9> identity stable.',
       '',
       'detailed_description:',
       '[Shot 1] The character walks toward the camera in one continuous shot.',
@@ -885,7 +886,7 @@ describe('RunExecutorService diagnostics', () => {
     ].join('\n');
     const graph = {
       nodes: [
-        { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } },
+        { id: 'reference', type: tailFrame ? 'generate.video' : 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] }, config: tailFrame ? { provider: 'autodl', prompt: 'Previous shot' } : { assetIds: ['image-1'] } },
         ...(sharedReference ? [{ id: 'costume', type: 'asset.reference', name: '原图服装', position: { x: 0, y: 100 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } }] : []),
         {
           id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
@@ -896,7 +897,7 @@ describe('RunExecutorService diagnostics', () => {
           },
         },
       ],
-      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }, ...(sharedReference ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
+      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node', ...(tailFrame ? { referenceRole: 'first-frame' } : {}) }, ...(sharedReference ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -906,7 +907,7 @@ describe('RunExecutorService diagnostics', () => {
           id: 'run-autodl', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
-            { id: 'reference-run', nodeId: 'reference', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'reference-run', nodeId: 'reference', nodeType: tailFrame ? 'generate.video' : 'asset.reference', attempt: 1, status: tailFrame ? 'SUCCEEDED' : 'WAITING', output: tailFrame ? { assetIds: ['previous-video'] } : null, providerTaskId: null, errorCategory: null, errorMessage: null },
             ...(sharedReference ? [{ id: 'costume-run', nodeId: 'costume', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }] : []),
             { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
@@ -958,6 +959,7 @@ describe('RunExecutorService diagnostics', () => {
       autoDl as never,
     );
 
+    if (tailFrame) vi.spyOn(service as any, 'resolveOrExtractTailFrameAsset').mockResolvedValue('image-1');
     await service.execute('run-autodl', 'worker-1');
     if (cancelBeforeSubmit) {
       expect(autoDl.submit).not.toHaveBeenCalled();
@@ -968,7 +970,7 @@ describe('RunExecutorService diagnostics', () => {
     expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
       model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12,
       resolution: '768p横', imageUrls: [localImageReference], audioUrls: [],
-      prompt: expect.stringContaining('<Subject 1> is the fixed character, derived from <Picture 1>.'),
+      prompt: expect.stringContaining(tailFrame ? '<Picture 1> is the previous shot tail frame.' : '<Subject 1> is the fixed character, derived from <Picture 1>.'),
     }));
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
