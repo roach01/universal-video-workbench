@@ -11,6 +11,7 @@ import GenerationDefaultsSettings from './GenerationDefaultsSettings';
 import TextProviderSettings from './TextProviderSettings';
 import AutoDlSettings from './AutoDlSettings';
 import VideoIntegrationSettings from './VideoIntegrationSettings';
+import CanvasAgentSettings from './CanvasAgentSettings';
 import AppModal from './ui/AppModal';
 
 const formSchema = z.object({
@@ -95,6 +96,7 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
   return (
     <section className="portal-content settings-view">
       <header className="portal-heading compact"><h1>系统设置</h1></header>
+      <CanvasAgentSettings notify={notify} />
       <GenerationDefaultsSettings notify={notify} />
       <TextProviderSettings notify={notify} />
       <ImageProviderSettings notify={notify} isAdmin={isAdmin} />

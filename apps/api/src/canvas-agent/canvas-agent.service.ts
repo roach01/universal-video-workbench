@@ -1,13 +1,14 @@
 import { HttpStatus, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Prisma, type CanvasAgentSession } from '@prisma/client';
 import {
-  canvasAgentBrainSchema, type CanvasAgentBrain, type CanvasAgentSessionDto, type CanvasAgentEventDto,
+  canvasAgentBrainSchema, type CanvasAgentBrain, type CanvasAgentSessionDto, type CanvasAgentEventDto, type CanvasAgentSettings,
 } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { CodexRuntimeManager, type CodexRuntimeProfile } from '../codex/codex-runtime.manager.js';
 import { CodexAppServerClient } from '../codex/codex-app-server.client.js';
 import type { JsonValue } from '../codex/generated/serde_json/JsonValue.js';
 import type { Thread } from '../codex/generated/v2/Thread.js';
+import type { ThreadItem } from '../codex/generated/v2/ThreadItem.js';
 import type { ThreadStartParams } from '../codex/generated/v2/ThreadStartParams.js';
 import type { ThreadStartResponse } from '../codex/generated/v2/ThreadStartResponse.js';
 import type { ThreadReadResponse } from '../codex/generated/v2/ThreadReadResponse.js';
@@ -73,6 +74,18 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     return this.get(userId, session.id);
   }
 
+  async settings(userId: string): Promise<CanvasAgentSettings> {
+    const saved = await this.prisma.agentProviderSetting.findUnique({ where: { userId } });
+    const brain = canvasAgentBrainSchema.safeParse(saved?.canvasAgentBrain);
+    return { brain: brain.success ? brain.data : saved?.modelId && saved.reasoningEffort ? { provider: 'codex', modelId: saved.modelId, reasoningEffort: saved.reasoningEffort } : null };
+  }
+
+  async saveSettings(userId: string, brain: CanvasAgentBrain): Promise<CanvasAgentSettings> {
+    await this.resolveProfile(userId, brain, false);
+    await this.prisma.agentProviderSetting.upsert({ where: { userId }, update: { canvasAgentBrain: json(brain) }, create: { userId, canvasAgentBrain: json(brain) } });
+    return { brain };
+  }
+
   async list(userId: string, projectId: string, canvasId: string) {
     await this.canvas.getById(userId, projectId, canvasId);
     const sessions = await this.prisma.canvasAgentSession.findMany({ where: { userId, canvasId }, orderBy: { updatedAt: 'desc' }, take: 50 });
@@ -103,7 +116,13 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     const session = await this.get(userId, sessionId);
     if (session.questions.length) throw new DomainError('CANVAS_AGENT_AWAITING_ANSWER', '请先回答当前问题，或新建会话', HttpStatus.CONFLICT);
     if (session.status === 'RUNNING' || this.starting.has(sessionId)) throw new DomainError('CANVAS_AGENT_BUSY', 'Agent 正在工作，可以停止后补充要求', HttpStatus.CONFLICT);
-    await this.begin(userId, sessionId, input.text, input.selectedNodeIds, true);
+    const canvas = await this.canvas.getById(userId, session.projectId, session.canvasId);
+    const references = [...new Set([...input.text.matchAll(/\{\{node:([^{}]+)\}\}/g)].map(match => match[1]!))].map(nodeId => {
+      const node = canvas.graph.nodes.find(node => node.id === nodeId);
+      if (!node) throw new DomainError('CANVAS_REFERENCE_NOT_FOUND', '引用的节点已删除，请更新任务中的节点引用');
+      return { nodeId, name: node.name };
+    });
+    await this.begin(userId, sessionId, input.text, [...new Set([...input.selectedNodeIds, ...references.map(ref => ref.nodeId)])], true, references);
     return this.get(userId, sessionId);
   }
 
@@ -174,7 +193,7 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async begin(userId: string, sessionId: string, text: string, selectedNodeIds: string[], userMessage: boolean) {
+  private async begin(userId: string, sessionId: string, text: string, selectedNodeIds: string[], userMessage: boolean, references: Array<{ nodeId: string; name: string }> = []) {
     if (this.starting.has(sessionId)) throw new DomainError('CANVAS_AGENT_BUSY', 'Agent 正在启动', HttpStatus.CONFLICT);
     this.starting.add(sessionId);
     try {
@@ -189,7 +208,7 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
         const claim = await transaction.canvasAgentSession.updateMany({ where: { id: sessionId, epoch: saved.epoch, status: { notIn: ['RUNNING', 'WAITING'] } }, data: { epoch: { increment: 1 }, status: 'RUNNING', selection: selectedNodeIds } });
         if (!claim.count) throw new DomainError('CANVAS_AGENT_BUSY', '会话状态已改变，请刷新后重试', HttpStatus.CONFLICT);
         await transaction.canvasAgentThread.updateMany({ where: { sessionId }, data: { status: 'INTERRUPTED', turnId: null } });
-        if (userMessage) await transaction.canvasAgentEvent.create({ data: { sessionId, type: 'user.message', data: { text } } });
+        if (userMessage) await transaction.canvasAgentEvent.create({ data: { sessionId, type: 'user.message', data: { text, references } } });
         await transaction.canvasAgentEvent.create({ data: { sessionId, type: 'status', data: { status: 'RUNNING' } } });
         return transaction.canvasAgentSession.findUniqueOrThrow({ where: { id: sessionId } });
       }).catch(error => { release(); throw error; });
@@ -237,11 +256,10 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     } finally { this.starting.delete(sessionId); }
   }
 
-  private async resolveProfile(userId: string, brain: CanvasAgentBrain): Promise<{ profile: CodexRuntimeProfile; supportsVision: boolean }> {
+  private async resolveProfile(userId: string, brain: CanvasAgentBrain, requireLogin = true): Promise<{ profile: CodexRuntimeProfile; supportsVision: boolean }> {
     const settings = await this.prisma.agentProviderSetting.findUnique({ where: { userId } });
     if (brain.provider === 'codex') {
-      const status = await this.codex.getStatus(userId);
-      if (status.state !== 'CONNECTED') throw new DomainError('CODEX_LOGIN_REQUIRED', '请先在 Agent 设置中用设备码登录 Codex');
+      if (requireLogin && (await this.codex.getStatus(userId)).state !== 'CONNECTED') throw new DomainError('CODEX_LOGIN_REQUIRED', '请先在系统设置的智能体配置中登录 Codex');
       const model = (await this.codex.models(userId)).find(model => model.id === brain.modelId);
       if (!model || !model.supportedReasoningEfforts.some(effort => effort.effort === brain.reasoningEffort)) throw new DomainError('CODEX_MODEL_UNAVAILABLE', '所选 Codex 模型或推理强度不可用');
       return { profile: { type: 'chatgpt', proxyUrl: settings?.proxyUrl ?? null }, supportsVision: model.inputModalities?.includes('image') ?? false };
@@ -326,6 +344,7 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
       const status = !turn || turn.status === 'inProgress' ? 'RUNNING' : turn.status === 'failed' ? 'FAILED' : turn.status === 'interrupted' ? 'INTERRUPTED' : 'DONE';
       await this.prisma.canvasAgentThread.update({ where: { id: threadId }, data: { status, turnId: turn?.id ?? null } });
       for (const item of turn?.items ?? []) if (item.type === 'agentMessage') await this.event(live.sessionId, threadId, 'message', { itemId: item.id, text: item.text });
+      for (const item of turn?.items ?? []) if (item.type === 'userMessage') await this.event(live.sessionId, threadId, 'thread.task', { itemId: item.id, text: item.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') });
       await this.event(live.sessionId, threadId, 'thread.status', { status });
     }
   }
@@ -337,16 +356,18 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     if (session.epoch !== live.epoch || ['STOPPED', 'PAUSED', 'FAILED'].includes(session.status) || (thread?.turnId && thread.turnId !== params.turnId)) {
       return { success: false, contentItems: [{ type: 'inputText', text: '此调用来自已停止的任务，请等待用户继续。' }] };
     }
-    await this.event(live.sessionId, params.threadId, 'tool.started', { tool: params.tool, callId: params.callId });
+    const startedAt = Date.now();
+    await this.event(live.sessionId, params.threadId, 'tool.started', { tool: params.tool, callId: params.callId, arguments: params.arguments });
     try {
       const result = await this.tools.call(params.tool, params.arguments, { ...live, threadId: params.threadId, callId: params.callId });
       const content = result.contentItems.find(item => item.type === 'inputText');
       const summary = params.tool === 'canvas_apply' && content?.type === 'inputText' ? JSON.parse(content.text) : undefined;
-      await this.event(live.sessionId, params.threadId, 'tool.completed', { tool: params.tool, callId: params.callId, success: true, ...(summary ? { changeSet: summary } : {}) });
+      const output = result.contentItems.map(item => item.type === 'inputText' ? { type: 'text', text: item.text } : { type: 'image', text: '图片已提供给模型' });
+      await this.event(live.sessionId, params.threadId, 'tool.completed', { tool: params.tool, callId: params.callId, success: result.success, durationMs: Date.now() - startedAt, output, ...(summary ? { changeSet: summary } : {}) });
       return result;
     } catch (error) {
       const failure = { message: textError(error), ...(error instanceof DomainError ? { code: error.code, details: error.details } : {}) };
-      await this.event(live.sessionId, params.threadId, 'tool.completed', { tool: params.tool, callId: params.callId, success: false, ...failure });
+      await this.event(live.sessionId, params.threadId, 'tool.completed', { tool: params.tool, callId: params.callId, success: false, durationMs: Date.now() - startedAt, ...failure });
       return { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify(failure) }] };
     }
   }
@@ -404,6 +425,12 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     } else if (method === 'item/completed' || method === 'item/started') {
       const item = object(params.item);
       if (item.type === 'agentMessage' && method === 'item/completed') await this.event(live.sessionId, threadId, 'message', { itemId: item.id, text: item.text });
+      if (item.type === 'plan' && method === 'item/completed') await this.event(live.sessionId, threadId, 'plan', { itemId: item.id, text: item.text });
+      if (item.type === 'userMessage' && method === 'item/completed') {
+        const thread = await this.prisma.canvasAgentThread.findUnique({ where: { id: threadId } });
+        const message = params.item as Extract<ThreadItem, { type: 'userMessage' }>;
+        if (thread?.parentThreadId) await this.event(live.sessionId, threadId, 'thread.task', { itemId: item.id, text: message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') });
+      }
       if (item.type === 'subAgentActivity' && method === 'item/started' && typeof item.agentThreadId === 'string') {
         if (this.threads.get(item.agentThreadId)?.epoch !== live.epoch) {
           const target = await client.request<ThreadReadResponse>('thread/read', { threadId: item.agentThreadId, includeTurns: false });
@@ -412,7 +439,7 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
         if (item.kind === 'interrupted' || item.kind === 'completed') {
           await this.prisma.canvasAgentThread.updateMany({ where: { id: item.agentThreadId, status: 'RUNNING' }, data: { status: item.kind === 'completed' ? 'DONE' : 'INTERRUPTED' } });
         }
-        await this.event(live.sessionId, threadId, 'collaboration', { kind: item.kind, receiverThreadIds: [item.agentThreadId] });
+        await this.event(live.sessionId, threadId, 'collaboration', { itemId: item.id, kind: item.kind, receiverThreadIds: [item.agentThreadId] });
       }
       if (item.type === 'collabAgentToolCall') {
         const receiverIds = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter((id): id is string => typeof id === 'string') : [];
@@ -422,7 +449,7 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
           for (const id of receiverIds) await this.interruptThread(client, id);
           await this.event(live.sessionId, threadId, 'error', { message: '子智能体必须使用当前会话的模型，请继承模型后重新分配工作。' });
         }
-        await this.event(live.sessionId, threadId, 'collaboration', { tool: item.tool, status: item.status, receiverThreadIds: receiverIds });
+        await this.event(live.sessionId, threadId, 'collaboration', { itemId: item.id, tool: item.tool, status: item.status, prompt: item.prompt, receiverThreadIds: receiverIds, agentsStates: item.agentsStates });
       }
     } else if (method === 'turn/completed') {
       const turn = object(params.turn), status = turn.status === 'failed' ? 'FAILED' : turn.status === 'interrupted' ? 'INTERRUPTED' : 'DONE';

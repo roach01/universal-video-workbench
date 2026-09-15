@@ -144,8 +144,8 @@ export class CodexProviderService {
     }));
     if (!stored && result.length) {
       const defaultModel = result.find((model) => model.isDefault) ?? result[0]!;
-      await this.prisma.agentProviderSetting.create({
-        data: { userId, modelId: defaultModel.id, reasoningEffort: defaultModel.defaultReasoningEffort },
+      await this.prisma.agentProviderSetting.upsert({
+        where: { userId }, update: {}, create: { userId, modelId: defaultModel.id, reasoningEffort: defaultModel.defaultReasoningEffort },
       });
     }
     return result;
@@ -201,7 +201,6 @@ export class CodexProviderService {
     const setting = await this.prisma.agentProviderSetting.findUnique({ where: { userId } });
     await this.runtime.withClient(userId, (client) => client.request('account/logout'), this.profile(setting));
     await this.prisma.$transaction(async (transaction) => {
-      await transaction.agentProviderSetting.deleteMany({ where: { userId } });
       await transaction.auditLog.create({
         data: { userId, action: 'CODEX_PROVIDER_DISCONNECTED', entityType: 'AgentProviderSetting', entityId: userId },
       });

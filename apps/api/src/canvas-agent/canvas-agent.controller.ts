@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import {
-  createCanvasAgentSessionSchema, canvasAgentMessageSchema, canvasAgentAnswerSchema,
+  createCanvasAgentSessionSchema, canvasAgentMessageSchema, canvasAgentAnswerSchema, canvasAgentSettingsSchema,
   type CanvasAgentBrain,
 } from '@uvb/contracts';
 import type { Response } from 'express';
@@ -14,6 +14,12 @@ import { CanvasAgentService } from './canvas-agent.service.js';
 @UseGuards(JwtAuthGuard)
 export class CanvasAgentController {
   constructor(private readonly agent: CanvasAgentService) {}
+  @Get('settings')
+  settings(@CurrentUser() user: AuthenticatedUser) { return this.agent.settings(user.id); }
+  @Put('settings')
+  saveSettings(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(canvasAgentSettingsSchema)) input: { brain: CanvasAgentBrain }) {
+    return this.agent.saveSettings(user.id, input.brain);
+  }
   @Get('sessions')
   list(@CurrentUser() user: AuthenticatedUser, @Query('projectId') projectId: string, @Query('canvasId') canvasId: string) {
     return this.agent.list(user.id, projectId, canvasId);

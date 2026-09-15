@@ -1,6 +1,6 @@
 import { submissionRunBlockedReason } from './SubmissionReviewAction';
 import { defaultCanvasNodeConfig } from '@uvb/contracts';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode, type RefObject } from 'react';
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type OnConnectEnd, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
@@ -88,8 +88,9 @@ interface WorkflowCanvasProps {
   onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
   readOnly?: boolean;
   authoritativeGraphRevision?: number;
-  sidePanel?: ReactNode;
+  sidePanel?: (nodes: WorkflowNode[]) => ReactNode;
   sidePanelOpen?: boolean;
+  onSidePanelChange?: (open: boolean) => void;
   onSelectionChange?: (nodeIds: string[]) => void;
   graphSnapshotRef?: RefObject<(() => CanvasGraph) | null>;
   paletteHeader?: ReactNode;
@@ -241,7 +242,8 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
   });
 };
 
-export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader, sidePanel, sidePanelOpen, onSelectionChange, graphSnapshotRef }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader, sidePanel, sidePanelOpen, onSidePanelChange, onSelectionChange, graphSnapshotRef }: WorkflowCanvasProps) {
+  const panelId = useId();
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -762,11 +764,12 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   }, [contentNodes.length, edges, fitView, onToast, setNodes]);
 
   const selectOutlineNode = useCallback((id: string) => {
+    onSidePanelChange?.(false);
     setNodes((items) => items.map((node) => ({ ...node, selected: node.id === id })));
     setSelectedId(id);
     setSelectedIds([id]);
     window.requestAnimationFrame(() => fitView({ nodes: [{ id }], padding: 0.65, maxZoom: 1.2, duration: 220 }));
-  }, [fitView, setNodes]);
+  }, [fitView, onSidePanelChange, setNodes]);
 
   const handleSelectionChange = useCallback(({ nodes: selected }: { nodes: CanvasFlowNode[]; edges: Edge[] }) => {
     const ids = selected.map((node) => node.id);
@@ -872,6 +875,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       setSelectedId(null);
       setSelectedIds([]);
     } else if (node) {
+      onSidePanelChange?.(false);
       setEdges((items) => items.map((item) => ({ ...item, selected: false })));
       if (!selectedIds.includes(node.id)) {
         setNodes(items => items.map(item => ({ ...item, selected: item.id === node.id })));
@@ -963,7 +967,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onConnectEnd={onConnectEnd}
-          onNodeClick={(_, node) => setSelectedId(node.id)}
+          onNodeClick={(_, node) => { setSelectedId(node.id); onSidePanelChange?.(false); }}
           onEdgeClick={(_, edge) => {
             setSelectedId(null);
             setSelectedIds([]);
@@ -1006,8 +1010,18 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
       <aside className="canvas-side-panel">
-        {sidePanel}
-        <div className="canvas-side-content" style={sidePanelOpen ? { display: 'none' } : undefined}>{selectedGroup
+        {sidePanel && <div className="canvas-side-tabs" role="tablist" aria-label="右侧面板" onKeyDown={event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === 'Home' ? false : event.key === 'End' ? true : !sidePanelOpen;
+          onSidePanelChange?.(next);
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next ? 1 : 0]?.focus();
+        }}>
+          <button type="button" role="tab" id={panelId + '-nodes-tab'} aria-controls={panelId + '-nodes'} aria-selected={!sidePanelOpen} tabIndex={sidePanelOpen ? -1 : 0} onClick={() => onSidePanelChange?.(false)}>节点</button>
+          <button type="button" role="tab" id={panelId + '-agent-tab'} aria-controls={panelId + '-agent'} aria-selected={Boolean(sidePanelOpen)} tabIndex={sidePanelOpen ? 0 : -1} onClick={() => onSidePanelChange?.(true)}>智能体</button>
+        </div>}
+        {sidePanel && <div className="canvas-agent-tab-content" role="tabpanel" id={panelId + '-agent'} aria-labelledby={panelId + '-agent-tab'} hidden={!sidePanelOpen}>{sidePanel(contentNodes)}</div>}
+        <div className="canvas-side-content" role={sidePanel ? 'tabpanel' : undefined} id={panelId + '-nodes'} aria-labelledby={sidePanel ? panelId + '-nodes-tab' : undefined} hidden={sidePanelOpen}>{selectedGroup
           ? <GroupInspector group={selectedGroup} readOnly={readOnly} onUngroup={() => ungroup(selectedGroup.id)} />
           : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
       </aside>

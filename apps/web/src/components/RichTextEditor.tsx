@@ -153,7 +153,7 @@ function suggestionRenderer(
   };
 }
 
-export default function RichTextEditor({ value, fallback, upstream, mentionCandidates, replacementCandidates = [], skills = [], enableSkills = false, ariaLabel = '节点内容', placeholder, externalRevision, onChange, onHighlight, onReplaceReference }: {
+export default function RichTextEditor({ value, fallback, upstream, mentionCandidates, replacementCandidates = [], skills = [], enableSkills = false, ariaLabel = '节点内容', placeholder, externalRevision, showToolbar = true, readOnly = false, onChange, onHighlight, onReplaceReference }: {
   value?: RichTextContent;
   fallback: string;
   upstream: WorkflowNode[];
@@ -163,6 +163,8 @@ export default function RichTextEditor({ value, fallback, upstream, mentionCandi
   enableSkills?: boolean;
   ariaLabel?: string;
   placeholder?: string;
+  showToolbar?: boolean;
+  readOnly?: boolean;
   externalRevision?: number;
   onChange: (value: RichTextContent) => void;
   onHighlight: (nodeId: string) => void;
@@ -331,12 +333,14 @@ export default function RichTextEditor({ value, fallback, upstream, mentionCandi
   const editor = useEditor({
     extensions,
     content: initialContent,
+    editable: !readOnly,
     editorProps: { attributes: { class: 'rich-editor-content', 'aria-label': ariaLabel } },
     onUpdate: ({ editor: currentEditor }) => {
       const serialized = serializeRichTextDocument(currentEditor.getJSON() as RichNode);
       onChangeRef.current({ html: currentEditor.getHTML(), ...serialized });
     },
   }, [ariaLabel, extensions]);
+  useEffect(() => { editor?.setEditable(!readOnly, false); }, [editor, readOnly]);
 
   useEffect(() => {
     if (!editor || externalRevision === undefined) return;
@@ -365,7 +369,7 @@ export default function RichTextEditor({ value, fallback, upstream, mentionCandi
   if (!editor) return null;
   return (
     <div className="rich-editor">
-      <div className="rich-editor-toolbar" aria-label="文本格式">
+      {showToolbar && <div className="rich-editor-toolbar" aria-label="文本格式">
         <button type="button" className={editor.isActive('bold') ? 'active' : ''} onClick={() => editor.chain().focus().toggleBold().run()} aria-label="粗体"><Bold size={13} /></button>
         <button type="button" className={editor.isActive('italic') ? 'active' : ''} onClick={() => editor.chain().focus().toggleItalic().run()} aria-label="斜体"><Italic size={13} /></button>
         <button type="button" className={editor.isActive('code') ? 'active' : ''} onClick={() => editor.chain().focus().toggleCode().run()} aria-label="行内代码"><Code2 size={13} /></button>
@@ -379,7 +383,7 @@ export default function RichTextEditor({ value, fallback, upstream, mentionCandi
           <small><AtSign size={12} />引用</small>
           {enableSkills && <small><Sparkles size={12} />Skill</small>}
         </div>
-      </div>
+      </div>}
       <EditorContent editor={editor} />
     </div>
   );

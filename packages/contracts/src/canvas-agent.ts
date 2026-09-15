@@ -25,6 +25,8 @@ export const canvasAgentBrainSchema = z.object({
   providerConfigId: z.string().min(1).optional(),
 }).strict();
 export type CanvasAgentBrain = z.infer<typeof canvasAgentBrainSchema>;
+export const canvasAgentSettingsSchema = z.object({ brain: canvasAgentBrainSchema }).strict();
+export interface CanvasAgentSettings { brain: CanvasAgentBrain | null }
 export const createCanvasAgentSessionSchema = z.object({
   projectId: z.string().min(1), canvasId: z.string().min(1), brain: canvasAgentBrainSchema,
 }).strict();

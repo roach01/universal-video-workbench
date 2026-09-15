@@ -381,19 +381,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .canvas-agent-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; height: 100%; background: var(--surface); }
 .canvas-agent-panel[hidden] { display: none; }
-.canvas-agent-panel select, .canvas-agent-composer textarea, .canvas-agent-free > input { border: 1px solid var(--border); border-radius: 5px; outline: 0; background: var(--bg); color: var(--fg); }
-.canvas-agent-panel select:focus, .canvas-agent-composer textarea:focus, .canvas-agent-free > input:focus { border-color: var(--accent); }
+.canvas-agent-panel select, .canvas-agent-free > input { border: 1px solid var(--border); border-radius: 5px; outline: 0; background: var(--bg); color: var(--fg); }
+.canvas-agent-panel select:focus, .canvas-agent-free > input:focus { border-color: var(--accent); }
 .canvas-agent-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
 .canvas-agent-header > span, .canvas-agent-header > div { display: flex; align-items: center; gap: 7px; }
 .canvas-agent-header strong { font-size: 12px; }
 .canvas-agent-header small { color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-header .icon-button { width: 26px; height: 26px; }
-.canvas-agent-models { display: grid; grid-template-columns: 80px minmax(0, 1fr) 64px; gap: 5px; padding: 10px 12px; }
-.canvas-agent-models select, .canvas-agent-history { min-width: 0; height: 30px; padding: 3px 5px; font-size: var(--font-size-caption); }
+.canvas-agent-history { min-width: 0; height: 30px; padding: 3px 5px; font-size: var(--font-size-caption); }
 .canvas-agent-history { margin: 0 12px 10px; }
 .canvas-agent-team { padding: 8px 12px; border-block: 1px solid var(--border); font-size: var(--font-size-caption); }
 .canvas-agent-team summary { cursor: pointer; color: var(--muted); }
-.canvas-agent-team > div { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .canvas-agent-team small { color: var(--muted); }
 .canvas-agent-conversation { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
 .canvas-agent-empty { color: var(--muted); font-size: 12px; line-height: 1.7; }
@@ -401,14 +399,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-agent-message > small { color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-message > p { margin: 4px 0 0; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .canvas-agent-message.user { padding: 9px 10px; border-radius: 6px; background: var(--fg-soft); }
-.canvas-agent-message.operation > p { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: var(--font-size-caption); }
-.canvas-agent-message.operation svg { flex-shrink: 0; color: var(--accent); }
 .canvas-agent-message.error, .canvas-agent-error { color: var(--danger); }
 .canvas-agent-working { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-error, .canvas-agent-connection { padding: 6px 12px; font-size: var(--font-size-caption); overflow-wrap: anywhere; }
 .canvas-agent-connection { color: var(--muted); }
 .canvas-agent-composer { flex-shrink: 0; padding: 10px 12px; border-top: 1px solid var(--border); }
-.canvas-agent-composer textarea { width: 100%; min-height: 66px; max-height: 160px; padding: 8px; resize: vertical; font-size: 12px; }
 .canvas-agent-composer footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 7px; }
 .canvas-agent-composer footer small { color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-composer footer > div { display: flex; gap: 5px; }
@@ -489,6 +484,46 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-side-content { display: flex; min-height: 0; height: 100%; flex: 1; overflow: hidden; }
 .canvas-side-content[hidden] { display: none; }
 .canvas-side-content > .node-inspector { width: 100%; height: 100%; }
+.canvas-side-tabs { display: flex; flex-shrink: 0; gap: 20px; padding: 0 14px; border-bottom: 1px solid var(--border); }
+.canvas-side-tabs > button { min-height: 40px; padding: 0 3px; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 12px; }
+.canvas-side-tabs > button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--fg); }
+.canvas-agent-tab-content { display: flex; flex: 1; min-height: 0; }
+.canvas-agent-tab-content[hidden] { display: none; }
+.canvas-agent-configuration { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.canvas-agent-configuration small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-configuration a, .canvas-agent-config-notice a { flex-shrink: 0; color: var(--accent-strong); font-size: var(--font-size-caption); }
+.canvas-agent-config-notice { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.canvas-agent-team { max-height: 190px; overflow: auto; flex-shrink: 0; }
+.canvas-agent-team > button { display: flex; width: 100%; align-items: center; gap: 7px; padding: 8px 0; background: transparent; border-top: 1px solid var(--border); text-align: left; color: var(--muted); }
+.canvas-agent-team > button:hover, .canvas-agent-team > button[aria-pressed="true"] { color: var(--fg); background: var(--fg-soft); }
+.canvas-agent-team > button > span { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
+.canvas-agent-team > button strong { color: var(--fg); font-size: 12px; font-weight: 500; }
+.canvas-agent-team > button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
+.canvas-agent-thread-header { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.canvas-agent-thread-header strong { font-size: 12px; font-weight: 500; }
+.canvas-agent-thread-header small { margin-left: auto; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-tool { margin: 9px 0; border: 1px solid var(--border); border-radius: 5px; font-size: var(--font-size-caption); }
+.canvas-agent-tool > summary { display: flex; align-items: center; gap: 7px; padding: 9px; color: var(--muted-strong); cursor: pointer; list-style: none; }
+.canvas-agent-tool > summary span { flex: 1; }
+.canvas-agent-tool > summary small { color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-tool > summary svg { flex-shrink: 0; }
+.canvas-agent-tool[open] > summary .disclosure { transform: rotate(90deg); }
+.canvas-agent-tool.failed { border-color: var(--danger); }
+.canvas-agent-tool-detail { padding: 0 10px 10px; border-top: 1px solid var(--border); }
+.canvas-agent-tool-detail > * { margin-top: 10px; }
+.canvas-agent-tool-detail details > summary { padding: 3px 0; cursor: pointer; }
+.canvas-agent-tool-detail ul { margin: 6px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; line-height: 1.7; }
+.canvas-agent-tool-detail pre { max-height: 300px; overflow: auto; padding: 8px; margin: 6px 0; background: var(--bg); color: var(--muted-strong); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: var(--font-size-caption); line-height: 1.6; }
+.canvas-agent-task { margin: 8px; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.canvas-agent-thread-link { display: flex; width: 100%; justify-content: space-between; padding: 7px 0; background: transparent; color: var(--accent-strong); text-align: left; }
+.canvas-agent-composer .rich-editor-content { min-height: 72px; max-height: 170px; overflow: auto; padding: 8px; font-size: 12px; }
+.canvas-agent-composer .rich-editor { background: var(--bg); }
+.agent-settings-fields { display: grid; gap: 10px; }
+.agent-settings-fields .field { margin: 0; }
+.agent-settings-catalog { display: flex; align-items: center; gap: 10px; margin: 12px 0 20px; font-size: var(--font-size-caption); color: var(--muted); }
+.agent-settings-catalog > span { flex: 1; }
+.agent-settings-catalog .button { flex-shrink: 0; }
+.canvas-agent-account h3 { font-size: 13px; font-weight: 600; }
 
 /* Node library */
 .node-palette, .node-inspector { min-width: 0; min-height: 0; background: #141817; }

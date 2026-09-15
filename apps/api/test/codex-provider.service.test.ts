@@ -77,15 +77,16 @@ describe('CodexProviderService', () => {
       canvasAgentSession: { findFirst: vi.fn().mockResolvedValue(null) },
       agentProviderSetting: {
         findUnique: vi.fn().mockResolvedValue(null),
-        create: vi.fn().mockResolvedValue({ id: 'setting-1' }),
+        upsert: vi.fn().mockResolvedValue({ id: 'setting-1' }),
       },
     };
 
     const models = await new CodexProviderService(runtime as never, prisma as never).models('user-1');
 
     expect(models.map((model) => model.id)).toEqual(['model-a', 'model-b']);
-    expect(prisma.agentProviderSetting.create).toHaveBeenCalledWith({
-      data: { userId: 'user-1', modelId: 'model-b', reasoningEffort: 'medium' },
+    expect(prisma.agentProviderSetting.upsert).toHaveBeenCalledWith({
+      where: { userId: 'user-1' }, update: {},
+      create: { userId: 'user-1', modelId: 'model-b', reasoningEffort: 'medium' },
     });
   });
 

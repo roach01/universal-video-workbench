@@ -11,6 +11,7 @@ class Harness {
   handler!: (method: string, params: unknown, requestId: unknown) => Promise<unknown>;
   threads = new Map<string, { id: string; parentThreadId: string | null; model: string; modelProvider: string; reasoningEffort: string; turnId?: string }>();
   starts: Record<string, any>[] = [];
+  turns: Record<string, any>[] = [];
   interrupted: string[] = [];
   beforeTurnResponse?: () => Promise<void>;
   onNotification(listener: typeof this.listeners[number]) { this.listeners.push(listener); return () => {}; }
@@ -28,6 +29,7 @@ class Harness {
       return { thread, initialTurnsPage: params.initialTurnsPage && thread.turnId ? { data: [{ id: thread.turnId, status: 'inProgress', items: [] }] } : null };
     }
     if (method === 'turn/start') {
+      this.turns.push(params);
       const thread = this.threads.get(params.threadId)!;
       thread.turnId = randomUUID();
       this.emit('turn/started', { threadId: thread.id, turn: { id: thread.turnId, status: 'inProgress' } });
@@ -80,8 +82,40 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const session = await agent.create(db.userId, { projectId: db.projectId, canvasId: db.canvasId, brain });
     await agent.message(db.userId, session.id, { text: '基于参考做三个方案', selectedNodeIds: [] });
     const root = (await agent.get(db.userId, session.id)).threads.find(thread => !thread.parentThreadId)!;
-    return { ...db, agent, makeService, harness, sessionId: session.id, root };
+    return { ...db, agent, makeService, harness, codex, brain, sessionId: session.id, root };
   }
+  it.each(['codex', 'deepseek'] as const)('%s persists global defaults independently of Codex login', async provider => {
+    const { agent, codex, brain, userId, projectId, canvasId, sessionId } = await setup(provider);
+    codex.getStatus = async () => ({ state: 'DISCONNECTED' });
+    expect(await agent.saveSettings(userId, brain)).toEqual({ brain });
+    expect(await agent.settings(userId)).toEqual({ brain });
+    await agent.stop(userId, sessionId);
+    if (provider === 'codex') await expect(agent.create(userId, { projectId, canvasId, brain })).rejects.toMatchObject({ code: 'CODEX_LOGIN_REQUIRED' });
+    else expect((await agent.create(userId, { projectId, canvasId, brain })).brain).toEqual(brain);
+    await expect(agent.saveSettings(userId, { ...brain, modelId: 'removed-model' })).rejects.toThrow();
+    expect(await agent.settings(userId)).toEqual({ brain });
+  });
+  it('resolves explicit node mentions and records tool arguments and results for replay', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const args = { baseRevision: 0, operations: [{ type: 'node.create', ref: 'reference', nodeType: 'input.text', name: '风格参考' }] };
+    await harness.call(root.id, 'canvas_apply', args, 'create-reference');
+    const events = await agent.events(userId, sessionId);
+    expect(events.find(event => event.type === 'tool.started')?.data).toMatchObject({ callId: 'create-reference', arguments: args });
+    const result = events.find(event => event.type === 'tool.completed')!.data;
+    expect(result).toMatchObject({ success: true, durationMs: expect.any(Number), output: [expect.objectContaining({ type: 'text' })] });
+    const id = (result.changeSet as { idMap: Record<string, string> }).idMap.reference!;
+    await agent.stop(userId, sessionId);
+    await agent.message(userId, sessionId, { text: '根据 {{node:' + id + '}} 创建方案', selectedNodeIds: [] });
+    const replay = await agent.events(userId, sessionId);
+    expect(replay.filter(event => event.type === 'user.message').at(-1)?.data).toMatchObject({ references: [{ nodeId: id, name: '风格参考' }] });
+    expect(JSON.stringify(harness.turns.at(-1))).toContain(id);
+    expect(JSON.parse(JSON.stringify(harness.turns.at(-1))).input[0].text).toContain('{{node:' + id + '}}');
+    expect(await harness.call(root.id, 'canvas_inspect', {})).toMatchObject({ success: true });
+    await agent.stop(userId, sessionId);
+    const count = harness.turns.length;
+    await expect(agent.message(userId, sessionId, { text: '{{node:deleted}}', selectedNodeIds: [] })).rejects.toMatchObject({ code: 'CANVAS_REFERENCE_NOT_FOUND' });
+    expect(harness.turns).toHaveLength(count);
+  });
   it.each(['codex', 'deepseek'] as const)('%s uses the same four dynamic tools and native answers, including child writes', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
     expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply']);
@@ -118,6 +152,14 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     await agent.answer(userId, sessionId, pending[1]!.id, { answers: { direction: { answers: ['三个构图'] } } });
     await Promise.all([one, two]);
     expect((await agent.get(userId, sessionId)).status).toBe('RUNNING');
+  });
+  it('records native child assignments and collaboration prompts for the child detail view', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const child = harness.spawn(root.id);
+    harness.emit('item/completed', { threadId: root.id, item: { id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', status: 'completed', receiverThreadIds: [child.id], prompt: '设计三个构图方案' } });
+    harness.emit('item/completed', { threadId: child.id, item: { id: 'task', type: 'userMessage', content: [{ type: 'text', text: '设计三个构图方案', text_elements: [] }] } });
+    await expect.poll(async () => (await agent.events(userId, sessionId)).find(event => event.type === 'thread.task')?.data.text).toBe('设计三个构图方案');
+    expect((await agent.events(userId, sessionId)).find(event => event.type === 'collaboration')?.data).toMatchObject({ itemId: 'spawn', prompt: '设计三个构图方案', receiverThreadIds: [child.id] });
   });
   it('does not resume stopped work merely because its pending question is answered', async () => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup();

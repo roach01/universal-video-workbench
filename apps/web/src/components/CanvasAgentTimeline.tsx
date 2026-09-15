@@ -1,0 +1,90 @@
+import type { CanvasAgentEventDto, CanvasAgentSessionDto } from '@uvb/contracts';
+import { Check, ChevronRight, CircleAlert, LoaderCircle, Wrench } from 'lucide-react';
+import type { WorkflowNode } from '../types';
+
+export const agentStatusLabels: Record<string, string> = { IDLE: '就绪', RUNNING: '工作中', WAITING: '等待回答', STOPPED: '已停止', PAUSED: '待恢复', FAILED: '运行失败', INTERRUPTED: '已中断', DONE: '完成' };
+export const canvasToolLabels: Record<string, string> = { canvas_inspect: '查看画布', canvas_capabilities: '查询节点配置', canvas_inspect_asset: '查看素材', canvas_apply: '修改画布' };
+const collaborationLabels: Record<string, string> = { spawnAgent: '创建子智能体', spawned: '创建子智能体', sendInput: '分配任务', followupTask: '分配任务', sendMessage: '发送消息', interacted: '协作消息', wait: '等待子智能体', resumeAgent: '继续子智能体', closeAgent: '结束子智能体', interruptAgent: '停止子智能体', completed: '子智能体完成', interrupted: '子智能体已停止', listAgents: '查看团队' };
+type Thread = CanvasAgentSessionDto['threads'][number];
+type Entry = { key: string; type: 'message' | 'tool' | 'collaboration'; role: string; text: string; data: Record<string, unknown>; complete?: boolean; time: string };
+const pretty = (value: unknown): string => { if (typeof value === 'string') { try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; } } return JSON.stringify(value, null, 2) ?? ''; };
+
+export function agentTimelineEntries(events: CanvasAgentEventDto[]): Entry[] {
+  const entries: Entry[] = [], byKey = new Map<string, Entry>();
+  for (const event of events) {
+    const data = event.data;
+    if (event.type === 'message' || event.type === 'message.delta') {
+      const key = event.threadId + ':message:' + String(data.itemId);
+      let entry = byKey.get(key);
+      if (!entry) { entry = { key, type: 'message', role: 'agent', text: '', data: {}, time: event.createdAt }; byKey.set(key, entry); entries.push(entry); }
+      entry.text = event.type === 'message' ? String(data.text ?? '') : entry.text + String(data.text ?? '');
+    } else if (event.type === 'tool.started' || event.type === 'tool.completed' || event.type === 'collaboration') {
+      const type = event.type === 'collaboration' ? 'collaboration' : 'tool';
+      const key = event.threadId + ':' + type + ':' + String(data.callId ?? data.itemId ?? event.id);
+      let entry = byKey.get(key);
+      if (!entry) { entry = { key, type, role: '', text: '', data: {}, time: event.createdAt }; byKey.set(key, entry); entries.push(entry); }
+      Object.assign(entry.data, Object.fromEntries(Object.entries(data).filter(([, value]) => value !== null && value !== undefined)));
+      if (event.type === 'tool.completed') entry.complete = true;
+    } else if (['user.message', 'error', 'answer', 'plan', 'thread.task'].includes(event.type)) {
+      let text = String(data.text ?? data.message ?? '');
+      if (event.type === 'answer') text = Object.values(data.answers as Record<string, { answers: string[] }>).flatMap(answer => answer.answers).join('；');
+      const references = (data.references ?? []) as Array<{ nodeId: string; name: string }>;
+      text = text.replace(/\{\{node:([^{}]+)\}\}/g, (_, id: string) => '@' + (references.find(ref => ref.nodeId === id)?.name ?? id));
+      const key = (event.type === 'thread.task' || event.type === 'plan') && data.itemId ? event.threadId + ':' + event.type + ':' + String(data.itemId) : String(event.id);
+      const previous = byKey.get(key);
+      if (previous) previous.text = text;
+      else {
+        const entry: Entry = { key, type: 'message', role: event.type === 'user.message' || event.type === 'answer' ? 'user' : event.type, text, data, time: event.createdAt };
+        entries.push(entry); byKey.set(key, entry);
+      }
+    }
+  }
+  return entries;
+}
+
+export function agentThreadActivity(thread: Thread, events: CanvasAgentEventDto[]): string {
+  const own = events.filter(event => event.threadId === thread.id);
+  const latest = [...own].reverse().find(event => ['tool.started', 'tool.completed', 'message', 'thread.task'].includes(event.type));
+  if (!latest) return thread.status === 'RUNNING' ? '正在接收任务' : '展开查看执行过程';
+  if (latest.type.startsWith('tool.')) return (canvasToolLabels[String(latest.data.tool)] ?? '调用工具') + (latest.type === 'tool.started' ? '…' : latest.data.success ? ' · 完成' : ' · 失败');
+  return String(latest.data.text ?? '').slice(0, 100);
+}
+
+function ToolEntry({ entry, thread, nodes }: { entry: Entry; thread: Thread | undefined; nodes: WorkflowNode[] }) {
+  const label = canvasToolLabels[String(entry.data.tool)] ?? String(entry.data.tool);
+  const interrupted = !entry.complete && thread && !['RUNNING', 'WAITING'].includes(thread.status);
+  const state = entry.complete ? entry.data.success ? '完成' : '失败' : interrupted ? '已中断' : '执行中';
+  const changes = (entry.data.changeSet as { changes?: Array<{ entity: string; id: string; path: string[]; before?: unknown; after?: unknown }> } | undefined)?.changes;
+  const output = entry.data.output as Array<{ type: string; text: string }> | undefined;
+  return <details className={'canvas-agent-tool ' + (state === '失败' ? 'failed' : '')}>
+    <summary>{state === '执行中' ? <LoaderCircle className="spin" size={13} /> : state === '完成' ? <Check size={13} /> : <CircleAlert size={13} />}<span>{label}</span><small>{state}{typeof entry.data.durationMs === 'number' ? ' · ' + (entry.data.durationMs / 1000).toFixed(1) + ' 秒' : ''}</small><ChevronRight className="disclosure" size={13} /></summary>
+    <div className="canvas-agent-tool-detail">
+      {changes && <div><strong>实际修改 · {changes.length} 处</strong><ul>{changes.map((change, index) => {
+        const object = (change.after ?? change.before) as { name?: string } | undefined;
+        const name = nodes.find(node => node.id === change.id)?.data.name ?? object?.name ?? (change.entity === 'edge' ? '连线' : change.entity === 'group' ? '分组' : '节点');
+        return <li key={index}>{name} · {change.path.length ? change.path.join('.') : change.after === undefined ? '删除' : '创建'}</li>;
+      })}</ul></div>}
+      <details><summary>调用参数</summary><pre>{entry.data.arguments === undefined ? '该次调用未记录参数。' : pretty(entry.data.arguments)}</pre></details>
+      {entry.complete && <details><summary>返回结果</summary>{output?.length ? output.map((item, index) => <pre key={index}>{pretty(item.text)}</pre>) : <pre>{pretty(entry.data.changeSet ?? entry.data.details ?? entry.data.message ?? (entry.data.success ? '调用成功' : '调用失败'))}</pre>}</details>}
+      {!entry.complete && <p>{interrupted ? '任务已结束，该调用没有返回结果。' : '正在等待工具返回结果。'}</p>}
+      {entry.data.success === false && <p role="alert">{String(entry.data.message ?? '工具调用失败')}</p>}
+    </div>
+  </details>;
+}
+
+export default function CanvasAgentTimeline({ events, threads, threadId, nodes, onOpenThread }: { events: CanvasAgentEventDto[]; threads: Thread[]; threadId: string | null; nodes: WorkflowNode[]; onOpenThread: (id: string) => void }) {
+  const root = threads.find(thread => !thread.parentThreadId);
+  const target = threadId ?? root?.id;
+  const visible = events.filter(event => event.threadId === target || (!threadId && !event.threadId));
+  const entries = agentTimelineEntries(visible);
+  return <>
+    {!entries.length && <p className="canvas-agent-empty">{threadId ? '正在等待该智能体的执行记录。' : '告诉我你想如何修改画布。输入 @ 可以选择节点；需求较宽泛时，我会先问清楚。'}</p>}
+    {entries.map(entry => entry.type === 'tool'
+      ? <ToolEntry key={entry.key} entry={entry} thread={threads.find(thread => thread.id === target)} nodes={nodes} />
+      : entry.type === 'collaboration' ? <details key={entry.key} className="canvas-agent-tool collaboration"><summary><Wrench size={13} /><span>{collaborationLabels[String(entry.data.tool ?? entry.data.kind)] ?? '协作调度'}</span><small>{entry.data.status === 'inProgress' ? '进行中' : ''}</small></summary><div className="canvas-agent-tool-detail">
+        {typeof entry.data.prompt === 'string' && <p className="canvas-agent-task">{entry.data.prompt}</p>}
+        {(entry.data.receiverThreadIds as string[] | undefined)?.map(id => <button type="button" className="canvas-agent-thread-link" key={id} onClick={() => onOpenThread(id)}>{threads.find(thread => thread.id === id)?.name ?? '协作智能体'}<ChevronRight size={13} /></button>)}
+      </div></details>
+      : <div key={entry.key} className={'canvas-agent-message ' + entry.role}><small>{entry.role === 'user' ? '你' : entry.role === 'thread.task' ? '分配的任务' : entry.role === 'plan' ? '工作计划' : entry.role === 'agent' ? threads.find(thread => thread.id === target)?.name ?? '智能体' : '运行提示'}</small><p>{entry.text}</p></div>)}
+  </>;
+}

@@ -12,7 +12,6 @@ import WorkflowCanvas from '../components/WorkflowCanvas';
 import CanvasAgentPanel from '../components/CanvasAgentPanel';
 import AppModal from '../components/ui/AppModal';
 import { applyCanvasChanges, CanvasEditConflict, diffCanvasGraphs, type CanvasChangeSet, type CanvasChange } from '@uvb/contracts';
-import { Bot } from 'lucide-react';
 import SceneSelector from '../components/SceneSelector';
 import InlineEdit from '../components/ui/InlineEdit';
 import { ApiClientError, apiJson, apiVoid } from '../lib/api';
@@ -500,7 +499,6 @@ export default function CanvasPage() {
         </div>
         <div className="canvas-header-actions">
           {canvasConflict && <button type="button" className="button secondary" onClick={() => setConflictOpen(true)}>处理保存冲突</button>}
-          <button type="button" className="button secondary" aria-pressed={agentOpen} onClick={() => setAgentOpen(value => !value)}><Bot size={15} />智能体</button>
           <span className={`save-state ${saveStatus}`}>{saveIcon}{saveStatus === 'saving' ? '保存中' : saveStatus === 'error' ? '保存失败' : '已自动保存'}</span>
           <button type="button" className="save-now-button" disabled={saveStatus === 'saving'} onClick={() => void saveNow()}><Save size={13} />立即保存</button>
           <div className="run-history-wrap">
@@ -527,7 +525,8 @@ export default function CanvasPage() {
             key={canvas.data.id}
             initialGraph={latestGraphRef.current?.canvasId === canvas.data.id ? latestGraphRef.current.graph : canvasGraphSchema.parse(canvas.data.graph)}
             sidePanelOpen={agentOpen}
-            sidePanel={<CanvasAgentPanel key={canvas.data.id} projectId={projectId!} canvasId={canvas.data.id} open={agentOpen} onClose={() => setAgentOpen(false)} textProviderConfigs={textProviderConfigs.data ?? []} selectedNodeIds={agentSelection} beforeSend={beforeAgentSend} onCanvasChange={() => { void syncCanvas(); }} />}
+            onSidePanelChange={setAgentOpen}
+            sidePanel={nodes => <CanvasAgentPanel key={canvas.data.id} projectId={projectId!} canvasId={canvas.data.id} open={agentOpen} nodes={nodes} selectedNodeIds={agentSelection} beforeSend={beforeAgentSend} onCanvasChange={() => { void syncCanvas(); }} />}
             onSelectionChange={setAgentSelection}
             graphSnapshotRef={graphSnapshotRef}
             paletteHeader={<SceneSelector
