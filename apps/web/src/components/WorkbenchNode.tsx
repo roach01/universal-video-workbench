@@ -53,8 +53,6 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
       return { body: authored || plainText(data.config.text) || '输入文本内容' };
     case 'generate.text':
       return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词', meta: plainText(data.config.textModelId) || plainText(data.config.model) || '待选择生文模型' };
-    case 'optimize.prompt':
-      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写视频提示词需求', meta: data.config.targetModel === 'minimax-h3' ? 'MiniMax H3' : plainText(data.config.targetModel) };
     case 'generate.image':
       return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写图片提示词', meta: `${plainText(data.config.size) || '1:1'} / ${plainText(data.config.resolution) || '1k'}` };
     case 'skill.prompt':
@@ -77,7 +75,7 @@ function authoredTemplate(data: WorkflowNode['data']): string {
   if (typeof content?.template === 'string' && content.template.trim()) return content.template.trim();
   if (data.nodeType === 'input.text') return plainText(data.config.text);
   if (data.nodeType === 'skill.prompt') return plainText(data.config.input);
-  if (['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(data.nodeType)) return plainText(data.config.prompt);
+  if (['generate.text', 'generate.image', 'generate.video'].includes(data.nodeType)) return plainText(data.config.prompt);
   return '';
 }
 
@@ -103,7 +101,7 @@ const runtimeLabels = {
   CANCELLED: '已取消',
 } as const;
 
-const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt', 'output']);
+const runnableNodeTypes = new Set<WorkflowNode['data']['nodeType']>(['generate.text', 'generate.image', 'generate.video', 'skill.prompt', 'output']);
 
 function runtimeValue(value: unknown, key: string): string {
   if (!value || typeof value !== 'object' || !(key in value)) return '';
@@ -135,7 +133,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     || (videoProvider === 'autodl' && !plainText(data.config.autoDlModel))
   );
   const videoUnavailableMessage = videoProvider === 'autodl' ? '请先选择 AutoDL 模型' : '请先选择 ComfyUI 配置';
-  const textProviderUnavailable = ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(data.nodeType)
+  const textProviderUnavailable = ['generate.text', 'skill.prompt'].includes(data.nodeType)
     && (!plainText(data.config.textProviderConfigId) || !(plainText(data.config.textModelId) || plainText(data.config.model)));
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
   const isTextInput = data.nodeType === 'input.text';

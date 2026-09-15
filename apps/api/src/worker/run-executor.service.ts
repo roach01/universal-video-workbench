@@ -48,7 +48,6 @@ import { AutoDlConfigService } from '../autodl-config/autodl-config.service.js';
 import { DomainError } from '../common/domain-error.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { PromptOptimizationsService } from '../prompt-optimizations/prompt-optimizations.service.js';
 import { ImageProviderService } from '../providers/image-provider.service.js';
 import { ComfyUiService } from '../providers/comfyui.service.js';
 import { AutoDlService, type AutoDlVideoInput } from '../providers/autodl.service.js';
@@ -174,7 +173,6 @@ export class RunExecutorService {
     private readonly assets: AssetsService,
     private readonly config: ConfigService<Environment, true>,
     private readonly comfyUi: ComfyUiService,
-    @Optional() private readonly promptOptimizations?: PromptOptimizationsService,
     @Optional() private readonly autoDlConfig?: AutoDlConfigService,
     @Optional() private readonly autoDl?: AutoDlService,
     @Optional() private readonly media?: MediaProcessingService,
@@ -675,24 +673,6 @@ export class RunExecutorService {
 
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));
     const upstreamText = upstream.map((item) => this.renderOutput(item.output, nodeNames.get(item.nodeId))).filter(Boolean).join('\n\n');
-    if (node.type === 'optimize.prompt') {
-      const textModelId = node.config.textModelId ?? node.config.model;
-      if (!node.config.textProviderConfigId || !textModelId) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '提示词优化节点尚未选择生文服务和模型', HttpStatus.UNPROCESSABLE_ENTITY);
-      const prompt = node.config.content ? content : upstreamText ? `${content}\n\n上游输入：\n${upstreamText}` : content;
-      const references = await this.promptReferenceManifest(run.userId, upstream, graph, node.config.referenceRoles, node.id);
-      await this.recordInput(state.id, { prompt, textProviderConfigId: node.config.textProviderConfigId, model: textModelId, targetModel: node.config.targetModel, references });
-      if (!this.promptOptimizations) throw new Error('提示词优化服务不可用');
-      const result = await this.promptOptimizations.optimize({
-        userId: run.userId,
-        textProviderConfigId: node.config.textProviderConfigId,
-        textModelId,
-        targetModel: node.config.targetModel,
-        prompt,
-        references,
-        onSubmitting: (provider) => this.markSubmitting(run.id, workerId, state.id, provider),
-      });
-      return { kind: 'text', text: result.text, providerText: result.providerText };
-    }
     if (node.type === 'generate.text') {
       const textModelId = node.config.textModelId ?? node.config.model;
       if (!node.config.textProviderConfigId || !textModelId) throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', '文字生成节点尚未选择生文服务和模型', HttpStatus.UNPROCESSABLE_ENTITY);
@@ -1412,7 +1392,7 @@ export class RunExecutorService {
   private renderNodeContent(node: CanvasNode, upstream: ExecutionNodeState[], graph: CanvasGraph): string {
     const legacy = node.type === 'input.text' ? node.config.text
       : node.type === 'skill.prompt' ? node.config.input
-        : node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'generate.video' || node.type === 'optimize.prompt' ? node.config.prompt : '';
+        : node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'generate.video' ? node.config.prompt : '';
     if (!node.config.content) return legacy;
     const byId = new Map(upstream.map((state) => [state.nodeId, state]));
     const nodeNames = new Map(graph.nodes.map((item) => [item.id, item.name]));

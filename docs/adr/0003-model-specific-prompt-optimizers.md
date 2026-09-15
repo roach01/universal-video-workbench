@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted
+Superseded (2026-09-15)
+
+独立的 `optimize.prompt` 节点已废弃。读取旧画布和运行快照时，将其转换为 `generate.text`，保留节点 ID、文字内容、模型选择、产物与连线。节点库、配置面板和执行器不再提供独立优化节点；视频节点内的提示词优化和文字节点的 Skill 功能继续使用。
+
+下文记录原始设计决策。
 
 ## Context
 

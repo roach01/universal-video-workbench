@@ -67,7 +67,7 @@ describe('MV actual reference acceptance', () => {
     current.nodes.push(video);
     current.edges.push({ id: 'edge', source: 'ref', target: 'video', referenceRole: 'subject' });
     const provider = { submit: vi.fn() }; const config = { resolve: vi.fn() };
-    const executor = new RunExecutorService(prisma as never, {} as never, {} as never, {} as never, { getOrThrow: () => 1 } as never, {} as never, undefined, config as never, provider as never);
+    const executor = new RunExecutorService(prisma as never, {} as never, {} as never, {} as never, { getOrThrow: () => 1 } as never, {} as never, config as never, provider as never);
     const run = executor as unknown as { executeAutoDlVideo: (...args: unknown[]) => Promise<unknown> };
     await expect(run.executeAutoDlVideo({ canvasId: 'canvas', userId: 'user', inputSnapshot: { production: { project: { mvReviewMode: 'manual' } } } }, video, { id: 'node-run' }, [{ nodeId: 'ref', status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['candidate'] } }], current, 'worker', '', async () => {})).rejects.toMatchObject({ code: 'MV_REFERENCE_REJECTED' });
     expect(config.resolve).not.toHaveBeenCalled();

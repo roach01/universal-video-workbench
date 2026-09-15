@@ -68,7 +68,7 @@ export function selectVideoInputNodeIds(
   ]);
   const hasCompiledPromptInput = directNodeIds.some((sourceId) => {
     const source = graph.nodes.find((node) => node.id === sourceId);
-    return source && ['optimize.prompt', 'generate.text', 'skill.prompt'].includes(source.type);
+    return source && ['generate.text', 'skill.prompt'].includes(source.type);
   });
   return graph.nodes.filter((source) => ancestorIds.has(source.id) && (
     selectedNodeIds.has(source.id)

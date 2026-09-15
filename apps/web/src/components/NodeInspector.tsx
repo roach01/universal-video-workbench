@@ -200,7 +200,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   }, [optimizationModelAvailable]);
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
-  const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
+  const isAigc = ['generate.text', 'generate.image', 'generate.video', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
   const parsedAutoDlModel = autoDlModelSchema.safeParse(node.data.config.autoDlModel);
@@ -213,7 +213,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const selectedComfyUiConfigId = String(node.data.config.comfyUiConfigId ?? 'unconfigured');
   const selectedComfyUiConfig = comfyUiConfigs.find((config) => config.id === selectedComfyUiConfigId);
   const hasSelectedComfyUiConfig = Boolean(selectedComfyUiConfig);
-  const isTextNode = node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt' || node.data.nodeType === 'skill.prompt';
+  const isTextNode = node.data.nodeType === 'generate.text' || node.data.nodeType === 'skill.prompt';
   const selectedTextProviderConfigId = typeof node.data.config.textProviderConfigId === 'string' ? node.data.config.textProviderConfigId : undefined;
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
@@ -279,7 +279,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const richContent = parsedContent.success ? parsedContent.data : undefined;
   const fallbackContent = node.data.nodeType === 'input.text' ? String(node.data.config.text ?? '')
     : node.data.nodeType === 'skill.prompt' ? String(node.data.config.input ?? '')
-      : ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(node.data.nodeType) ? String(node.data.config.prompt ?? '') : '';
+      : ['generate.text', 'generate.image', 'generate.video'].includes(node.data.nodeType) ? String(node.data.config.prompt ?? '') : '';
   const updateContent = (content: RichTextContent) => {
     if (optimizationUndo || optimizedPrompt) {
       setOptimizationUndo(null);
@@ -288,7 +288,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     setOptimizationError('');
     const legacy = node.data.nodeType === 'input.text' ? { text: content.template }
       : node.data.nodeType === 'skill.prompt' ? { input: content.template }
-        : ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt'].includes(node.data.nodeType) ? { prompt: content.template } : {};
+        : ['generate.text', 'generate.image', 'generate.video'].includes(node.data.nodeType) ? { prompt: content.template } : {};
     updateConfig({ content, ...legacy });
   };
   const upstreamImages = upstream.filter((item) => item.data.previewAsset?.kind === 'image' || item.data.output?.kind === 'image');
@@ -486,11 +486,10 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         </section>
         <section className="optimizer-reference-roles video-optimizer-reference-roles"><header><span>{isComfyUiOmniReference ? '全能参考映射' : 'H3 引用映射'}</span><small>{isComfyUiOmniReference ? '可将图片指定为首帧或尾帧，并在提示词中写明连续动作；Picture 编号按实际输入顺序' : '@ 选择画布节点；Picture 编号不跟随文字中的 @ 顺序'}</small></header>{referencedInputs.length ? referencedInputs.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><span className="h3-reference-tags">{h3ReferenceTags.get(item.id)?.map((tag) => <code key={tag}>{tag}</code>)}</span><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={selectedReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>先连接关键画面和本镜使用的人物、服装、场景、物件，再在提示词中用 @ 绑定。</p>}</section>
         </>}
-        {node.data.nodeType === 'optimize.prompt' && <><div className="field"><span>提示词规范</span><AppSelect ariaLabel="提示词规范" value={String(node.data.config.targetModel ?? 'minimax-h3')} onValueChange={(value) => updateConfig({ targetModel: value })} options={[{ value: 'minimax-h3', label: 'MiniMax H3' }]} /></div><div className="optimizer-reference-roles"><header><span>引用用途</span><small>用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考</small></header>{upstream.length ? upstream.map((item) => <div className="optimizer-reference-role" key={item.id}><Mention node={item} onHighlight={onHighlight} /><AppSelect ariaLabel={`${item.data.name} 引用用途`} value={referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item)} onValueChange={(value) => onChangeReferenceRole?.(item.id, value as PromptReferenceRole)} options={referenceRoleOptions(item)} /></div>) : <p>连接需求文本或参考素材后，可在这里指定用途。</p>}</div></>}
-        {(node.data.nodeType === 'generate.text' || node.data.nodeType === 'optimize.prompt') && <TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} />}
+        {node.data.nodeType === 'generate.text' && <TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} />}
         {node.data.nodeType === 'generate.image' && <>
           <ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} />
-          <div className="upstream-image-source"><span>参考图片来自上游</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>请连接图片素材或生图节点</small>}</div>
+          <div className="upstream-image-source"><span>参考图片</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>无参考图片时按文字生成，连接图片后自动作为参考</small>}</div>
           <div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div>
           <div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '2k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div>
           {(() => {

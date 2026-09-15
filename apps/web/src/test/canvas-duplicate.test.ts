@@ -90,29 +90,27 @@ describe('duplicateConnectedEdges', () => {
 
   it('remaps prompt mentions and reference roles when their source is copied too', () => {
     const source = contentNode('source');
-    const optimizer: WorkflowNode = {
-      ...contentNode('optimizer'),
+    const video: WorkflowNode = {
+      ...contentNode('video'),
       data: {
-        ...contentNode('optimizer').data,
-        nodeType: 'optimize.prompt',
+        ...contentNode('video').data,
+        nodeType: 'generate.video',
         config: {
-          targetModel: 'minimax-h3',
-          model: 'deepseek-v4-flash',
-          prompt: '优化 {{node:source}}',
+          prompt: '拍摄 {{node:source}}',
           referenceRoles: { source: 'first-frame' },
-          content: { html: '<p><span data-type="mention" data-id="source">@人物</span></p>', template: '优化 {{node:source}}', mentions: ['source'] },
+          content: { html: '<p><span data-type="mention" data-id="source">@人物</span></p>', template: '拍摄 {{node:source}}', mentions: ['source'] },
         },
       },
     };
-    const clipboard = copyCanvasSelection([source, optimizer], [{ id: 'source-optimizer', source: 'source', target: 'optimizer' }], ['source', 'optimizer']);
-    const ids = ['source-copy', 'optimizer-copy'];
+    const clipboard = copyCanvasSelection([source, video], [{ id: 'source-video', source: 'source', target: 'video' }], ['source', 'video']);
+    const ids = ['source-copy', 'video-copy'];
     const pasted = pasteCanvasSelection(clipboard, () => ids.shift()!, 32);
-    const optimizerCopy = pasted.nodes.find((node) => node.id === 'optimizer-copy');
+    const videoCopy = pasted.nodes.find((node) => node.id === 'video-copy');
 
-    expect(isWorkflowNode(optimizerCopy!) && optimizerCopy.data.config).toMatchObject({
-      prompt: '优化 {{node:source-copy}}',
+    expect(isWorkflowNode(videoCopy!) && videoCopy.data.config).toMatchObject({
+      prompt: '拍摄 {{node:source-copy}}',
       referenceRoles: { 'source-copy': 'first-frame' },
-      content: { template: '优化 {{node:source-copy}}', mentions: ['source-copy'] },
+      content: { template: '拍摄 {{node:source-copy}}', mentions: ['source-copy'] },
     });
   });
 

@@ -7,7 +7,6 @@ async function openCanvas(page: Page, type: CanvasNode['type'] = 'input.text') {
     'input.text': { text: '复制这段正文，不复制节点。' },
     'asset.reference': { assetIds: [] },
     'generate.text': { prompt: '来源提示词' },
-    'optimize.prompt': { targetModel: 'minimax-h3', prompt: '来源提示词' },
     'generate.image': { prompt: '来源提示词' },
     'generate.video': { prompt: '来源提示词' },
     'skill.prompt': { skillVersionId: 'test-skill', input: '来源提示词' },
@@ -52,7 +51,26 @@ async function dragReferenceToBlank(page: Page) {
   return end;
 }
 
-for (const type of ['input.text', 'asset.reference', 'generate.text', 'optimize.prompt', 'generate.image', 'generate.video', 'skill.prompt', 'output'] as const) {
+test('uses one image generation node and preserves the image reference dragged into it', async ({ page }) => {
+  const graph = await openCanvas(page, 'generate.image');
+  const palette = page.locator('.node-palette');
+  await expect(palette.locator('.palette-item').filter({ hasText: '图片生成' })).toHaveCount(1);
+  await expect(palette).not.toContainText('文生图');
+  await expect(palette).not.toContainText('图生图');
+  await expect(palette).not.toContainText('提示词优化');
+  await dragReferenceToBlank(page);
+  const menu = page.getByRole('menu', { name: '引用来源 · 添加节点' });
+  await expect(menu.getByRole('menuitem', { name: '添加图片生成' })).toHaveCount(1);
+  await expect(menu).not.toContainText('提示词优化');
+  await menu.getByRole('menuitem', { name: '添加图片生成' }).click();
+  await expect.poll(() => graph().nodes.length).toBe(2);
+  const created = graph().nodes.find(node => node.id !== 'source')!;
+  expect(created).toMatchObject({ type: 'generate.image', name: '图片生成', config: { prompt: '{{node:source}}', content: { mentions: ['source'] } } });
+  expect(graph().edges).toEqual([expect.objectContaining({ source: 'source', target: created.id })]);
+  await expect(page.locator('.node-inspector .upstream-image-source')).toContainText('引用来源');
+});
+
+for (const type of ['input.text', 'asset.reference', 'generate.text', 'generate.image', 'generate.video', 'skill.prompt', 'output'] as const) {
   test(`${type}: creates a referenced node when its output is dropped on blank canvas`, async ({ page }) => {
     const graph = await openCanvas(page, type);
     await dragReferenceToBlank(page);

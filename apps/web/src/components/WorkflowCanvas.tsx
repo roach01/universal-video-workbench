@@ -95,8 +95,7 @@ const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output:
   'input.text': { kind: 'INPUT', glyph: 'TXT', output: 'text' },
   'asset.reference': { kind: 'MEDIA', glyph: 'REF', output: 'media' },
   'generate.text': { kind: 'TEXT API', glyph: 'LLM', output: 'text' },
-  'optimize.prompt': { kind: 'PROMPT', glyph: 'OPT', output: 'text' },
-  'generate.image': { kind: 'IMAGE API', glyph: 'T2I', output: 'image' },
+  'generate.image': { kind: 'IMAGE API', glyph: 'IMG', output: 'image' },
   'skill.prompt': { kind: 'SKILL', glyph: 'SKL', output: 'text' },
   output: { kind: 'OUTPUT', glyph: 'OUT', output: 'file' },
   'generate.video': { kind: 'VIDEO API', glyph: 'VID', output: 'video' },
@@ -116,7 +115,6 @@ const defaultConfig = (type: CanvasNode['type'], generationDefaults?: Generation
   'input.text': { text: '' },
   'asset.reference': { assetIds: [] },
   'generate.text': { prompt: '请填写提示词', ...textDefaults },
-  'optimize.prompt': { targetModel: 'minimax-h3', prompt: '描述希望生成的视频', referenceRoles: {}, ...textDefaults },
   'generate.image': { prompt: '请填写图片提示词', size: '1:1', resolution: '2k', generationCount: 1, imageAssetIds: [], ...imageDefaults },
   'skill.prompt': { skillVersionId: 'unconfigured', input: '', ...textDefaults },
   output: {},
@@ -172,7 +170,7 @@ function normalizeComfyUiVideoConfig(config: Record<string, unknown>): Record<st
 export const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): WorkflowNode => {
   const visual = visuals[node.type];
   const configuredAssets = node.type === 'asset.reference' && Array.isArray(node.config.assetIds) ? node.config.assetIds.slice(0, 1) : undefined;
-  const legacyTextModelId = (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt') && !node.config.textModelId ? node.config.model : undefined;
+  const legacyTextModelId = (node.type === 'generate.text' || node.type === 'skill.prompt') && !node.config.textModelId ? node.config.model : undefined;
   const config = node.type === 'generate.image' ? { ...node.config, imageAssetIds: [] }
     : node.type === 'asset.reference' ? { ...node.config, assetIds: configuredAssets ?? [] }
       : node.type === 'generate.video' ? normalizeComfyUiVideoConfig({ ...node.config, promptOptimization: node.config.promptOptimization ?? { targetModel: 'minimax-h3' } })
@@ -886,10 +884,10 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const closeContext = useCallback(() => setContext(null), []);
   const menuAction = (action: () => void) => () => { action(); closeContext(); };
   const addMenuItems: CanvasMenuItem[] = [
-    ...paletteItems.filter(item => item.name !== '图生图'),
+    ...paletteItems,
     { name: 'Skill 提示词', kind: 'SKILL', glyph: 'SKL', nodeType: 'skill.prompt' as const },
   ].filter(item => !context?.sourceId || item.nodeType !== 'asset.reference').map(item => ({
-    label: '添加' + (item.nodeType === 'generate.image' ? '图片生成' : item.name),
+    label: '添加' + item.name,
     onSelect: menuAction(() => addNodeFromPalette(item, context?.position, context?.sourceId)),
   }));
   const selectionMenuItems: CanvasMenuItem[] = [

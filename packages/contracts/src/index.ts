@@ -432,20 +432,9 @@ const imageAnalysisSchema = z.object({
   text: z.string().trim().min(1).max(20_000),
 });
 
-export const canvasNodeSchema = z.discriminatedUnion('type', [
+const currentCanvasNodeSchema = z.discriminatedUnion('type', [
   z.object({ ...baseNode, type: z.literal('input.text'), config: z.object({ text: z.string().max(20_000), content: richTextContentSchema.optional() }) }),
   z.object({ ...baseNode, type: z.literal('asset.reference'), config: z.object({ assetIds: z.array(z.string()).max(16), videoFrame: videoFrameSourceSchema.optional(), mediaRole: z.enum(['master-audio']).optional(), content: richTextContentSchema.optional(), imageAnalysis: imageAnalysisSchema.optional() }) }),
-  z.object({
-    ...baseNode,
-    type: z.literal('optimize.prompt'),
-    config: z.object({
-      targetModel: promptOptimizerTargetSchema,
-      ...textModelSelectionShape,
-      prompt: z.string().max(20_000),
-      content: richTextContentSchema.optional(),
-      referenceRoles: z.record(idSchema, promptReferenceRoleSchema).default({}),
-    }),
-  }),
   z.object({
     ...baseNode,
     type: z.literal('generate.text'),
@@ -526,9 +515,22 @@ export const canvasNodeSchema = z.discriminatedUnion('type', [
     }),
   }),
 ]);
+// Normalize saved canvases and run snapshots before validating current node types.
+export const canvasNodeSchema = z.preprocess((value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const node = value as Record<string, unknown>;
+  if (node.type === 'optimize.prompt') {
+    return { ...node, type: 'generate.text', ...(node.name === '提示词优化' ? { name: '文字生成' } : {}) };
+  }
+  if (node.type === 'generate.image' && node.nameMode !== 'manual' && typeof node.name === 'string'
+    && /^(?:文生图|图生图)(?:\s+副本(?:\s+\d+)?)*$/.test(node.name.trim())) {
+    return { ...node, name: node.name.trim().replace(/^(?:文生图|图生图)/, '图片生成') };
+  }
+  return value;
+}, currentCanvasNodeSchema);
 export type CanvasNode = z.infer<typeof canvasNodeSchema>;
 
-const automaticGeneratedNodeName = /^(?:文生图|图生图|视频生成)(?:\s+副本(?:\s+\d+)?)*$/;
+const automaticGeneratedNodeName = /^(?:图片生成|文生图|图生图|视频生成)(?:\s+副本(?:\s+\d+)?)*$/;
 
 export function resolveCanvasNodeNameMode(node: Pick<CanvasNode, 'type' | 'name' | 'nameMode'>): CanvasNodeNameMode {
   if (node.nameMode) return node.nameMode;
@@ -1947,12 +1949,12 @@ export function validateRunnableGraph(graph: CanvasGraph): GraphValidationResult
   if (graph.nodes.some((node) => node.type === 'skill.prompt' && !node.disabled && node.config.skillVersionId === 'unconfigured')) {
     errors.push('Skill 节点尚未选择版本');
   }
-  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt')
+  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'skill.prompt')
     && !node.disabled
     && (!node.config.textProviderConfigId || !(node.config.textModelId ?? node.config.model)))) {
     errors.push('生文节点尚未选择生文服务和模型');
   }
-  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image' || node.type === 'optimize.prompt') && !node.disabled
+  if (graph.nodes.some((node) => (node.type === 'generate.text' || node.type === 'generate.image') && !node.disabled
     && !(node.config.content?.template ?? node.config.prompt).trim()
     && !(node.type === 'generate.text' && node.config.content?.skillVersionIds?.length))) {
     errors.push('生成节点内容不能为空');

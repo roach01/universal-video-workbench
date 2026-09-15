@@ -94,7 +94,7 @@ describe('graceful run drain', () => {
       waitForResult: vi.fn(async (_token: string, _task: string, control: () => Promise<string>) => { expect(await control()).toBe('run'); return '/completed.mp4'; }),
     };
     const providerConfig = { resolve: vi.fn().mockRejectedValue(new Error('provider config is now disabled')) };
-    const executor = new RunExecutorService(prisma as never, {} as never, {} as never, assets as never, { getOrThrow: () => 6 } as never, {} as never, undefined, providerConfig as never, provider as never);
+    const executor = new RunExecutorService(prisma as never, {} as never, {} as never, assets as never, { getOrThrow: () => 6 } as never, {} as never, providerConfig as never, provider as never);
     await executor.execute('run', 'worker');
     expect(run.status).toBe('PAUSED');
     expect(provider.submit).not.toHaveBeenCalled();
@@ -121,7 +121,7 @@ describe('graceful run drain', () => {
 
   it('rechecks stop intent before a secondary-token submission after a definite rate limit', async () => {
     const autoDl = { submit: vi.fn().mockRejectedValue(new DomainError('AUTODL_RATE_LIMITED', 'limited')) };
-    const executor = new RunExecutorService({} as never, {} as never, {} as never, {} as never, { getOrThrow: () => 1 } as never, {} as never, undefined, undefined, autoDl as never);
+    const executor = new RunExecutorService({} as never, {} as never, {} as never, {} as never, { getOrThrow: () => 1 } as never, {} as never, undefined, autoDl as never);
     const reserve = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('RUN_INTERRUPTED'));
     const submit = executor as unknown as { submitAutoDlWithFailover: (connection: object, input: object, reserve: () => Promise<void>) => Promise<unknown> };
     await expect(submit.submitAutoDlWithFailover({ apiToken: 'primary', apiTokens: ['primary', 'backup'] }, {}, reserve)).rejects.toThrow('RUN_INTERRUPTED');

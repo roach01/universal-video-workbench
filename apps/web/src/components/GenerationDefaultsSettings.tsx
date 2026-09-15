@@ -114,7 +114,7 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
     <div className="generation-defaults-list">
       <div className="generation-default-row">
         <span className="generation-default-icon"><MessageSquareText size={18} /></span>
-        <div className="generation-default-copy"><strong>生文</strong><small>文字生成、提示词优化与 Skill 节点</small></div>
+        <div className="generation-default-copy"><strong>生文</strong><small>文字生成与 Skill 节点</small></div>
         <div className="generation-default-fields">
           <AppSelect ariaLabel="默认生文服务" value={selections.textProviderConfigId} onValueChange={(value) => {
             const config = textConfigs.find((item) => item.id === value);

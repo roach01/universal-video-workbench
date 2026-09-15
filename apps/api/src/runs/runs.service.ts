@@ -303,10 +303,10 @@ export class RunsService {
       });
     }
     const scheduledIds = new Set(selectedIds.filter((nodeId) => !cachedByNode.has(nodeId) && !activeByNode.has(nodeId)));
-    type TextCanvasNode = Extract<CanvasNode, { type: 'generate.text' | 'optimize.prompt' | 'skill.prompt' }>;
+    type TextCanvasNode = Extract<CanvasNode, { type: 'generate.text' | 'skill.prompt' }>;
     const selectedTextNodes = parsed.data.nodes.filter((node): node is TextCanvasNode => scheduledIds.has(node.id)
       && !node.disabled
-      && (node.type === 'generate.text' || node.type === 'optimize.prompt' || node.type === 'skill.prompt'));
+      && (node.type === 'generate.text' || node.type === 'skill.prompt'));
     const unconfiguredTextNode = selectedTextNodes.find((node) => !node.config.textProviderConfigId || !(node.config.textModelId ?? node.config.model));
     if (unconfiguredTextNode) {
       throw new DomainError('TEXT_PROVIDER_CONFIG_NOT_FOUND', `节点“${unconfiguredTextNode.name}”尚未选择生文服务和模型`, HttpStatus.UNPROCESSABLE_ENTITY);

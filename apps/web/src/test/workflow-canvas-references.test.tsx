@@ -95,7 +95,7 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /文字生成/ }));
-    fireEvent.click(screen.getByRole('button', { name: /文生图/ }));
+    fireEvent.click(screen.getByRole('button', { name: /图片生成/ }));
     fireEvent.click(screen.getByRole('button', { name: /视频生成/ }));
 
     await waitFor(() => {

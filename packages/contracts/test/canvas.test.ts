@@ -232,7 +232,7 @@ describe('canvas contract', () => {
     expect(validateRunnableGraph(graph).errors).toEqual([]);
   });
 
-  it('preserves a model-specific prompt optimizer and explicit reference roles', () => {
+  it('migrates retired prompt optimizer nodes to text generation and preserves their inputs and edges', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [
         { id: 'image-1', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
@@ -254,9 +254,22 @@ describe('canvas contract', () => {
       viewport: { x: 0, y: 0, zoom: 1 },
     });
 
-    expect(graph.nodes[1]).toMatchObject({ type: 'optimize.prompt', config: { targetModel: 'minimax-h3', referenceRoles: { 'image-1': 'subject' } } });
+    expect(graph.nodes[1]).toMatchObject({ id: 'optimizer-1', type: 'generate.text', name: 'H3 提示词优化', config: { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '生成 15 秒篮球视频提示词' } });
+    expect(graph.nodes[1]!.config).not.toHaveProperty('targetModel');
     expect(graph.edges[0]).toMatchObject({ referenceRole: 'keyframe' });
     expect(validateRunnableGraph(graph).errors).toEqual([]);
+  });
+
+  it('normalizes old image generation labels while keeping manually named nodes', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'text-image', type: 'generate.image', name: '文生图', position: { x: 0, y: 0 }, config: { prompt: '画一只猫' } },
+        { id: 'image-image', type: 'generate.image', name: '图生图 副本', nameMode: 'auto', position: { x: 200, y: 0 }, config: { prompt: '换一个背景' } },
+        { id: 'custom', type: 'generate.image', name: '文生图', nameMode: 'manual', position: { x: 400, y: 0 }, config: { prompt: '用户命名' } },
+      ],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    expect(graph.nodes.map(node => node.name)).toEqual(['图片生成', '图片生成 副本', '文生图']);
   });
 
   it('preserves user-resized node dimensions', () => {

@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
-import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
+import { canvasNodeSchema, compileComfyUiWorkflowTemplate } from '@uvb/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import NodeInspector from '../components/NodeInspector';
+import { toWorkflowNode } from '../components/WorkflowCanvas';
 import type { WorkflowNode } from '../types';
 
 const node = {
@@ -415,20 +416,11 @@ describe('NodeInspector', () => {
     }) });
   });
 
-  it('configures MiniMax H3 reference images as subjects by default', () => {
-    const optimizerNode = {
-      ...node,
-      parentId: undefined,
-      data: {
-        ...node.data,
-        name: 'H3 提示词优化',
-        kind: 'PROMPT',
-        glyph: 'OPT',
-        nodeType: 'optimize.prompt',
-        config: { targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '生成 15 秒视频提示词', referenceRoles: {} },
-        output: { port: 'output', kind: 'text', file: 'H3 提示词优化.txt' },
-      },
-    } as unknown as WorkflowNode;
+  it('edits a retired prompt optimizer as ordinary text generation with its existing inputs', () => {
+    const migratedNode = toWorkflowNode(canvasNodeSchema.parse({
+      id: node.id, name: '提示词优化', type: 'optimize.prompt', position: node.position,
+      config: { targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash', prompt: '生成 15 秒视频提示词', referenceRoles: {} },
+    }), []);
     const imageNode = {
       ...node,
       id: 'image-node',
@@ -445,7 +437,7 @@ describe('NodeInspector', () => {
     } as unknown as WorkflowNode;
 
     render(<NodeInspector
-      node={optimizerNode}
+      node={migratedNode}
       upstream={[imageNode]}
       directUpstream={[imageNode]}
       referenceRoles={{ 'image-node': 'style' }}
@@ -462,10 +454,11 @@ describe('NodeInspector', () => {
       onRenameAsset={vi.fn(async () => undefined)}
     />);
 
-    expect(screen.getByRole('combobox', { name: '提示词规范' })).toHaveTextContent('MiniMax H3');
-    expect(screen.getByRole('combobox', { name: '人物定妆.png 引用用途' })).toHaveTextContent('风格');
+    expect(migratedNode.data).toMatchObject({ name: '文字生成', nodeType: 'generate.text', config: { prompt: '生成 15 秒视频提示词' } });
+    expect(screen.getByRole('combobox', { name: '生文服务' })).toHaveTextContent('DeepSeek');
+    expect(screen.queryByRole('combobox', { name: '提示词规范' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '人物定妆.png 引用用途' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '@人物定妆.png' })[0]).toHaveClass('node-reference-token', 'mention');
-    expect(screen.getByText('用途保存在引用源通向当前节点的连线上；图片默认作为人物 / 主体参考')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '运行此节点' }).at(-1)).toBeEnabled();
   });
 

@@ -25,7 +25,7 @@ describe('video integrations', () => {
     const integration = { submit: vi.fn(), wait: vi.fn().mockResolvedValue({ outputs: [{ saveTo: (file: string) => writeFile(file, 'generated-video') }] }) };
     const store = vi.fn().mockResolvedValue({ id: 'saved-video' });
     const prisma = { asset: { findMany: vi.fn().mockResolvedValue([]) }, nodeRun: { update: vi.fn() } };
-    const service = new RunExecutorService(prisma as never, {} as never, {} as never, { storeGeneratedFile: store } as never, { getOrThrow: () => 1024 } as never, {} as never, undefined, undefined, undefined, undefined, integration as never);
+    const service = new RunExecutorService(prisma as never, {} as never, {} as never, { storeGeneratedFile: store } as never, { getOrThrow: () => 1024 } as never, {} as never, undefined, undefined, undefined, integration as never);
     const internal = service as unknown as { generatedAssetBaseName: () => Promise<string>; persistArtifact: () => Promise<void>; executeNode: (...args: unknown[]) => Promise<Record<string,unknown>> };
     vi.spyOn(internal, 'generatedAssetBaseName').mockResolvedValue('视频'); vi.spyOn(internal, 'persistArtifact').mockResolvedValue(undefined);
     const state = { id: 'node-run', nodeId: 'video', providerTaskId: 'existing-paid-task', output: null };

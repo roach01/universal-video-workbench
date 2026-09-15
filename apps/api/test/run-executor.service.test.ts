@@ -28,7 +28,7 @@ describe('RunExecutorService diagnostics', () => {
     ], edges: [{ id: 'a', source: 'previous', target: 'frame' }, { id: 'b', source: 'frame', target: 'next' }], viewport: { x: 0, y: 0, zoom: 1 } });
     const media = { extractVideoFrame: vi.fn().mockResolvedValue({ asset: { id: 'tail-image' }, frame: { sourceAssetId: 'chosen', timeMs: 4960 } }) };
     const prisma = { nodeRun: { update: vi.fn() } };
-    const service = new RunExecutorService(transactional(prisma) as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never, undefined, undefined, undefined, media as never);
+    const service = new RunExecutorService(transactional(prisma) as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never, undefined, undefined, media as never);
     const execute = (upstream: unknown[], inputGraph = graph) => (service as unknown as { executeNode: (...args: unknown[]) => Promise<Record<string, unknown>> }).executeNode({ id: 'run', userId: 'user', projectId: 'project' }, graph.nodes[1], { id: 'nr', nodeId: 'frame' }, upstream, inputGraph, 'worker', async () => undefined);
     const output = await execute([{ nodeId: 'previous', output: { assetIds: ['older', 'chosen'] } }]);
     expect(media.extractVideoFrame).toHaveBeenCalledWith('user', 'project', 'chosen', { position: 'last', timeMs: 5000 });
@@ -480,7 +480,7 @@ describe('RunExecutorService diagnostics', () => {
     }));
   });
 
-  it('optimizes a MiniMax H3 prompt with explicit subject semantics and stores only the final prompt', async () => {
+  it('runs legacy prompt optimizer snapshots as ordinary text generation', async () => {
     const graph = {
       nodes: [
         { id: 'image-node', type: 'asset.reference', name: '人物定妆.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
@@ -520,46 +520,40 @@ describe('RunExecutorService diagnostics', () => {
       asset: { findMany: vi.fn().mockResolvedValue([{ id: 'asset-1', kind: 'IMAGE' }]) },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
-    const promptOptimizations = { optimize: vi.fn().mockResolvedValue({
-      text: '{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.',
-      providerText: '<Subject 1> dribbles while the camera tracks sideways.',
-      provider: 'deepseek',
-    }) };
+    const textProviders = { generate: vi.fn().mockResolvedValue(textResult('{{node:image-node}} 在篮球场运球，镜头横向跟随。')) };
     const service = new RunExecutorService(
       transactional(prisma) as never,
-      { generate: vi.fn() } as never,
+      textProviders as never,
       {} as never,
       {} as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
       {} as never,
-      promptOptimizations as never,
     );
 
     await service.execute('run-optimizer', 'worker-1');
 
-    expect(promptOptimizations.optimize).toHaveBeenCalledWith(expect.objectContaining({
-      textProviderConfigId: 'text-config-1',
-      textModelId: 'deepseek-v4-flash',
+    expect(textProviders.generate).toHaveBeenCalledWith(expect.objectContaining({
+      configId: 'text-config-1',
+      model: 'deepseek-v4-flash',
       prompt: '优化 15 秒视频，@人物定妆.png 和女孩一起打篮球',
-      references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', role: 'style' })]),
     }));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'optimizer-run' },
-      data: expect.objectContaining({ input: expect.objectContaining({ references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', role: 'style' })]) }) }),
+      data: expect.objectContaining({ input: expect.objectContaining({ references: expect.arrayContaining([expect.objectContaining({ nodeId: 'image-node', nodeType: 'asset.reference' })]) }) }),
     }));
     expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'optimizer-run' },
-      data: expect.objectContaining({ output: { kind: 'text', text: '{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.', providerText: '<Subject 1> dribbles while the camera tracks sideways.' } }),
+      data: expect.objectContaining({ output: { kind: 'text', text: '{{node:image-node}} 在篮球场运球，镜头横向跟随。' } }),
     }));
     expect(prisma.artifact.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ textContent: '{{node:image-node}} <Subject 1> dribbles while the camera tracks sideways.' }),
+      data: expect.objectContaining({ textContent: '{{node:image-node}} 在篮球场运球，镜头横向跟随。' }),
     }));
   });
 
-  it('renders upstream image mentions as node names instead of private asset JSON', async () => {
+  it.each(['asset.reference', 'generate.image'] as const)('passes the referenced image from %s to image generation', async (sourceType) => {
     const graph = {
       nodes: [
-        { id: 'asset-node', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, config: { assetIds: ['asset-1'] } },
+        { id: 'asset-node', type: sourceType, name: '人物参考', position: { x: 0, y: 0 }, config: sourceType === 'asset.reference' ? { assetIds: ['asset-1'] } : { prompt: '人物定妆照' } },
         {
           id: 'image-node', type: 'generate.image', name: '生图', position: { x: 200, y: 0 },
           config: {
@@ -577,7 +571,7 @@ describe('RunExecutorService diagnostics', () => {
           id: 'run-1', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
           canvasVersion: { graph },
           nodeRuns: [
-            { id: 'asset-run', nodeId: 'asset-node', nodeType: 'asset.reference', attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['asset-1'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'asset-run', nodeId: 'asset-node', nodeType: sourceType, attempt: 1, status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['asset-1'] }, providerTaskId: null, errorCategory: null, errorMessage: null },
             { id: 'image-run', nodeId: 'image-node', nodeType: 'generate.image', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
         }),
@@ -888,7 +882,6 @@ describe('RunExecutorService diagnostics', () => {
       assets as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
       {} as never,
-      undefined,
       autoDlConfig as never,
       autoDl as never,
     );
@@ -995,7 +988,7 @@ describe('RunExecutorService diagnostics', () => {
     const service = new RunExecutorService(
       transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 2 : 10_000 } as never,
-      {} as never, undefined, autoDlConfig as never, autoDl as never,
+      {} as never, autoDlConfig as never, autoDl as never,
     );
 
     await service.execute('run-ambiguous', 'worker-1');
@@ -1074,7 +1067,7 @@ describe('RunExecutorService diagnostics', () => {
     const service = new RunExecutorService(
       transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (k: string) => k === 'WORKER_NODE_CONCURRENCY' ? 6 : 5_000 } as never,
-      {} as never, undefined,
+      {} as never,
       autoDlConfig as never, autoDl as never,
     );
     await service.execute('run-failover', 'worker-1');
@@ -1151,7 +1144,7 @@ describe('RunExecutorService diagnostics', () => {
     const service = new RunExecutorService(
       transactional(prisma) as never, {} as never, {} as never, assets as never,
       { getOrThrow: (k: string) => k === 'WORKER_NODE_CONCURRENCY' ? 6 : 5_000 } as never,
-      {} as never, undefined,
+      {} as never,
       autoDlConfig as never, autoDl as never,
     );
     await service.execute('run-multi-draw', 'worker-1');
@@ -1378,7 +1371,7 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it('passes static media mentioned by a cached prompt node to the video workflow', () => {
-    const graph = {
+    const graph = canvasGraphSchema.parse({
       nodes: [
         { id: 'person-a', type: 'asset.reference', name: '白白.png', position: { x: 0, y: 0 }, config: { assetIds: ['asset-a'] } },
         { id: 'person-b', type: 'asset.reference', name: 'Nanka.png', position: { x: 0, y: 100 }, config: { assetIds: ['asset-b'] } },
@@ -1391,12 +1384,12 @@ describe('RunExecutorService diagnostics', () => {
         { id: 'optimizer-video', source: 'optimizer', target: 'video' },
       ],
       viewport: { x: 0, y: 0, zoom: 1 },
-    } as const;
+    });
 
     expect(resolveVideoInputAssetIds(
       'video',
       '{{node:person-b}} <Subject 2> 打篮球',
-      graph as never,
+      graph,
       [{ nodeId: 'optimizer', output: { kind: 'text', text: 'cached' } }],
     )).toEqual(['asset-a', 'asset-b']);
   });
