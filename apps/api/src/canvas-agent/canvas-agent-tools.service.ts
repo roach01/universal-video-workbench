@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   canvasApplyInputSchema, canvasContentFromNode, canvasNodeParameterSchema, editableNodeParameters,
-  editableNodeTypes, defaultCanvasNodeConfig, validateRunnableGraph,
+  editableNodeTypes, defaultCanvasNodeConfig, validateRunnableGraph, AUTO_DL_MODEL_CAPABILITIES, AUTO_DL_DEFAULT_MODEL,
 } from '@uvb/contracts';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
@@ -15,15 +15,19 @@ import { ImageProviderConfigsService } from '../image-provider-configs/image-pro
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CanvasService } from '../projects/canvas.service.js';
 import { TextProviderConfigsService } from '../text-provider-configs/text-provider-configs.service.js';
+import { MINIMAX_H3_SYSTEM_SKILL } from '../skills/system-skills.js';
+import { MusicLookupService, songSearchSchema, songLyricsSchema } from './music-lookup.service.js';
 
 const inspectSchema = z.object({ nodeIds: z.array(z.string().min(1)).max(500).optional() }).strict();
-const capabilitiesSchema = z.object({ nodeTypes: z.array(z.enum(editableNodeTypes)).optional() }).strict();
+const capabilitiesSchema = z.object({ nodeTypes: z.array(z.enum(editableNodeTypes)).optional(), guide: z.literal('minimax-h3').optional() }).strict();
 const assetSchema = z.object({ assetId: z.string().min(1) }).strict();
 const specs = [
   { name: 'canvas_inspect', description: '读取当前画布版本、所有节点摘要、选中节点及指定节点的详细正文和上游引用。首次修改前必须读取；冲突后重新读取。nodeIds 省略时详读用户选中的节点。', schema: inspectSchema },
-  { name: 'canvas_capabilities', description: '查询当前节点类型的可编辑 parameters、默认值以及可用生成服务/模型 ID。配置参数前先查询。缺少生成配置允许保留草稿。', schema: capabilitiesSchema },
+  { name: 'canvas_capabilities', description: '查询节点可编辑参数、默认值、可用生成服务和模型。写 MiniMax H3 视频提示词前传 guide="minimax-h3" 读取内置 h3-prompt-writing skill 和官方参考规则。缺少生成配置可保留草稿。', schema: capabilitiesSchema },
   { name: 'canvas_inspect_asset', description: '查看当前画布已引用或已生成的素材；返回现有描述、媒体信息，支持视觉时提供图片。不能触发生成。', schema: assetSchema },
   { name: 'canvas_apply', description: '按读取的 baseRevision 原子提交 operations。操作按数组顺序执行；node.create.ref 是本批临时别名，后续操作可以引用。正文用 content 的 text/reference 项；parameters 只能使用 capabilities 中的可编辑字段。node.update 省略字段保留原值，unsetParameters 明确清空可选参数。edge.connect 同时可更新 referenceRole。位置为画布绝对坐标。canvas.layout 默认只整理本批新节点，整理已有节点必须指定 nodeIds。成功返回真实 ID 映射与增量修改；后续调用使用真实 ID。问题待答或团队停止时不能修改。', schema: canvasApplyInputSchema },
+  { name: 'music_search', description: '根据歌名、歌手、专辑或关键词查询歌曲及歌词版本。已知歌名时用 title 和 artist/album 精确筛选，优先于 query；否则用 query 搜索。返回真实 recordId、时长与歌词可用性；核对录音版本后用 music_lyrics 读取。搜索的是歌曲元数据，不提供听音识曲。', schema: songSearchSchema },
+  { name: 'music_lyrics', description: '读取 music_search 返回的指定 recordId 的歌词和现有 LRC 时间标签。用于歌曲内容分析、MV 分段和镜头规划；无时间标签时不能编造卡点。', schema: songLyricsSchema },
 ];
 export function canvasAgentToolDefinitions(): DynamicToolSpec[] {
   return specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: z.toJSONSchema(spec.schema) as JsonValue }));
@@ -39,6 +43,7 @@ export class CanvasAgentToolsService {
     private readonly canvas: CanvasService, private readonly prisma: PrismaService,
     private readonly assets: AssetsService, private readonly defaults: GenerationDefaultsService,
     private readonly textProviders: TextProviderConfigsService, private readonly imageProviders: ImageProviderConfigsService,
+    private readonly music: MusicLookupService,
   ) {}
 
   async call(name: string, args: unknown, context: CanvasAgentToolContext): Promise<DynamicToolCallResponse> {
@@ -96,6 +101,9 @@ export class CanvasAgentToolsService {
         textProviders: text.map(config => ({ id: config.id, name: config.name, models: config.models })),
         imageProviders: image.filter(config => config.enabled).map(config => ({ id: config.id, name: config.name, models: config.models })),
         comfyUiConfigs: comfy, autoDlEnabled: autoDl?.enabled ?? false, skills,
+        video: { autoDlModels: AUTO_DL_MODEL_CAPABILITIES, preferred: autoDl?.enabled ? { provider: 'autodl', autoDlModel: AUTO_DL_DEFAULT_MODEL, resolution: '768p' } : null,
+          promptSkill: { name: MINIMAX_H3_SYSTEM_SKILL.name, version: MINIMAX_H3_SYSTEM_SKILL.version.version, guide: 'minimax-h3' } },
+        ...(input.guide ? { promptGuidance: MINIMAX_H3_SYSTEM_SKILL.version } : {}),
       };
     } else if (name === 'canvas_inspect_asset') {
       const input = assetSchema.parse(args);
@@ -117,7 +125,9 @@ export class CanvasAgentToolsService {
         const media = await this.assets.createProviderReference(context.userId, input.assetId);
         return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(item) }, { type: 'inputImage', imageUrl: media }] };
       }
-    } else throw new DomainError('CANVAS_TOOL_NOT_FOUND', '未知画布工具：' + name);
+    } else if (name === 'music_search') result = await this.music.search(songSearchSchema.parse(args));
+    else if (name === 'music_lyrics') result = await this.music.lyrics(songLyricsSchema.parse(args).recordId);
+    else throw new DomainError('CANVAS_TOOL_NOT_FOUND', '未知画布工具：' + name);
     return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(result) }] };
   }
 }

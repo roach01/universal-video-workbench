@@ -28,7 +28,7 @@ describe('Codex runtime launch', () => {
       '-c', 'agents.enabled=true',
       '-c', 'orchestrator.skills.enabled=false',
       '-c', 'orchestrator.mcp.enabled=false',
-      '-c', 'tools.update_plan.enabled=false',
+      '-c', 'tools.update_plan.enabled=true',
       '-c', 'tools.experimental_request_user_input.enabled=true',
       '--enable', 'default_mode_request_user_input',
     ]));

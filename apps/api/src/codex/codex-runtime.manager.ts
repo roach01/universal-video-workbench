@@ -103,7 +103,7 @@ export function createCodexAppServerLaunch(
       '-c', 'agents.enabled=true',
       '-c', 'orchestrator.skills.enabled=false',
       '-c', 'orchestrator.mcp.enabled=false',
-      '-c', 'tools.update_plan.enabled=false',
+      '-c', 'tools.update_plan.enabled=true',
       '--enable', 'default_mode_request_user_input',
       '--enable', 'multi_agent',
       // Respect each model's catalog version instead of forcing V2 onto V1 models.

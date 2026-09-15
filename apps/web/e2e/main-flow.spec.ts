@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { compileComfyUiWorkflowTemplate } from '@uvb/contracts';
+import { applyCanvasChanges, canvasGraphSchema, compileComfyUiWorkflowTemplate, type CanvasCommitInput } from '@uvb/contracts';
 
 const flowNode = (card: Locator) => card.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " react-flow__node ")][1]');
 const flowNodeId = (card: Locator) => flowNode(card).getAttribute('data-id');
@@ -116,6 +116,15 @@ test('registers, uses history routes, organizes assets and drags nodes and files
       const { graph: _graph, ...summary } = ensureCanvas(projectId);
       return route.fulfill({ json: [summary] });
     }
+    const operationsMatch = path.match(/^projects\/([^/]+)\/canvases\/([^/]+)\/operations$/);
+    if (operationsMatch && request.method() === 'POST') {
+      const current = ensureCanvas(operationsMatch[1]!);
+      const input = request.postDataJSON() as CanvasCommitInput;
+      const revision = current.revision + 1;
+      canvases.set(operationsMatch[1]!, { ...current, graph: applyCanvasChanges(canvasGraphSchema.parse(current.graph), input.changes), revision });
+      return route.fulfill({ json: { requestId: input.requestId, baseRevision: current.revision, revision, changes: input.changes, idMap: {}, diagnostics: [] } });
+    }
+    if (/^projects\/[^/]+\/canvases\/[^/]+\/changes$/.test(path)) return route.fulfill({ json: [] });
     const canvasMatch = path.match(/^projects\/([^/]+)\/canvases\/([^/]+)$/);
     if (canvasMatch && request.method() === 'GET') return route.fulfill({ json: ensureCanvas(canvasMatch[1]!) });
     if (canvasMatch && request.method() === 'PUT') {
@@ -403,7 +412,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return graph?.nodes?.find((node) => node.id === generateTextFlowNodeId)?.config?.content?.skillVersionIds ?? [];
   }).toEqual(['skill-version-1']);
 
-  const imageNode = page.locator('.palette-item').filter({ hasText: '图生图' });
+  const imageNode = page.locator('.palette-item').filter({ hasText: '图片生成' });
   await imageNode.dragTo(canvas, { targetPosition: { x: 600, y: 400 } });
   let imageFlowNodeId = '';
   await expect.poll(() => {
@@ -508,7 +517,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     return Math.abs(inspectorBox.y + inspectorBox.height - actionsBox.y - actionsBox.height);
   }).toBeLessThanOrEqual(1);
   await expect(inspector.getByText('启用节点', { exact: true })).toHaveCount(0);
-  await expect(imageCard.getByRole('button', { name: '图生图', exact: true })).toBeVisible();
+  await expect(imageCard.getByRole('button', { name: '图片生成', exact: true })).toBeVisible();
 
   await page.locator('.node-palette').getByRole('button', { name: /节点/ }).first().click();
   const videoNode = page.locator('.palette-item').filter({ hasText: '视频生成' });
@@ -586,11 +595,11 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
   await page.getByRole('option', { name: 'ComfyUI' }).click();
   await imageCard.dispatchEvent('click');
-  await expect(imageCard.getByRole('button', { name: '图生图', exact: true })).toBeVisible();
+  await expect(imageCard.getByRole('button', { name: '图片生成', exact: true })).toBeVisible();
 
   await inspector.getByRole('button', { name: '运行此节点' }).click();
   await expect.poll(() => ({ mode: runs[0]?.mode, targetNodeId: runs[0]?.targetNodeId })).toEqual({ mode: 'NODE', targetNodeId: imageFlowNodeId });
-  await expect(page.getByText('参考图片来自上游', { exact: true })).toBeVisible();
+  await expect(inspector.locator('.upstream-image-source')).toContainText('reference.png');
   await expect(page.getByRole('button', { name: /选择参考图片/ })).toHaveCount(0);
   const imageEditor = page.locator('.node-inspector .rich-editor-content');
   await imageEditor.click();

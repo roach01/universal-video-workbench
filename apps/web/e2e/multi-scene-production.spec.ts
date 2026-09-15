@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { CanvasDto, CanvasGraph, ProjectDto } from '@uvb/contracts';
+import { applyCanvasChanges, type CanvasCommitInput, type CanvasDto, type CanvasGraph, type ProjectDto } from '@uvb/contracts';
 
 const now = '2026-09-02T08:00:00.000Z';
 const emptyProjectContext = { visualStyle: '', cameraLanguage: '', audioBaseline: '', qualityRules: '', negativePrompt: '', characters: [] };
@@ -67,6 +67,15 @@ test('creates scenes, groups nodes and runs nodes without production variables',
       });
       return route.fulfill({ json: created });
     }
+    const operationsMatch = path.match(/^projects\/project-1\/canvases\/(canvas-[^/]+)\/operations$/);
+    if (operationsMatch && method === 'POST') {
+      const current = scenes.get(operationsMatch[1]!)!;
+      const input = request.postDataJSON() as CanvasCommitInput;
+      const revision = current.revision + 1;
+      updateScene({ ...current, graph: applyCanvasChanges(current.graph, input.changes), revision });
+      return route.fulfill({ json: { requestId: input.requestId, baseRevision: current.revision, revision, changes: input.changes, idMap: {}, diagnostics: [] } });
+    }
+    if (/^projects\/project-1\/canvases\/canvas-[^/]+\/changes$/.test(path)) return route.fulfill({ json: [] });
     const sceneMatch = path.match(/^projects\/project-1\/canvases\/(canvas-[^/]+)$/);
     if (sceneMatch && method === 'GET') return route.fulfill({ json: scenes.get(sceneMatch[1]!) });
     if (sceneMatch && method === 'PUT') {
@@ -143,7 +152,7 @@ test('creates scenes, groups nodes and runs nodes without production variables',
   await expect(page.getByRole('button', { name: 'MV 工作台' })).toHaveCount(0);
 
   const canvas = page.locator('.react-flow__pane');
-  const imagePaletteItem = page.locator('.palette-item').filter({ hasText: '图生图' });
+  const imagePaletteItem = page.locator('.palette-item').filter({ hasText: '图片生成' });
   await imagePaletteItem.dragTo(canvas, { targetPosition: { x: 200, y: 210 } });
   await imagePaletteItem.dragTo(canvas, { targetPosition: { x: 520, y: 210 } });
   await imagePaletteItem.dragTo(canvas, { targetPosition: { x: 840, y: 210 } });

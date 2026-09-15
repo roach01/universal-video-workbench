@@ -13,7 +13,7 @@ import { canvasAgentToolDefinitions } from '../dist/canvas-agent/canvas-agent-to
 import { canvasAgentDelegationInstructions } from '../dist/canvas-agent/canvas-agent-instructions.js';
 
 const dataDirectory = await mkdtemp(path.join(tmpdir(), 'uvb-codex-protocol-'));
-const requests = [], calls = [], children = [];
+const requests = [], calls = [], children = [], plans = [];
 const version = process.argv[2] ?? 'v1';
 let rootThreadId, questionReceived = false, answered = false, completed = false, failure;
 let sequence = 0, rootStep = 0, childStep = 0;
@@ -41,9 +41,11 @@ const server = createServer(async (request, response) => {
     assert.equal(request.url, '/responses'); assert.equal(request.headers.authorization, 'Bearer smoke-key');
     const body = JSON.parse(raw); requests.push(body);
     const names = toolNames(body.tools ?? []);
-    for (const name of ['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply']) assert(names.includes(name), 'Missing dynamic tool ' + name);
+    for (const { name } of canvasAgentToolDefinitions()) assert(names.includes(name), 'Missing dynamic tool ' + name);
     const ask = names.find(name => name.endsWith('request_user_input'));
     assert(ask, 'Native request_user_input not exposed: ' + names.join(', '));
+    const plan = names.find(name => name.endsWith('update_plan'));
+    assert(plan, 'Native update_plan not exposed: ' + names.join(', '));
     const spawnName = names.find(name => name.endsWith('spawn_agent'));
     const child = request.headers['thread-id'] !== rootThreadId;
     if (version === 'v2') assert(JSON.stringify(body.input).includes(canvasAgentDelegationInstructions), 'Native prompt lost the autonomous delegation policy');
@@ -51,19 +53,24 @@ const server = createServer(async (request, response) => {
     if (child) {
       assert(JSON.stringify(body.input).includes('CHILD_PROTOCOL_FIXTURE'), 'Native child request lost its assigned task');
       if (version === 'v1') assert(body.input.some(item => item.role === 'user' && JSON.stringify(item.content).includes('CHILD_PROTOCOL_FIXTURE')), 'Compatible child task must be a plain user message');
-      if (childStep++ === 0) respond(response, tool('canvas_apply', { baseRevision: 0, operations: [{ type: 'node.create', ref: 'child-text', nodeType: 'input.text', content: [{ type: 'text', text: '子智能体写入' }] }] }));
+      if (childStep === 0) { childStep++; respond(response, tool(plan, { plan: [{ step: '写入内容', status: 'in_progress' }] })); }
+      else if (childStep++ === 1) respond(response, tool('canvas_apply', { baseRevision: 0, operations: [{ type: 'node.create', ref: 'child-text', nodeType: 'input.text', content: [{ type: 'text', text: '子智能体写入' }] }] }));
       else respond(response, { id: 'msg_child', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '子智能体完成。' }] });
       return;
     }
-    if (rootStep === 0) { rootStep++; respond(response, tool('canvas_inspect', {})); }
-    else if (rootStep === 1) { rootStep++; respond(response, tool(ask, { questions: [{ id: 'direction', header: '方案颗粒度', question: '三个方案指什么？', options: [{ label: '三个风格', description: '保持主体，变化风格。' }, { label: '三个构图', description: '保持风格，变化构图。' }] }] })); }
-    else if (rootStep === 2) { assert(answered, 'Model continued without a real answer'); rootStep++; respond(response, tool('canvas_capabilities', { nodeTypes: ['generate.image'] })); }
-    else if (rootStep === 3) { rootStep++; respond(response, tool('canvas_inspect_asset', { assetId: 'fixture-image' })); }
-    else if (rootStep === 4) { rootStep++; respond(response, tool(spawnName, { message: 'CHILD_PROTOCOL_FIXTURE: 用画布工具创建一个文本节点，然后结束。', ...(version === 'v2' ? { task_name: 'protocol_child', fork_turns: 'all' } : { fork_context: true }) })); }
+    if (rootStep === 0) { rootStep++; respond(response, tool(plan, { plan: [{ step: '调研歌曲', status: 'in_progress' }] })); }
+    else if (rootStep === 1) { rootStep++; respond(response, tool('canvas_inspect', {})); }
+    else if (rootStep === 2) { rootStep++; respond(response, tool(ask, { questions: [{ id: 'direction', header: '方案颗粒度', question: '三个方案指什么？', options: [{ label: '三个风格', description: '保持主体，变化风格。' }, { label: '三个构图', description: '保持风格，变化构图。' }] }] })); }
+    else if (rootStep === 3) { assert(answered, 'Model continued without a real answer'); rootStep++; respond(response, tool('canvas_capabilities', { nodeTypes: ['generate.video'], guide: 'minimax-h3' })); }
+    else if (rootStep === 4) { rootStep++; respond(response, tool('music_search', { title: '测试歌曲', artist: '测试歌手' })); }
+    else if (rootStep === 5) { rootStep++; respond(response, tool('music_lyrics', { recordId: 42 })); }
+    else if (rootStep === 6) { rootStep++; respond(response, tool('canvas_inspect_asset', { assetId: 'fixture-image' })); }
+    else if (rootStep === 7) { rootStep++; respond(response, tool(spawnName, { message: 'CHILD_PROTOCOL_FIXTURE: 用画布工具创建一个文本节点，然后结束。', ...(version === 'v2' ? { task_name: 'protocol_child', fork_turns: 'all' } : { fork_context: true }) })); }
     else if (!childStep || !calls.some(call => call.tool === 'canvas_apply' && call.threadId !== rootThreadId)) {
       await sleep(100);
       respond(response, tool('canvas_inspect', {}));
-    } else respond(response, { id: 'msg_root', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '协议验收完成。' }] });
+    } else if (rootStep === 8) { rootStep++; respond(response, tool(plan, { plan: [{ step: '调研歌曲', status: 'completed' }] })); }
+    else respond(response, { id: 'msg_root', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '协议验收完成。' }] });
   } catch (error) { failure = error; response.writeHead(500, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: { message: error.message } })); }
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -81,6 +88,7 @@ const client = new CodexAppServerClient({ input: child.stdin, output: child.stdo
 try {
   await client.initialize();
   client.onNotification((method, params) => {
+    if (method === 'turn/plan/updated') plans.push(params);
     if (method === 'thread/started' && params.thread.parentThreadId && !children.some(thread => thread.id === params.thread.id)) children.push(params.thread);
     if (method === 'turn/completed' && params.threadId === rootThreadId) {
       if (params.turn.error) failure = new Error(params.turn.error.message);
@@ -108,7 +116,7 @@ try {
   const started = await client.request('thread/start', {
     model: 'deepseek-v4-pro', modelProvider: 'uvb_text', approvalPolicy: 'never', sandbox: 'read-only',
     config: { 'agents.default_subagent_model': 'deepseek-v4-pro', 'agents.default_subagent_reasoning_effort': 'high', 'features.multi_agent_v2.multi_agent_mode_hint_text': canvasAgentDelegationInstructions },
-    baseInstructions: 'Use native questions and collaboration plus the four supplied canvas tools.',
+    baseInstructions: 'Use native plans, questions and collaboration plus the supplied canvas and music tools.',
     ephemeral: false, historyMode: 'paginated', environments: [], runtimeWorkspaceRoots: [],
     dynamicTools: canvasAgentToolDefinitions(),
   });
@@ -121,11 +129,15 @@ try {
   assert(questionReceived && answered);
   assert(children.length > 0, 'No native child thread');
   assert(calls.some(call => call.tool === 'canvas_apply' && call.threadId !== rootThreadId));
+  assert(plans.some(plan => plan.threadId === rootThreadId && plan.plan.some(step => step.step === '调研歌曲' && step.status === 'inProgress')), 'Root plan stage was not exposed');
+  assert(plans.some(plan => plan.threadId !== rootThreadId && plan.plan.some(step => step.step === '写入内容' && step.status === 'inProgress')), 'Child plan stage was not exposed');
+  assert(plans.some(plan => plan.threadId === rootThreadId && plan.plan.every(step => step.status === 'completed')), 'Plan completion was not exposed');
+  assert(calls.some(call => call.tool === 'music_search') && calls.some(call => call.tool === 'music_lyrics'));
   for (const thread of children) {
     const read = await client.request('thread/read', { threadId: thread.id, includeTurns: false });
     assert.equal(read.thread.modelProvider, 'uvb_text'); assert.equal(read.thread.model, 'deepseek-v4-pro'); assert.equal(read.thread.reasoningEffort, 'high');
   }
-  console.log(JSON.stringify({ codex: '0.154.0', collaboration: version, dynamicTools: 4, officialQuestions: true, answeredContinuation: true, nativeChildren: children.length, childCanvasWrite: true, childReceivedTask: true }));
+  console.log(JSON.stringify({ codex: '0.154.0', collaboration: version, dynamicTools: canvasAgentToolDefinitions().length, officialPlans: true, officialQuestions: true, answeredContinuation: true, nativeChildren: children.length, childCanvasWrite: true, childReceivedTask: true }));
 } catch (error) {
   if (stderr.trim()) process.stderr.write(stderr + '\n');
   throw error;

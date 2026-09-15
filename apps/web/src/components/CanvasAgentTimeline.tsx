@@ -1,12 +1,14 @@
 import type { CanvasAgentEventDto, CanvasAgentSessionDto } from '@uvb/contracts';
 import { Check, ChevronRight, CircleAlert, LoaderCircle, Wrench } from 'lucide-react';
 import type { WorkflowNode } from '../types';
+import AgentMarkdown from './AgentMarkdown';
 
 export const agentStatusLabels: Record<string, string> = { IDLE: '就绪', RUNNING: '工作中', WAITING: '等待回答', STOPPED: '已停止', PAUSED: '待恢复', FAILED: '运行失败', INTERRUPTED: '已中断', DONE: '完成' };
-export const canvasToolLabels: Record<string, string> = { canvas_inspect: '查看画布', canvas_capabilities: '查询节点配置', canvas_inspect_asset: '查看素材', canvas_apply: '修改画布' };
+export const canvasToolLabels: Record<string, string> = { canvas_inspect: '查看画布', canvas_capabilities: '查询节点配置', canvas_inspect_asset: '查看素材', canvas_apply: '修改画布', music_search: '搜索歌曲', music_lyrics: '读取歌词' };
 const collaborationLabels: Record<string, string> = { spawnAgent: '创建子智能体', spawned: '创建子智能体', sendInput: '分配任务', followupTask: '分配任务', sendMessage: '发送消息', interacted: '协作消息', wait: '等待子智能体', resumeAgent: '继续子智能体', closeAgent: '结束子智能体', interruptAgent: '停止子智能体', completed: '子智能体完成', interrupted: '子智能体已停止', listAgents: '查看团队' };
 type Thread = CanvasAgentSessionDto['threads'][number];
 type Entry = { key: string; type: 'message' | 'tool' | 'collaboration'; role: string; text: string; data: Record<string, unknown>; complete?: boolean; time: string };
+type ActivityGroup = { key: string; type: 'activity'; name: string; stageId: string; entries: Entry[] };
 const pretty = (value: unknown): string => { if (typeof value === 'string') { try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; } } return JSON.stringify(value, null, 2) ?? ''; };
 
 export function agentTimelineEntries(events: CanvasAgentEventDto[]): Entry[] {
@@ -47,7 +49,21 @@ export function agentThreadActivity(thread: Thread, events: CanvasAgentEventDto[
   const latest = [...own].reverse().find(event => ['tool.started', 'tool.completed', 'message', 'thread.task'].includes(event.type));
   if (!latest) return thread.status === 'RUNNING' ? '正在接收任务' : '展开查看执行过程';
   if (latest.type.startsWith('tool.')) return (canvasToolLabels[String(latest.data.tool)] ?? '调用工具') + (latest.type === 'tool.started' ? '…' : latest.data.success ? ' · 完成' : ' · 失败');
-  return String(latest.data.text ?? '').slice(0, 100);
+  return String(latest.data.text ?? '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+export function agentActivityGroups(entries: Entry[]): Array<Entry | ActivityGroup> {
+  const output: Array<Entry | ActivityGroup> = [];
+  for (const entry of entries) {
+    if (entry.type === 'message') { output.push(entry); continue; }
+    const stage = entry.data.stage as { id: string; name: string } | undefined;
+    const fallback = entry.type === 'collaboration' ? '协作分工' : entry.data.tool === 'canvas_apply' ? '写入画布' : String(entry.data.tool).startsWith('music_') ? '查询歌曲' : '读取画布与素材';
+    const stageId = stage?.id ?? fallback;
+    const previous = output.at(-1);
+    if (previous?.type === 'activity' && previous.stageId === stageId) previous.entries.push(entry);
+    else output.push({ key: 'activity:' + entry.key, type: 'activity', name: stage?.name || fallback, stageId, entries: [entry] });
+  }
+  return output;
 }
 
 function ToolEntry({ entry, thread, nodes }: { entry: Entry; thread: Thread | undefined; nodes: WorkflowNode[] }) {
@@ -76,15 +92,26 @@ export default function CanvasAgentTimeline({ events, threads, threadId, nodes, 
   const root = threads.find(thread => !thread.parentThreadId);
   const target = threadId ?? root?.id;
   const visible = events.filter(event => event.threadId === target || (!threadId && !event.threadId));
-  const entries = agentTimelineEntries(visible);
+  const entries = agentActivityGroups(agentTimelineEntries(visible));
+  const thread = threads.find(thread => thread.id === target);
+  const renderCall = (entry: Entry) => entry.type === 'tool'
+    ? <ToolEntry key={entry.key} entry={entry} thread={thread} nodes={nodes} />
+    : <details key={entry.key} className="canvas-agent-tool collaboration"><summary>{entry.data.status === 'inProgress' ? <LoaderCircle className="spin" size={13} /> : <Wrench size={13} />}<span>{collaborationLabels[String(entry.data.tool ?? entry.data.kind)] ?? '协作调度'}</span><small>{entry.data.status === 'inProgress' ? '进行中' : entry.data.status === 'failed' ? '失败' : entry.data.status === 'interrupted' ? '已中断' : ''}</small><ChevronRight className="disclosure" size={13} /></summary><div className="canvas-agent-tool-detail">
+      {typeof entry.data.prompt === 'string' && <AgentMarkdown>{entry.data.prompt}</AgentMarkdown>}
+      {(entry.data.receiverThreadIds as string[] | undefined)?.map(id => <button type="button" className="canvas-agent-thread-link" key={id} onClick={() => onOpenThread(id)}>{threads.find(thread => thread.id === id)?.name ?? '协作智能体'}<ChevronRight size={13} /></button>)}
+    </div></details>;
   return <>
     {!entries.length && <p className="canvas-agent-empty">{threadId ? '正在等待该智能体的执行记录。' : '告诉我你想如何修改画布。输入 @ 可以选择节点；需求较宽泛时，我会先问清楚。'}</p>}
-    {entries.map(entry => entry.type === 'tool'
-      ? <ToolEntry key={entry.key} entry={entry} thread={threads.find(thread => thread.id === target)} nodes={nodes} />
-      : entry.type === 'collaboration' ? <details key={entry.key} className="canvas-agent-tool collaboration"><summary><Wrench size={13} /><span>{collaborationLabels[String(entry.data.tool ?? entry.data.kind)] ?? '协作调度'}</span><small>{entry.data.status === 'inProgress' ? '进行中' : ''}</small></summary><div className="canvas-agent-tool-detail">
-        {typeof entry.data.prompt === 'string' && <p className="canvas-agent-task">{entry.data.prompt}</p>}
-        {(entry.data.receiverThreadIds as string[] | undefined)?.map(id => <button type="button" className="canvas-agent-thread-link" key={id} onClick={() => onOpenThread(id)}>{threads.find(thread => thread.id === id)?.name ?? '协作智能体'}<ChevronRight size={13} /></button>)}
-      </div></details>
-      : <div key={entry.key} className={'canvas-agent-message ' + entry.role}><small>{entry.role === 'user' ? '你' : entry.role === 'thread.task' ? '分配的任务' : entry.role === 'plan' ? '工作计划' : entry.role === 'agent' ? threads.find(thread => thread.id === target)?.name ?? '智能体' : '运行提示'}</small><p>{entry.text}</p></div>)}
+    {entries.map(entry => {
+      if (entry.type !== 'activity') return <article key={entry.key} className={'canvas-agent-message ' + entry.role}><small title={entry.role === 'agent' ? thread?.name ?? '智能体' : undefined}>{entry.role === 'user' ? '你' : entry.role === 'thread.task' ? '分配的任务' : entry.role === 'plan' ? '工作计划' : entry.role === 'agent' ? thread?.name ?? '智能体' : '运行提示'}</small><AgentMarkdown>{entry.text}</AgentMarkdown></article>;
+      const failed = entry.entries.filter(item => item.type === 'tool' ? item.complete && item.data.success === false : item.data.status === 'failed').length;
+      const unfinished = entry.entries.some(item => item.type === 'tool' ? !item.complete : item.data.status === 'inProgress');
+      const running = unfinished && (!thread || ['RUNNING', 'WAITING'].includes(thread.status));
+      const interrupted = (unfinished && !running) || entry.entries.some(item => item.data.status === 'interrupted');
+      return <details key={entry.key} className={'canvas-agent-activity' + (failed ? ' has-failure' : '')}>
+        <summary><ChevronRight className="disclosure" size={14} /><span title={entry.name}>{entry.name}</span><small>{entry.entries.length} 项{failed ? ' · ' + failed + ' 项失败' : interrupted ? ' · 已中断' : ''}</small>{running ? <LoaderCircle className="spin" size={13} /> : failed || interrupted ? <CircleAlert size={13} /> : <Check size={13} />}</summary>
+        <div className="canvas-agent-activity-items">{entry.entries.map(renderCall)}</div>
+      </details>;
+    })}
   </>;
 }

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js';
 import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
+import { MusicLookupService } from '../src/canvas-agent/music-lookup.service.js';
+import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { canvasDatabase } from './helpers/canvas-database.js';
 import type { CanvasAgentBrain } from '@uvb/contracts';
 
@@ -68,7 +70,7 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const runtime = { retain: async () => () => {}, withClient: async (_user: string, work: (client: Harness) => unknown) => work(harness) };
     const codex = { getStatus: async () => ({ state: 'CONNECTED' }), models: async () => [{ id: 'test-model', supportedReasoningEfforts: [{ effort: 'high' }], inputModalities: ['text'] }] };
     const textProviders = { connection: () => ({ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'not-used' }) };
-    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never);
+    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never, new MusicLookupService());
     const makeService = () => {
       const service = new CanvasAgentService(db!.prisma, db!.service, runtime as never, codex as never, textProviders as never, tools);
       services.push(service); return service;
@@ -116,9 +118,9 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     await expect(agent.message(userId, sessionId, { text: '{{node:deleted}}', selectedNodeIds: [] })).rejects.toMatchObject({ code: 'CANVAS_REFERENCE_NOT_FOUND' });
     expect(harness.turns).toHaveLength(count);
   });
-  it.each(['codex', 'deepseek'] as const)('%s uses the same four dynamic tools and native answers, including child writes', async provider => {
+  it.each(['codex', 'deepseek'] as const)('%s uses the same canvas and music tools and native answers, including child writes', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
-    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply']);
+    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics']);
     expect(harness.starts[0]!.config['agents.default_subagent_model']).toBe('test-model');
     expect(harness.starts[0]!.config['features.multi_agent_v2.multi_agent_mode_hint_text']).toContain('允许自主分工');
     expect(await harness.call(root.id, 'canvas_capabilities', { nodeTypes: ['generate.image'] })).toMatchObject({ success: true });
@@ -152,6 +154,49 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     await agent.answer(userId, sessionId, pending[1]!.id, { answers: { direction: { answers: ['三个构图'] } } });
     await Promise.all([one, two]);
     expect((await agent.get(userId, sessionId)).status).toBe('RUNNING');
+  });
+  it('attaches the AI-named native plan step to each thread without leaking stages across threads or turns', async () => {
+    const { harness, root, agent, userId, sessionId } = await setup();
+    const rootTurn = harness.threads.get(root.id)!.turnId;
+    harness.emit('turn/plan/updated', { threadId: root.id, turnId: rootTurn, explanation: null, plan: [{ step: '调研歌曲', status: 'inProgress' }, { step: '写入内容', status: 'pending' }] });
+    await harness.call(root.id, 'canvas_inspect', {}, 'root-research');
+    const child = harness.spawn(root.id);
+    await harness.call(child.id, 'canvas_inspect', {}, 'child-no-plan');
+    harness.emit('turn/plan/updated', { threadId: child.id, turnId: child.turnId, explanation: null, plan: [{ step: '整理人物', status: 'inProgress' }] });
+    await harness.call(child.id, 'canvas_inspect', {}, 'child-research');
+    harness.emit('turn/plan/updated', { threadId: root.id, turnId: rootTurn, explanation: null, plan: [{ step: '调研歌曲', status: 'completed' }, { step: '写入内容', status: 'inProgress' }] });
+    harness.emit('item/started', { threadId: root.id, turnId: rootTurn, item: { id: 'send-child-task', type: 'collabAgentToolCall', tool: 'sendInput', receiverThreadIds: [child.id], prompt: '补充人物描述' } });
+    await harness.call(root.id, 'canvas_inspect', {}, 'root-write');
+    harness.emit('turn/plan/updated', { threadId: root.id, turnId: rootTurn, explanation: null, plan: [{ step: '调研歌曲', status: 'completed' }, { step: '写入内容', status: 'completed' }] });
+    await harness.call(root.id, 'canvas_inspect', {}, 'completed-plan');
+    await agent.stop(userId, sessionId);
+    await agent.message(userId, sessionId, { text: '再检查一下', selectedNodeIds: [] });
+    await harness.call(root.id, 'canvas_inspect', {}, 'next-turn');
+    const events = await agent.events(userId, sessionId);
+    const started = (id: string) => events.find(event => event.type === 'tool.started' && event.data.callId === id)!.data;
+    expect(started('root-research').stage).toEqual({ id: rootTurn + ':0', name: '调研歌曲' });
+    expect(started('root-write').stage).toEqual({ id: rootTurn + ':1', name: '写入内容' });
+    expect(started('child-research').stage).toEqual({ id: child.turnId + ':0', name: '整理人物' });
+    expect(started('child-no-plan')).not.toHaveProperty('stage');
+    expect(started('completed-plan')).not.toHaveProperty('stage');
+    expect(started('next-turn')).not.toHaveProperty('stage');
+    expect(events.find(event => event.type === 'collaboration' && event.data.itemId === 'send-child-task')?.data.stage).toEqual({ id: rootTurn + ':1', name: '写入内容' });
+  });
+  it('loads the existing MiniMax skill only on request and advertises the enabled AutoDL 768p preference', async () => {
+    const { harness, root, prisma, userId } = await setup();
+    await prisma.autoDlConfig.create({ data: { userId, apiTokenCiphertext: 'unused', apiTokenIv: 'unused', apiTokenAuthTag: 'unused', apiTokenHint: 'test' } });
+    const decoded = async (args: unknown) => {
+      const result = await harness.call(root.id, 'canvas_capabilities', args) as { contentItems: Array<{ text: string }> };
+      return JSON.parse(result.contentItems[0]!.text);
+    };
+    const summary = await decoded({ nodeTypes: ['generate.video'] });
+    expect(summary).not.toHaveProperty('promptGuidance');
+    expect(summary.video.preferred).toEqual({ provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', resolution: '768p' });
+    expect(summary.video.promptSkill.name).toBe('h3-prompt-writing');
+    const guidance = await decoded({ nodeTypes: ['generate.video'], guide: 'minimax-h3' });
+    expect(guidance.promptGuidance).toEqual(MINIMAX_H3_SYSTEM_SKILL.version);
+    await prisma.autoDlConfig.update({ where: { userId }, data: { enabled: false } });
+    expect((await decoded({ nodeTypes: ['generate.video'] })).video.preferred).toBeNull();
   });
   it('records native child assignments and collaboration prompts for the child detail view', async () => {
     const { harness, root, agent, userId, sessionId } = await setup();

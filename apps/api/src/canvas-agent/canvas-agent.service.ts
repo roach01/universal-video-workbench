@@ -14,6 +14,7 @@ import type { ThreadStartResponse } from '../codex/generated/v2/ThreadStartRespo
 import type { ThreadReadResponse } from '../codex/generated/v2/ThreadReadResponse.js';
 import type { ThreadResumeResponse } from '../codex/generated/v2/ThreadResumeResponse.js';
 import type { TurnStartResponse } from '../codex/generated/v2/TurnStartResponse.js';
+import type { TurnPlanUpdatedNotification } from '../codex/generated/v2/TurnPlanUpdatedNotification.js';
 import type { ToolRequestUserInputParams } from '../codex/generated/v2/ToolRequestUserInputParams.js';
 import type { ToolRequestUserInputResponse } from '../codex/generated/v2/ToolRequestUserInputResponse.js';
 import type { DynamicToolCallParams } from '../codex/generated/v2/DynamicToolCallParams.js';
@@ -349,6 +350,15 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async activeStage(sessionId: string, threadId: string, turnId: unknown) {
+    if (typeof turnId !== 'string') return undefined;
+    const latest = await this.prisma.canvasAgentEvent.findFirst({ where: { sessionId, threadId, type: 'plan.updated' }, orderBy: { id: 'desc' } });
+    const plan = latest?.data as unknown as TurnPlanUpdatedNotification | undefined;
+    if (!plan || plan.turnId !== turnId) return undefined;
+    const index = plan.plan.findIndex(step => step.status === 'inProgress');
+    return index < 0 ? undefined : { id: turnId + ':' + index, name: plan.plan[index]!.step };
+  }
+
   private async callTool(client: CodexAppServerClient, params: DynamicToolCallParams) {
     const live = await this.binding(client, params.threadId);
     const thread = await this.prisma.canvasAgentThread.findUnique({ where: { id: params.threadId } });
@@ -357,7 +367,8 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
       return { success: false, contentItems: [{ type: 'inputText', text: '此调用来自已停止的任务，请等待用户继续。' }] };
     }
     const startedAt = Date.now();
-    await this.event(live.sessionId, params.threadId, 'tool.started', { tool: params.tool, callId: params.callId, arguments: params.arguments });
+    const stage = await this.activeStage(live.sessionId, params.threadId, params.turnId);
+    await this.event(live.sessionId, params.threadId, 'tool.started', { tool: params.tool, callId: params.callId, arguments: params.arguments, ...(stage ? { stage } : {}) });
     try {
       const result = await this.tools.call(params.tool, params.arguments, { ...live, threadId: params.threadId, callId: params.callId });
       const content = result.contentItems.find(item => item.type === 'inputText');
@@ -416,7 +427,10 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     if (!threadId) return;
     const mapped = this.threads.get(threadId), live = mapped ? this.live.get(mapped.sessionId) : undefined;
     if (!live || live.client !== client || mapped!.epoch !== live.epoch) return;
-    if (method === 'turn/started') {
+    if (method === 'turn/plan/updated') {
+      const plan = value as TurnPlanUpdatedNotification;
+      await this.event(live.sessionId, threadId, 'plan.updated', { turnId: plan.turnId, explanation: plan.explanation, plan: plan.plan });
+    } else if (method === 'turn/started') {
       const turn = object(params.turn);
       await this.prisma.canvasAgentThread.update({ where: { id: threadId }, data: { turnId: String(turn.id), status: 'RUNNING' } });
       await this.event(live.sessionId, threadId, 'thread.status', { status: 'RUNNING' });
@@ -439,7 +453,8 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
         if (item.kind === 'interrupted' || item.kind === 'completed') {
           await this.prisma.canvasAgentThread.updateMany({ where: { id: item.agentThreadId, status: 'RUNNING' }, data: { status: item.kind === 'completed' ? 'DONE' : 'INTERRUPTED' } });
         }
-        await this.event(live.sessionId, threadId, 'collaboration', { itemId: item.id, kind: item.kind, receiverThreadIds: [item.agentThreadId] });
+        const stage = await this.activeStage(live.sessionId, threadId, params.turnId);
+        await this.event(live.sessionId, threadId, 'collaboration', { itemId: item.id, kind: item.kind, receiverThreadIds: [item.agentThreadId], ...(stage ? { stage } : {}) });
       }
       if (item.type === 'collabAgentToolCall') {
         const receiverIds = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter((id): id is string => typeof id === 'string') : [];
@@ -449,7 +464,8 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
           for (const id of receiverIds) await this.interruptThread(client, id);
           await this.event(live.sessionId, threadId, 'error', { message: '子智能体必须使用当前会话的模型，请继承模型后重新分配工作。' });
         }
-        await this.event(live.sessionId, threadId, 'collaboration', { itemId: item.id, tool: item.tool, status: item.status, prompt: item.prompt, receiverThreadIds: receiverIds, agentsStates: item.agentsStates });
+        const stage = await this.activeStage(live.sessionId, threadId, params.turnId);
+        await this.event(live.sessionId, threadId, 'collaboration', { itemId: item.id, tool: item.tool, status: item.status, prompt: item.prompt, receiverThreadIds: receiverIds, agentsStates: item.agentsStates, ...(stage ? { stage } : {}) });
       }
     } else if (method === 'turn/completed') {
       const turn = object(params.turn), status = turn.status === 'failed' ? 'FAILED' : turn.status === 'interrupted' ? 'INTERRUPTED' : 'DONE';

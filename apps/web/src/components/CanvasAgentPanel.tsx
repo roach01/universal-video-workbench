@@ -1,12 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import type { CanvasAgentEventDto, CanvasAgentQuestion, CanvasAgentSessionDto, CanvasAgentSettings, CodexProviderStatus, RichTextContent } from '@uvb/contracts';
-import { ArrowLeft, ChevronRight, LoaderCircle, Plus, Send, Square } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, History, LoaderCircle, Plus, Send, Square, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiFetch, apiJson } from '../lib/api';
 import type { WorkflowNode } from '../types';
 import RichTextEditor from './RichTextEditor';
 import CanvasAgentTimeline, { agentStatusLabels, agentThreadActivity } from './CanvasAgentTimeline';
+import AgentMarkdown from './AgentMarkdown';
+import AppSelect from './ui/AppSelect';
 
 interface Props {
   projectId: string; canvasId: string; open: boolean; nodes: WorkflowNode[];
@@ -110,11 +112,11 @@ export default function CanvasAgentPanel({ projectId, canvasId, open, nodes, sel
     <div className="canvas-agent-configuration"><small>{brain ? (brain.provider === 'codex' ? 'Codex' : 'DeepSeek') + ' · ' + brain.modelId + ' · ' + brain.reasoningEffort : settings.isLoading ? '正在读取配置…' : '尚未配置智能体'}</small><Link to="/settings#canvas-agent-settings">设置</Link></div>
     {(settings.error || codex.error) && <p className="canvas-agent-error" role="alert">{settings.error?.message ?? codex.error?.message}<button type="button" onClick={() => { void settings.refetch(); void codex.refetch(); }}>重试</button></p>}
     {brain?.provider === 'codex' && !authenticated && <p className="canvas-agent-config-notice">{codex.isLoading ? '正在检查 Codex 登录状态…' : codex.data?.issue ?? 'Codex 尚未登录，请到设置页完成设备码登录。'} <Link to="/settings#canvas-agent-settings">前往设置</Link></p>}
-    {!!sessions.data?.length && <select className="canvas-agent-history" aria-label="历史会话" value={sessionId ?? ''} onChange={event => { setSessionId(event.target.value || null); setSession(null); setThreadId(null); }}><option value="">新会话</option>{sessions.data.map(item => <option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString()} · {item.brain.modelId}</option>)}</select>}
-    {!!children.length && <details className="canvas-agent-team" open><summary>协作智能体 · {children.length}</summary>{children.map(thread => <button type="button" key={thread.id} aria-pressed={threadId === thread.id} onClick={() => openThread(thread.id)}><span><strong>{thread.name || '协作智能体'}</strong><small>{agentThreadActivity(thread, events)}</small></span><small>{agentStatusLabels[thread.status] ?? thread.status}</small><ChevronRight size={13} /></button>)}</details>}
+    {!!sessions.data?.length && <details className="canvas-agent-history"><summary><History size={13} />历史会话<ChevronDown size={13} /></summary><AppSelect ariaLabel="历史会话" value={sessionId ?? 'new'} options={[{ value: 'new', label: '新会话' }, ...sessions.data.map(item => ({ value: item.id, label: new Date(item.createdAt).toLocaleString() + ' · ' + item.brain.modelId }))]} onValueChange={value => { setSessionId(value === 'new' ? null : value); setSession(null); setThreadId(null); }} /></details>}
+    {!!children.length && <details className="canvas-agent-team" open><summary><Users size={13} /><span>协作智能体</span><small>{children.length}</small><ChevronDown size={13} /></summary><div className="canvas-agent-team-list">{children.map(thread => <button type="button" key={thread.id} aria-pressed={threadId === thread.id} onClick={() => openThread(thread.id)}><span><strong title={thread.name ?? '协作智能体'}>{thread.name || '协作智能体'}</strong><small>{agentThreadActivity(thread, events)}</small></span><small className="canvas-agent-thread-status">{agentStatusLabels[thread.status] ?? thread.status}</small><ChevronRight size={13} /></button>)}</div></details>}
     {threadId && <header className="canvas-agent-thread-header"><button type="button" className="icon-button quiet" aria-label="返回主对话" onClick={() => openThread(null)}><ArrowLeft size={15} /></button><strong>{selectedThread?.name ?? '协作智能体'}</strong><small>{agentStatusLabels[selectedThread?.status ?? ''] ?? ''}</small></header>}
     <div className="canvas-agent-conversation" ref={scrollRef} onScroll={() => { const element = scrollRef.current; if (element) following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60; }}>
-      {typeof task === 'string' && !events.some(event => event.threadId === threadId && event.type === 'thread.task') && <details className="canvas-agent-tool"><summary>分配的任务</summary><p className="canvas-agent-task">{task}</p></details>}
+      {typeof task === 'string' && !events.some(event => event.threadId === threadId && event.type === 'thread.task') && <details className="canvas-agent-tool"><summary>分配的任务</summary><AgentMarkdown>{task}</AgentMarkdown></details>}
       <CanvasAgentTimeline events={events} threads={threads} threadId={threadId} nodes={nodes} onOpenThread={openThread} />
       {session?.questions.map(question => <AgentQuestionCard key={question.id} question={question} busy={busy} onAnswer={answers => run(async () => {
         const updated = await apiJson<CanvasAgentSessionDto>('canvas-agent/sessions/' + session.id + '/answers/' + question.id, { method: 'post', json: { answers } }); setSession(updated);

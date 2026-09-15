@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { canvasGraphSchema, type CanvasAgentEventDto } from '@uvb/contracts';
 
-async function mockApp(page: Page, options: { disconnected?: boolean; modelFailure?: boolean; events?: CanvasAgentEventDto[] } = {}) {
+async function mockApp(page: Page, options: { disconnected?: boolean; modelFailure?: boolean; events?: CanvasAgentEventDto[]; childName?: string } = {}) {
   const now = new Date().toISOString();
   const brain = { provider: 'codex', modelId: 'test-model', reasoningEffort: 'high' };
   let settings = { brain }, modelCalls = 0;
@@ -11,7 +11,7 @@ async function mockApp(page: Page, options: { disconnected?: boolean; modelFailu
     graph: canvasGraphSchema.parse({ nodes: [{ id: 'source', name: '风格参考', type: 'input.text', position: { x: 80, y: 100 }, config: { text: '低饱和，柔和光线' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }) };
   const session = { id: 'session', projectId: 'project', canvasId: 'canvas', brain, status: 'IDLE', createdAt: now, updatedAt: now, questions: [], threads: [
     { id: 'root', parentThreadId: null, name: '主智能体', status: 'DONE' },
-    ...(options.events ? [{ id: 'child', parentThreadId: 'root', name: '方案设计', status: 'DONE' }] : []),
+    ...(options.events ? [{ id: 'child', parentThreadId: 'root', name: options.childName ?? '方案设计', status: 'DONE' }] : []),
   ] };
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(hasSession => {
@@ -79,6 +79,63 @@ test('shows a failed model request and recovers on explicit retry', async ({ pag
   expect(app.modelCalls()).toBe(previousCalls + 1);
 });
 
+test('aligns the Agent settings card with its heading and other configuration sections', async ({ page }) => {
+  await mockApp(page);
+  await page.goto('/settings');
+  const card = page.locator('#canvas-agent-settings .comfy-config-card');
+  for (const width of [1664, 1280]) {
+    await page.setViewportSize({ width, height: 960 });
+    await expect(card).toBeVisible();
+    const cardBox = (await card.boundingBox())!;
+    const headingBox = (await page.locator('#canvas-agent-settings .settings-section-heading').boundingBox())!;
+    const defaultsBox = (await page.locator('.generation-defaults-panel > header').boundingBox())!;
+    expect(Math.abs(cardBox.x - headingBox.x)).toBeLessThan(1);
+    expect(Math.abs(cardBox.width - headingBox.width)).toBeLessThan(1);
+    expect(Math.abs(cardBox.x - defaultsBox.x)).toBeLessThan(1);
+    expect(Math.abs(cardBox.width - defaultsBox.width)).toBeLessThan(1);
+    if (width === 1664) await page.screenshot({ path: '../../artifacts/agent-settings-alignment.png' });
+  }
+});
+
+test('renders Markdown and compact AI-named phases without overflowing the sidebar', async ({ page }) => {
+  const event = (id: number, type: string, data: Record<string, unknown>, threadId = 'root'): CanvasAgentEventDto => ({ id, type, threadId, data, createdAt: '2026-09-15T12:00:00Z' });
+  const longName = 'storyboard_first_half_' + '人物出场与情绪变化'.repeat(12);
+  const calls = Array.from({ length: 6 }, (_, index) => [
+    event(2 + index * 2, 'tool.started', { callId: 'read-' + index, tool: index ? 'canvas_inspect_asset' : 'music_search', stage: { id: 'root:0', name: '调研歌曲与参考' }, arguments: { query: '测试歌曲' } }),
+    event(3 + index * 2, 'tool.completed', { callId: 'read-' + index, success: true, durationMs: 125 }),
+  ]).flat();
+  await mockApp(page, { childName: longName, events: [
+    event(1, 'user.message', { text: '根据这首歌和参考人物，整理故事与分镜。' }), ...calls,
+    event(14, 'tool.started', { callId: 'write', tool: 'canvas_apply', stage: { id: 'root:1', name: '写入内容' } }),
+    event(15, 'tool.completed', { callId: 'write', success: true, durationMs: 210 }),
+    event(16, 'message', { itemId: 'reply', text: '## 故事与分镜已整理\n\n沿用参考人物和 **16:9 写实画风**，完成三个段落。\n\n- 相遇：建立人物关系\n- 等待：情绪逐渐积累\n- 释怀：以远景结束\n\n| 视频配置 | 选择 |\n| --- | --- |\n| 服务 | AutoDL · MiniMax H3 |\n| 分辨率 | 768p |\n\n[歌曲来源](https://lrclib.net/docs)' }),
+    event(17, 'thread.task', { itemId: 'task', text: '## 任务\n\n根据参考设计前三个段落，保持人物一致。' }, 'child'),
+    event(18, 'message', { itemId: 'child-reply', text: '## 前半段分镜\n\n' + '连续长词_without_spaces_'.repeat(20) + '\n\n```json\n{"prompt":"' + 'long_value_'.repeat(40) + '"}\n```\n\n| 段落 | 描述 |\n| --- | --- |\n| 1 | ' + '画面描述'.repeat(30) + ' |' }, 'child'),
+  ] });
+  await page.goto('/projects/project/canvases/canvas');
+  await page.getByRole('tab', { name: '智能体', exact: true }).click();
+  const pane = page.getByRole('tabpanel', { name: '智能体', exact: true });
+  const conversation = pane.locator('.canvas-agent-conversation');
+  await expect(pane.getByRole('heading', { name: '故事与分镜已整理' })).toBeVisible();
+  await expect(pane.locator('.agent-markdown strong')).toHaveText('16:9 写实画风');
+  await expect(pane.getByRole('table')).toHaveCount(1);
+  const phase = pane.locator('.canvas-agent-activity').filter({ has: page.locator(':scope > summary', { hasText: '调研歌曲与参考' }) });
+  await expect(phase).not.toHaveAttribute('open');
+  await expect(phase.locator(':scope > summary')).toContainText('6 项');
+  await conversation.evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: '../../artifacts/agent-redesign-conversation.png' });
+  await phase.locator(':scope > summary').click();
+  await expect(phase.locator('.canvas-agent-tool > summary')).toHaveCount(6);
+  await phase.locator(':scope > summary').click();
+  const noOverflow = () => pane.locator('.canvas-agent-panel, .canvas-agent-conversation, .canvas-agent-team').evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth + 1));
+  expect(await noOverflow()).toBe(true);
+  await pane.locator('.canvas-agent-team button').click();
+  await expect(pane.getByRole('heading', { name: '前半段分镜' })).toBeVisible();
+  expect(await noOverflow()).toBe(true);
+  await conversation.evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: '../../artifacts/agent-redesign-long-content.png' });
+});
+
 test('switches to the node inspector on repeated node clicks and retains a Tiptap mention draft', async ({ page }) => {
   const app = await mockApp(page);
   const errors: string[] = [];
@@ -114,11 +171,11 @@ test('expands tool arguments/results and opens a child conversation with its tas
   const event = (id: number, type: string, threadId: string, data: Record<string, unknown>): CanvasAgentEventDto => ({ id, type, threadId, data, createdAt: '2026-09-15T12:00:00Z' });
   await mockApp(page, { events: [
     event(1, 'user.message', 'root', { text: '参考 {{node:source}}', references: [{ nodeId: 'source', name: '风格参考' }] }),
-    event(2, 'tool.started', 'root', { callId: 'read', tool: 'canvas_inspect', arguments: { nodeIds: ['source'] } }),
+    event(2, 'tool.started', 'root', { callId: 'read', tool: 'canvas_inspect', arguments: { nodeIds: ['source'] }, stage: { id: 'root:0', name: '调研' } }),
     event(3, 'tool.completed', 'root', { callId: 'read', tool: 'canvas_inspect', success: true, durationMs: 125, output: [{ type: 'text', text: '{"reference":"低饱和，柔和光线"}' }] }),
     event(4, 'collaboration', 'root', { itemId: 'delegate', tool: 'spawnAgent', status: 'completed', receiverThreadIds: ['child'], prompt: '请设计三个构图方案' }),
     event(5, 'thread.task', 'child', { itemId: 'task', text: '请设计三个构图方案' }),
-    event(6, 'tool.started', 'child', { callId: 'write', tool: 'canvas_apply', arguments: { baseRevision: 0, operations: [{ type: 'node.create', name: '方案一' }] } }),
+    event(6, 'tool.started', 'child', { callId: 'write', tool: 'canvas_apply', arguments: { baseRevision: 0, operations: [{ type: 'node.create', name: '方案一' }] }, stage: { id: 'child:0', name: '写入内容' } }),
     event(7, 'tool.completed', 'child', { callId: 'write', tool: 'canvas_apply', success: true, durationMs: 210, output: [{ type: 'text', text: '{"revision":1}' }] }),
     event(8, 'message.delta', 'child', { itemId: 'reply', text: '三个方案' }),
     event(9, 'message', 'child', { itemId: 'reply', text: '三个方案已完成。' }),
@@ -129,6 +186,8 @@ test('expands tool arguments/results and opens a child conversation with its tas
   await expect(pane).toContainText('参考 @风格参考');
   const tool = pane.locator('.canvas-agent-tool').filter({ has: page.locator('summary', { hasText: '查看画布' }) });
   await expect(tool).toHaveCount(1);
+  await expect(tool).not.toBeVisible();
+  await pane.locator('.canvas-agent-activity > summary').filter({ hasText: '调研' }).click();
   await tool.locator('summary').first().click();
   await tool.getByText('调用参数', { exact: true }).click();
   await expect(tool.locator('pre').filter({ hasText: 'nodeIds' })).toContainText('source');
@@ -138,6 +197,7 @@ test('expands tool arguments/results and opens a child conversation with its tas
   await expect(pane.locator('.canvas-agent-thread-header')).toContainText('方案设计');
   await expect(pane).toContainText('请设计三个构图方案');
   await expect(pane.locator('.canvas-agent-message.agent')).toHaveText('方案设计三个方案已完成。');
+  await pane.locator('.canvas-agent-activity > summary').filter({ hasText: '写入内容' }).click();
   await pane.locator('.canvas-agent-tool > summary').filter({ hasText: '修改画布' }).click();
   await pane.getByText('调用参数', { exact: true }).click();
   await expect(pane.locator('pre').filter({ hasText: 'node.create' })).toContainText('方案一');

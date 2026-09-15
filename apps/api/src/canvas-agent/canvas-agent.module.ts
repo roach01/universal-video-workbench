@@ -10,9 +10,10 @@ import { TextProviderConfigsModule } from '../text-provider-configs/text-provide
 import { CanvasAgentController } from './canvas-agent.controller.js';
 import { CanvasAgentService } from './canvas-agent.service.js';
 import { CanvasAgentToolsService } from './canvas-agent-tools.service.js';
+import { MusicLookupService } from './music-lookup.service.js';
 
 @Module({
   imports: [AuthModule, AgentProvidersModule, AssetsModule, GenerationDefaultsModule, ImageProviderConfigsModule, ProvidersModule, ProjectsModule, TextProviderConfigsModule],
-  controllers: [CanvasAgentController], providers: [CanvasAgentService, CanvasAgentToolsService],
+  controllers: [CanvasAgentController], providers: [CanvasAgentService, CanvasAgentToolsService, MusicLookupService],
 })
 export class CanvasAgentModule {}
