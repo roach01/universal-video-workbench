@@ -1,6 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { libtvDetail, libtvSettings, validateLibTvInputs, wanArguments, parseOutput } from './adapters.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { libtvDetail, libtvSettings, validateLibTvInputs, wanArguments, wanCommand, parseOutput } from './adapters.mjs';
+
+for (const location of ['node', 'path', 'appdata', 'override']) {
+  test(`Wan finds the ${location} installation without a command shell`, t => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'uvb-wan-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const prefix = path.join(directory, 'npm prefix');
+    const entry = path.join(prefix, 'node_modules/@wan-ai/cli/dist/index.js');
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(entry, '');
+    const execPath = path.join(location === 'node' ? prefix : directory, 'node.exe');
+    const env = location === 'path' ? { Path: prefix }
+      : location === 'appdata' ? { APPDATA: directory }
+        : location === 'override' ? { WAN_CLI_ENTRY: entry } : {};
+    const expectedEntry = location === 'appdata' ? path.join(directory, 'npm/node_modules/@wan-ai/cli/dist/index.js') : entry;
+    if (location === 'appdata') {
+      mkdirSync(path.dirname(expectedEntry), { recursive: true });
+      writeFileSync(expectedEntry, '');
+    }
+    assert.deepEqual(wanCommand({ env, execPath, platform: 'win32' }), { command: execPath, prefix: [expectedEntry] });
+  });
+}
+
+test('Wan reports missing installations and invalid overrides clearly', () => {
+  const execPath = path.join(os.tmpdir(), 'uvb-missing-wan', 'node.exe');
+  assert.throws(() => wanCommand({ env: {}, execPath, platform: 'win32' }), /未找到 Wan CLI/);
+  assert.throws(() => wanCommand({ env: { WAN_CLI_ENTRY: `${execPath}.missing` }, execPath, platform: 'win32' }), /WAN_CLI_ENTRY/);
+  assert.deepEqual(wanCommand({ env: {}, execPath, platform: 'linux' }), { command: 'wan', prefix: [] });
+});
 
 test('Wan binds mixed references by media kind without shell interpretation', () => {
   const media = [{ nodeId: 'clip', kind: 'video', duration: 8, filePath: 'C:/clip.mp4' }, { nodeId: 'cat', kind: 'image', filePath: 'C:/cat.png' }];

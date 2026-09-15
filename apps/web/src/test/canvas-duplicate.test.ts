@@ -24,11 +24,13 @@ describe('duplicateConnectedEdges', () => {
     const node = contentNode('source');
     node.data.stableKey = 'production:node:original';
     node.data.productionSource = { planId: 'plan', planHash: 'a'.repeat(64), compilerVersion: 'v8', artifactRefs: [] };
-    node.data.selectedOutputAssetId = 'paid-result';
+    node.data.resultSnapshot = { output: { assetIds: ['paid-result'] }, artifacts: [], capturedAt: '2026-09-15T00:00:00.000Z' };
+    node.data.coverAssetId = 'paid-result';
     const edge = { id: 'original-edge', stableKey: 'production:edge:original', source: 'source', target: 'other', data: { referenceRole: 'subject' } };
     const clipboard = copyCanvasSelection([node], [edge], ['source']);
     const pasted = pasteCanvasSelection(clipboard, () => 'copy', 20);
-    expect(pasted.nodes[0]!.data).toHaveProperty('selectedOutputAssetId', 'paid-result');
+    expect(pasted.nodes[0]!.data).toHaveProperty('resultSnapshot', node.data.resultSnapshot);
+    expect(pasted.nodes[0]!.data).toHaveProperty('coverAssetId', 'paid-result');
     expect(pasted.nodes[0]!.data).not.toHaveProperty('stableKey');
     expect(pasted.nodes[0]!.data).not.toHaveProperty('productionSource');
     expect(pasted.edges[0]).not.toHaveProperty('stableKey');

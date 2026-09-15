@@ -1,5 +1,5 @@
 import {
-  auditH3Prompt, parseH3Sections, serializeH3Sections,
+  auditH3Prompt, nodeReferenceAssetIds, parseH3Sections, serializeH3Sections,
   type CanvasGraph, type CanvasNode, type H3PromptAudit,
 } from '@uvb/contracts';
 import { selectVideoInputNodeIds } from '../runs/run-selection.js';
@@ -131,8 +131,8 @@ export function preflightH3CanvasNode(graph: CanvasGraph, nodeId: string): H3Pre
       : role === 'audio' || (source.type === 'asset.reference' && source.config.mediaRole === 'master-audio') ? 'audio'
         : source.type === 'generate.image' || source.type === 'asset.reference' ? 'image' : undefined;
     if (!kind) continue;
-    const assetIds = source.selectedOutputAssetId ? [source.selectedOutputAssetId]
-      : source.type === 'asset.reference' ? source.config.assetIds : [];
+    const assetIds = nodeReferenceAssetIds(source, source.type === 'asset.reference' ? source.config.assetIds
+      : source.resultSnapshot?.artifacts.flatMap(artifact => artifact.assetId && artifact.kind === kind.toUpperCase() ? [artifact.assetId] : []) ?? []);
     if (!assetIds.length) waitingForReferences = true;
     sources.push({ nodeId: id, mediaKinds: [kind], media: assetIds.length ? assetIds.map(assetId => ({ kind, assetId })) : [{ kind }] });
   }

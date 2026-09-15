@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { resolveRunDiagnostic } from '../src/index.js';
 
 describe('run diagnostics', () => {
-  it('requires reference acceptance and a new snapshot instead of retrying rejected MV inputs', () => {
-    expect(resolveRunDiagnostic('MV_REFERENCE_REVIEW_REQUIRED', '参考图未通过')).toMatchObject({ retryable: false, suggestion: expect.stringContaining('实际审片') });
-  });
   it('returns a concrete configuration action for a missing APIMart key', () => {
     expect(resolveRunDiagnostic('APIMART_NOT_CONFIGURED', 'APIMart 尚未配置')).toEqual({
       reason: 'APIMart 尚未配置',

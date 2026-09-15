@@ -28,7 +28,13 @@ for (const count of [1, 4]) {
       if (path.startsWith('auth/')) return route.fulfill({ json: { id: 'user', email: 'test@example.com', role: 'USER', displayName: 'Test' } });
       if (path === 'projects') return route.fulfill({ json: [{ id: 'project', name: '图片预览', settingsRevision: 0, productionContext: {}, deletedAt: null, createdAt: now, updatedAt: now }] });
       if (path === 'projects/project/canvases') return route.fulfill({ json: [canvas] });
-      if (path === 'projects/project/canvases/canvas') return route.fulfill({ json: canvas });
+      if (path === 'projects/project/canvases/canvas') {
+        if (route.request().method() === 'PUT') {
+          canvas.graph = canvasGraphSchema.parse(route.request().postDataJSON().graph);
+          canvas.revision += 1;
+        }
+        return route.fulfill({ json: canvas });
+      }
       if (path === 'assets') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 100 } });
       if (path === 'generation-defaults') return route.fulfill({ json: { text: null, image: null, video: null } });
       if (path === 'autodl-config') return route.fulfill({ json: null });
@@ -50,7 +56,18 @@ for (const count of [1, 4]) {
     await card.click({ position: { x: 8, y: 8 } });
     await expect(card.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
     const inspector = page.locator('.node-inspector');
-    if (count > 1) await inspector.getByRole('button', { name: '下一个生成结果' }).click();
+    await expect(inspector.getByText('采纳候选（下游只使用这一份）')).toHaveCount(0);
+    await expect(inspector.getByRole('button', { name: '初审通过' })).toHaveCount(0);
+    await expect(inspector.getByRole('button', { name: '需调整' })).toHaveCount(0);
+    if (count > 1) {
+      await inspector.getByRole('button', { name: '下一个生成结果' }).click();
+      await expect(card.getByRole('img', { name: '结果1.png' })).toBeVisible();
+      await inspector.getByRole('button', { name: '设为封面' }).click();
+      await expect(inspector.getByRole('button', { name: '当前封面' })).toBeVisible();
+      await expect(card.getByRole('img', { name: '结果2.png' })).toBeVisible();
+      await expect.poll(() => canvas.graph.nodes[0]?.coverAssetId).toBe('asset-1');
+      await expect(card.getByLabel('4 个生成结果')).toBeVisible();
+    }
     const preview = count === 1 ? card : inspector;
     await preview.getByRole('button', { name: `查看大图：结果${count > 1 ? 2 : 1}.png` }).click();
     const image = page.locator('.yarll__slide_image');
@@ -63,5 +80,11 @@ for (const count of [1, 4]) {
     expect(await openedImage!.evaluate(element => element.isConnected)).toBe(true);
     await expect(image).toHaveAttribute('src', source!);
     await expect(image).toHaveAttribute('alt', `结果${count > 1 ? 2 : 1}.png`);
+    if (count > 1) {
+      await page.keyboard.press('Escape');
+      await page.reload();
+      await expect(card.getByRole('img', { name: '结果2.png' })).toBeVisible();
+      await expect(card.getByLabel('4 个生成结果')).toBeVisible();
+    }
   });
 }

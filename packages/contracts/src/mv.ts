@@ -10,12 +10,6 @@ export const videoFrameSourceSchema = z.object({
   selection: videoFrameSelectionSchema,
 }).strict();
 
-export const reviewCanvasCandidateSchema = z.object({
-  revision: z.number().int().nonnegative(), nodeId: z.string().min(1), assetId: z.string().min(1),
-  status: z.enum(['selected', 'accepted', 'rejected']), note: z.string().max(4000).default(''),
-}).strict();
-export type ReviewCanvasCandidateInput = z.infer<typeof reviewCanvasCandidateSchema>;
-
 export const audioSliceSpecSchema = z.object({
   assetId: z.string().min(1),
   startMs: z.number().int().nonnegative(),
@@ -41,17 +35,6 @@ export const mvShotSchema = z.object({
   lyrics: z.string().default(''),
 }).strict();
 export type MvShot = z.infer<typeof mvShotSchema>;
-
-export const mediaReviewSchema = z.object({
-  assetId: z.string().min(1),
-  status: z.enum(['pending', 'accepted', 'rejected']),
-  inputHash: z.string().optional(),
-  graphHash: z.string().optional(),
-  // Still-image findings use 0/0; video ranges are checked against the probed take.
-  findings: z.array(z.object({ startMs: z.number().nonnegative(), endMs: z.number().nonnegative(), issue: z.string().min(1) })).default([]),
-  note: z.string().default(''),
-  reviewedAt: z.string().optional(),
-});
 
 export const H3_SECTION_NAMES = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'] as const;
 export type H3Sections = Record<typeof H3_SECTION_NAMES[number], string>;
@@ -151,12 +134,6 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
   if (/\{\{[^}]*\}\}/.test(prompt)) errors.push('出站提示词残留未解析变量');
   if (prompt.length > 10_000) errors.push('提示词超过 AutoDL 10000 字符限制');
   return { version: 'h3-audit.v3', passed: errors.length === 0, errors: [...new Set(errors)], warnings };
-}
-
-export function selectedReferenceAssetIds(ids: string[], selected?: string): string[] {
-  if (!selected) return [...new Set(ids)];
-  if (!ids.includes(selected)) throw new Error('已采纳的候选不在当前结果中，请重新选择');
-  return [selected];
 }
 
 export const mvShotPlanningSchema = z.object({

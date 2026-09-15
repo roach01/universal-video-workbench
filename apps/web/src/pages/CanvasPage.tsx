@@ -361,18 +361,6 @@ export default function CanvasPage() {
     ? `运行中 ${runningCount}${queuedCount > 0 ? ` · 等待 ${queuedCount}` : ''}`
     : queuedCount > 0 ? `等待运行 ${queuedCount}` : headlineRun ? runLabels[headlineRun.status] ?? headlineRun.status : '暂无运行';
 
-  async function reviewCandidate(nodeId: string, assetId: string, status: 'selected' | 'accepted' | 'rejected', note: string) {
-    if (latestGraphRef.current && !await persistCanvas(latestGraphRef.current.graph)) throw new Error('请先保存当前修改');
-    const current = canvasRef.current!;
-    try {
-      const updated = await apiJson<CanvasDto>(`projects/${projectId}/canvases/${current.id}/review`, { method: 'post', json: { revision: current.revision, nodeId, assetId, status, note }, retry: 0 });
-      canvasRef.current = updated;
-      latestGraphRef.current = { canvasId: updated.id, graph: canvasGraphSchema.parse(updated.graph) };
-      queryClient.setQueryData(['canvas', projectId, current.id], updated);
-      setAuthoritativeRevision(updated.revision);
-    } catch (error) { await canvas.refetch(); throw error; }
-  }
-
   return (
     <main className="canvas-shell">
       <header className="canvas-header">
@@ -432,7 +420,6 @@ export default function CanvasPage() {
             onClearAssetImageAnalysis={clearAssetImageAnalysis}
             onRun={(mode, targetNodeId) => void createRun(mode, targetNodeId)}
             onToast={notify}
-            onReview={reviewCandidate}
             runs={runtimeRuns}
             {...(nodeRuntimes.data ? { nodeRuntimes: nodeRuntimes.data } : {})}
             readOnly={false}

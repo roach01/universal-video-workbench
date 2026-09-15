@@ -2,6 +2,7 @@ import path from 'node:path';
 import { access, writeFile } from 'node:fs/promises';
 import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import { canvasGraphSchema } from '@uvb/contracts';
 import yauzl, { type Entry, type ZipFile } from 'yauzl';
 import { RunsService } from '../src/runs/runs.service.js';
 
@@ -345,6 +346,26 @@ describe('RunsService detail', () => {
       message: '节点“视频生成”图片引用 10 个，当前工作流最多支持 9 个',
     });
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each(['future', 'snapshot', 'cache'])('counts ten %s image candidates as one downstream reference', source => {
+    const assetIds = Array.from({ length: 10 }, (_, index) => `image-${index}`);
+    const output = { kind: 'assets', assetIds };
+    const graph = canvasGraphSchema.parse({ nodes: [
+      { id: 'images', type: 'generate.image', name: '多抽', position: { x: 0, y: 0 }, coverAssetId: 'image-6',
+        config: { prompt: 'portrait', generationCount: 10 },
+        ...(source === 'snapshot' ? { resultSnapshot: { output, artifacts: [], capturedAt: '2026-09-15T00:00:00.000Z' } } : {}),
+      },
+      { id: 'video', type: 'generate.video', name: '视频', position: { x: 300, y: 0 },
+        config: { provider: 'comfyui', comfyUiConfigId: 'cfg', prompt: '{{node:images}}' } },
+    ], edges: [{ id: 'edge', source: 'images', target: 'video' }], viewport: { x: 0, y: 0, zoom: 1 } });
+    const service = new RunsService({} as never, {} as never) as unknown as { assertComfyUiInputLimits: (...args: unknown[]) => void };
+    expect(() => service.assertComfyUiInputLimits(
+      graph, [graph.nodes[1]], { cfg: { template: { media: [{ kind: 'image', capacity: 1 }] } } },
+      new Map(assetIds.map(id => [id, 'image'])),
+      source === 'cache' ? new Map([['images', { output }]]) : undefined,
+      source === 'snapshot' ? new Set(['images']) : undefined,
+    )).not.toThrow();
   });
 
   it('validates the selected draw asset and freezes its seed map for replay', async () => {

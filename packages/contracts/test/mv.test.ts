@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { auditH3Prompt, audioSliceSpecSchema, compileCanvasProductionContext, canvasGraphSchema, parseH3Sections, serializeH3Sections, selectedReferenceAssetIds, projectProductionContextSchema, duplicateCanvasGraph, videoFrameSelectionSchema, findCreativeExecutionDirective } from '../src/index.js';
+import { auditH3Prompt, audioSliceSpecSchema, compileCanvasProductionContext, canvasGraphSchema, parseH3Sections, serializeH3Sections, projectProductionContextSchema, duplicateCanvasGraph, videoFrameSelectionSchema, findCreativeExecutionDirective } from '../src/index.js';
 const prompt = `subject_definitions\n<Subject 1> is the singer in <Picture 1>.\n<Audio 1> is the original recording.\nsummary\n[reference generation + audio reuse] <Subject 1> sings to <Audio 1>.\nretention_analysis\n<Subject 1>: fully_preserved.\n<Audio 1>: fully_copy - reuse the complete recording.\ndetailed_description\n[Shot 1] <Subject 1> (S1) sings <d>[Chinese] 测试.</d> in sync with <Audio 1>.\noverall_soundscape\nN/A\nnon_diegetic_music\n<Audio 1> supplies the complete soundtrack.`;
 describe('MV final input invariants', () => {
   it('separates operational pauses from legitimate visual holding actions', () => {
@@ -75,10 +75,6 @@ describe('MV final input invariants', () => {
     const result = compileCanvasProductionContext({ graph, project });
     expect(result.nodes.shot!.prompt).toBe(serializeH3Sections(parseH3Sections(prompt)!));
     expect(result.nodes.shot!.effective.project.qualityRules).toContain('三位');
-  });
-  it('selects exactly one approved candidate and rejects a stale selection', () => {
-    expect(selectedReferenceAssetIds(['a', 'b', 'c'], 'b')).toEqual(['b']);
-    expect(() => selectedReferenceAssetIds(['a'], 'b')).toThrow();
   });
   it('rejects reversed and oversized audio slices', () => {
     expect(audioSliceSpecSchema.safeParse({ assetId: 'song', startMs: 5000, endMs: 4000 }).success).toBe(false);

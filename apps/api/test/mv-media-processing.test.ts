@@ -1,10 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, copyFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { canvasGraphSchema } from '@uvb/contracts';
 import { MediaProcessingService, mediaCommand } from '../src/assets/media-processing.service.js';
-import { mvReviewHash } from '../src/projects/canvas.service.js';
 
 describe('MV media invariants', () => {
   it('extracts actual first, requested and cut-tail frames and shares concurrent cached extraction', async () => {
@@ -30,18 +29,6 @@ describe('MV media invariants', () => {
       expect(writes).toBe(4);
       await expect(service.extractVideoFrame('user', 'project', 'take', { position: 'at', timeMs: 2000 })).rejects.toMatchObject({ code: 'VIDEO_FRAME_RANGE_INVALID' });
     } finally { await rm(directory, { recursive: true, force: true }); }
-  });
-  it('invalidates review on upstream identity and prompt changes, but preserves layout edits', () => {
-    const graph = canvasGraphSchema.parse({ nodes: [
-      { id: 'cast', type: 'asset.reference', name: 'cast', position: { x: 0, y: 0 }, config: { assetIds: ['person-a'] } },
-      { id: 'shot', type: 'generate.video', name: 'shot', position: { x: 100, y: 0 }, config: { provider: 'autodl', prompt: 'walk' } },
-    ], edges: [{ id: 'e', source: 'cast', target: 'shot' }], viewport: { x: 0, y: 0, zoom: 1 } });
-    const hash = mvReviewHash(graph, 'shot', {}, {});
-    graph.nodes[0]!.position.x = 900;
-    expect(mvReviewHash(graph, 'shot', {}, {})).toBe(hash);
-    const cast = graph.nodes[0]!;
-    if (cast.type === 'asset.reference') cast.config.assetIds = ['person-b'];
-    expect(mvReviewHash(graph, 'shot', {}, {})).not.toBe(hash);
   });
   it('cuts a measured two-second WAV, caches it, and rejects out-of-range or replaced masters', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-media-test-'));
@@ -70,27 +57,39 @@ describe('MV media invariants', () => {
       await expect(service.slice('user', 'project', { ...spec, sourceHash: 'different' })).rejects.toMatchObject({ code: 'AUDIO_VERSION_CHANGED' });
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
-  it('exports reviewed ranges from one reusable take against the measured master and blocks stale approval', async () => {
+  it('exports current results and copied snapshots without review while validating media and edit ranges', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-export-test-'));
     try {
       const audioPath = path.join(directory, 'master.wav');
       const videoPath = path.join(directory, 'take.mp4');
       await mediaCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4.1', audioPath]);
       await mediaCommand('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=320x180:rate=24:duration=4.5', '-c:v', 'libx264', videoPath]);
-      const graph = canvasGraphSchema.parse({ nodes: [0, 1].map((i) => ({ id: `shot-${i}`, name: `shot-${i}`, type: 'generate.video', position: { x: 0, y: 0 }, selectedOutputAssetId: 'take', config: { provider: 'autodl', prompt: 'red', durationSeconds: 5, editMapping: { timelineStartMs: i * 2050, timelineEndMs: (i + 1) * 2050, sourceStartMs: 100 + i * 2050, sourceEndMs: 100 + (i + 1) * 2050 } } })), edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
-      for (const node of graph.nodes) node.mediaReview = { assetId: 'take', status: 'accepted', graphHash: mvReviewHash(graph, node.id, {}, {}), findings: [], note: '' };
+      const graph = canvasGraphSchema.parse({ nodes: [0, 1].map((i) => ({ id: `shot-${i}`, name: `shot-${i}`, type: 'generate.video', position: { x: 0, y: 0 },
+        resultSnapshot: { output: { assetIds: [i ? 'take' : 'old-take'] }, capturedAt: '2026-09-15T00:00:00.000Z', artifacts: [
+          { assetId: i ? 'take' : 'old-take', kind: 'VIDEO', name: 'take.mp4', mimeType: 'video/mp4', textContent: null, jsonContent: null, createdAt: '2026-09-15T00:00:00.000Z' },
+        ] },
+        config: { provider: 'autodl', prompt: 'red', durationSeconds: 5, editMapping: { timelineStartMs: i * 2050, timelineEndMs: (i + 1) * 2050, sourceStartMs: 100 + i * 2050, sourceEndMs: 100 + (i + 1) * 2050 } },
+      })), edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+      Object.assign(graph.nodes[1]!, { selectedOutputAssetId: 'old-selection', mediaReview: { assetId: 'take', status: 'rejected', graphHash: 'stale', note: 'legacy review' } });
+      graph.nodes[0]!.coverAssetId = 'take';
+      const latestResults = [{ nodeId: 'shot-0', artifacts: [{ kind: 'VIDEO', assetId: 'other-candidate' }, { kind: 'VIDEO', assetId: 'take' }] }];
       const prisma = {
         canvas: { findFirst: async () => ({ graph, projectId: 'project', name: 'MV', revision: 1, productionContext: {} }) },
-        project: { findUniqueOrThrow: async () => ({ productionContext: { mvExecution: { enabled: true, maxVideoSeconds: 700, maxImageCount: 65 } } }) },
+        nodeRun: { findMany: vi.fn(async () => latestResults) },
         asset: { findFirst: async () => ({ id: 'song', metadata: {} }), update: async () => ({}) },
       };
       const assets = {
         materializeReadyAssets: async (_user: string, ids: string[]) => [...new Set(ids)].map((id) => ({ id, filePath: id === 'song' ? audioPath : videoPath })),
-        storeGeneratedFile: async ({ filePath }: { filePath: string }) => { await copyFile(filePath, path.join(directory, 'final.mp4')); return { id: 'exported' }; },
+        storeGeneratedFile: vi.fn(async ({ filePath }: { filePath: string }) => { await copyFile(filePath, path.join(directory, 'final.mp4')); return { id: 'exported' }; }),
         createAccessUrl: async () => ({ url: 'https://example.test/final.mp4' }),
       };
       const service = new MediaProcessingService(prisma as never, assets as never);
       expect((await service.exportMv('user', 'canvas', 'song')).assetId).toBe('exported');
+      expect(prisma.nodeRun.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { nodeId: { in: ['shot-0', 'shot-1'] }, run: { userId: 'user', projectId: 'project', canvasId: 'canvas' } },
+        orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }], distinct: ['nodeId'],
+      }));
+      expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({ metadata: { mvExport: expect.objectContaining({ sourceAssetIds: ['take', 'take'] }) } }));
       const final = JSON.parse((await mediaCommand('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path.join(directory, 'final.mp4')])).stdout);
       expect(Math.abs(Number(final.format.duration) - 4.1)).toBeLessThan(0.1);
       expect(final.streams.find((stream: { codec_type: string }) => stream.codec_type === 'video')).toMatchObject({ width: 1344, height: 768 });
@@ -103,16 +102,15 @@ describe('MV media invariants', () => {
       // The nominal request is 5 seconds; the actual returned take is 4.5.
       // This mapping fits the request but must fail against measured footage.
       second.config.editMapping = { ...mapping, sourceStartMs: 2600, sourceEndMs: 4650 };
-      second.mediaReview!.graphHash = mvReviewHash(graph, second.id, {}, {});
       await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_SOURCE_RANGE_INVALID' });
       second.config.editMapping = { ...mapping, timelineEndMs: 3950, sourceEndMs: 4050 };
-      second.mediaReview!.graphHash = mvReviewHash(graph, second.id, {}, {});
       await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_DURATION_MISMATCH' });
       second.config.editMapping = mapping;
-      second.mediaReview!.graphHash = mvReviewHash(graph, second.id, {}, {});
       const first = graph.nodes[0]!;
       if (first.type === 'generate.video') first.config.prompt = 'changed';
-      await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_REVIEW_STALE' });
+      await expect(service.exportMv('user', 'canvas', 'song')).resolves.toMatchObject({ assetId: 'exported' });
+      latestResults[0]!.artifacts = [];
+      await expect(service.exportMv('user', 'canvas', 'song')).rejects.toMatchObject({ code: 'MV_ASSET_NOT_FOUND' });
     } finally { await rm(directory, { recursive: true, force: true }); }
   }, 20_000);
 });

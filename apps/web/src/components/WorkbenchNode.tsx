@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { autoDlVideoDimensions, renderRichTextTemplate, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
+import { autoDlVideoDimensions, renderRichTextTemplate, selectCoverArtifact, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
 import { CircleAlert, Film, Image as ImageIcon, LoaderCircle, Play } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import { generatedNodeSize } from '../lib/canvas-layout';
@@ -118,9 +118,9 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const prompt = preview.body;
   const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video' || extractedFrame;
   const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
-  const currentMediaReview = data.mediaReview && mediaArtifacts.some(artifact => artifact.assetId === data.mediaReview?.assetId) ? data.mediaReview : undefined;
-  const imageArtifact = data.nodeType === 'generate.image' || extractedFrame ? mediaArtifacts[0] : undefined;
-  const videoArtifact = data.nodeType === 'generate.video' ? mediaArtifacts[0] : undefined;
+  const coverArtifact = selectCoverArtifact(mediaArtifacts, data.coverAssetId);
+  const imageArtifact = data.nodeType === 'generate.image' || extractedFrame ? coverArtifact : undefined;
+  const videoArtifact = data.nodeType === 'generate.video' ? coverArtifact : undefined;
   const textArtifact = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT');
   const outputText = textArtifact?.textContent || runtimeValue(runtime?.output, 'text');
   const failed = runtime && ['FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(runtime.status);
@@ -228,7 +228,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
         </div>
       )}
         {generatedMediaNode && <div className="flow-media-actions">
-          <span className={`flow-media-review ${currentMediaReview?.status ?? 'pending'}`} title={currentMediaReview?.note || undefined}>{running ? runtimeLabel : currentMediaReview?.status === 'rejected' ? '需修复' : currentMediaReview?.status === 'accepted' ? '审片通过' : failed ? '生成未完成' : mediaArtifacts.length ? '待初审' : '待生成'}</span>
+          <span className="flow-media-status">{running ? runtimeLabel : failed ? '生成未完成' : mediaArtifacts.length ? '已生成' : '待生成'}</span>
           {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />已完成 {mediaProgressLabel}</span>}
           {running && requestedDraws > 1 && <span className="flow-media-progress" aria-label={`生成进度 ${mediaProgressLabel}`}>{mediaProgressLabel}</span>}
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}

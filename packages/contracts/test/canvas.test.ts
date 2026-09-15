@@ -10,6 +10,18 @@ const textNode = {
 };
 
 describe('canvas contract', () => {
+  it('loads legacy review fields without retaining them or losing generated results', () => {
+    const resultSnapshot = { output: { assetIds: ['generated'] }, artifacts: [], capturedAt: '2026-09-15T00:00:00.000Z' };
+    const graph = canvasGraphSchema.parse({ nodes: [{
+      id: 'image', type: 'generate.image', name: '图片', position: { x: 0, y: 0 }, config: { prompt: '城市' }, resultSnapshot,
+      coverAssetId: 'generated', selectedOutputAssetId: 'old-selection', mediaReview: { assetId: 'generated', status: 'rejected', graphHash: 'stale' },
+    }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    expect(graph.nodes[0]).not.toHaveProperty('selectedOutputAssetId');
+    expect(graph.nodes[0]).not.toHaveProperty('mediaReview');
+    expect(graph.nodes[0]?.resultSnapshot).toEqual(resultSnapshot);
+    expect(graph.nodes[0]?.coverAssetId).toBe('generated');
+  });
+
   it('defaults images to 2K while preserving explicit resolution and quality', () => {
     const graph = canvasGraphSchema.parse({
       nodes: [

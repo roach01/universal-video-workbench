@@ -9,6 +9,7 @@ import {
   normalizeComfyUiReferenceRole,
   promptOptimizerTargetSchema,
   richTextContentSchema,
+  selectCoverArtifact,
   videoAspectRatioSchema,
   videoDimensions,
   videoResolutionSchema,
@@ -70,7 +71,6 @@ interface NodeInspectorProps {
   assets: MediaAsset[];
   onChange: (patch: Partial<WorkflowNodeData>) => void;
   onRun: () => void;
-  onReview?: (nodeId: string, assetId: string, status: 'selected' | 'accepted' | 'rejected', note: string) => Promise<void>;
   onDuplicate: () => void;
   onRemoveFromGroup: () => void;
   onDelete: () => void;
@@ -162,7 +162,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onReview, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
@@ -175,17 +175,6 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const [optimizationSettingsOverride, setOptimizationSettingsOverride] = useState<boolean | null>(null);
   const [editorRevision, setEditorRevision] = useState(0);
   const [clearingImageAnalysis, setClearingImageAnalysis] = useState(false);
-  const [reviewBusy, setReviewBusy] = useState(false);
-  const [reviewError, setReviewError] = useState('');
-  async function saveReview(assetId: string, status: 'selected' | 'accepted' | 'rejected') {
-    if (!node || !assetId) return;
-    const note = status === 'accepted' ? '用户初审通过' : status === 'rejected' ? '用户标记需调整' : '';
-    if (!onReview) { onChange({ ...(status === 'rejected' ? {} : { selectedOutputAssetId: assetId }), mediaReview: status === 'selected' ? undefined : { assetId, status, findings: [], note, reviewedAt: new Date().toISOString() } }); return; }
-    setReviewBusy(true); setReviewError('');
-    try { await onReview(node.id, assetId, status, note); }
-    catch (error) { setReviewError(error instanceof Error ? error.message : '初审保存失败'); }
-    finally { setReviewBusy(false); }
-  }
   useEffect(() => {
     setOptimizingPrompt(false);
     setOptimizationError('');
@@ -251,7 +240,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const selectedAsset = selectedAssets[0];
   const generatedImageAssetId = node.data.nodeType === 'generate.image'
-    ? node.data.resultSnapshot?.artifacts.find((artifact) => artifact.kind === 'IMAGE' && artifact.assetId)?.assetId
+    ? selectCoverArtifact(node.data.resultSnapshot?.artifacts.filter(artifact => artifact.kind === 'IMAGE' && artifact.assetId) ?? [], node.data.coverAssetId)?.assetId
     : undefined;
   const analysisAssetId = selectedAsset?.id ?? generatedImageAssetId;
   const analysisAsset = analysisAssetId ? assets.find((asset) => asset.id === analysisAssetId) : undefined;
@@ -398,13 +387,11 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
       ? runtimeOutput.assetIds
       : undefined;
     const snapshotArtifacts = item.data.resultSnapshot?.artifacts.filter((artifact) => artifact.assetId && ['IMAGE', 'VIDEO', 'AUDIO'].includes(artifact.kind)) ?? [];
-    const outputCount = runtimeAssetIds
+    const outputCount = item.data.nodeType === 'generate.image' || item.data.nodeType === 'generate.video' ? 1 : runtimeAssetIds
       ? runtimeAssetIds.length
       : snapshotArtifacts.length
         ? snapshotArtifacts.length
-        : item.data.nodeType === 'generate.image' || item.data.nodeType === 'generate.video'
-          ? item.data.nodeType === 'generate.video' && item.data.config.comfyUiMode === 'replay' ? 1 : Number(item.data.config.generationCount) || 1
-          : 1;
+        : 1;
     if (outputKind === 'image' || outputKind === 'video' || outputKind === 'audio') counts[outputKind] += outputCount;
     return counts;
   }, { image: 0, video: 0, audio: 0 });
@@ -571,13 +558,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           {!node.data.runtime.diagnostic && <small>Provider：{node.data.runtime.provider || '未调用'}</small>}
         </section>}
         <SubmissionReviewAction runtime={node.data.runtime} readOnly={readOnly} />
-        {['generate.image', 'generate.video'].includes(node.data.nodeType) && Boolean(node.data.runtime?.artifacts.some((item) => item.assetId)) && <label className="field"><span>采纳候选（下游只使用这一份）</span><select disabled={reviewBusy || (readOnly && !onReview)} value={node.data.selectedOutputAssetId ?? ''} onChange={(event) => void saveReview(event.target.value, 'selected')}><option value="">尚未采纳</option>{node.data.runtime!.artifacts.filter((item) => item.assetId).map((item, index) => <option key={item.id} value={item.assetId!}>候选 {index + 1}</option>)}</select></label>}
-        {['generate.image', 'generate.video'].includes(node.data.nodeType) && Boolean(node.data.runtime?.artifacts.some(item => item.assetId)) && <div className="mv-review-actions">
-          <button className="button secondary" disabled={reviewBusy || (readOnly && !onReview)} onClick={() => void saveReview(node.data.selectedOutputAssetId ?? node.data.runtime?.artifacts.find(item => item.assetId)?.assetId ?? '', 'accepted')}>初审通过</button>
-          <button className="button secondary" disabled={reviewBusy || (readOnly && !onReview)} onClick={() => void saveReview(node.data.selectedOutputAssetId ?? node.data.runtime?.artifacts.find(item => item.assetId)?.assetId ?? '', 'rejected')}>需调整</button>
-          {reviewError && <small role="alert">{reviewError}</small>}
-        </div>}
-        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList artifacts={node.data.runtime!.artifacts} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} {...(!readOnly && node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' ? { replaySelection: {
+        {Boolean(node.data.runtime?.artifacts.length) && <section className="inspector-artifacts"><span>本次运行产物</span><ArtifactPreviewList key={node.id} artifacts={node.data.runtime!.artifacts} {...(node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? { coverSelection: { selectedAssetId: node.data.coverAssetId, disabled: readOnly, onSelect: (artifact: { assetId: string | null }) => { if (artifact.assetId) onChange({ coverAssetId: artifact.assetId }); } } } : {})} mode={node.data.nodeType === 'generate.image' || node.data.nodeType === 'generate.video' ? 'carousel' : 'list'} mentionNames={artifactMentionNames} mentionSources={node.data.mentionSources} {...(!readOnly && node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' ? { replaySelection: {
           ...(replaySourceAssetId ? { selectedAssetId: replaySourceAssetId } : {}),
           onSelect: (artifact: { assetId: string | null }) => {
             if (!artifact.assetId) return;

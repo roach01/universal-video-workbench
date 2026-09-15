@@ -1,8 +1,7 @@
 import { resolveVideoInputSources } from './video-inputs.js';
 import { VideoIntegrationsService } from '../providers/video-integrations.service.js';
-import { videoIntegrationOptionsSchema, type ExternalVideoProvider } from '@uvb/contracts';
+import { nodeReferenceAssetIds, videoIntegrationOptionsSchema, type ExternalVideoProvider } from '@uvb/contracts';
 import { compileH3PromptForNode, isManagedH3Node } from '../mv/h3-preflight.js';
-import { assertMvReferencesReviewed } from '../mv/mv-reference-review.js';
 export { resolveVideoInputSources } from './video-inputs.js';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
@@ -178,7 +177,7 @@ export class RunExecutorService {
     @Optional() private readonly media?: MediaProcessingService,
     @Optional() private readonly videoIntegrations?: VideoIntegrationsService,
   ) {
-    const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 6;
+    const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 8;
     this.nodeLimit = pLimit(concurrency);
   }
 
@@ -463,6 +462,11 @@ export class RunExecutorService {
     workerId: string,
     onProgress: () => Promise<void>,
   ): Promise<Record<string, unknown>> {
+    upstream = upstream.map(item => {
+      const source = graph.nodes.find(candidate => candidate.id === item.nodeId);
+      if (!source || (source.type !== 'generate.image' && source.type !== 'generate.video') || !item.output || typeof item.output !== 'object') return item;
+      return { ...item, output: { ...item.output, assetIds: nodeReferenceAssetIds(source, assetIdsFromOutput(item.output)) } };
+    });
     const content = this.renderNodeContent(node, upstream, graph);
     if (node.type === 'input.text') {
       await this.recordInput(state.id, { text: content });
@@ -475,8 +479,8 @@ export class RunExecutorService {
         const source = graph.nodes.find(item => item.id === spec.sourceNodeId);
         if (!source || !graph.edges.some(edge => edge.source === source.id && edge.target === node.id)) throw new DomainError('VIDEO_FRAME_EDGE_MISSING', '抽帧节点必须连接实际来源视频');
         const output = upstream.find(item => item.nodeId === source.id)?.output as { assetIds?: string[] } | undefined;
-        const ids = source.selectedOutputAssetId ? [source.selectedOutputAssetId] : source.type === 'asset.reference' ? source.config.assetIds : output?.assetIds ?? [];
-        if (ids.length !== 1) throw new DomainError('VIDEO_FRAME_SELECTION_REQUIRED', '请选择唯一的视频候选作为抽帧来源');
+        const ids = nodeReferenceAssetIds(source, source.type === 'asset.reference' ? source.config.assetIds : output?.assetIds ?? []);
+        if (!ids.length) throw new DomainError('VIDEO_FRAME_SOURCE_MISSING', '来源节点尚未生成视频');
         const result = await this.media.extractVideoFrame(run.userId, run.projectId, ids[0]!, spec.selection);
         await this.recordInput(state.id, { videoFrame: { ...spec, ...result.frame } });
         return { kind: 'assets', assetIds: [result.asset.id], videoFrame: result.frame };
@@ -872,10 +876,6 @@ export class RunExecutorService {
     }
     const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
     const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
-    for (const source of inputSources) {
-      const sourceNode = graph.nodes.find((item) => item.id === source.nodeId);
-      if ((node.config.mv || node.config.promptOptimization) && sourceNode?.type === 'generate.image' && source.assetIds.length > 1) throw new DomainError('REFERENCE_SELECTION_REQUIRED', `${sourceNode.name} 有多个候选，请先采纳一张再生成视频`);
-    }
     const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
     const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
       where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
@@ -887,7 +887,6 @@ export class RunExecutorService {
     const groupedIds = { image: [] as string[], audio: [] as string[], video: [] as string[] };
     const kinds = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const;
     for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
-    if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, run.canvasId);
     // Transport uploads each asset once, while the manifest keeps every authored
     // node token as a semantic alias of that same provider media slot.
     const semanticSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream, { deduplicateAssets: false });
@@ -1421,7 +1420,7 @@ export class RunExecutorService {
     const sources = successful.flatMap((state) => {
       const source = graph.nodes.find((candidate) => candidate.id === state.nodeId);
       if (!source) return [];
-      const media = this.outputAssetIds(state.output).flatMap((assetId) => {
+      const media = nodeReferenceAssetIds(source, this.outputAssetIds(state.output)).flatMap((assetId) => {
         const kind = kindByAssetId.get(assetId);
         return kind ? [{ assetId, kind: prismaKinds[kind] }] : [];
       });

@@ -11,12 +11,21 @@ export function parseOutput(text) {
     throw new Error('CLI 未返回有效 JSON');
   }
 }
+export function wanCommand({ env = process.env, execPath = process.execPath, platform = process.platform } = {}) {
+  const directories = [path.dirname(execPath), ...(env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':').filter(Boolean)];
+  if (env.APPDATA) directories.push(path.join(env.APPDATA, 'npm'));
+  const entries = env.WAN_CLI_ENTRY ? [env.WAN_CLI_ENTRY] : directories.map(directory => path.join(directory, 'node_modules/@wan-ai/cli/dist/index.js'));
+  const entry = entries.find(candidate => existsSync(candidate));
+  // Run the JavaScript entry directly so Windows npm shims never interpret prompt text as shell code.
+  if (entry) return { command: execPath, prefix: [entry] };
+  if (env.WAN_CLI_ENTRY) throw new Error('WAN_CLI_ENTRY 指向的 Wan CLI 文件不存在，请检查宿主机配置');
+  if (platform === 'win32') throw new Error('未找到 Wan CLI，请在宿主机安装 @wan-ai/cli，并重启宿主机 CLI 服务');
+  return { command: 'wan', prefix: [] };
+}
 export function cli(provider, args, cwd, { generation = false, json = true } = {}) {
   let command, prefix = [];
   if (provider === 'wan') {
-    const entry = process.env.WAN_CLI_ENTRY || path.join(process.env.APPDATA || path.join(os.homedir(), '.local/lib'), 'npm/node_modules/@wan-ai/cli/dist/index.js');
-    if (existsSync(entry)) { command = process.execPath; prefix = [entry]; }
-    else command = process.platform === 'win32' ? '__wan_cli_not_installed__' : 'wan';
+    ({ command, prefix } = wanCommand());
     args = [...args, '--output', 'json'];
   } else command = process.env.LIBTV_CLI_PATH || path.join(os.homedir(), '.libtv', process.platform === 'win32' ? 'libtv.exe' : 'libtv');
   return new Promise((resolve, reject) => {

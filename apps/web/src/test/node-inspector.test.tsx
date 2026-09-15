@@ -73,23 +73,29 @@ describe('NodeInspector', () => {
     expect(screen.getByRole('combobox', { name: '表演方式' })).toHaveTextContent('跟原曲对口型');
   });
 
-  it('keeps initial review available through the scoped endpoint while creative settings are locked', async () => {
-    const candidate = { ...node, data: { ...node.data, nodeType: 'generate.image', config: { prompt: 'person' }, runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'artifact', assetId: 'asset', kind: 'IMAGE', name: 'candidate' }] } } } as unknown as WorkflowNode;
-    const onChange = vi.fn(); const onReview = vi.fn().mockResolvedValue(undefined);
-    render(<MemoryRouter><NodeInspector readOnly onReview={onReview} node={candidate} upstream={[]} assets={[]} onChange={onChange} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
-    expect(screen.getByRole('button', { name: '删除节点' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: '初审通过' }));
-    await waitFor(() => expect(onReview).toHaveBeenCalledWith('node-1', 'asset', 'accepted', '用户初审通过'));
-    expect(onChange).not.toHaveBeenCalled();
-  });
-  it.each(['generate.image', 'generate.video'])('lets the user accept an actual %s candidate without running an Agent reviewer', nodeType => {
+  it.each([
+    ['generate.image', false], ['generate.image', true],
+    ['generate.video', false], ['generate.video', true],
+  ])('browses %s results without adoption or review actions (readOnly: %s)', (nodeType, readOnly) => {
     const onChange = vi.fn();
-    const candidate = { ...node, data: { ...node.data, nodeType, config: { prompt: 'test', provider: 'autodl', durationSeconds: 5 }, runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'artifact', assetId: 'asset', kind: nodeType === 'generate.image' ? 'IMAGE' : 'VIDEO', name: 'candidate' }] } } } as unknown as WorkflowNode;
-    render(<MemoryRouter><NodeInspector node={candidate} upstream={[]} assets={[]} onChange={onChange} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: '初审通过' }));
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ selectedOutputAssetId: 'asset', mediaReview: expect.objectContaining({ assetId: 'asset', status: 'accepted', note: '用户初审通过' }) }));
-    fireEvent.click(screen.getByRole('button', { name: '需调整' }));
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ mediaReview: expect.objectContaining({ assetId: 'asset', status: 'rejected' }) }));
+    const candidate = { ...node, data: { ...node.data, nodeType, config: { prompt: 'test', provider: 'autodl', durationSeconds: 5 }, runtime: {
+      status: 'SUCCEEDED', artifacts: [1, 2].map(index => ({ id: `artifact-${index}`, assetId: `asset-${index}`, kind: nodeType === 'generate.image' ? 'IMAGE' : 'VIDEO', name: `候选 ${index}` })),
+    } } } as unknown as WorkflowNode;
+    render(<MemoryRouter><NodeInspector readOnly={Boolean(readOnly)} node={candidate} upstream={[]} assets={[]} onChange={onChange} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    expect(screen.queryByText('采纳候选（下游只使用这一份）')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '初审通过' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '需调整' })).not.toBeInTheDocument();
+    expect(screen.getByText('候选 1')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '下一个生成结果' }));
+    expect(screen.getByText('候选 2')).toBeVisible();
+    expect(onChange).not.toHaveBeenCalled();
+    const coverButton = screen.getByRole('button', { name: '设为封面' });
+    if (readOnly) expect(coverButton).toBeDisabled();
+    else {
+      fireEvent.click(coverButton);
+      expect(onChange).toHaveBeenCalledWith({ coverAssetId: 'asset-2' });
+      expect(candidate.data.runtime?.artifacts).toHaveLength(2);
+    }
   });
 
   it('keeps a keyboard-scrollable body and groups large settings into collapsible sections', () => {

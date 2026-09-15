@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { videoIntegrationOptionsSchema } from './video-integrations.js';
 export * from './video-integrations.js';
-import { audioSliceSpecSchema, mvShotPlanningSchema, mvShotSchema, mediaReviewSchema, parseH3Sections, serializeH3Sections, videoFrameSourceSchema } from './mv.js';
+import { audioSliceSpecSchema, mvShotPlanningSchema, mvShotSchema, parseH3Sections, serializeH3Sections, videoFrameSourceSchema } from './mv.js';
 export * from './mv.js';
 // Preserved only to read provenance on existing canvas nodes.
 const productionHashSchema = z.string().regex(/^[a-f0-9]{64}$/u, '必须是小写 SHA-256');
@@ -417,8 +417,7 @@ const baseNode = {
   name: z.string().min(1).max(120),
   nameMode: canvasNodeNameModeSchema.optional(),
   resultSnapshot: canvasNodeResultSnapshotSchema.optional(),
-  selectedOutputAssetId: idSchema.optional(),
-  mediaReview: mediaReviewSchema.optional(),
+  coverAssetId: idSchema.optional(),
   position: positionSchema,
   width: z.number().min(200).optional(),
   height: z.number().min(96).optional(),
@@ -529,6 +528,17 @@ export const canvasNodeSchema = z.preprocess((value) => {
   return value;
 }, currentCanvasNodeSchema);
 export type CanvasNode = z.infer<typeof canvasNodeSchema>;
+
+export function selectCoverArtifact<T extends { assetId: string | null }>(artifacts: readonly T[], coverAssetId?: string): T | undefined {
+  return artifacts.find(artifact => artifact.assetId === coverAssetId) ?? artifacts[0];
+}
+
+export function nodeReferenceAssetIds(node: Pick<CanvasNode, 'type' | 'coverAssetId'>, assetIds: string[]): string[] {
+  const ids = [...new Set(assetIds)];
+  if (node.type !== 'generate.image' && node.type !== 'generate.video') return ids;
+  const cover = node.coverAssetId && ids.includes(node.coverAssetId) ? node.coverAssetId : ids[0];
+  return cover ? [cover] : [];
+}
 
 const automaticGeneratedNodeName = /^(?:图片生成|文生图|图生图|视频生成)(?:\s+副本(?:\s+\d+)?)*$/;
 
@@ -1083,13 +1093,10 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_OUTPUT_DOWNLOAD_FAILED: { suggestion: '检查 ComfyUI 输出文件是否存在、下载接口是否可达，然后重试。', retryable: true },
     H3_PROMPT_AUDIT_FAILED: { suggestion: '修正最终提示词格式、主体引用或音频区间后发起新运行；不会提交当前无效输入。', retryable: false },
     H3_SEMANTIC_REVIEW_FAILED: { suggestion: '按独立审核指出的问题修改分镜或提示词，再发起新运行。', retryable: false },
-    REFERENCE_SELECTION_REQUIRED: { suggestion: '采纳一张参考候选，再发起视频生成。', retryable: false },
     AUDIO_RANGE_INVALID: { suggestion: '重新选择原曲范围内 2–15 秒的音频片段。', retryable: false },
     AUDIO_TAKE_DURATION_MISMATCH: { suggestion: '音频选区必须覆盖完整生成母片时长。', retryable: false },
     ASTRA_HIGH_UNAVAILABLE: { suggestion: '刷新授权账号模型列表，确认 Astra high 可用后继续。', retryable: false },
     MINIMAX_H3_REFERENCE_BINDING_INVALID: { suggestion: '修正视频节点提示词中的 <Picture N> 标记或直接上游参考图连接，然后从该节点发起一次新运行；原运行快照不会吸收画布修改。', retryable: false },
-    MV_REFERENCE_REVIEW_REQUIRED: { suggestion: '先对所引用的生成图片执行实际审片并采纳，或修正引用后重新运行视频节点；直接重试不会改变旧运行中的素材及审片状态。', retryable: false },
-    MV_REFERENCE_REJECTED: { suggestion: '根据用户的否决原因更换参考候选，或由用户重新选择可用素材后发起新运行；无需自动审图。', retryable: false },
     ASSET_DOWNLOAD_FAILED: { suggestion: '检查 R2 凭据、存储桶对象和 Worker 网络连接后重试。', retryable: true },
     R2_REQUEST_FAILED: { suggestion: '根据 R2 返回文字检查 Endpoint、Bucket、对象权限、凭据和后端网络。', retryable: true },
     SKILL_GIT_INSTALL_FAILED: { suggestion: '根据错误文字检查 Git 地址、仓库权限、DNS、代理和后端网络。', retryable: true },

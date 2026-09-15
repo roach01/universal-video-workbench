@@ -2,6 +2,28 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunWorkerService } from '../src/worker/run-worker.service.js';
 
 describe('RunWorkerService', () => {
+  it('runs eight independent jobs before claiming a ninth', async () => {
+    const queued = Array.from({ length: 9 }, (_, index) => ({ id: `run-${index}`, batchId: null, attempt: 1, inputSnapshot: {} }));
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const execute = vi.fn(() => barrier);
+    const prisma = { refresh: vi.fn().mockResolvedValue(true), run: {
+      findMany: vi.fn(async () => [...queued]),
+      updateMany: vi.fn(async ({ where }: { where: { id: string } }) => { queued.splice(queued.findIndex(run => run.id === where.id), 1); return { count: 1 }; }),
+    } };
+    const worker = new RunWorkerService(prisma as never, { execute } as never, { getOrThrow: () => 8 } as never);
+    try {
+      await worker.scan();
+      expect(execute).toHaveBeenCalledTimes(8);
+      expect(queued).toHaveLength(1);
+      await worker.scan();
+      expect(execute).toHaveBeenCalledTimes(8);
+    } finally { release(); await worker.waitForIdle(); }
+    await worker.scan();
+    await worker.waitForIdle();
+    expect(execute).toHaveBeenCalledTimes(9);
+  });
+
   it('keeps a failed AutoDL node failed while only rechecking its existing task result', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-04T10:00:00.000Z'));

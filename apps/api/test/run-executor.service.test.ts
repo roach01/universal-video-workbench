@@ -20,22 +20,38 @@ function transactional<T extends object>(prisma: T): T {
 }
 
 describe('RunExecutorService diagnostics', () => {
-  it('turns the selected previous take into an image input and rejects missing or ambiguous sources', async () => {
+  it('passes only the cover to output nodes without changing stored candidates', async () => {
+    const graph = canvasGraphSchema.parse({ nodes: [
+      { id: 'image', type: 'generate.image', name: 'image', position: { x: 0, y: 0 }, config: { prompt: 'portrait' }, coverAssetId: 'second' },
+      { id: 'out', type: 'output', name: 'out', position: { x: 300, y: 0 }, config: {} },
+    ], edges: [{ id: 'edge', source: 'image', target: 'out' }], viewport: { x: 0, y: 0, zoom: 1 } });
+    const upstream = [{ nodeId: 'image', status: 'SUCCEEDED', output: { kind: 'assets', assetIds: ['first', 'second', 'third'] } }];
+    const service = new RunExecutorService({ nodeRun: { update: vi.fn() } } as never, {} as never, {} as never, {} as never, { getOrThrow: () => 8 } as never, {} as never);
+    const output = await (service as unknown as { executeNode: (...args: unknown[]) => Promise<unknown> }).executeNode(
+      {}, graph.nodes[1], { id: 'out-run' }, upstream, graph, 'worker', async () => undefined,
+    );
+    expect(output).toMatchObject({ values: [{ assetIds: ['second'] }] });
+    expect(upstream[0]!.output.assetIds).toEqual(['first', 'second', 'third']);
+  });
+
+  it('extracts the video cover without adoption and rejects missing sources', async () => {
     const graph = canvasGraphSchema.parse({ nodes: [
       { id: 'previous', type: 'generate.video', name: 'previous', position: { x: 0, y: 0 }, selectedOutputAssetId: 'chosen', config: { provider: 'autodl', prompt: 'walk' } },
       { id: 'frame', type: 'asset.reference', name: 'tail', position: { x: 300, y: 0 }, config: { assetIds: [], videoFrame: { sourceNodeId: 'previous', selection: { position: 'last', timeMs: 5000 } } } },
       { id: 'next', type: 'generate.video', name: 'next', position: { x: 600, y: 0 }, config: { provider: 'autodl', prompt: '{{node:frame}} Continue.' } },
     ], edges: [{ id: 'a', source: 'previous', target: 'frame' }, { id: 'b', source: 'frame', target: 'next' }], viewport: { x: 0, y: 0, zoom: 1 } });
-    const media = { extractVideoFrame: vi.fn().mockResolvedValue({ asset: { id: 'tail-image' }, frame: { sourceAssetId: 'chosen', timeMs: 4960 } }) };
+    const media = { extractVideoFrame: vi.fn().mockResolvedValue({ asset: { id: 'tail-image' }, frame: { sourceAssetId: 'current', timeMs: 4960 } }) };
     const prisma = { nodeRun: { update: vi.fn() } };
     const service = new RunExecutorService(transactional(prisma) as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never, undefined, undefined, media as never);
     const execute = (upstream: unknown[], inputGraph = graph) => (service as unknown as { executeNode: (...args: unknown[]) => Promise<Record<string, unknown>> }).executeNode({ id: 'run', userId: 'user', projectId: 'project' }, graph.nodes[1], { id: 'nr', nodeId: 'frame' }, upstream, inputGraph, 'worker', async () => undefined);
-    const output = await execute([{ nodeId: 'previous', output: { assetIds: ['older', 'chosen'] } }]);
-    expect(media.extractVideoFrame).toHaveBeenCalledWith('user', 'project', 'chosen', { position: 'last', timeMs: 5000 });
-    expect(resolveVideoInputAssetIds('next', '{{node:frame}} Continue.', graph, [{ nodeId: 'previous', output: { assetIds: ['chosen'] } }, { nodeId: 'frame', output }])).toEqual(['tail-image']);
+    const output = await execute([{ nodeId: 'previous', output: { assetIds: ['current', 'chosen'] } }]);
+    expect(media.extractVideoFrame).toHaveBeenCalledWith('user', 'project', 'current', { position: 'last', timeMs: 5000 });
+    expect(resolveVideoInputAssetIds('next', '{{node:frame}} Continue.', graph, [{ nodeId: 'previous', output: { assetIds: ['current'] } }, { nodeId: 'frame', output }])).toEqual(['tail-image']);
+    graph.nodes[0]!.coverAssetId = 'chosen';
+    await execute([{ nodeId: 'previous', output: { assetIds: ['current', 'chosen'] } }]);
+    expect(media.extractVideoFrame).toHaveBeenLastCalledWith('user', 'project', 'chosen', { position: 'last', timeMs: 5000 });
     await expect(execute([], { ...graph, edges: [] })).rejects.toMatchObject({ code: 'VIDEO_FRAME_EDGE_MISSING' });
-    delete graph.nodes[0]!.selectedOutputAssetId;
-    await expect(execute([{ nodeId: 'previous', output: { assetIds: ['a', 'b'] } }])).rejects.toMatchObject({ code: 'VIDEO_FRAME_SELECTION_REQUIRED' });
+    await expect(execute([{ nodeId: 'previous', output: { assetIds: [] } }])).rejects.toMatchObject({ code: 'VIDEO_FRAME_SOURCE_MISSING' });
   });
   it('accepts only a concise Chinese generated asset title', () => {
     expect(normalizeGeneratedAssetTitle('名称：街头篮球少年.png')).toBe('街头篮球少年');
@@ -44,17 +60,23 @@ describe('RunExecutorService diagnostics', () => {
     expect(normalizeGeneratedAssetTitle('这是一个明显超过十六个字符限制的媒体文件名称')).toBeNull();
   });
 
-  it('uses one service-wide limiter for six concurrent node groups', () => {
+  it('allows eight concurrent node groups and queues the ninth on the shared limiter', async () => {
     const service = new RunExecutorService(
       {} as never,
       {} as never,
       {} as never,
       {} as never,
-      { getOrThrow: () => 6 } as never,
+      { getOrThrow: () => 8 } as never,
       {} as never,
-    ) as unknown as { nodeLimit: { concurrency: number } };
+    ) as unknown as { nodeLimit: { (work: () => Promise<void>): Promise<void>; concurrency: number } };
 
-    expect(service.nodeLimit.concurrency).toBe(6);
+    let started = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const jobs = Array.from({ length: 9 }, () => service.nodeLimit(async () => { started++; await barrier; }));
+    try { await vi.waitFor(() => expect(started).toBe(8)); }
+    finally { release(); await Promise.all(jobs); }
+    expect(started).toBe(9);
   });
 
   it('limits only inline AutoDL references to 50 MB', () => {
@@ -788,10 +810,11 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it.each([
-    { cancelBeforeSubmit: false, sharedReference: false },
-    { cancelBeforeSubmit: true, sharedReference: false },
-    { cancelBeforeSubmit: false, sharedReference: true },
-  ])('prepares AutoDL references and respects cancellation before submission ($cancelBeforeSubmit, shared reference $sharedReference)', async ({ cancelBeforeSubmit, sharedReference }) => {
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false },
+    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false },
+    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true },
+  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates }) => {
     const authoredPrompt = [
       'subject_definitions:',
       '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
@@ -814,7 +837,10 @@ describe('RunExecutorService diagnostics', () => {
     ].join('\n');
     const graph = {
       nodes: [
-        { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } },
+        { id: 'reference', type: multipleCandidates ? 'generate.image' : 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] },
+          config: multipleCandidates ? { prompt: '人物参考' } : { assetIds: ['image-1'] },
+          ...(multipleCandidates ? { coverAssetId: 'image-2', selectedOutputAssetId: 'old-selection', mediaReview: { assetId: 'image-2', status: 'rejected', note: 'legacy review' } } : {}),
+        },
         ...(sharedReference ? [{ id: 'costume', type: 'asset.reference', name: '原图服装', position: { x: 0, y: 100 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } }] : []),
         {
           id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
@@ -822,6 +848,7 @@ describe('RunExecutorService diagnostics', () => {
             provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: authoredPrompt,
             durationSeconds: 12, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
             ...(sharedReference ? { promptOptimization: { targetModel: 'minimax-h3' } } : {}),
+            ...(multipleCandidates ? { mv: { takeId: 'take', mode: 'story' }, promptOptimization: { targetModel: 'minimax-h3' } } : {}),
           },
         },
       ],
@@ -835,7 +862,7 @@ describe('RunExecutorService diagnostics', () => {
           id: 'run-autodl', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
-            { id: 'reference-run', nodeId: 'reference', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'reference-run', nodeId: 'reference', nodeType: multipleCandidates ? 'generate.image' : 'asset.reference', attempt: 1, status: multipleCandidates ? 'SUCCEEDED' : 'WAITING', output: multipleCandidates ? { kind: 'assets', assetIds: ['image-1', 'image-2'] } : null, providerTaskId: null, errorCategory: null, errorMessage: null },
             ...(sharedReference ? [{ id: 'costume-run', nodeId: 'costume', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }] : []),
             { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
@@ -846,17 +873,18 @@ describe('RunExecutorService diagnostics', () => {
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       asset: {
-        findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE', size: BigInt(11) }]),
+        findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE', size: BigInt(11) }, ...(multipleCandidates ? [{ id: 'image-2', kind: 'IMAGE', size: BigInt(11) }] : [])]),
         findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-autodl', kind: 'VIDEO', originalName: 'AutoDL 成片.mp4', mimeType: 'video/mp4', metadata: { autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'autodl-task-1' } } }),
       },
       artifact: { create: vi.fn().mockResolvedValue({}) },
     };
     const localImageReference = 'data:image/png;base64,bG9jYWwtaW1hZ2U=';
+    const secondImageReference = 'data:image/png;base64,c2Vjb25kLWltYWdl';
     const assets = {
       createAccessUrl: vi.fn().mockResolvedValue({ url: '/api/v1/storage/local/signed-token', expiresIn: 3600 }),
-      createProviderReference: vi.fn(async () => {
+      createProviderReference: vi.fn(async (_userId: string, assetId: string) => {
         if (cancelBeforeSubmit) prisma.run.findUnique.mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: new Date() } as never);
-        return localImageReference;
+        return assetId === 'image-2' ? secondImageReference : localImageReference;
       }),
       storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'video-asset' }),
     };
@@ -895,7 +923,7 @@ describe('RunExecutorService diagnostics', () => {
 
     expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
       model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12,
-      resolution: '768p横', imageUrls: [localImageReference], audioUrls: [],
+      resolution: '768p横', imageUrls: [multipleCandidates ? secondImageReference : localImageReference], audioUrls: [],
       prompt: expect.stringContaining('<Subject 1> is the fixed character, derived from <Picture 1>.'),
     }));
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
@@ -905,7 +933,7 @@ describe('RunExecutorService diagnostics', () => {
       expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 10>');
       expect(assets.createProviderReference).toHaveBeenCalledTimes(1);
     }
-    expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', 'image-1');
+    expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', multipleCandidates ? 'image-2' : 'image-1');
     expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function), expect.objectContaining({
       onCompletedWithoutResult: expect.any(Function),
     }));

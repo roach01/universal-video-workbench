@@ -14,6 +14,7 @@ import {
   compileComfyUiWorkflowTemplate,
   confirmSubmissionNotCreatedInputSchema,
   normalizeSceneProductionContext,
+  nodeReferenceAssetIds,
   resolveRunDiagnostic,
   sceneProductionContextSchema,
   validateRunnableGraph,
@@ -1047,7 +1048,7 @@ export class RunsService {
         if (!source) continue;
         const cached = cachedByNode?.get(sourceId);
         if (cached) {
-          for (const assetId of outputAssetIds(cached.output)) {
+          for (const assetId of nodeReferenceAssetIds(source, outputAssetIds(cached.output))) {
             const kind = assetKinds.get(assetId);
             if (kind) referenced[kind].add(`asset:${assetId}`);
           }
@@ -1063,13 +1064,10 @@ export class RunsService {
         if (source.type !== 'generate.image' && source.type !== 'generate.video') continue;
         const kind: AssetKind = source.type === 'generate.image' ? 'image' : 'video';
         if (reusableNodeIds?.has(source.id)) {
-          for (const assetId of outputAssetIds(source.resultSnapshot?.output)) referenced[kind].add(`asset:${assetId}`);
+          for (const assetId of nodeReferenceAssetIds(source, outputAssetIds(source.resultSnapshot?.output))) referenced[kind].add(`asset:${assetId}`);
           continue;
         }
-        const count = source.type === 'generate.video' && source.config.comfyUiMode === 'replay'
-          ? 1
-          : source.config.generationCount ?? 1;
-        for (let index = 0; index < count; index += 1) referenced[kind].add(`node:${source.id}:${index}`);
+        referenced[kind].add(`node:${source.id}:cover`);
       }
       for (const kind of ['image', 'video', 'audio'] as const) {
         const count = referenced[kind].size;

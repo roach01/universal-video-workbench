@@ -31,6 +31,18 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('previews the selected cover while retaining all generated candidates', () => {
+    renderNode({ name: '多抽', kind: 'IMAGE API', nodeType: 'generate.image', config: {}, summary: '', coverAssetId: 'second',
+      runtime: { status: 'SUCCEEDED', artifacts: [
+        { id: 'first', kind: 'IMAGE', assetId: 'first', name: '第一张', url: '/first.png' },
+        { id: 'second', kind: 'IMAGE', assetId: 'second', name: '第二张', url: '/second.png' },
+      ] },
+    });
+    expect(screen.getByRole('img', { name: '第二张' })).toHaveAttribute('src', '/second.png');
+    expect(screen.queryByRole('img', { name: '第一张' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('2 个生成结果')).toBeVisible();
+  });
+
   it('keeps a manually disabled video disabled without displaying legacy production stages', () => {
     const data = { name: '镜头 01 · 视频', kind: 'VIDEO API', glyph: 'VIDEO', nodeType: 'generate.video', disabled: true,
       config: { provider: 'autodl', resolution: '768p', durationSeconds: 5, productionReadiness: { status: 'PLANNED', missing: ['摄影方案', '视频提示词'] } }, summary: '',
@@ -49,13 +61,14 @@ describe('WorkbenchNode runtime result', () => {
     fireEvent.click(button);
     expect(onRun).toHaveBeenCalledOnce();
   });
-  it.each(['accepted', 'rejected'])('does not apply an old %s review to a new candidate', (status) => {
+  it.each(['accepted', 'rejected'])('shows generated media without a legacy %s review status', (status) => {
     const data = { name: '试拍', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image', config: {}, summary: 'generate.image',
-      mediaReview: { status, assetId: 'old-candidate', note: '旧图审核' },
+      mediaReview: { status, assetId: 'new-candidate', note: '旧图审核' },
       runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'result', kind: 'IMAGE', assetId: 'new-candidate', name: '新候选', url: '/new.png' }] },
     };
     renderNode(data);
-    expect(screen.getByText('待初审')).toBeVisible();
+    expect(screen.getByText('已生成')).toBeVisible();
+    expect(screen.queryByText('待初审')).not.toBeInTheDocument();
     expect(screen.queryByText('审片通过')).not.toBeInTheDocument();
     expect(screen.queryByText('需修复')).not.toBeInTheDocument();
   });

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CanvasService, isMvReviewHashCurrent, mvReviewHash } from '../src/projects/canvas.service.js';
-import { canvasGraphSchema } from '@uvb/contracts';
+import { CanvasService } from '../src/projects/canvas.service.js';
 
 const graph = {
   nodes: [{ id: 'input-1', type: 'input.text' as const, name: '输入', position: { x: 0, y: 0 }, config: { text: 'hello' } }],
@@ -9,97 +8,6 @@ const graph = {
 };
 
 describe('CanvasService', () => {
-  it('excludes execution limits and pilot selection while retaining creative context in review hashes', () => {
-    const parsed = canvasGraphSchema.parse(graph);
-    expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm', mvLipSyncPilotNodeIds: ['a', 'b'] }, {})).toBe(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {}));
-    const beforeBudget = mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {});
-    for (const mvExecution of [{ enabled: true, maxVideoSeconds: 60, maxImageCount: 4 }, { enabled: false, maxVideoSeconds: 1800, maxImageCount: 60 }]) {
-      expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm', mvExecution }, {})).toBe(beforeBudget);
-    }
-    expect(mvReviewHash(parsed, 'input-1', { visualStyle: 'cold' }, {})).not.toBe(mvReviewHash(parsed, 'input-1', { visualStyle: 'warm' }, {}));
-  });
-
-  it('accepts a legacy hash only with its exact current context and refuses unprovable budget history', () => {
-    const parsed = canvasGraphSchema.parse(graph);
-    // Captured with the original algorithm, which included mvExecution.
-    const legacyHash = 'a95fc39f65714c40b190dc2162ac9d83384b717ebe1da5f24405466c9bfafa55';
-    const context = { visualStyle: 'warm', mvExecution: { enabled: true, maxVideoSeconds: 60, maxImageCount: 4 } };
-    expect(legacyHash).not.toBe(mvReviewHash(parsed, 'input-1', context, {}));
-    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', context, {})).toBe(true);
-    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', { ...context, mvExecution: { ...context.mvExecution, maxImageCount: 5 } }, {})).toBe(false);
-    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', { ...context, visualStyle: 'cold' }, {})).toBe(false);
-    expect(isMvReviewHashCurrent(legacyHash, parsed, 'input-1', context, { location: 'changed' })).toBe(false);
-    expect(isMvReviewHashCurrent('a'.repeat(64), parsed, 'input-1', context, {})).toBe(false);
-    const edited = structuredClone(parsed);
-    if (edited.nodes[0]?.type === 'input.text') edited.nodes[0].config.text = 'changed';
-    expect(isMvReviewHashCurrent(legacyHash, edited, 'input-1', context, {})).toBe(false);
-    const reselected = structuredClone(parsed);
-    reselected.nodes[0]!.selectedOutputAssetId = 'different';
-    expect(isMvReviewHashCurrent(legacyHash, reselected, 'input-1', context, {})).toBe(false);
-  });
-  function reviewFixture() {
-    const reviewGraph = canvasGraphSchema.parse({ nodes: [
-      { id: 'anchor', type: 'generate.image', name: 'anchor', position: { x: 0, y: 0 }, config: { prompt: 'person' }, selectedOutputAssetId: 'old' },
-      { id: 'shot', type: 'generate.video', name: 'shot', position: { x: 400, y: 0 }, config: { prompt: 'walk' }, selectedOutputAssetId: 'video' },
-    ], edges: [{ id: 'e', source: 'anchor', target: 'shot' }], viewport: { x: 0, y: 0, zoom: 1 } });
-    reviewGraph.nodes[1]!.mediaReview = { status: 'accepted', assetId: 'video', findings: [], note: '', graphHash: mvReviewHash(reviewGraph, 'shot', {}, {}) };
-    const canvas = { id: 'canvas', projectId: 'project', name: 'MV', sortOrder: 0, revision: 1, graph: reviewGraph, productionContext: {}, project: { productionContext: {} }, deletedAt: null, updatedAt: new Date() };
-    const transaction = {
-      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'running-director' }) },
-      canvas: { findFirst: vi.fn().mockResolvedValue(canvas), updateMany: vi.fn().mockImplementation(({ data }) => { canvas.graph = data.graph; canvas.revision++; return { count: 1 }; }), findUniqueOrThrow: vi.fn().mockImplementation(async () => canvas) },
-      asset: { findFirst: vi.fn().mockResolvedValue({ id: 'new' }) },
-      assetReference: { deleteMany: vi.fn(), createMany: vi.fn() }, auditLog: { create: vi.fn() },
-    };
-    const service = new CanvasService({ $transaction: (work: (tx: unknown) => unknown) => work(transaction) } as never);
-    return { service, transaction, canvas, original: structuredClone(reviewGraph) };
-  }
-
-  it('saves a scoped user review despite a historical lock and invalidates downstream review', async () => {
-    const { service, transaction, original } = reviewFixture();
-    const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'accepted', note: 'identity checked' });
-    expect(result.revision).toBe(2);
-    expect(result.graph.nodes[0]).toMatchObject({ selectedOutputAssetId: 'new', mediaReview: { assetId: 'new', status: 'accepted', note: 'identity checked', graphHash: expect.any(String) } });
-    expect(result.graph.nodes[1]!.mediaReview).toBeUndefined();
-    expect(result.graph.nodes.map(n => n.config)).toEqual(original.nodes.map(n => n.config));
-    expect(result.graph.edges).toEqual(original.edges);
-    expect(transaction.agentProjectLock.findUnique).not.toHaveBeenCalled();
-    expect(transaction.asset.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: 'user', kind: 'IMAGE', sourceNodeRun: { nodeId: 'anchor', run: { canvasId: 'canvas', projectId: 'project', userId: 'user' } } }) }));
-    expect(transaction.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'MV_USER_REVIEW', data: expect.objectContaining({
-      nodeId: 'anchor', assetId: 'new', status: 'accepted', graphHash: result.graph.nodes[0]!.mediaReview!.graphHash, reviewedAt: result.graph.nodes[0]!.mediaReview!.reviewedAt,
-    }) }) });
-  });
-
-  it('records exact rejection provenance without changing the selected candidate', async () => {
-    const { service, transaction } = reviewFixture();
-    const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'rejected', note: 'wrong identity' });
-    expect(result.graph.nodes[0]).toMatchObject({ selectedOutputAssetId: 'old', mediaReview: { assetId: 'new', status: 'rejected' } });
-    expect(transaction.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'MV_USER_REVIEW', data: expect.objectContaining({
-      nodeId: 'anchor', assetId: 'new', status: 'rejected', graphHash: result.graph.nodes[0]!.mediaReview!.graphHash, reviewedAt: result.graph.nodes[0]!.mediaReview!.reviewedAt,
-    }) }) });
-  });
-
-  it('preserves four earlier image reviews, including a rejection, when execution limits are first added', async () => {
-    const { service, canvas } = reviewFixture();
-    for (let index = 0; index < 4; index++) {
-      const node = canvasGraphSchema.parse({ ...graph, nodes: [{ id: `reviewed-${index}`, type: 'generate.image', name: `reference ${index}`, position: { x: 0, y: 0 }, config: { prompt: 'identity' }, selectedOutputAssetId: `asset-${index}` }] }).nodes[0]!;
-      canvas.graph.nodes.push(node);
-      node.mediaReview = { assetId: `asset-${index}`, status: index === 3 ? 'rejected' : 'accepted', graphHash: mvReviewHash(canvas.graph, node.id, {}, {}), findings: [], note: index === 3 ? 'wrong identity' : 'checked', reviewedAt: '2026-09-06T00:00:00.000Z' };
-    }
-    const originalReviews = canvas.graph.nodes.slice(-4).map(node => structuredClone(node.mediaReview));
-    canvas.project.productionContext = { mvExecution: { enabled: true, maxImageCount: 65, maxVideoSeconds: 700 } };
-    const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'rejected', note: 'new candidate is wrong' });
-    expect(result.graph.nodes.slice(-4).map(node => node.mediaReview)).toEqual(originalReviews);
-    expect(result.graph.nodes.at(-1)?.mediaReview).toMatchObject({ status: 'rejected', note: 'wrong identity' });
-  });
-
-  it('rejects stale canvas revisions and foreign candidates without writing', async () => {
-    const { service, transaction } = reviewFixture();
-    const input = { revision: 0, nodeId: 'anchor', assetId: 'foreign', status: 'accepted' as const, note: '' };
-    await expect(service.reviewCandidate('user', 'project', 'canvas', input)).rejects.toMatchObject({ code: 'CANVAS_REVISION_CONFLICT' });
-    transaction.asset.findFirst.mockResolvedValue(null as never);
-    await expect(service.reviewCandidate('user', 'project', 'canvas', { ...input, revision: 1 })).rejects.toMatchObject({ code: 'MV_REVIEW_CANDIDATE_INVALID' });
-    expect(transaction.canvas.updateMany).not.toHaveBeenCalled();
-  });
   it('creates an isolated empty scene after the existing scenes', async () => {
     const now = new Date('2026-09-02T01:00:00.000Z');
     const transaction = {

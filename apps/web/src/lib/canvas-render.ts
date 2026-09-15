@@ -1,4 +1,4 @@
-import type { RunDetailDto } from '@uvb/contracts';
+import { selectCoverArtifact, type RunDetailDto } from '@uvb/contracts';
 import type { ReferencePreview, CanvasFlowNode, NodeRuntime, WorkflowNode } from '../types';
 import { isWorkflowGroup } from '../types';
 
@@ -155,7 +155,7 @@ export function decorateCanvasNodes(
       return previous.rendered;
     }
 
-    const artifact = runtime?.artifacts[0];
+    const artifact = runtime ? selectCoverArtifact(runtime.artifacts, node.data.coverAssetId) : undefined;
     const outputKind = artifact ? artifactOutputKind[artifact.kind] : undefined;
     const canReuseData = previousWorkflow
       && previousWorkflow.source.data === node.data

@@ -12,8 +12,6 @@ import {
   type SaveCanvasInput,
   type UpdateCanvasSettingsInput,
   type UpdateProjectSettingsInput,
-  reviewCanvasCandidateSchema,
-  type ReviewCanvasCandidateInput,
 } from '@uvb/contracts';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.js';
@@ -85,11 +83,6 @@ export class ProjectsController {
   @Patch(':projectId/canvases/:canvasId/settings')
   updateCanvasSettings(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Body(new ZodValidationPipe(updateCanvasSettingsInputSchema)) input: UpdateCanvasSettingsInput) {
     return this.canvas.updateSettings(user.id, projectId, canvasId, input);
-  }
-
-  @Post(':projectId/canvases/:canvasId/review')
-  reviewCandidate(@CurrentUser() user: AuthenticatedUser, @Param('projectId') projectId: string, @Param('canvasId') canvasId: string, @Body(new ZodValidationPipe(reviewCanvasCandidateSchema)) input: ReviewCanvasCandidateInput) {
-    return this.canvas.reviewCandidate(user.id, projectId, canvasId, input);
   }
 
   @Post(':projectId/canvases/:canvasId/duplicate')

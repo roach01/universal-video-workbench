@@ -1,4 +1,3 @@
-import { isMvReviewHashCurrent } from '../projects/canvas.service.js';
 import { Injectable, HttpStatus } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -6,7 +5,7 @@ import { promisify } from 'node:util';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { type AudioSliceSpec, type VideoFrameSelection, videoFrameSelectionSchema, canvasGraphSchema, canonicalJsonStringify } from '@uvb/contracts';
+import { type AudioSliceSpec, type VideoFrameSelection, videoFrameSelectionSchema, canvasGraphSchema, canonicalJsonStringify, selectCoverArtifact } from '@uvb/contracts';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AssetsService } from './assets.service.js';
 import { DomainError } from '../common/domain-error.js';
@@ -123,17 +122,27 @@ export class MediaProcessingService {
     const canvas = await this.prisma.canvas.findFirst({ where: { id: canvasId, deletedAt: null, project: { userId, deletedAt: null } } });
     if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '画布不存在', HttpStatus.NOT_FOUND);
     const graph = canvasGraphSchema.parse(canvas.graph);
-    const project = await this.prisma.project.findUniqueOrThrow({ where: { id: canvas.projectId }, select: { productionContext: true } });
     const master = await this.prisma.asset.findFirst({ where: { id: audioAssetId, userId, kind: 'AUDIO', status: 'READY', deletedAt: null } });
     if (!master) throw new DomainError('AUDIO_NOT_FOUND', '成片必须使用已就绪的原曲音频');
     const shots = graph.nodes.filter((node) => node.type === 'generate.video' && node.config.editMapping && !node.disabled).sort((a, b) => (a.type === 'generate.video' ? a.config.editMapping!.timelineStartMs : 0) - (b.type === 'generate.video' ? b.config.editMapping!.timelineStartMs : 0));
     if (!shots.length) throw new DomainError('MV_EDIT_PLAN_MISSING', '尚未设置成片镜头及时间范围');
+    const latestResults = await this.prisma.nodeRun.findMany({
+      where: { nodeId: { in: shots.map(node => node.id) }, run: { userId, projectId: canvas.projectId, canvasId } },
+      orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }],
+      distinct: ['nodeId'],
+      select: { nodeId: true, artifacts: { orderBy: { createdAt: 'asc' }, select: { kind: true, assetId: true } } },
+    });
+    const latestByNode = new Map(latestResults.map(result => [result.nodeId, result]));
+    const sourceAssetIds = new Map(shots.map(node => {
+      const artifacts = latestByNode.get(node.id)?.artifacts ?? node.resultSnapshot?.artifacts ?? [];
+      const assetId = selectCoverArtifact(artifacts.filter(artifact => artifact.kind === 'VIDEO' && artifact.assetId), node.coverAssetId)?.assetId;
+      if (!assetId) throw new DomainError('MV_ASSET_NOT_FOUND', `${node.name} 尚无可用的生成视频`);
+      return [node.id, assetId];
+    }));
     let endMs = 0;
     for (const node of shots) {
       if (node.type !== 'generate.video') continue;
       const mapping = node.config.editMapping!;
-      if (!node.selectedOutputAssetId || node.mediaReview?.status !== 'accepted' || node.mediaReview.assetId !== node.selectedOutputAssetId) throw new DomainError('MV_REVIEW_REQUIRED', `${node.name} 尚未采纳并审片通过`);
-      if (!isMvReviewHashCurrent(node.mediaReview.graphHash, graph, node.id, project.productionContext, canvas.productionContext)) throw new DomainError('MV_REVIEW_STALE', `${node.name} 的制作输入已变化，需要重新审片`);
       if (mapping.timelineStartMs !== endMs || mapping.timelineEndMs <= endMs || mapping.sourceEndMs <= mapping.sourceStartMs || mapping.sourceEndMs - mapping.sourceStartMs !== mapping.timelineEndMs - mapping.timelineStartMs || mapping.sourceEndMs > node.config.durationSeconds * 1000) throw new DomainError('MV_EDIT_RANGE_INVALID', `${node.name} 的成片映射存在缺口、重叠、变速或越界`);
       if (node.config.mv?.mode === 'performance') {
         const audio = node.config.audioSlice;
@@ -145,19 +154,19 @@ export class MediaProcessingService {
     if (Math.abs(endMs - probe.durationMs) > 50) throw new DomainError('MV_DURATION_MISMATCH', '剪辑必须覆盖完整原曲，允许最多一帧的舍入误差');
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uvb-edit-'));
     try {
-      const files = await this.assets.materializeReadyAssets(userId, [audioAssetId, ...shots.map((node) => node.selectedOutputAssetId!)], directory);
+      const files = await this.assets.materializeReadyAssets(userId, [audioAssetId, ...sourceAssetIds.values()], directory);
       const byId = new Map(files.map((file) => [file.id, file]));
       const parts: string[] = [];
       for (const [i, node] of shots.entries()) {
         if (node.type !== 'generate.video') continue;
         const mapping = node.config.editMapping!;
-        const selectedFile = byId.get(node.selectedOutputAssetId!);
-        if (!selectedFile) throw new DomainError('MV_ASSET_NOT_FOUND', `${node.name} 的采纳素材不可用`);
-        const measured = JSON.parse((await mediaCommand('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', selectedFile.filePath])).stdout) as { streams: Array<{ codec_type: string }>; format: { duration: string } };
+        const sourceFile = byId.get(sourceAssetIds.get(node.id)!);
+        if (!sourceFile) throw new DomainError('MV_ASSET_NOT_FOUND', `${node.name} 的视频素材不可用`);
+        const measured = JSON.parse((await mediaCommand('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', sourceFile.filePath])).stdout) as { streams: Array<{ codec_type: string }>; format: { duration: string } };
         if (!measured.streams.some((stream) => stream.codec_type === 'video') || Number(measured.format.duration) * 1000 + 50 < mapping.sourceEndMs) throw new DomainError('MV_SOURCE_RANGE_INVALID', `${node.name} 的实际视频时长不足`);
         const frames = Math.round(mapping.timelineEndMs * 24 / 1000) - Math.round(mapping.timelineStartMs * 24 / 1000);
         const target = `part-${i}.mp4`;
-        await mediaCommand('ffmpeg', ['-v', 'error', '-nostdin', '-i', byId.get(node.selectedOutputAssetId!)!.filePath, '-an', '-vf', `trim=start=${mapping.sourceStartMs / 1000}:end=${mapping.sourceEndMs / 1000},setpts=PTS-STARTPTS,scale=1344:768:force_original_aspect_ratio=decrease,pad=1344:768:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=0.05`, '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-threads', '2', path.join(directory, target)]);
+        await mediaCommand('ffmpeg', ['-v', 'error', '-nostdin', '-i', sourceFile.filePath, '-an', '-vf', `trim=start=${mapping.sourceStartMs / 1000}:end=${mapping.sourceEndMs / 1000},setpts=PTS-STARTPTS,scale=1344:768:force_original_aspect_ratio=decrease,pad=1344:768:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=0.05`, '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-threads', '2', path.join(directory, target)]);
         parts.push(`file '${target}'`);
       }
       await fs.writeFile(path.join(directory, 'edit.txt'), parts.join('\n'));
@@ -165,7 +174,7 @@ export class MediaProcessingService {
       await mediaCommand('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'concat', '-safe', '1', '-i', path.join(directory, 'edit.txt'), '-i', byId.get(audioAssetId)!.filePath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '320k', '-t', String(endMs / 1000), '-movflags', '+faststart', output]);
       const finalProbe = JSON.parse((await mediaCommand('ffprobe', ['-v', 'error', '-show_format', '-of', 'json', output])).stdout) as { format: { duration: string } };
       if (Math.abs(Number(finalProbe.format.duration) * 1000 - probe.durationMs) > 100) throw new DomainError('MV_EXPORT_DURATION_INVALID', '合成时长与原曲不一致，已停止交付');
-      const asset = await this.assets.storeGeneratedFile({ userId, projectId: canvas.projectId, name: `${canvas.name}-MV-768p.mp4`, mimeType: 'video/mp4', filePath: output, metadata: { mvExport: { canvasId, revision: canvas.revision, audioAssetId, audioHash: probe.sourceHash, durationMs: endMs, sourceAssetIds: shots.map((node) => node.selectedOutputAssetId!) } } });
+      const asset = await this.assets.storeGeneratedFile({ userId, projectId: canvas.projectId, name: `${canvas.name}-MV-768p.mp4`, mimeType: 'video/mp4', filePath: output, metadata: { mvExport: { canvasId, revision: canvas.revision, audioAssetId, audioHash: probe.sourceHash, durationMs: endMs, sourceAssetIds: [...sourceAssetIds.values()] } } });
       return { assetId: asset.id, ...(await this.assets.createAccessUrl(userId, asset.id)) };
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
   }

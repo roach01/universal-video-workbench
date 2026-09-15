@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type OnConnectEnd, type Edge, type NodeTypes } from '@xyflow/react';
 import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
-import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, resolveCanvasNodeNameMode, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, resolveCanvasNodeNameMode, selectCoverArtifact, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
 import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
@@ -76,7 +76,6 @@ interface WorkflowCanvasProps {
   onClearAssetImageAnalysis?: (assetId: string) => Promise<void>;
   onRun: (mode: 'NODE' | 'THROUGH', targetNodeId: string) => void;
   onToast: (message: string) => void;
-  onReview?: (nodeId: string, assetId: string, status: 'selected' | 'accepted' | 'rejected', note: string) => Promise<void>;
   runs?: RunDetailDto[];
   nodeRuntimes?: NodeRuntimeDto[];
   skills?: SkillOption[];
@@ -192,8 +191,7 @@ export const toWorkflowNode = (node: CanvasNode, allAssets: MediaAsset[]): Workf
       name: node.name,
       nameMode: resolveCanvasNodeNameMode(node),
       ...(node.resultSnapshot ? { resultSnapshot: node.resultSnapshot } : {}),
-      ...(node.selectedOutputAssetId ? { selectedOutputAssetId: node.selectedOutputAssetId } : {}),
-      ...(node.mediaReview ? { mediaReview: node.mediaReview } : {}),
+      ...(node.coverAssetId ? { coverAssetId: node.coverAssetId } : {}),
       ...(node.stableKey ? { stableKey: node.stableKey } : {}),
       ...(node.productionSource ? { productionSource: node.productionSource } : {}),
       ...(node.productionContext ? { productionContext: node.productionContext } : {}),
@@ -230,8 +228,7 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
         name: node.data.name,
         ...(node.data.nameMode ? { nameMode: node.data.nameMode } : {}),
         ...(node.data.resultSnapshot ? { resultSnapshot: node.data.resultSnapshot } : {}),
-        ...(node.data.selectedOutputAssetId ? { selectedOutputAssetId: node.data.selectedOutputAssetId } : {}),
-        ...(node.data.mediaReview ? { mediaReview: node.data.mediaReview } : {}),
+        ...(node.data.coverAssetId ? { coverAssetId: node.data.coverAssetId } : {}),
         ...(node.data.stableKey ? { stableKey: node.data.stableKey } : {}),
         ...(node.data.productionSource ? { productionSource: node.data.productionSource } : {}),
         ...(node.data.productionContext ? { productionContext: node.data.productionContext } : {}),
@@ -258,7 +255,7 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
   });
 };
 
-export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, onReview, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader }: WorkflowCanvasProps) {
+export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader }: WorkflowCanvasProps) {
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -304,7 +301,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const runtimeContentNodes = useMemo(() => contentNodes.map((node): WorkflowNode => {
     const runtime = runtimeByNode.get(node.id) ?? runtimeFromResultSnapshot(node, assetUrls);
     if (!runtime) return node;
-    const artifact = runtime.artifacts[0];
+    const artifact = selectCoverArtifact(runtime.artifacts, node.data.coverAssetId);
     const outputKind = artifact ? ({ TEXT: 'text', JSON: 'json', IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video', FILE: 'file' } as const)[artifact.kind] : undefined;
     return {
       ...node,
@@ -1006,7 +1003,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       <aside className="canvas-side-panel">
         <div className="canvas-side-content">{selectedGroup
           ? <GroupInspector group={selectedGroup} readOnly={readOnly} onUngroup={() => ungroup(selectedGroup.id)} />
-          : <NodeInspector {...(onReview ? { onReview } : {})} readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
+          : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
       </aside>
       {!readOnly && context && <CanvasMenu x={context.x} y={context.y} title={menuTitle} items={menuItems} onClose={closeContext} />}
       {pendingRun && <AppModal title={`重新运行“${pendingRun.nodeName}”？`} className="confirm-dialog" onClose={() => setPendingRun(null)} footer={<><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); requestNodeRun(request.mode, request.nodeId, true); }}>覆盖并运行</button></>}><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p></AppModal>}

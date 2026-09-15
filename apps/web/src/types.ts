@@ -42,8 +42,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   name: string;
   nameMode?: CanvasNodeNameMode;
   resultSnapshot?: CanvasNodeResultSnapshot;
-  selectedOutputAssetId?: string | undefined;
-  mediaReview?: CanvasNode['mediaReview'];
+  coverAssetId?: string;
   stableKey?: CanvasNode['stableKey'];
   productionSource?: CanvasNode['productionSource'];
   kind: string;

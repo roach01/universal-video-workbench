@@ -37,6 +37,21 @@ non_diegetic_music:
 }
 
 describe('H3 shared preflight', () => {
+  it.each([undefined, 'actor-b', 'missing'])('uses only the generated cover in preflight and downstream inputs (%s)', coverAssetId => {
+    const graph = fixture();
+    graph.nodes[1] = canvasNodeSchema.parse({ ...graph.nodes[1], type: 'generate.image', config: { prompt: 'actor' }, coverAssetId,
+      resultSnapshot: { output: { assetIds: ['actor-a', 'actor-b'] }, capturedAt: '2026-09-15T00:00:00.000Z',
+        artifacts: ['actor-a', 'actor-b'].map(assetId => ({ assetId, kind: 'IMAGE', name: assetId, mimeType: 'image/png', textContent: null, jsonContent: null, createdAt: '2026-09-15T00:00:00.000Z' })),
+      },
+    });
+    const preflight = preflightH3CanvasNode(graph, 'take');
+    expect(preflight.waitingForReferences).toBe(false);
+    expect(preflight.errors).toEqual([]);
+    const sources = resolveVideoInputSources('take', '', graph, [{ nodeId: 'actor', output: { assetIds: ['actor-a', 'actor-b'] } }]);
+    expect(sources.find(source => source.nodeId === 'actor')?.assetIds).toEqual([coverAssetId === 'actor-b' ? 'actor-b' : 'actor-a']);
+    expect(graph.nodes[1]!.resultSnapshot?.artifacts.map(artifact => artifact.assetId)).toEqual(['actor-a', 'actor-b']);
+  });
+
   it('keeps both identity and costume tokens when they share one actual image', () => {
     const graph = fixture();
     graph.nodes.splice(2, 0, canvasNodeSchema.parse({ id: 'costume', type: 'asset.reference', name: 'Costume from original image', position: { x: 0, y: 150 }, productionContext: { characterIds: ['actor-a'] }, config: { assetIds: ['actor-image'] } }));

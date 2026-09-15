@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { selectCoverArtifact } from '@uvb/contracts';
 import type { ReferencePreview, WorkflowNode } from '../../types';
 import NodeReferenceText from '../NodeReferenceText';
 import ProgressiveImage from '../ProgressiveImage';
@@ -12,7 +13,7 @@ const objectText = (value: unknown, key: string) => {
 
 export function referencePreviewForNode(node: WorkflowNode, names = node.data.mentionNames ?? {}): ReferencePreview {
   const runtime = node.data.runtime;
-  const image = runtime?.artifacts.find((artifact) => artifact.kind === 'IMAGE');
+  const image = selectCoverArtifact(runtime?.artifacts.filter(artifact => artifact.kind === 'IMAGE') ?? [], node.data.coverAssetId);
   const text = runtime?.artifacts.find((artifact) => artifact.kind === 'TEXT')?.textContent
     || objectText(runtime?.output, 'text')
     || objectText(runtime?.input, 'text')
