@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HttpStatus, Injectable, Optional } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BASE_URL_ENV_VAR, Comfy, ComfyError, JobFailed, type Output, type Workflow, type WorkflowGraph } from '@comfyorg/sdk';
 import { Client as NativeComfyUiClient, HttpError } from '@stable-canvas/comfyui-client';
@@ -13,9 +13,7 @@ import { nanoid } from 'nanoid';
 import pRetry, { AbortError } from 'p-retry';
 import { DomainError } from '../common/domain-error.js';
 import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
-import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
-import { ServerConfigService } from '../server-config/server-config.service.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
 
 export type ComfyUiControlState = 'run' | 'pause' | 'cancel' | 'lost';
@@ -154,17 +152,13 @@ function nativeExecutionError(history: NativeHistoryEntry): Record<string, unkno
 
 @Injectable()
 export class ComfyUiService {
-  constructor(
-    private readonly config: ConfigService<Environment, true>,
-    @Optional() private readonly serverConfig?: ServerConfigService,
-  ) {}
+  constructor(private readonly config: ConfigService<Environment, true>) {}
 
   async submit(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<string> {
     return (await this.submitWithSeedInfo(serverUrl, workflowJson, invocation)).taskId;
   }
 
   async submitWithSeedInfo(serverUrl: string, workflowJson: Record<string, unknown>, invocation?: ComfyUiInvocation): Promise<ComfyUiSubmission> {
-    await this.assertAllowedServer(serverUrl);
     let seeded: { workflow: Record<string, unknown>; seeds: ComfyUiSeedValue[] };
     try {
       seeded = invocation && 'seedValues' in invocation
@@ -222,7 +216,6 @@ export class ComfyUiService {
   }
 
   async waitForVideos(serverUrl: string, jobId: string, control: () => Promise<ComfyUiControlState>): Promise<ComfyUiVideoOutput[]> {
-    await this.assertAllowedServer(serverUrl);
     if (jobId.startsWith(nativeTaskPrefix)) return this.waitForNativeVideos(serverUrl, jobId.slice(nativeTaskPrefix.length), control);
     const client = this.createClient(serverUrl);
     let job;
@@ -273,10 +266,10 @@ export class ComfyUiService {
     let v2Status: number | undefined;
     let nativeStatus: number | undefined;
     try {
-      const response = await fetch(serverRoute(serverUrl, '/api/v2/health'), { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(requestTimeout) });
+      const response = await fetch(serverRoute(serverUrl, '/api/v2/health'), { method: 'GET', signal: AbortSignal.timeout(requestTimeout) });
       v2Status = response.status;
       if (response.ok || response.status === 401 || response.status === 403) return 'api-v2';
-      const native = await fetch(serverRoute(serverUrl, '/system_stats'), { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(requestTimeout) });
+      const native = await fetch(serverRoute(serverUrl, '/system_stats'), { method: 'GET', signal: AbortSignal.timeout(requestTimeout) });
       nativeStatus = native.status;
       if (native.ok) return 'native';
     } catch (error) {
@@ -349,7 +342,6 @@ export class ComfyUiService {
       const response = await fetch(serverRoute(serverUrl, '/upload/image'), {
         method: 'POST',
         body: form,
-        redirect: 'error',
         signal: AbortSignal.timeout(this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS')),
       });
       if (!response.ok) {
@@ -438,7 +430,7 @@ export class ComfyUiService {
     url.search = new URLSearchParams({ filename: reference.filename, subfolder: reference.subfolder ?? '', type: reference.type ?? 'output' }).toString();
     try {
       await pRetry(async () => {
-        const response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS')) });
+        const response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(this.config.getOrThrow('COMFYUI_JOB_TIMEOUT_MS')) });
         if (!response.ok) {
           const failure = new DomainError('COMFYUI_OUTPUT_DOWNLOAD_FAILED', externalHttpFailure('ComfyUI', '下载视频产物', response.status, await response.text()), HttpStatus.BAD_GATEWAY);
           if (response.status >= 400 && response.status < 500) throw new AbortError(failure);
@@ -502,14 +494,5 @@ export class ComfyUiService {
       return new DomainError('COMFYUI_REQUEST_FAILED', message, HttpStatus.BAD_GATEWAY, { code: error.code, httpStatus: error.httpStatus });
     }
     return new DomainError('COMFYUI_REQUEST_FAILED', error instanceof Error ? error.message : 'ComfyUI 请求失败', HttpStatus.BAD_GATEWAY);
-  }
-
-  private async assertAllowedServer(serverUrl: string): Promise<void> {
-    if (!this.serverConfig) return;
-    const hostname = new URL(serverUrl).hostname.toLowerCase();
-    const policies = await this.serverConfig.getNetworkPolicies();
-    if (!matchesAnyHostPattern(hostname, policies.providers.comfyUiAllowedHosts)) {
-      throw new DomainError('COMFYUI_HOST_REJECTED', `ComfyUI 服务器“${hostname}”已不在允许列表。解决办法：由管理员在“系统设置 → 网络与安全 → 模型服务”中重新允许该主机，或为节点选择其他 ComfyUI 配置。`, HttpStatus.BAD_REQUEST);
-    }
   }
 }

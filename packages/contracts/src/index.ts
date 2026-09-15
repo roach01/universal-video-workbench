@@ -1051,7 +1051,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     IMAGE_PROVIDER_SUBMISSION_REJECTED: { suggestion: '检查生图服务地址、API Key、账户额度、模型和请求参数后重试。', retryable: true },
     IMAGE_PROVIDER_RESULT_MISSING: { suggestion: '生图服务未返回图片 URL 或 Base64 内容，请检查接口兼容性和模型响应。', retryable: true },
     IMAGE_PROVIDER_RESULT_DOWNLOAD_FAILED: { suggestion: '检查生图结果地址是否可由 Worker 访问，服务恢复后重试。', retryable: true },
-    IMAGE_PROVIDER_RESULT_URL_REJECTED: { suggestion: '确认结果地址使用 HTTPS；若主机可信，由管理员在“系统设置 → 网络与安全 → 模型服务”中加入允许列表。', retryable: true },
+    IMAGE_PROVIDER_RESULT_URL_REJECTED: { suggestion: '确认生图服务返回了有效的 HTTP(S) 下载地址。', retryable: true },
     IMAGE_PROVIDER_CONNECTION_FAILED: { suggestion: '按照错误中的 HTTP 状态和服务返回文字，检查地址、API Key、权限与网络。', retryable: true },
     TEXT_PROVIDER_CONFIG_NOT_FOUND: { suggestion: '在系统设置中添加生文服务，并在节点中重新选择服务和模型。', retryable: true },
     TEXT_PROVIDER_MODEL_UNAVAILABLE: { suggestion: '刷新模型列表，或在节点中重新选择可用模型。', retryable: true },
@@ -1062,10 +1062,9 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     APIMART_TASK_FAILED: { suggestion: '在 APIMart 控制台查看任务原因，调整提示词或参考图后重试。', retryable: true },
     APIMART_TASK_TIMEOUT: { suggestion: '先在 APIMart 控制台确认原任务状态，避免重复提交付费任务。', retryable: false },
     APIMART_STATUS_QUERY_FAILED: { suggestion: '检查任务查询接口、API Key 和 Provider 状态；确认原任务后再决定是否重试。', retryable: true },
-    APIMART_RESULT_DOWNLOAD_FAILED: { suggestion: '检查结果主机允许列表、下载地址有效期和 Worker 网络后重试下载。', retryable: true },
+    APIMART_RESULT_DOWNLOAD_FAILED: { suggestion: '检查下载地址有效期和 Worker 网络后重试下载。', retryable: true },
     COMFYUI_REQUEST_FAILED: { suggestion: '检查系统设置中的 ComfyUI Proxy 地址、服务状态和网络可达性后重试。', retryable: true },
     COMFYUI_UNREACHABLE: { suggestion: '确认 ComfyUI 服务器已启动，并检查系统设置地址、端口及后端网络；服务恢复后可直接重试。', retryable: true },
-    COMFYUI_HOST_REJECTED: { suggestion: '在“系统设置 → 网络与安全 → 模型服务”中允许该主机，或改选其他 ComfyUI 配置。', retryable: true },
     COMFYUI_ENDPOINT_INCOMPATIBLE: { suggestion: '原生 ComfyUI 通常使用 8188；API v2 Proxy 通常使用 8189。修正地址后重试。', retryable: true },
     COMFYUI_AUTH_FAILED: { suggestion: '检查 ComfyUI 或 Proxy 的鉴权配置，以及后端是否被允许访问。', retryable: true },
     COMFYUI_REQUEST_PREPARATION_FAILED: { suggestion: '检查工作流 API Format JSON、提示词插槽和媒体输入绑定；请求尚未提交，可修正后直接重试。', retryable: true },
@@ -1865,13 +1864,6 @@ export const webAccessPolicySchema = z.object({
 });
 export type WebAccessPolicy = z.infer<typeof webAccessPolicySchema>;
 
-export const providerNetworkPolicySchema = z.object({
-  textProviderAllowedPrivateHosts: uniqueList(hostPatternSchema, '生文私网主机'),
-  comfyUiAllowedHosts: uniqueList(hostPatternSchema, 'ComfyUI 主机'),
-  imageResultAllowedHosts: uniqueList(hostPatternSchema, '生图结果主机'),
-});
-export type ProviderNetworkPolicy = z.infer<typeof providerNetworkPolicySchema>;
-
 export const skillNetworkPolicySchema = z.object({
   gitAllowedHosts: uniqueList(hostPatternSchema, 'Skill Git 主机'),
 });
@@ -1879,18 +1871,12 @@ export type SkillNetworkPolicy = z.infer<typeof skillNetworkPolicySchema>;
 
 export const networkPoliciesSchema = z.object({
   web: webAccessPolicySchema,
-  providers: providerNetworkPolicySchema,
   skills: skillNetworkPolicySchema,
 });
 export type NetworkPolicies = z.infer<typeof networkPoliciesSchema>;
 
 export const networkPoliciesDefaults: NetworkPolicies = {
   web: { corsOrigins: ['http://127.0.0.1:55000', 'http://localhost:55000'] },
-  providers: {
-    textProviderAllowedPrivateHosts: ['localhost', '127.0.0.1', 'host.docker.internal'],
-    comfyUiAllowedHosts: ['localhost', '127.0.0.1', 'host.docker.internal'],
-    imageResultAllowedHosts: ['upload.apimart.ai', 'getapib.org'],
-  },
   skills: { gitAllowedHosts: ['github.com', 'gitee.com', 'gitlab.com'] },
 };
 

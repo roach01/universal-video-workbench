@@ -11,11 +11,6 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const policies = {
   web: { corsOrigins: ['http://localhost:55000'] },
-  providers: {
-    textProviderAllowedPrivateHosts: ['localhost'],
-    comfyUiAllowedHosts: ['host.docker.internal'],
-    imageResultAllowedHosts: ['getapib.org'],
-  },
   skills: { gitAllowedHosts: ['github.com'] },
 };
 
@@ -30,9 +25,13 @@ describe('NetworkPolicySettings', () => {
 
     const cors = await screen.findByLabelText('CORS Origins');
     await waitFor(() => expect(cors).toHaveValue('http://localhost:55000'));
-    const comfyHosts = screen.getByLabelText('ComfyUI 主机');
+    const gitHosts = screen.getByLabelText('Git 主机');
+    expect(screen.queryByLabelText('生文私网主机')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('ComfyUI 主机')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('生图结果下载主机')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '保存模型服务' })).not.toBeInTheDocument();
     fireEvent.change(cors, { target: { value: 'https://workbench.example.com\nhttp://localhost:55000' } });
-    fireEvent.change(comfyHosts, { target: { value: 'comfy.internal' } });
+    fireEvent.change(gitHosts, { target: { value: 'git.example.test' } });
     fireEvent.click(screen.getByRole('button', { name: '保存 Web 访问' }));
 
     await waitFor(() => expect(apiJson).toHaveBeenCalledWith('system-settings/network-policies/web', {
@@ -40,6 +39,6 @@ describe('NetworkPolicySettings', () => {
       json: { corsOrigins: ['https://workbench.example.com', 'http://localhost:55000'] },
     }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith('Web 访问策略已保存'));
-    expect(comfyHosts).toHaveValue('comfy.internal');
+    expect(gitHosts).toHaveValue('git.example.test');
   });
 });

@@ -28,7 +28,7 @@ MV 工作台与项目、场景、分组、节点的制作变量入口已移除�
 - 数据库类型与连接地址；
 - 本地素材或 Cloudflare R2 配置；
 - 服务器级生图 Provider 与加密凭据；
-- CORS 和后端外连主机允许列表。
+- CORS 和 Skill Git 来源允许列表。
 
 自动生成的 JWT 与凭据加密密钥保存在 `data/runtime-secrets.yml`。SQLite、服务器本地素材也位于 `data/`。这些文件已被 Git 忽略；部署时应备份整个 `data/` 并限制目录访问权限。
 
@@ -101,14 +101,15 @@ docker compose down
 管理员可按组独立保存网络允许列表，保存后 API 和 Worker 无需重启：
 
 - **Web 访问**：允许携带登录凭据访问 API 的 CORS Origins；
-- **模型服务**：OpenAI 兼容生文私网主机、ComfyUI 主机、生图结果下载主机；
 - **Skill 来源**：允许安装 Skill 的 HTTPS Git 主机。
 
-每行填写一个 Origin 或主机。主机列表支持精确主机和 `*.example.com` 子域通配符；不会把 `example.com.attacker.test` 误判为合法子域。生文和 Skill 地址仍会进行 DNS 与私网安全检查。
+每行填写一个 Origin 或主机。Skill 主机列表支持精确主机和 `*.example.com` 子域通配符，并进行 DNS 与私网检查。
 
-旧部署的 `CORS_ORIGINS`、`TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS`、`COMFYUI_ALLOWED_HOSTS`、`APIMART_RESULT_ALLOWED_HOSTS`、`SKILL_GIT_ALLOWED_HOSTS` 会在第一次读取旧版 `server.yml` 时导入一次，之后统一以系统设置为准。
+旧部署的 `CORS_ORIGINS`、`SKILL_GIT_ALLOWED_HOSTS` 会在第一次读取旧版 `server.yml` 时导入一次，之后统一以系统设置为准。
 
 ### 模型服务
+
+模型服务与产物下载直接使用配置或服务返回的 HTTP(S) 地址，支持本机、内网、任意外部主机及正常重定向，无需登记主机白名单。旧版 `server.yml` 中的模型网络白名单和对应环境变量不再生效。
 
 生文配置属于当前用户：
 
@@ -146,9 +147,9 @@ ComfyUI 配置包含服务地址和 API Format Workflow JSON。系统运行时�
 - `DEEPSEEK_*`；
 - `APIMART_BASE_URL`、`APIMART_API_KEY`、`APIMART_MODEL`；
 - `DATABASE_URL` 和旧 `R2_ACCOUNT_ID`、`R2_ENDPOINT`、`R2_ACCESS_KEY_ID` 等初始化凭据；
-- 上一节列出的五个网络允许列表变量。
+- 模型网络白名单变量 `TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS`、`COMFYUI_ALLOWED_HOSTS`、`APIMART_RESULT_ALLOWED_HOSTS`。
 
-数据库、R2、模型服务和允许列表都应在网页设置中维护，不要重新添加这些变量。
+数据库、R2、模型服务、CORS 和 Skill 来源应在网页设置中维护。
 
 ## 数据库与迁移
 

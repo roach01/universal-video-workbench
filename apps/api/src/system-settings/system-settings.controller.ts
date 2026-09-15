@@ -1,9 +1,7 @@
 import { Body, Controller, Get, HttpStatus, Put, UseGuards } from '@nestjs/common';
 import {
-  providerNetworkPolicySchema,
   skillNetworkPolicySchema,
   webAccessPolicySchema,
-  type ProviderNetworkPolicy,
   type SkillNetworkPolicy,
   type WebAccessPolicy,
 } from '@uvb/contracts';
@@ -31,15 +29,6 @@ export class SystemSettingsController {
   ) {
     this.assertAdmin(user);
     return this.serverConfig.replaceNetworkPolicyGroup('web', input);
-  }
-
-  @Put('providers')
-  updateProviders(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body(new ZodValidationPipe(providerNetworkPolicySchema)) input: ProviderNetworkPolicy,
-  ) {
-    this.assertAdmin(user);
-    return this.serverConfig.replaceNetworkPolicyGroup('providers', input);
   }
 
   @Put('skills')

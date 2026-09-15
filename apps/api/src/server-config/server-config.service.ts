@@ -234,11 +234,6 @@ export class ServerConfigService implements OnModuleInit {
     };
     return networkPoliciesSchema.parse({
       web: { corsOrigins: list('CORS_ORIGINS', networkPoliciesDefaults.web.corsOrigins) },
-      providers: {
-        textProviderAllowedPrivateHosts: list('TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS', networkPoliciesDefaults.providers.textProviderAllowedPrivateHosts),
-        comfyUiAllowedHosts: list('COMFYUI_ALLOWED_HOSTS', networkPoliciesDefaults.providers.comfyUiAllowedHosts),
-        imageResultAllowedHosts: list('APIMART_RESULT_ALLOWED_HOSTS', networkPoliciesDefaults.providers.imageResultAllowedHosts),
-      },
       skills: { gitAllowedHosts: list('SKILL_GIT_ALLOWED_HOSTS', networkPoliciesDefaults.skills.gitAllowedHosts) },
     });
   }

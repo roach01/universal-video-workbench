@@ -6,10 +6,8 @@ import pRetry, { AbortError } from 'p-retry';
 import { z } from 'zod';
 import { DomainError } from '../common/domain-error.js';
 import { externalErrorDetail, externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
-import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
 import type { ImageProviderConnection } from '../image-provider-configs/image-provider-configs.service.js';
-import { ServerConfigService } from '../server-config/server-config.service.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
 
 const submissionSchema = z.object({
@@ -27,10 +25,7 @@ export interface ImageSubmission {
 
 @Injectable()
 export class ApiMartService {
-  constructor(
-    private readonly config: ConfigService<Environment, true>,
-    private readonly serverConfig: ServerConfigService,
-  ) {}
+  constructor(private readonly config: ConfigService<Environment, true>) {}
 
   async submit(input: ImageSubmission, connection: ImageProviderConnection): Promise<string> {
     const apiKey = connection.apiKey;
@@ -133,16 +128,11 @@ export class ApiMartService {
 
   async downloadResult(resultUrl: string): Promise<{ body: Uint8Array; mimeType: string }> {
     const url = new URL(resultUrl);
-    const policies = await this.serverConfig.getNetworkPolicies();
-    const hostname = url.hostname.toLowerCase();
-    const allowed = matchesAnyHostPattern(hostname, policies.providers.imageResultAllowedHosts);
-    if (url.protocol !== 'https:' || !allowed) {
-      throw new DomainError('APIMART_RESULT_URL_REJECTED', `生图服务返回的下载主机“${hostname}”不在允许列表。解决办法：确认该地址可信后，由管理员在“系统设置 → 网络与安全 → 模型服务”中添加。`);
-    }
+    if (!['http:', 'https:'].includes(url.protocol)) throw new DomainError('APIMART_RESULT_URL_REJECTED', '生图服务返回的下载地址必须是 HTTP(S) URL。');
     let response: Response;
     try {
       response = await pRetry(async () => {
-        const current = await fetch(url, { redirect: 'error' });
+        const current = await fetch(url);
         if (!current.ok) {
           const failure = new DomainError('APIMART_RESULT_DOWNLOAD_FAILED', externalHttpFailure('生图服务', '下载结果', current.status, await current.text()), HttpStatus.BAD_GATEWAY);
           if (current.status >= 400 && current.status < 500) throw new AbortError(failure);

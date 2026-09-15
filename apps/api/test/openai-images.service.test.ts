@@ -42,21 +42,20 @@ describe('OpenAiImagesService', () => {
     expect(JSON.parse(String(request.mock.calls[0]?.[1].body))).toMatchObject({ images: [{ image_url: reference }] });
   });
 
-  it('rejects a returned download host that is not allowed in system settings', async () => {
-    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [{ url: 'https://untrusted.example.test/result.png' }] }), { status: 200 }));
+  it.each(['https://cdn.example.test/result.png', 'http://192.168.1.20/result.png', 'http://[::1]/result.png'])('downloads results from %s without host registration', async (resultUrl) => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ url: resultUrl }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(png, { status: 200, headers: { 'content-type': 'image/png' } }));
     vi.stubGlobal('fetch', request);
     const service = new OpenAiImagesService(
       { getOrThrow: (key: string) => key === 'ASSET_IMAGE_MAX_BYTES' ? 1024 * 1024 : 30_000 } as never,
-      { getNetworkPolicies: vi.fn().mockResolvedValue({ providers: { imageResultAllowedHosts: ['trusted.example.test'] } }) } as never,
     );
 
     await expect(service.generate({
       id: 'provider-1', name: 'Compatible Images', protocol: 'openai-images', baseUrl: 'https://images.example.test/v1',
       apiKey: 'sk-secret', apiKeyHint: '••••cret', models: ['image-v1'], enabled: true, model: 'image-v1',
-    }, { prompt: 'a green cube', size: '1:1', resolution: '1k' })).rejects.toMatchObject({
-      code: 'IMAGE_PROVIDER_RESULT_URL_REJECTED',
-      message: expect.stringContaining('系统设置 → 网络与安全 → 模型服务'),
-    });
-    expect(request).toHaveBeenCalledOnce();
+    }, { prompt: 'a green cube', size: '1:1', resolution: '1k' })).resolves.toMatchObject({ kind: 'complete', mimeType: 'image/png', body: new Uint8Array(png) });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(String(request.mock.calls[1]![0])).toBe(resultUrl);
   });
 });

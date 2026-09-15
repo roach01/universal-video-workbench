@@ -29,14 +29,14 @@ describe('AutoDlService', () => {
     }));
   });
 
-  it('polls queued tasks until a video result is ready', async () => {
+  it.each(['http://127.0.0.1/video.mp4', 'http://192.168.1.20/video.mp4', 'https://cdn.example.test/video.mp4'])('polls queued tasks until a result at %s is ready', async (resultUrl) => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'QUEUED', results: [] } }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: 'https://127.0.0.1/video.mp4' }] } }), { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'SUCCESS', results: [{ type: 'video', url: resultUrl }] } }), { status: 200 }));
     vi.stubGlobal('fetch', fetch);
     const service = new AutoDlService(config() as never);
 
-    await expect(service.waitForResult('token', 'task-1', async () => 'run')).rejects.toMatchObject({ code: 'AUTODL_RESULT_URL_REJECTED' });
+    await expect(service.waitForResult('token', 'task-1', async () => 'run')).resolves.toBe(resultUrl);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 

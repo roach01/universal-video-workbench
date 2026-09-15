@@ -18,7 +18,7 @@ Accepted
 - Provider 适配层使用官方 `@comfyorg/sdk` 的 `submit`、`jobs.get`、`Job.result` 和 `Output.toFile`。
 - 创建 SDK 客户端时，在同一同步调用栈内临时设置、读取并恢复 `COMFY_BASE_URL`；客户端构造完成后不再依赖进程环境，因此不同服务可并发等待任务。
 - 视频先由 SDK 流式写入受控临时目录，再以已知长度流式上传 R2，避免把大视频完整载入内存。
-- ComfyUI 主机必须出现在“系统设置 → 网络与安全 → 模型服务”的允许列表中；URL 禁止凭据、查询参数和片段。
+- ComfyUI 可直接访问配置的 HTTP(S) 主机，无需登记允许列表；URL 禁止凭据、查询参数和片段。
 
 ## Consequences
 
@@ -32,7 +32,6 @@ Accepted
 ### Negative
 
 - 当前官方 SDK 的自托管路径要求部署 `comfy-api-proxy`，直接指向旧版 ComfyUI HTTP API 会失败。
-- 地址白名单变更需要重启 API/Worker。
 - workflow 的动态提示词与媒体输入由 ADR-0002 定义；本 ADR 仍负责 Provider、冻结快照和产物边界。
 
 ### Neutral

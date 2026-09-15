@@ -8,7 +8,6 @@ describe('SystemSettingsController', () => {
   it('restricts network policies to administrators and updates one group at a time', async () => {
     const policies = {
       web: { corsOrigins: ['http://localhost:55000'] },
-      providers: { textProviderAllowedPrivateHosts: ['localhost'], comfyUiAllowedHosts: ['localhost'], imageResultAllowedHosts: ['getapib.org'] },
       skills: { gitAllowedHosts: ['github.com'] },
     };
     const serverConfig = {

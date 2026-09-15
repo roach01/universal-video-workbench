@@ -159,15 +159,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .network-policy-settings { max-width: 980px; margin: 0 auto 48px; }
 .network-policy-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .network-policy-group { display: flex; min-width: 0; flex-direction: column; gap: 14px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: rgba(19, 23, 21, .72); }
-.network-policy-group:nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
-.network-policy-group:nth-child(3) { grid-column: 2; grid-row: 1; }
 .network-policy-group > header { display: flex; align-items: flex-start; gap: 10px; }
 .network-policy-group > header > span { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border: 1px solid rgba(72, 169, 131, .28); border-radius: 8px; background: var(--accent-soft); color: var(--accent-strong); }
 .network-policy-group h3 { margin: 0; font-size: 12px; font-weight: 620; }
 .network-policy-group header p { margin: 3px 0 0; color: var(--muted); font-size: var(--font-size-caption); }
 .network-policy-group textarea { min-height: 74px; resize: vertical; font-family: var(--font-mono); font-size: var(--font-size-caption); line-height: 1.55; }
 .network-policy-group > footer { display: flex; justify-content: flex-end; margin-top: auto; }
-.network-policy-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 @media (prefers-reduced-motion: no-preference) {
   .portal-content { animation: portal-content-enter .16s cubic-bezier(.22, 1, .36, 1) both; }
 }
@@ -1100,8 +1097,6 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
   .generation-default-row { grid-template-columns: 38px minmax(0, 1fr); padding: 13px 0; }
   .generation-default-fields { grid-column: 1 / -1; width: 100%; }
   .network-policy-groups { grid-template-columns: 1fr; }
-  .network-policy-group:nth-child(2), .network-policy-group:nth-child(3) { grid-column: auto; grid-row: auto; }
-  .network-policy-fields { grid-template-columns: 1fr; }
   .workflow-json-field { grid-column: auto; }
 }
 @media (max-width: 520px) {

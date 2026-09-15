@@ -1,11 +1,9 @@
 import { createWriteStream } from 'node:fs';
-import { lookup } from 'node:dns/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AutoDlModel } from '@uvb/contracts';
-import ipaddr from 'ipaddr.js';
 import { DomainError } from '../common/domain-error.js';
 import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
 import type { Environment } from '../config/environment.js';
@@ -72,7 +70,7 @@ export class AutoDlService {
     let response: Response;
     try {
       response = await fetch(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/${input.model}`, {
-        method: 'POST', headers: this.headers(apiToken), body: JSON.stringify(payload), redirect: 'error',
+        method: 'POST', headers: this.headers(apiToken), body: JSON.stringify(payload),
         signal: AbortSignal.timeout(this.config.getOrThrow('AUTODL_REQUEST_TIMEOUT_MS')),
       });
     } catch (error) {
@@ -145,7 +143,7 @@ export class AutoDlService {
         && (!('type' in item) || (item as { type?: unknown }).type === 'video'),
       ));
       if (!video) return { state: 'completed-without-result' };
-      await this.assertSafeResultUrl(video.url);
+      this.assertResultUrl(video.url);
       return { state: 'ready', url: video.url };
     }
     if (status === 'FAILED' || status === 'CANCELLED') {
@@ -157,10 +155,10 @@ export class AutoDlService {
   }
 
   async downloadToFile(url: string, filePath: string): Promise<{ mimeType: string; sizeBytes: number }> {
-    await this.assertSafeResultUrl(url);
+    this.assertResultUrl(url);
     let response: Response;
     try {
-      response = await fetch(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(this.config.getOrThrow('AUTODL_JOB_TIMEOUT_MS')) });
+      response = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(this.config.getOrThrow('AUTODL_JOB_TIMEOUT_MS')) });
     } catch (error) {
       throw new DomainError('AUTODL_OUTPUT_DOWNLOAD_FAILED', externalNetworkFailure('AutoDL', '下载视频产物', error), HttpStatus.BAD_GATEWAY);
     }
@@ -186,7 +184,7 @@ export class AutoDlService {
 
   private async request(url: string, init: RequestInit, action: string): Promise<Response> {
     try {
-      return await fetch(url, { ...init, redirect: 'error', signal: init.signal ?? AbortSignal.timeout(this.config.getOrThrow('AUTODL_REQUEST_TIMEOUT_MS')) });
+      return await fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(this.config.getOrThrow('AUTODL_REQUEST_TIMEOUT_MS')) });
     } catch (error) {
       throw new DomainError('AUTODL_UNREACHABLE', externalNetworkFailure('AutoDL', action, error), HttpStatus.BAD_GATEWAY);
     }
@@ -209,21 +207,12 @@ export class AutoDlService {
     return new DomainError(code, externalHttpFailure('AutoDL', action, response.status, details), response.status >= 500 ? HttpStatus.BAD_GATEWAY : HttpStatus.UNPROCESSABLE_ENTITY, { httpStatus: response.status });
   }
 
-  private async assertSafeResultUrl(value: string): Promise<void> {
+  private assertResultUrl(value: string): void {
     let url: URL;
     try { url = new URL(value); }
     catch { throw new DomainError('AUTODL_RESULT_URL_REJECTED', 'AutoDL 返回了无效的视频地址', HttpStatus.BAD_GATEWAY); }
-    if (url.protocol !== 'https:' || url.username || url.password) {
-      throw new DomainError('AUTODL_RESULT_URL_REJECTED', 'AutoDL 返回的视频地址必须是无凭据的 HTTPS URL', HttpStatus.BAD_GATEWAY);
-    }
-    let addresses: string[];
-    try {
-      addresses = ipaddr.isValid(url.hostname) ? [url.hostname] : (await lookup(url.hostname, { all: true, verbatim: true })).map((entry) => entry.address);
-    } catch {
-      throw new DomainError('AUTODL_RESULT_URL_REJECTED', 'AutoDL 返回的视频地址无法解析', HttpStatus.BAD_GATEWAY);
-    }
-    if (!addresses.length || addresses.some((address) => ipaddr.process(address).range() !== 'unicast')) {
-      throw new DomainError('AUTODL_RESULT_URL_REJECTED', 'AutoDL 返回的视频地址指向私网或保留地址', HttpStatus.BAD_GATEWAY);
+    if (!['http:', 'https:'].includes(url.protocol)) {
+      throw new DomainError('AUTODL_RESULT_URL_REJECTED', 'AutoDL 返回的视频地址必须是 HTTP(S) URL', HttpStatus.BAD_GATEWAY);
     }
   }
 }

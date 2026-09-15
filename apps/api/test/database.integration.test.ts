@@ -35,7 +35,7 @@ integration('MySQL registration integration', () => {
     expect(user?.projects[0]?.canvases[0]).toMatchObject({ revision: 0, name: '默认场景' });
     expect(user?.assetFolders.map((folder) => folder.name).sort()).toEqual(['图片', '视频', '音频']);
 
-    const comfyUi = new ComfyUiConfigsService(prisma, { getOrThrow: () => ['127.0.0.1'] } as never);
+    const comfyUi = new ComfyUiConfigsService(prisma);
     const created = await comfyUi.create(createdUserId, { name: '集成测试工作站', serverUrl: 'http://127.0.0.1:8189/', workflow: { '1': { class_type: 'SaveVideo', inputs: {} } } });
     const updated = await comfyUi.update(createdUserId, created.id, { name: '集成测试工作站 2', serverUrl: 'http://127.0.0.1:8189', workflow: { '2': { class_type: 'SaveVideo', inputs: {} } } });
 

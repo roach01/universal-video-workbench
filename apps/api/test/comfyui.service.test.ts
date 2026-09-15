@@ -199,20 +199,16 @@ describe('ComfyUiService', () => {
     });
   });
 
-  it('rechecks the live ComfyUI allowlist before an existing configuration runs', async () => {
-    const fetch = vi.fn();
-    vi.stubGlobal('fetch', fetch);
-    const serverConfig = { getNetworkPolicies: () => Promise.resolve({ providers: { comfyUiAllowedHosts: ['allowed.example.test'] } }) };
-    const service = new ComfyUiService(config as never, serverConfig as never);
+  it.each(['http://192.168.1.20:8188', 'https://comfy.example.test'])('submits to %s without host registration', async (serverUrl) => {
+    useV2Endpoint();
+    sdk.submit.mockResolvedValue({ id: 'job-1' });
+    const service = new ComfyUiService(config as never);
 
-    await expect(service.submit('https://removed.example.test', { '1': { class_type: 'SaveVideo', inputs: {} } })).rejects.toMatchObject({
-      code: 'COMFYUI_HOST_REJECTED',
-      message: expect.stringContaining('已不在允许列表'),
-    });
-    expect(fetch).not.toHaveBeenCalled();
+    await expect(service.submit(serverUrl, { '1': { class_type: 'SaveVideo', inputs: {} } })).resolves.toBe('job-1');
+    expect(sdk.baseUrls).toEqual([serverUrl]);
   });
 
-  it('resumes an existing job and exposes only video outputs', async () => {
+  it.each(['http://192.168.1.20:8188', 'https://comfy.example.test'])('resumes an existing job at %s without host registration and exposes only video outputs', async (serverUrl) => {
     const saveTo = vi.fn().mockResolvedValue('saved');
     sdk.getJob.mockResolvedValue({
       result: vi.fn().mockResolvedValue(undefined),
@@ -223,7 +219,7 @@ describe('ComfyUiService', () => {
     });
     const service = new ComfyUiService(config as never);
 
-    const outputs = await service.waitForVideos('http://127.0.0.1:8189', 'job-1', async () => 'run');
+    const outputs = await service.waitForVideos(serverUrl, 'job-1', async () => 'run');
 
     expect(outputs).toHaveLength(1);
     expect(outputs[0]).toMatchObject({ name: 'result.mp4', mimeType: 'video/mp4', sizeBytes: 42 });

@@ -1,14 +1,12 @@
-import { HttpStatus, Injectable, Optional } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fileTypeFromBuffer } from 'file-type';
 import { z } from 'zod';
 import { DomainError } from '../common/domain-error.js';
 import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
-import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
 import type { ImageProviderConnection } from '../image-provider-configs/image-provider-configs.service.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
-import { ServerConfigService } from '../server-config/server-config.service.js';
 
 const responseSchema = z.object({
   data: z.array(z.object({ url: z.string().url().optional(), b64_json: z.string().optional() })).min(1),
@@ -23,10 +21,7 @@ interface OpenAiImageInput {
 
 @Injectable()
 export class OpenAiImagesService {
-  constructor(
-    private readonly environment: ConfigService<Environment, true>,
-    @Optional() private readonly serverConfig?: ServerConfigService,
-  ) {}
+  constructor(private readonly environment: ConfigService<Environment, true>) {}
 
   async generate(connection: ImageProviderConnection, input: OpenAiImageInput): Promise<{ kind: 'complete'; body: Uint8Array; mimeType: string }> {
     let response: Response;
@@ -66,14 +61,7 @@ export class OpenAiImagesService {
 
   private async download(provider: string, value: string): Promise<Uint8Array> {
     const url = new URL(value);
-    if (url.protocol !== 'https:') throw new DomainError('IMAGE_PROVIDER_RESULT_URL_REJECTED', `${provider} 返回了非 HTTPS 下载地址。解决办法：修正 Provider 配置或让服务返回安全的 HTTPS 结果地址。`);
-    if (this.serverConfig) {
-      const hostname = url.hostname.toLowerCase();
-      const policies = await this.serverConfig.getNetworkPolicies();
-      if (!matchesAnyHostPattern(hostname, policies.providers.imageResultAllowedHosts)) {
-        throw new DomainError('IMAGE_PROVIDER_RESULT_URL_REJECTED', `${provider} 返回的下载主机“${hostname}”不在允许列表。解决办法：确认地址可信后，由管理员在“系统设置 → 网络与安全 → 模型服务”中添加。`);
-      }
-    }
+    if (!['http:', 'https:'].includes(url.protocol)) throw new DomainError('IMAGE_PROVIDER_RESULT_URL_REJECTED', `${provider} 返回的下载地址必须是 HTTP(S) URL。`);
     let response: Response;
     try {
       response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
