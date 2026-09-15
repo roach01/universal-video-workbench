@@ -19,6 +19,29 @@ const artifact = (id: string, name: string): RunArtifactDto => ({
 });
 
 describe('ArtifactPreviewList carousel', () => {
+  it.each([
+    { count: 1, refreshUrl: false },
+    { count: 4, refreshUrl: false },
+    { count: 1, refreshUrl: true },
+    { count: 4, refreshUrl: true },
+  ])('keeps the open image loaded across polling updates ($count results, refreshed URL: $refreshUrl)', ({ count, refreshUrl }) => {
+    const results = Array.from({ length: count }, (_, index) => artifact(String(index + 1), `结果${index + 1}.png`));
+    const poll = (revision: number) => results.map(result => ({ ...result, url: `/api/v1/storage/local/${result.assetId}?signature=${refreshUrl ? revision : 0}` }));
+    const { rerender } = render(<ArtifactPreviewList artifacts={poll(0)} mode="carousel" />);
+    if (count > 1) fireEvent.click(screen.getByRole('button', { name: '下一个生成结果' }));
+    fireEvent.click(screen.getByRole('button', { name: `查看大图：结果${count > 1 ? 2 : 1}.png` }));
+    const enlargedImage = document.querySelector<HTMLImageElement>('.yarll__slide_image')!;
+    const originalSource = enlargedImage.getAttribute('src');
+    fireEvent.load(enlargedImage);
+
+    for (let revision = 1; revision <= 3; revision += 1) {
+      rerender(<ArtifactPreviewList artifacts={poll(revision)} mode="carousel" />);
+      expect(document.querySelector('.yarll__slide_image')).toBe(enlargedImage);
+      expect(enlargedImage).toHaveAttribute('src', originalSource);
+      expect(enlargedImage.isConnected).toBe(true);
+    }
+  });
+
   it('shows one generated result at a time and cycles through the batch', () => {
     render(<ArtifactPreviewList artifacts={[artifact('1', '结果一.png'), artifact('2', '结果二.png')]} mode="carousel" compact />);
 
