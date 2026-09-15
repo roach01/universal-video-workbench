@@ -22,7 +22,7 @@ export class ProductionCapabilityRegistry {
       maxVideos: 0,
       maxAudio: capability.maxAudio,
       imageRequired: capability.imageRequired,
-      referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'audio'],
+      referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'first-frame', 'audio'],
       // Official H3 Ref2VA guide §2.2/§5.3: Picture inputs can anchor either
       // endpoint through the prompt, without separate transport fields.
       promptFirstFrame: true,
@@ -47,7 +47,7 @@ export class ProductionCapabilityRegistry {
         maxVideos: 9,
         maxAudio: 3,
         imageRequired: false,
-        referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'motion', 'audio'],
+        referenceRoles: ['style', 'subject', 'scene', 'keyframe', 'first-frame', 'motion', 'audio'],
         promptFirstFrame: true,
         promptLastFrame: true,
         strictFirstFrame: false,

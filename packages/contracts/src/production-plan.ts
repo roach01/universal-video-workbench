@@ -64,7 +64,7 @@ export const productionTimeRangeSchema = z.object({
 }).strict().refine((range) => range.endMs > range.startMs, { message: 'endMs 必须大于 startMs', path: ['endMs'] });
 export type ProductionTimeRange = z.infer<typeof productionTimeRangeSchema>;
 
-export const productionReferenceRoleSchema = z.enum(['style', 'subject', 'scene', 'keyframe', 'motion', 'audio']);
+export const productionReferenceRoleSchema = z.enum(['style', 'subject', 'scene', 'keyframe', 'first-frame', 'motion', 'audio']);
 export type ProductionReferenceRole = z.infer<typeof productionReferenceRoleSchema>;
 
 export const productionReferenceAssignmentSchema = z.object({

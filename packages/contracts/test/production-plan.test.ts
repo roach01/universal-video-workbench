@@ -4,6 +4,7 @@ import {
   canonicalJsonStringify,
   editPlanV1Schema,
   productionGateResultSchema,
+  productionReferenceRoleSchema,
   roleAssignmentPlanSchema,
   shotPlanV1Schema,
   storyPlanV1Schema,
@@ -25,6 +26,9 @@ describe('canonical JSON', () => {
 });
 
 describe('production plan contracts', () => {
+  it('accepts first-frame in typed production references', () => {
+    expect(productionReferenceRoleSchema.parse('first-frame')).toBe('first-frame');
+  });
   it('rejects duplicate required role assignments', () => {
     const assignment = {
       id: 'assignment-1', role: 'CRITIC', required: true, reasonCodes: ['FINAL_REVIEW'], inputArtifactIds: [], outputKind: null, profileVersion: 'critic.v1',

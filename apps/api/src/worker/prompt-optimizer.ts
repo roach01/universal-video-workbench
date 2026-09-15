@@ -58,24 +58,28 @@ export function buildPromptReferenceManifest(
   return graph.nodes.flatMap((node) => {
     const source = sourceByNodeId.get(node.id);
     if (!source) return [];
+    const targetNode = graph.nodes.find((candidate) => candidate.id === targetNodeId);
     const inferredRole: PromptReferenceRole = source.mediaKinds.includes('image') || node.type === 'generate.image'
       ? 'subject'
       : source.mediaKinds.includes('video') || node.type === 'generate.video'
-        ? 'motion'
+        ? (node.type === 'generate.video' && targetNode?.type === 'generate.video' ? 'first-frame' : 'motion')
         : source.mediaKinds.includes('audio')
           ? 'audio'
           : node.type === 'asset.reference'
             ? 'reference'
             : 'context';
     const role = referenceRoleOnPath(node.id, targetNodeId, graph) ?? configuredRoles[node.id] ?? inferredRole;
-    const media: NonNullable<PromptReferenceSource['media']> = source.media?.length ? source.media : source.mediaKinds.map((kind) => ({ kind }));
+    const isVideoFirstFrame = node.type === 'generate.video' && role === 'first-frame';
+    const effectiveMediaKinds = isVideoFirstFrame ? ['image' as const] : source.mediaKinds;
+    const media: NonNullable<PromptReferenceSource['media']> = source.media?.length ? source.media : effectiveMediaKinds.map((kind) => ({ kind }));
     const mediaTags = media.map((item) => {
-      const key = item.assetId ? `${item.kind}:${item.assetId}` : undefined;
-      const tag = (key ? assetMediaTags.get(key) : undefined) ?? (item.kind === 'image' ? `<Picture ${++pictureIndex}>`
-        : item.kind === 'video' ? `<Video ${++videoIndex}>`
+      const kind = isVideoFirstFrame ? 'image' as const : item.kind;
+      const key = item.assetId ? `${kind}:${item.assetId}` : undefined;
+      const tag = (key ? assetMediaTags.get(key) : undefined) ?? (kind === 'image' ? `<Picture ${++pictureIndex}>`
+        : kind === 'video' ? `<Video ${++videoIndex}>`
           : `<Audio ${++audioIndex}>`);
       if (key) assetMediaTags.set(key, tag);
-      return { ...item, tag };
+      return { ...item, kind, tag };
     });
     const reusableSubject = ['subject', 'scene', 'style'].includes(role) && mediaTags.length > 0;
     const characterId = role === 'subject' && node.productionContext?.characterIds.length === 1
@@ -90,7 +94,7 @@ export function buildPromptReferenceManifest(
       nodeId: node.id,
       nodeName: node.name,
       nodeType: node.type,
-      mediaKinds: source.mediaKinds,
+      mediaKinds: effectiveMediaKinds,
       role,
       mediaTags,
       ...(subjectTag ? { subjectTag } : {}),
@@ -195,7 +199,7 @@ export function minimaxH3ReferenceBindingIssues(
 const roleInstructions: Record<PromptReferenceRole, string> = {
   context: '文字上下文：吸收需求，但引用其内容时仍保留对应 node token。',
   subject: '人物/主体参考：先按工作流输入获得 <Picture N>，再用 <Subject N> 锁定身份、外观、服装或物体特征并声明来源；不得把它写成首帧、关键帧或 0.00 秒画面。',
-  'first-frame': '首帧参考：用 <Picture N> 明确约束 0.00 秒的初始构图。',
+  'first-frame': '首帧参考：用 <Picture N> 明确约束 0.00 秒的初始构图。当来源为上游视频节点时，代表继承该视频的尾帧终态作为本镜头首帧。',
   'last-frame': '尾帧参考：用 <Picture N> 明确约束视频结束时的最终构图。',
   keyframe: '关键帧参考：用 <Picture N> 锁定指定时刻或镜头构图；只有它确实是起始画面时才写 0.00 秒。',
   style: '风格参考：从对应 <Picture N> 定义可复用 <Subject N>，只继承视觉风格、色彩、光线和质感，不锁定为首帧。',
@@ -212,7 +216,10 @@ export function buildMinimaxH3SystemPrompt(
 ): string {
   const omniReference = options.referenceMode === 'omni-reference';
   const effectiveReferences = omniReference
-    ? references.map((reference) => ({ ...reference, role: normalizeComfyUiReferenceRole(reference.role) }))
+    ? references.map((reference) => {
+        const isVideoFirstFrame = (reference.nodeType === 'generate.video' || reference.mediaKinds.includes('video')) && reference.role === 'first-frame';
+        return isVideoFirstFrame ? reference : { ...reference, role: normalizeComfyUiReferenceRole(reference.role) };
+      })
     : references;
   const roles = [...new Set(effectiveReferences.map((reference) => reference.role))]
     .map((role) => `- ${role}: ${roleInstructions[role]}`)
@@ -261,8 +268,9 @@ export function buildMinimaxH3SystemPrompt(
       '- 有首帧、尾帧或明确关键帧时，summary 加入 [keyframe completion] 任务类型，retention_analysis 为对应 Picture 声明 fully_preserved 及其具体时刻。',
       '- detailed_description 明确从首帧画面开始、通过可见连续动作发展、在最后时刻到达尾帧；初始站位、持物、视线和机位与图片一致。静态图片提供起止状态，不代表已有连续运动。',
       '- 普通 keyframe 按用户声明的画面或时间职责使用；人物、服装、场景参考不自动变成首帧或尾帧。首尾画面约束通过模型提示词生效，不能承诺每个像素完全一致。',
+      '- 若存在来自上游视频的 first-frame 引用，对应 Picture 代表上游视频尾帧；在 0.00 秒承接其终态，保持主体位置、姿态与构图连续。',
     ] : [
-      '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.',
+      '- first-frame 必须使用：For the target video, at 0.00 seconds into the target video, <Picture N> (from [Shot 1]) is fully referenced.（若引用来源为上游视频，该 Picture 代表上游视频的尾帧终态，必须承接其终态作为首帧）。',
       '- first-frame 与 last-frame 同时存在时，先声明 Picture 1 对齐 0.00 秒、尾帧 Picture N 对齐视频结束时刻，再描述连续过渡。',
       '- 没有 first-frame 角色时，禁止输出 I2VA、0.00 seconds、opening frame fully references 或其他首帧锚点。',
     ]),

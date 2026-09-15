@@ -451,7 +451,7 @@ export class ProductionGateEngine {
         ? input.compiled!.graph.edges.filter((edge) => edge.target === compiledVideoNode.id)
         : null;
       const imageCount = compiledEdges
-        ? new Set(compiledEdges.filter((edge) => ['style', 'subject', 'scene', 'keyframe'].includes(edge.referenceRole ?? '')).map((edge) => edge.source)).size
+        ? new Set(compiledEdges.filter((edge) => ['style', 'subject', 'scene', 'keyframe', 'first-frame'].includes(edge.referenceRole ?? '')).map((edge) => edge.source)).size
         : videoPrompt.references.filter((reference) => !['motion', 'audio'].includes(reference.role)).length;
       const videoCount = compiledEdges
         ? new Set(compiledEdges.filter((edge) => edge.referenceRole === 'motion').map((edge) => edge.source)).size
