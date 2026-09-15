@@ -3,6 +3,8 @@ import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module.js';
+import { ProvidersModule } from './providers/providers.module.js';
+import { VideoIntegrationsController } from './providers/video-integrations.controller.js';
 import { AutoDlConfigModule } from './autodl-config/autodl-config.module.js';
 import { AgentProvidersModule } from './agent-providers/agent-providers.module.js';
 import { AgentProductionModule } from './agent-production/agent-production.module.js';
@@ -34,6 +36,7 @@ import { SystemSettingsModule } from './system-settings/system-settings.module.j
     PrismaModule,
     SetupModule,
     AuthModule,
+    ProvidersModule,
     AutoDlConfigModule,
     AgentProvidersModule,
     AgentProductionModule,
@@ -50,7 +53,7 @@ import { SystemSettingsModule } from './system-settings/system-settings.module.j
     SystemSettingsModule,
     CapabilitiesModule,
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, VideoIntegrationsController],
   providers: [{ provide: APP_GUARD, useClass: SetupRequiredGuard }],
 })
 export class AppModule implements NestModule {

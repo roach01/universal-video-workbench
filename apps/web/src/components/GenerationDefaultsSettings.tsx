@@ -46,7 +46,7 @@ function selectionsFrom(defaults: GenerationDefaults): DefaultSelections {
     videoTargetId: defaults.video?.provider === 'comfyui'
       ? defaults.video.comfyUiConfigId
       : defaults.video?.provider === 'autodl' ? defaults.video.autoDlModel
-      : defaults.video?.provider === 'libtv' ? defaults.video.libtvModel : none,
+      : defaults.video?.provider === 'libtv' ? defaults.video.libtvModel : defaults.video?.provider === 'wan' ? 'wan3.0' : defaults.video?.provider === 'scail' ? 'scail' : none,
   };
 }
 
@@ -64,12 +64,13 @@ function inputFrom(selections: DefaultSelections): GenerationDefaults {
         ? { provider: 'autodl', autoDlModel: selections.videoTargetId }
       : selections.videoProvider === 'libtv' && selections.videoTargetId !== none
         ? { provider: 'libtv', libtvModel: selections.videoTargetId }
-        : null,
+        : ['wan', 'scail'].includes(selections.videoProvider) ? { provider: selections.videoProvider } : null,
   });
 }
 
 export default function GenerationDefaultsSettings({ notify }: { notify: (message: string) => void }) {
   const queryClient = useQueryClient();
+  const libtvModels = useQuery({ queryKey: ['video-models', 'libtv'], queryFn: () => apiJson<Array<{id: string; name: string}>>('video-integrations/libtv/models'), staleTime: 60000, retry: false });
   const defaults = useQuery({ queryKey: ['generation-defaults'], queryFn: () => apiJson<GenerationDefaults>('generation-defaults') });
   const textProviders = useQuery({ queryKey: ['text-provider-configs'], queryFn: () => apiJson<TextProviderConfigDto[]>('text-provider-configs') });
   const imageProviders = useQuery({ queryKey: ['image-provider-configs'], queryFn: () => apiJson<ImageProviderConfigDto[]>('image-provider-configs') });
@@ -137,13 +138,14 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
         <span className="generation-default-icon"><Video size={18} /></span>
         <div className="generation-default-copy"><strong>生视频</strong><small>默认 Provider 与工作流 / 模型</small></div>
         <div className="generation-default-fields">
-          <AppSelect ariaLabel="默认视频 Provider" value={selections.videoProvider} onValueChange={(value) => setSelections((current) => ({ ...current, videoProvider: value, videoTargetId: value === 'comfyui' ? videoConfigs[0]?.id ?? none : value === 'autodl' ? AUTO_DL_DEFAULT_MODEL : value === 'libtv' ? 'seedance-2.5' : none }))} options={[{ value: none, label: '不设默认 Provider' }, { value: 'comfyui', label: 'ComfyUI', disabled: !videoConfigs.length }, { value: 'autodl', label: 'AutoDL', disabled: !autoDlConfig.data?.enabled, ...(!autoDlConfig.data?.enabled ? { description: '请先配置并启用 Token' } : {}) }, { value: 'libtv', label: 'LibTV', description: '暂不可运行', disabled: true }]} />
+          <AppSelect ariaLabel="默认视频 Provider" value={selections.videoProvider} onValueChange={(value) => setSelections((current) => ({ ...current, videoProvider: value, videoTargetId: value === 'comfyui' ? videoConfigs[0]?.id ?? none : value === 'autodl' ? AUTO_DL_DEFAULT_MODEL : value === 'libtv' ? 'star-video2.5' : value === 'wan' ? 'wan3.0' : value === 'scail' ? 'scail' : none }))} options={[{ value: none, label: '不设默认 Provider' }, { value: 'comfyui', label: 'ComfyUI', disabled: !videoConfigs.length }, { value: 'autodl', label: 'AutoDL', disabled: !autoDlConfig.data?.enabled, ...(!autoDlConfig.data?.enabled ? { description: '请先配置并启用 Token' } : {}) }, { value: 'libtv', label: 'LibTV CLI' }, { value: 'wan', label: 'Wan CLI' }, { value: 'scail', label: 'Scail Web' }]} />
           <AppSelect ariaLabel={selections.videoProvider === 'comfyui' ? '默认 ComfyUI 配置' : '默认视频模型'} value={selections.videoTargetId} disabled={selections.videoProvider === none} onValueChange={(value) => setSelections((current) => ({ ...current, videoTargetId: value }))} options={selections.videoProvider === 'comfyui'
             ? [{ value: none, label: '请选择工作流' }, ...videoConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]
             : selections.videoProvider === 'autodl'
               ? Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))
             : selections.videoProvider === 'libtv'
-              ? [{ value: 'seedance-2.5', label: 'Seedance 2.5' }, { value: 'wan-3.0', label: 'Wan 3.0' }]
+              ? (libtvModels.data?.map(m => ({ value: m.id, label: m.name })) || [{ value: 'star-video2.5', label: 'Seedance 2.5' }])
+              : selections.videoProvider === 'wan' ? [{ value: 'wan3.0', label: 'Wan 3.0' }] : selections.videoProvider === 'scail' ? [{ value: 'scail', label: 'Scail' }]
               : [{ value: none, label: '请先选择 Provider' }]} />
         </div>
       </div>

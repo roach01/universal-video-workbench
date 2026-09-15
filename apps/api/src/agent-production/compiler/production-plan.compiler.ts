@@ -330,10 +330,8 @@ function videoNodeConfig(
     }
     return { ...common, autoDlModel: content.modelId as keyof typeof AUTO_DL_MODEL_CAPABILITIES };
   }
-  if (content.modelId !== 'seedance-2.5' && content.modelId !== 'wan-3.0') {
-    throw new ProductionCompileError('PRODUCTION_PROVIDER_MODEL_UNKNOWN', `LibTV 模型 ${content.modelId} 不受支持`, artifact.id, 'content.modelId');
-  }
-  return { ...common, libtvModel: content.modelId };
+  if (content.provider === 'libtv') return { ...common, libtvModel: content.modelId };
+  return { ...common, integration: { model: content.modelId, parameters: {}, references: {} } };
 }
 
 @Injectable()

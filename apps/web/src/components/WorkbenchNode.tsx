@@ -15,6 +15,11 @@ import NodeResizeHandles from './ui/NodeResizeHandles';
 
 const plainText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 function videoResolutionLabel(config: Record<string, unknown>): string {
+  if (['wan','libtv','scail'].includes(String(config.provider))) {
+    const parameters = (config.integration as { parameters?: Record<string, unknown> } | undefined)?.parameters;
+    if (config.provider === 'scail') return `短边 ${parameters?.short_side ?? 720}px`;
+    return `${parameters?.resolution ?? '模型默认'}${parameters?.ratio ? ` · ${parameters.ratio}` : ''}`;
+  }
   const aspectRatio = videoAspectRatioSchema.safeParse(config.aspectRatio);
   const resolution = videoResolutionSchema.safeParse(config.resolution);
   const size = resolution.success ? resolution.data : '480p';
@@ -24,9 +29,17 @@ function videoResolutionLabel(config: Record<string, unknown>): string {
     : videoDimensions(aspect, size);
   return `${dimensions.width} × ${dimensions.height}`;
 }
+function videoDurationLabel(config: Record<string, unknown>): string {
+  if (config.provider === 'scail') return '随驱动视频';
+  if (['wan','libtv'].includes(String(config.provider))) {
+    const p = (config.integration as { parameters?: Record<string, unknown> } | undefined)?.parameters;
+    return p?.smartDuration || p?.duration === 0 ? '智能时长' : p?.duration ? `${p.duration}s` : '模型默认时长';
+  }
+  return `${config.durationSeconds ?? 5}s`;
+}
 function videoProviderLabel(config: Record<string, unknown>): string {
   const provider = plainText(config.provider);
-  return provider === 'autodl' ? 'AutoDL' : provider === 'libtv' ? 'LibTV' : 'ComfyUI';
+  return provider === 'autodl' ? 'AutoDL' : provider === 'libtv' ? 'LibTV' : provider === 'wan' ? 'Wan CLI' : provider === 'scail' ? 'Scail Web' : 'ComfyUI';
 }
 export const promptPreview = (value: unknown, mentionNames: Record<string, string> = {}) => renderRichTextTemplate(
   plainText(value),
@@ -53,7 +66,7 @@ function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string 
       const providerLabel = videoProviderLabel(data.config);
       return {
         body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || `配置 ${providerLabel} 视频模型`,
-        meta: `${videoResolutionLabel(data.config)} / ${String(data.config.durationSeconds ?? 5)}s · ${providerLabel}`,
+        meta: `${videoResolutionLabel(data.config)} / ${videoDurationLabel(data.config)} · ${providerLabel}`,
       };
     default:
       return { body: data.summary };
@@ -123,13 +136,10 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const runnable = runnableNodeTypes.has(data.nodeType);
   const videoProvider = plainText(data.config.provider) || 'comfyui';
   const videoUnavailable = data.nodeType === 'generate.video' && (
-    videoProvider === 'libtv'
-    || (videoProvider === 'comfyui' && (!data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured'))
+    (videoProvider === 'comfyui' && (!data.config.comfyUiConfigId || data.config.comfyUiConfigId === 'unconfigured'))
     || (videoProvider === 'autodl' && !plainText(data.config.autoDlModel))
   );
-  const videoUnavailableMessage = videoProvider === 'libtv'
-    ? 'LibTV 暂未开放运行'
-    : videoProvider === 'autodl' ? '请先选择 AutoDL 模型' : '请先选择 ComfyUI 配置';
+  const videoUnavailableMessage = videoProvider === 'autodl' ? '请先选择 AutoDL 模型' : '请先选择 ComfyUI 配置';
   const textProviderUnavailable = ['generate.text', 'optimize.prompt', 'skill.prompt'].includes(data.nodeType)
     && (!plainText(data.config.textProviderConfigId) || !(plainText(data.config.textModelId) || plainText(data.config.model)));
   const mediaClass = data.previewAsset ? `media-${data.previewAsset.kind}` : '';
@@ -161,7 +171,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const mediaProgressLabel = `${completedDraws} / ${requestedDraws}`;
   const placeholderMeta = extractedFrame ? '从来源视频提取 · 不调用生图'
     : data.nodeType === 'generate.video'
-    ? `${videoResolutionLabel(data.config)} · ${String(data.config.durationSeconds ?? 5)}s · ${generationCount} 抽`
+    ? `${videoResolutionLabel(data.config)} · ${videoDurationLabel(data.config)} · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
   const runControl = runnable && <AppTooltip content={productionBlockedReason || (data.runLocked ? 'Agent 编排期间只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点')}><button
     type="button"

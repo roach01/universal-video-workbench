@@ -212,20 +212,21 @@ describe('RunsService detail', () => {
     });
   });
 
-  it('keeps LibTV configurable but rejects execution with a clear provider error', async () => {
-    const graph = {
-      nodes: [{ id: 'video-1', type: 'generate.video', name: 'Seedance', position: { x: 0, y: 0 }, config: { provider: 'libtv', libtvModel: 'seedance-2.5', prompt: '' } }],
-      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+  it.each(['libtv', 'wan', 'scail'])('queues an integrated %s video node', async (provider) => {
+    const now = new Date();
+    const graph = { nodes: [{ id: 'video-1', type: 'generate.video', name: 'Video', position: { x: 0, y: 0 }, config: { provider, prompt: 'a red ball', integration: { model: provider === 'libtv' ? 'star-video2.5' : provider === 'wan' ? 'wan3.0' : 'scail', parameters: {}, references: {} } } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } };
+    const transaction = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version-1' }) },
+      run: { create: vi.fn().mockResolvedValue({ id: 'run-1', projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'nr-1', nodeId: 'video-1' }] }) },
     };
     const service = new RunsService({
-      run: { findFirst: vi.fn().mockResolvedValue(null) },
-      agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
+      run: { findFirst: vi.fn().mockResolvedValue(null) }, agentProjectLock: { findUnique: vi.fn().mockResolvedValue(null) },
       canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1, graph, project: { id: 'project-1' } }) },
+      asset: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
     } as never, {} as never);
-
-    await expect(service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' })).rejects.toMatchObject({
-      code: 'LIBTV_PROVIDER_DISABLED',
-    });
+    await service.create('user-1', { projectId: 'project-1', mode: 'NODE', targetNodeId: 'video-1' });
+    expect(transaction.run.create).toHaveBeenCalled();
   });
 
   it('rejects a text-provider config that was deleted or belongs to another user', async () => {

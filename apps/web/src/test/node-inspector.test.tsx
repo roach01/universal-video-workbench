@@ -661,7 +661,7 @@ describe('NodeInspector', () => {
     expect(screen.queryByText('已优化')).not.toBeInTheDocument();
   });
 
-  it('keeps LibTV configurable while clearly disabling execution', () => {
+  it('enables LibTV execution and migrates legacy model selection', () => {
     const videoNode = {
       ...node,
       parentId: undefined,
@@ -689,12 +689,9 @@ describe('NodeInspector', () => {
       onRenameAsset={vi.fn(async () => undefined)}
     />);
 
-    expect(screen.getByRole('combobox', { name: 'LibTV 模型' })).toHaveTextContent('Wan 3.0');
-    const runButton = screen.getByRole('button', { name: '运行此节点：LibTV 暂不可运行' });
-    expect(runButton).toBeDisabled();
-    expect(runButton).toHaveTextContent('运行此节点');
-    expect(runButton.parentElement).toHaveAttribute('title', 'LibTV 暂不可运行');
-    expect(screen.getByText('LibTV 当前仅保存节点配置，执行逻辑尚未开放。')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '视频服务模型' })).toHaveTextContent('wanx3.0');
+    expect(screen.getByRole('button', { name: '运行此节点' })).toBeEnabled();
+    expect(screen.queryByText('LibTV 当前仅保存节点配置，执行逻辑尚未开放。')).not.toBeInTheDocument();
   });
 
   it('resolves artifact node tokens from the frozen run reference manifest', () => {

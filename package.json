@@ -4,6 +4,7 @@
   "version": "0.2.0",
   "packageManager": "pnpm@11.5.2",
   "scripts": {
+    "host-cli:start": "node scripts/host-cli/bridge.mjs",
     "predev": "pnpm --filter @uvb/contracts build && pnpm --filter @uvb/api build && pnpm --filter @uvb/api runtime:bootstrap",
     "dev": "concurrently -k -n web,api,worker,api-compile -c cyan,green,magenta,yellow \"pnpm --filter @uvb/web dev\" \"pnpm --filter @uvb/api dev\" \"pnpm --filter @uvb/api dev:worker\" \"pnpm --filter @uvb/api dev:compile\"",
     "prestart": "pnpm build && pnpm --filter @uvb/api runtime:bootstrap",

@@ -12,6 +12,7 @@ import TextProviderSettings from './TextProviderSettings';
 import NetworkPolicySettings from './NetworkPolicySettings';
 import CodexAgentSettings from './CodexAgentSettings';
 import AutoDlSettings from './AutoDlSettings';
+import VideoIntegrationSettings from './VideoIntegrationSettings';
 
 const formSchema = z.object({
   name: z.string().trim().min(1, '请输入配置名称').max(120),
@@ -101,6 +102,7 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
       <TextProviderSettings notify={notify} />
       <ImageProviderSettings notify={notify} isAdmin={isAdmin} />
       <AutoDlSettings notify={notify} />
+      <VideoIntegrationSettings notify={notify} />
       <div className="settings-section-heading settings-section-heading-action"><div><span className="eyebrow">VIDEO PROVIDER</span><h2>ComfyUI 配置</h2></div><p>每条配置绑定一个服务地址和一份 API Format workflow；运行创建后会冻结快照。</p><button className="button primary" onClick={() => openEditor(null)}><Plus size={16} />新增 ComfyUI</button></div>
       <div className="comfy-config-list">
         {(configs.data ?? []).map((config) => (

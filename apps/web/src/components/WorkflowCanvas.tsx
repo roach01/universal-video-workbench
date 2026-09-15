@@ -120,7 +120,7 @@ const defaultConfig = (type: CanvasNode['type'], generationDefaults?: Generation
       ? { provider: 'autodl', autoDlModel: generationDefaults.video.autoDlModel, resolution: '768p' }
       : generationDefaults?.video?.provider === 'libtv'
       ? { provider: 'libtv', libtvModel: generationDefaults.video.libtvModel }
-      : {};
+      : generationDefaults?.video ? { ...generationDefaults.video } : {};
   return ({
   'input.text': { text: '' },
   'asset.reference': { assetIds: [] },
