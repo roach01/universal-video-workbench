@@ -98,23 +98,12 @@ export class ServerConfigService implements OnModuleInit {
       runtime: this.environment.getOrThrow('SERVER_RUNTIME'),
       databaseKind: this.config?.database.kind ?? null,
       storageKind: this.config?.storage.kind ?? null,
-      featureFlags: {
-        agentProductionPlanV1: this.environment.getOrThrow('AGENT_PRODUCTION_PLAN_V1'),
-        agentProductionMediaQc: this.environment.getOrThrow('AGENT_PRODUCTION_MEDIA_QC'),
-      },
       issue: this.issue,
     } as const;
   }
 
   getConfig(): StoredServerConfig | null {
     return this.config;
-  }
-
-  getFeatureFlags() {
-    return {
-      agentProductionPlanV1: this.environment.getOrThrow('AGENT_PRODUCTION_PLAN_V1'),
-      agentProductionMediaQc: this.environment.getOrThrow('AGENT_PRODUCTION_MEDIA_QC'),
-    } as const;
   }
 
   requireConfig(): StoredServerConfig {

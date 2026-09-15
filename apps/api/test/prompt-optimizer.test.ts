@@ -1,8 +1,23 @@
-import { videoDimensions, type VideoAspectRatio, type VideoResolution } from '@uvb/contracts';
+import { canvasGraphSchema, videoDimensions, type VideoAspectRatio, type VideoResolution } from '@uvb/contracts';
 import { describe, expect, it } from 'vitest';
 import { buildMinimaxH3SystemPrompt, buildPromptReferenceManifest, cleanFinalPrompt, minimaxH3ReferenceBindingIssues, normalizeMinimaxH3ReferenceTags, removeUnknownCanvasReferenceTokens, stripCanvasReferenceTokens, type PromptReferenceManifestItem } from '../src/worker/prompt-optimizer.js';
 
 describe('MiniMax H3 prompt optimizer', () => {
+  it('keeps explicit references separate when legacy character variables share an identity', () => {
+    const graph = canvasGraphSchema.parse({
+      nodes: ['first', 'second'].map(id => ({
+        id, name: id, type: 'asset.reference', position: { x: 0, y: 0 },
+        config: { assetIds: [id] }, productionContext: { characterIds: ['legacy-character'] },
+      })),
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const references = buildPromptReferenceManifest(graph, 'target', [
+      { nodeId: 'first', mediaKinds: ['image'] },
+      { nodeId: 'second', mediaKinds: ['image'] },
+    ]);
+    expect(references.map(reference => reference.subjectTag)).toEqual(['<Subject 1>', '<Subject 2>']);
+  });
+
   it('returns only the final prompt body from a wrapped model response', () => {
     expect(cleanFinalPrompt('### I2VA 最终提示词\n\n```text\nsubject_definitions:\n{{node:image-1}} <Subject 1> keeps the same face.\n```')).toBe(
       'subject_definitions:\n{{node:image-1}} <Subject 1> keeps the same face.',

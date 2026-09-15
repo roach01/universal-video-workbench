@@ -11,11 +11,9 @@ import {
   AUTO_DL_DEFAULT_MODEL,
   canvasGraphSchema,
   comfyUiVideoAssetMetadataSchema,
-  compileCanvasProductionContext,
   compileComfyUiWorkflowTemplate,
   confirmSubmissionNotCreatedInputSchema,
   normalizeSceneProductionContext,
-  projectProductionContextSchema,
   resolveRunDiagnostic,
   sceneProductionContextSchema,
   validateRunnableGraph,
@@ -36,7 +34,6 @@ import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { selectNodeIds, selectVideoInputNodeIds } from './run-selection.js';
 import { isManagedH3Node, preflightH3CanvasNode } from '../mv/h3-preflight.js';
-import { resolveMvLipSyncPilotGate, mvLipSyncBlockedExecutionIds, mvLipSyncPilotGateError } from '../mv/mv-lip-sync-pilots.js';
 
 function outputAssetIds(output: unknown): string[] {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
@@ -171,11 +168,6 @@ export class RunsService {
   ) {}
 
   async create(userId: string, input: CreateRunInput, batchId?: string) {
-    const agentLock = await this.prisma.agentProjectLock.findUnique({ where: { projectId: input.projectId } });
-    const targetedMediaRun = Boolean(input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode));
-    if (agentLock && !targetedMediaRun) {
-      throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
-    }
     const canvas = await this.prisma.canvas.findFirst({
       where: {
         projectId: input.projectId,
@@ -191,19 +183,27 @@ export class RunsService {
     if (!parsed.success) throw new DomainError('INVALID_CANVAS', '画布数据不合法', HttpStatus.UNPROCESSABLE_ENTITY, parsed.error.flatten());
     const validation = validateRunnableGraph(parsed.data);
     if (!validation.valid) throw new DomainError('CANVAS_NOT_RUNNABLE', '画布当前无法运行', HttpStatus.UNPROCESSABLE_ENTITY, { errors: validation.errors });
-    const projectContext = projectProductionContextSchema.parse(canvas.project.productionContext ?? {});
     const sceneContext = normalizeSceneProductionContext(sceneProductionContextSchema.parse(canvas.productionContext ?? {}));
-    const compiled = compileCanvasProductionContext({ graph: parsed.data, project: projectContext, scene: sceneContext });
+    const executionGraph = canvasGraphSchema.parse(parsed.data);
+    // Production variables are retired. Keep the stored graph for history, but
+    // submit only the node's authored prompt and explicit connected references.
+    for (const node of executionGraph.nodes) {
+      delete node.productionContext;
+      if (node.type !== 'generate.video') continue;
+      const prior = node.config.productionCompilation;
+      if (prior?.compiledPrompt === (node.config.content?.template ?? node.config.prompt)) {
+        node.config.prompt = prior.authoredPrompt;
+        if (node.config.content) node.config.content = { ...node.config.content, template: prior.authoredPrompt, html: '' };
+      }
+      delete node.config.productionCompilation;
+    }
+    for (const group of executionGraph.groups ?? []) delete group.productionContext;
 
     let selectedIds: string[];
     try {
       selectedIds = selectNodeIds(parsed.data, input.mode, input.targetNodeId);
     } catch (error) {
       throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
-    }
-    const targetNode = input.targetNodeId ? parsed.data.nodes.find((node) => node.id === input.targetNodeId) : undefined;
-    if (agentLock && targetNode?.type !== 'generate.image' && targetNode?.type !== 'generate.video') {
-      throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 编排期间只能运行已有的图片或视频节点', HttpStatus.CONFLICT);
     }
     if (!selectedIds.length) throw new DomainError('EMPTY_RUN', '没有可运行的节点');
     if (input.mode !== 'BATCH') {
@@ -237,14 +237,6 @@ export class RunsService {
       select: { id: true },
     });
     if (unresolvedSubmission) throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', '所选节点仍有提交结果不明的任务，请先核实提交；新建运行也不能跳过核实。', HttpStatus.CONFLICT, { runId: unresolvedSubmission.id });
-    if (projectContext.mvExecution?.enabled && projectContext.mvReviewMode !== 'agent'
-      && parsed.data.nodes.some(node => selectedIds.includes(node.id) && node.type === 'generate.video' && node.config.mv?.mode === 'performance' && node.config.mv.performanceMode !== 'generated-vocal')) {
-      const gate = await resolveMvLipSyncPilotGate(this.prisma, { userId, projectId: input.projectId, canvasId: canvas.id, targetNodeIds: selectedIds });
-      const blocked = mvLipSyncBlockedExecutionIds(parsed.data, gate);
-      if (input.targetNodeId && blocked.has(input.targetNodeId)) throw mvLipSyncPilotGateError(gate);
-      selectedIds = selectedIds.filter(id => !blocked.has(id));
-      if (!selectedIds.length) throw mvLipSyncPilotGateError(gate);
-    }
     const reusableIds = input.mode === 'ALL'
       ? selectedIds
       : input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
@@ -343,9 +335,9 @@ export class RunsService {
     }]));
     const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => scheduledIds.has(node.id) && node.type === 'generate.video');
     for (const node of selectedVideoNodes.filter(isManagedH3Node)) {
-      const result = preflightH3CanvasNode(compiled.graph, node.id);
+      const result = preflightH3CanvasNode(executionGraph, node.id);
       if (result.errors.length) throw new DomainError(result.errors[0]!.code, `镜头“${node.name}”：${result.errors.map(issue => issue.message).join('；')}`, HttpStatus.UNPROCESSABLE_ENTITY, { nodeId: node.id, issues: result.errors });
-      const target = compiled.graph.nodes.find(item => item.id === node.id);
+      const target = executionGraph.nodes.find(item => item.id === node.id);
       if (target?.type === 'generate.video') {
         target.config.prompt = result.compiledPrompt;
         if (target.config.content) target.config.content = { ...target.config.content, template: result.compiledPrompt, html: '' };
@@ -373,7 +365,7 @@ export class RunsService {
       if (autoDlNode.config.durationSeconds < capability.minDurationSeconds || autoDlNode.config.durationSeconds > capability.maxDurationSeconds) {
         throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型支持 ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
       }
-      const compiledNode = compiled.graph.nodes.find((node) => node.id === autoDlNode.id);
+      const compiledNode = executionGraph.nodes.find((node) => node.id === autoDlNode.id);
       if (compiledNode?.type !== 'generate.video' || !compiledNode.config.prompt.trim()) {
         throw new DomainError('AUTODL_PROMPT_REQUIRED', `节点“${autoDlNode.name}”必须填写视频提示词`, HttpStatus.UNPROCESSABLE_ENTITY);
       }
@@ -475,15 +467,8 @@ export class RunsService {
           progress: 0,
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
           inputSnapshot: {
-            graph: compiled.graph,
+            graph: executionGraph,
             rawGraph: parsed.data,
-            production: {
-              project: projectContext,
-              scene: sceneContext,
-              nodes: compiled.nodes,
-              projectSettingsRevision: canvas.project.settingsRevision,
-              canvasRevision: canvas.revision,
-            },
             variables: input.variables ?? {},
             comfyUiConfigs: comfyUiConfigSnapshots,
             comfyUiReplaySeeds,

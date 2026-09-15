@@ -72,7 +72,7 @@ describe('submission review action', () => {
     expect(apiJsonMock).toHaveBeenCalledOnce();
   });
 
-  it('locks duplicate save clicks and allows recording evidence while the Agent is active', async () => {
+  it('locks duplicate save clicks and allows recording evidence in read-only mode', async () => {
     let resolve!: (value: RunDetailDto) => void;
     apiJsonMock.mockImplementation(() => new Promise<RunDetailDto>(finish => { resolve = finish; }));
     setup(runtime, true); enterEvidence();
@@ -82,7 +82,7 @@ describe('submission review action', () => {
     expect(screen.getByRole('button', { name: '保存核实中…' })).toBeDisabled();
     apiJsonMock.mockResolvedValue(confirmedRun);
     await act(async () => resolve(confirmedRun));
-    expect(await screen.findByText(/Agent 正在制作中，结束后才能继续未完成项/)).toBeVisible();
+    expect(await screen.findByText(/当前为只读模式，核实记录可以先保存/)).toBeVisible();
     expect(screen.getByRole('button', { name: '继续未完成项' })).toBeDisabled();
     expect(apiJsonMock.mock.calls.filter(([path]) => path.endsWith('/retry'))).toHaveLength(0);
   });

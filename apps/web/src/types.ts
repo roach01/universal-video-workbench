@@ -55,7 +55,6 @@ export interface WorkflowNodeData extends Record<string, unknown> {
   highlighted?: boolean;
   interactionLocked?: boolean;
   runLocked?: boolean;
-  agentUpdated?: boolean;
   disabled?: boolean;
   productionContext?: ProductionVariables;
   status?: '就绪' | '运行中' | '完成' | '失败';
@@ -75,7 +74,6 @@ export interface WorkflowGroupData extends Record<string, unknown> {
   name: string;
   childCount: number;
   interactionLocked?: boolean;
-  agentUpdated?: boolean;
   productionContext?: ProductionVariables;
   onRename?: (groupId: string, name: string) => void;
 }
@@ -106,8 +104,8 @@ export interface SkillOption {
 export interface CanvasContextMenu {
   nodeId?: string;
   edgeId?: string;
+  sourceId?: string;
+  position: { x: number; y: number };
   x: number;
   y: number;
 }
-
-export type ContextAction = 'run' | 'through' | 'duplicate' | 'remove-from-group' | 'delete' | 'delete-edge' | 'add-text' | 'add-media' | 'fit';

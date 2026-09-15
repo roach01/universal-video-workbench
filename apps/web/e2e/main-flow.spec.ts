@@ -138,7 +138,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
       return route.fulfill({ json: saved });
     }
     if (path === 'asset-folders' && request.method() === 'GET') return route.fulfill({ json: folders });
-    if (path === 'assets' && request.method() === 'GET') return route.fulfill({ json: { items: assets, total: assets.length, page: 1, pageSize: 100 } });
+    if (path === 'assets' && request.method() === 'GET') return route.fulfill({ json: { items: assets.map(asset => ({ ...asset, accessUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' })), total: assets.length, page: 1, pageSize: 100 } });
     if (path === 'assets/upload-intents') {
       const body = request.postDataJSON();
       const id = `asset-${++assetSequence}`;
@@ -159,6 +159,11 @@ test('registers, uses history routes, organizes assets and drags nodes and files
     if (path === 'text-provider-configs' && request.method() === 'GET') return route.fulfill({ json: textProviderConfigs });
     if (path === 'image-provider-configs' && request.method() === 'GET') return route.fulfill({ json: [] });
     if (path === 'generation-defaults' && request.method() === 'GET') return route.fulfill({ json: { text: null, image: null, video: null } });
+    if (path === 'video-integrations/status') return route.fulfill({ json: [{ provider: 'libtv', available: true, message: 'LibTV CLI 已登录' }] });
+    if (path === 'video-integrations/scail/config') return route.fulfill({ json: { baseUrl: 'http://127.0.0.1:8000', enabled: false, hasToken: false } });
+    if (path === 'video-integrations/libtv/models') return route.fulfill({ json: [{ id: 'star-video2.5', name: 'Seedance 2.5' }] });
+    if (path === 'video-integrations/libtv/model') return route.fulfill({ json: { id: 'star-video2.5', name: 'Seedance 2.5', modes: ['text2video', 'image2video'], fields: {} } });
+    if (path === 'video-integrations/libtv/quote') return route.fulfill({ json: { amount: null, unit: 'credits', message: '提交时确认积分' } });
     if (path === 'comfyui-configs' && request.method() === 'POST') {
       const body = request.postDataJSON();
       const config = { id: `cfg-${comfyUiConfigs.length + 1}`, ...body, template: compileComfyUiWorkflowTemplate(body.workflow), createdAt: now, updatedAt: now };
@@ -311,10 +316,10 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await flowStage.dispatchEvent('dragleave', { dataTransfer: nodeTransfer });
   await textNode.dispatchEvent('dragend', { dataTransfer: nodeTransfer });
   await textNode.dragTo(canvas, { targetPosition: { x: 170, y: 210 } });
-  const textCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '文本输入', exact: true }) });
+  const textCard = page.locator('.flow-card.node-input-text').first();
   await expect(textCard).toBeVisible();
   await expect(textCard).toHaveClass(/node-input-text/);
-  await expect(textCard.getByText('文本源', { exact: true })).toBeVisible();
+  await expect(textCard.locator('header, footer')).toHaveCount(0);
   await expect(flowHandle(textCard, 'target')).toBeVisible();
   const textFlowNodeId = await flowNodeId(textCard);
   expect(textFlowNodeId).toBeTruthy();
@@ -365,7 +370,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await connectedEdge.click({ button: 'right' });
   const edgeMenu = page.locator('.context-menu');
   await expect(edgeMenu).toContainText('连线操作');
-  await edgeMenu.getByRole('button', { name: /删除连线/ }).click();
+  await edgeMenu.getByRole('menuitem', { name: /删除连线/ }).click();
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as { edges?: Array<{ source: string; target: string }> } | undefined;
     return graph?.edges?.some((edge) => edge.source === textFlowNodeId && edge.target === generateTextFlowNodeId) ?? false;
@@ -418,7 +423,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(imageCard).toHaveClass(/selected/);
 
   await page.locator('.node-palette').getByRole('button', { name: /素材/ }).first().click();
-  await page.getByPlaceholder('搜索账户素材').fill('reference.png');
+  await page.getByPlaceholder('搜索用户上传素材').fill('reference.png');
   const reusableAsset = page.locator('.palette-tree-asset').filter({ hasText: 'reference.png' });
   await expect(reusableAsset).toBeVisible();
   await reusableAsset.dragTo(canvas, { targetPosition: { x: 300, y: 550 } });
@@ -574,9 +579,10 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await inspector.getByRole('button', { name: '收起优化设置' }).click();
   await page.setViewportSize({ width: 1280, height: 720 });
   await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
-  await page.getByRole('option', { name: 'LibTV' }).click();
-  await expect(inspector.getByRole('button', { name: '运行此节点：LibTV 暂不可运行' })).toBeDisabled();
-  await expect(inspector.getByRole('combobox', { name: 'LibTV 模型' })).toHaveText('Seedance 2.5');
+  await page.getByRole('option', { name: 'LibTV CLI', exact: true }).click();
+  await expect(inspector.getByRole('button', { name: '运行此节点', exact: true })).toBeEnabled();
+  await expect(inspector.getByRole('combobox', { name: '视频服务模型' })).toHaveText('Seedance 2.5');
+  await expect(inspector.getByText('LibTV CLI 已登录')).toBeVisible();
   await inspector.getByRole('combobox', { name: '视频 Provider' }).click();
   await page.getByRole('option', { name: 'ComfyUI' }).click();
   await imageCard.dispatchEvent('click');
@@ -626,9 +632,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(page.locator('.flow-card').filter({ hasText: 'direct.png' })).toHaveCount(0);
 
   const cardBeforeEdit = await stableTextCard.boundingBox();
-  await textCard.hover();
-  await textCard.getByRole('button', { name: '修改节点名称' }).click();
-  const nodeNameInput = page.locator('input[aria-label="修改节点名称"]');
+  await textCard.click({ position: { x: 8, y: 8 } });
+  const nodeNameInput = inspector.getByRole('textbox', { name: '节点名称', exact: true });
   await expect(nodeNameInput).toBeVisible();
   const cardDuringEdit = await stableTextCard.boundingBox();
   expect(cardDuringEdit?.x).toBeCloseTo(cardBeforeEdit!.x, 2);
@@ -637,7 +642,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   expect(cardDuringEdit?.height).toBeCloseTo(cardBeforeEdit!.height, 2);
   await nodeNameInput.fill('镜头描述');
   await nodeNameInput.press('Enter');
-  const renamedTextCard = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '镜头描述', exact: true }) });
+  const renamedTextCard = stableTextCard;
   await expect(renamedTextCard).toBeVisible();
   const cardAfterEdit = await stableTextCard.boundingBox();
   expect(cardAfterEdit?.x).toBeCloseTo(cardBeforeEdit!.x, 2);
@@ -649,9 +654,9 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await generateTextCard.dispatchEvent('click');
   await expect(inspector.locator('.rich-mention')).toHaveText('@镜头描述');
 
-  const renamedTextNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '镜头描述', exact: true }) });
+  const renamedTextNode = page.locator(`.react-flow__node[data-id="${textFlowNodeId}"]`);
   const generateTextFlowNode = page.locator('.react-flow__node-workbench').filter({ has: page.getByRole('button', { name: '文字生成', exact: true }) });
-  await renamedTextNode.click();
+  await renamedTextNode.click({ position: { x: 8, y: 8 } });
   await generateTextFlowNode.click({ modifiers: ['Shift'] });
   const groupButton = page.getByRole('button', { name: '打组', exact: true });
   await expect(groupButton).toBeEnabled();
@@ -690,11 +695,12 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect.poll(async () => (await group.boundingBox())?.width ?? 0).toBeGreaterThan(groupAfterEdit!.width + 40);
   await expect.poll(async () => (await group.boundingBox())?.height ?? 0).toBeGreaterThan(groupAfterEdit!.height + 30);
 
-  await renamedTextCard.click();
+  await renamedTextCard.click({ position: { x: 8, y: 8 } });
   await page.keyboard.press('Control+d');
-  const groupedDuplicate = page.locator('.flow-card').filter({ has: page.getByRole('button', { name: '镜头描述 副本', exact: true }) });
-  await expect(groupedDuplicate).toBeVisible();
-  const groupedDuplicateId = await flowNodeId(groupedDuplicate);
+  const selectedDuplicate = page.locator('.react-flow__node.selected .flow-card.node-input-text');
+  await expect(selectedDuplicate).toBeVisible();
+  const groupedDuplicateId = await flowNodeId(selectedDuplicate);
+  const groupedDuplicate = page.locator(`.react-flow__node[data-id="${groupedDuplicateId}"] .flow-card`);
   expect(groupedDuplicateId).toBeTruthy();
   await expect.poll(() => {
     const graph = canvases.get('project-1')?.graph as { nodes?: Array<{ id: string; groupId?: string }> } | undefined;
@@ -742,8 +748,8 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(page.getByLabel('画布节点大纲')).toContainText('镜头描述');
 
   await page.getByRole('button', { name: '运行画布' }).click();
-  await expect(page.getByText('等待运行', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /等待运行/ }).click();
+  await expect(page.getByRole('button', { name: '等待运行 1', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '等待运行 1', exact: true }).click();
   const runPopover = page.locator('.run-popover');
   await expect(runPopover).toBeVisible();
 
@@ -768,8 +774,9 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await runPopover.getByTitle('刷新').click();
   await expect(imageCard).toContainText('APIMart 尚未配置', { timeout: 5_000 });
   await expect(runPopover).toContainText('在系统设置中添加并启用 APIMart 生图服务');
-  await expect(runPopover.getByRole('button', { name: '重试运行' })).toBeVisible();
-  await runPopover.getByRole('button', { name: '重试运行' }).click();
+  await expect(runPopover.getByRole('button', { name: '继续未完成项' })).toBeVisible();
+  await runPopover.getByRole('button', { name: '继续未完成项' }).click();
+  await expect(page.getByText('已继续未完成项；已完成结果会保留', { exact: true })).toBeVisible();
 
   Object.assign(latestRun, { status: 'SUCCEEDED', progress: 100, errorCategory: null, errorMessage: null, diagnostic: null });
   Object.assign(latestRunDetail, {

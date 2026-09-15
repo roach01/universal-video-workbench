@@ -1,5 +1,7 @@
 # Agent 制片编排架构实施 TODO
 
+> 已于 2026-09-15 废弃，仅供历史查阅；当前实现以 ADR-0014 为准。
+
 > 对应 PRD：[Agent 制片编排架构 PRD v1](./PRD_AGENT_PRODUCTION_ORCHESTRATION_V1.md)
 >
 > 状态：迭代中（P0 核心链路与一条真实供应商链路已验证）

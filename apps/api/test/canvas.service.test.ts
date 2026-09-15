@@ -54,7 +54,7 @@ describe('CanvasService', () => {
     return { service, transaction, canvas, original: structuredClone(reviewGraph) };
   }
 
-  it('saves only a scoped user review during Agent ownership and invalidates downstream review', async () => {
+  it('saves a scoped user review despite a historical lock and invalidates downstream review', async () => {
     const { service, transaction, original } = reviewFixture();
     const result = await service.reviewCandidate('user', 'project', 'canvas', { revision: 1, nodeId: 'anchor', assetId: 'new', status: 'accepted', note: 'identity checked' });
     expect(result.revision).toBe(2);
@@ -177,21 +177,25 @@ describe('CanvasService', () => {
     expect(transaction.canvas.update).not.toHaveBeenCalled();
   });
 
-  it('rejects manual saves while an Agent owns the project canvas', async () => {
+  it('saves a manual canvas despite a historical Agent project lock', async () => {
+    const record = { id: 'canvas-1', projectId: 'project-1', name: '场景', sortOrder: 0, revision: 1, graph,
+      productionContext: {}, deletedAt: null, updatedAt: new Date() };
     const transaction = {
-      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'session-1' }) },
-      canvas: { updateMany: vi.fn() },
+      agentProjectLock: { findUnique: vi.fn().mockResolvedValue({ sessionId: 'old-session' }) },
+      canvas: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ ...record, revision: 2 }),
+      },
+      assetReference: { deleteMany: vi.fn() },
     };
     const prisma = {
-      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas-1', revision: 1 }) },
-      asset: { findMany: vi.fn() },
-      $transaction: vi.fn((callback: (client: typeof transaction) => unknown) => callback(transaction)),
+      canvas: { findFirst: vi.fn().mockResolvedValue(record) },
+      $transaction: (work: (client: typeof transaction) => unknown) => work(transaction),
     };
-
-    await expect(new CanvasService(prisma as never).save('user-1', 'project-1', { revision: 1, graph })).rejects.toMatchObject({
-      code: 'AGENT_SESSION_ACTIVE', status: 409,
-    });
-    expect(transaction.canvas.updateMany).not.toHaveBeenCalled();
+    await expect(new CanvasService(prisma as never).save('user-1', 'project-1', { revision: 1, graph }))
+      .resolves.toMatchObject({ revision: 2, graph: { nodes: [{ id: 'input-1', config: { text: 'hello' } }] } });
+    expect(transaction.canvas.updateMany).toHaveBeenCalledOnce();
+    expect(transaction.agentProjectLock.findUnique).not.toHaveBeenCalled();
   });
 
   it('returns a revision conflict instead of overwriting a newer canvas', async () => {

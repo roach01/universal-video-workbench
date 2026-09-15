@@ -81,17 +81,6 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get artifact(): PrismaClient['artifact'] { return this.requireClient().artifact; }
   get skill(): PrismaClient['skill'] { return this.requireClient().skill; }
   get skillVersion(): PrismaClient['skillVersion'] { return this.requireClient().skillVersion; }
-  get agentProviderSetting(): PrismaClient['agentProviderSetting'] { return this.requireClient().agentProviderSetting; }
-  get agentSession(): PrismaClient['agentSession'] { return this.requireClient().agentSession; }
-  get agentProjectLock(): PrismaClient['agentProjectLock'] { return this.requireClient().agentProjectLock; }
-  get agentOperation(): PrismaClient['agentOperation'] { return this.requireClient().agentOperation; }
-  get agentEvent(): PrismaClient['agentEvent'] { return this.requireClient().agentEvent; }
-  get agentProductionPlan(): PrismaClient['agentProductionPlan'] { return this.requireClient().agentProductionPlan; }
-  get agentRoleAssignment(): PrismaClient['agentRoleAssignment'] { return this.requireClient().agentRoleAssignment; }
-  get agentArtifact(): PrismaClient['agentArtifact'] { return this.requireClient().agentArtifact; }
-  get agentArtifactReview(): PrismaClient['agentArtifactReview'] { return this.requireClient().agentArtifactReview; }
-  get agentPlanApproval(): PrismaClient['agentPlanApproval'] { return this.requireClient().agentPlanApproval; }
-  get agentPlanCommit(): PrismaClient['agentPlanCommit'] { return this.requireClient().agentPlanCommit; }
   get auditLog(): PrismaClient['auditLog'] { return this.requireClient().auditLog; }
   get $transaction(): PrismaClient['$transaction'] {
     const client = this.requireClient();

@@ -7,8 +7,6 @@ x-api-environment: &api-environment
   HOST_CLI_BRIDGE_URL: http://host.docker.internal:55102
   HOST_CLI_BRIDGE_TOKEN_FILE: /host-cli/access-token
   TRUST_PROXY: "true"
-  AGENT_PRODUCTION_PLAN_V1: ${AGENT_PRODUCTION_PLAN_V1:-on}
-  AGENT_PRODUCTION_MEDIA_QC: ${AGENT_PRODUCTION_MEDIA_QC:-false}
 
 services:
   api:

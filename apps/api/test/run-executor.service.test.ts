@@ -2,7 +2,7 @@ import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { ProviderSubmissionUncertainError } from '../src/providers/provider-errors.js';
-import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { canvasGraphSchema } from '@uvb/contracts';
 import {
   assertAutoDlInlineReferenceLimit,
@@ -480,63 +480,6 @@ describe('RunExecutorService diagnostics', () => {
     }));
   });
 
-  it('applies the built-in MV Skill resources without enabling H3-only cleanup', async () => {
-    const graph = {
-      nodes: [{
-        id: 'text-node',
-        type: 'generate.text',
-        name: 'MV 规划',
-        position: { x: 0, y: 0 },
-        config: {
-          ...textSelection,
-          prompt: '规划一支剧情与表演穿插的 MV',
-          content: {
-            html: `<p><span data-type="skillMention" data-id="${MV_PRODUCTION_SYSTEM_SKILL.version.id}"></span>规划一支剧情与表演穿插的 MV</p>`,
-            template: '规划一支剧情与表演穿插的 MV',
-            mentions: [],
-            skillVersionIds: [MV_PRODUCTION_SYSTEM_SKILL.version.id],
-          },
-        },
-      }],
-      edges: [],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    };
-    const prisma = {
-      run: {
-        findFirst: vi.fn().mockResolvedValue({
-          id: 'run-mv-skill', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
-          canvasVersion: { graph },
-          nodeRuns: [{ id: 'text-run', nodeId: 'text-node', nodeType: 'generate.text', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }],
-        }),
-        findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', workerId: 'worker-1', cancelRequestedAt: null }),
-        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
-      },
-      nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
-      skillVersion: { findMany: vi.fn().mockResolvedValue([]) },
-      artifact: { create: vi.fn().mockResolvedValue({}) },
-    };
-    const textProviders = { generate: vi.fn().mockResolvedValue(textResult('### MV 结构\n\n保留标题')) };
-    const service = new RunExecutorService(
-      transactional(prisma) as never,
-      textProviders as never,
-      {} as never,
-      {} as never,
-      { getOrThrow: (key: string) => key === 'WORKER_NODE_CONCURRENCY' ? 4 : 10_000 } as never,
-      {} as never,
-    );
-
-    await service.execute('run-mv-skill', 'worker-1');
-
-    const systemPrompt = textProviders.generate.mock.calls[0]?.[0].systemPrompt ?? '';
-    expect(systemPrompt).toContain('# Enabled Skill: mv-production-directing');
-    expect(systemPrompt).toContain('## Bundled resource: references/mv-structures.md');
-    expect(systemPrompt).not.toContain('MiniMax H3 reference contract');
-    expect(prisma.skillVersion.findMany).not.toHaveBeenCalled();
-    expect(prisma.artifact.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ textContent: '### MV 结构\n\n保留标题' }),
-    }));
-  });
-
   it('optimizes a MiniMax H3 prompt with explicit subject semantics and stores only the final prompt', async () => {
     const graph = {
       nodes: [
@@ -965,7 +908,7 @@ describe('RunExecutorService diagnostics', () => {
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
     if (sharedReference) {
-      expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 1> is the same character and costume, derived from <Picture 1>.');
+      expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 2> is the same character and costume, derived from <Picture 1>.');
       expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 10>');
       expect(assets.createProviderReference).toHaveBeenCalledTimes(1);
     }

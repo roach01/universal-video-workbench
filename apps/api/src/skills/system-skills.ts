@@ -1,6 +1,5 @@
 import { H3_REFERENCE_GUIDE, H3_BASE_GUIDE } from './h3-official-guide.js';
 import type { SkillDto } from '@uvb/contracts';
-import { MV_PRODUCTION_SYSTEM_SKILL } from './mv-production-system-skill.js';
 
 export interface SystemSkillVersion {
   id: string;
@@ -13,7 +12,7 @@ export interface SystemSkillDefinition {
   id: string;
   name: string;
   description: string;
-  capability: 'minimax-h3-prompt' | 'mv-production-director';
+  capability: 'minimax-h3-prompt';
   version: SystemSkillVersion;
 }
 
@@ -44,9 +43,7 @@ export const MINIMAX_H3_SYSTEM_SKILL: SystemSkillDefinition = {
   },
 };
 
-export { MV_PRODUCTION_SYSTEM_SKILL } from './mv-production-system-skill.js';
-
-export const SYSTEM_SKILLS = [MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL] as const;
+export const SYSTEM_SKILLS = [MINIMAX_H3_SYSTEM_SKILL] as const;
 
 export function systemSkillVersionById(versionId: string): (SystemSkillVersion & { skill: SystemSkillDefinition }) | undefined {
   const skill = SYSTEM_SKILLS.find((candidate) => candidate.version.id === versionId);

@@ -1,5 +1,4 @@
 import AudioRangeEditor from './AudioRangeEditor';
-import { productionRunDisabledReason } from '../lib/production-run-readiness';
 import {
   AUTO_DL_DEFAULT_MODEL,
   AUTO_DL_MODEL_CAPABILITIES,
@@ -8,25 +7,18 @@ import {
   isApiMartGptImage25,
   VIDEO_RESOLUTION_MEGAPIXELS,
   normalizeComfyUiReferenceRole,
-  productionVariablesSchema,
   promptOptimizerTargetSchema,
-  resolveNodeProductionContext,
   richTextContentSchema,
-  sceneLocationsForContext,
   videoAspectRatioSchema,
   videoDimensions,
   videoResolutionSchema,
   type ComfyUiConfigDto,
   type AutoDlConfigDto,
-  type CompiledNodeProductionContext,
   type ImageProviderConfigDto,
   type OptimizeVideoPromptInput,
   type OptimizeVideoPromptResult,
   type PromptReferenceRole,
-  type ProductionVariables,
-  type ProjectProductionContext,
   type RichTextContent,
-  type SceneProductionContext,
   type TextProviderConfigDto,
   type VideoAspectRatio,
   type VideoResolution,
@@ -40,7 +32,6 @@ import ArtifactPreviewList from './ArtifactPreviewList';
 import SubmissionReviewAction, { submissionRunBlockedReason } from './SubmissionReviewAction';
 import MediaPreview from './MediaPreview';
 import NodeReferenceText from './NodeReferenceText';
-import ProductionVariablesEditor from './ProductionVariablesEditor';
 import RichTextEditor, { richTextContentFromTemplate } from './RichTextEditor';
 import AppSelect from './ui/AppSelect';
 import VideoIntegrationFields from './VideoIntegrationFields';
@@ -96,10 +87,6 @@ interface NodeInspectorProps {
   referenceRoles?: Record<string, PromptReferenceRole>;
   onChangeReferenceRole?: (sourceNodeId: string, role: PromptReferenceRole) => void;
   onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
-  projectContext?: ProjectProductionContext;
-  sceneContext?: SceneProductionContext;
-  groupContext?: ProductionVariables;
-  compiledProduction?: CompiledNodeProductionContext;
 }
 
 function TextModelFields({ configs, providerConfigId, modelId, onChange, prefix = '' }: {
@@ -175,7 +162,7 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onReview, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt, projectContext, sceneContext, groupContext, compiledProduction }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onReview, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
@@ -212,18 +199,6 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     if (!optimizationModelAvailable) setOptimizationSettingsOverride(null);
   }, [optimizationModelAvailable]);
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
-  const productionContext = productionVariablesSchema.parse(node.data.productionContext ?? {});
-  const resolvedProduction = resolveNodeProductionContext({
-    ...(projectContext ? { project: projectContext } : {}),
-    ...(sceneContext ? { scene: sceneContext } : {}),
-    ...(groupContext ? { group: groupContext } : {}),
-    node: productionContext,
-  });
-  const inheritedProduction = resolveNodeProductionContext({
-    ...(projectContext ? { project: projectContext } : {}),
-    ...(sceneContext ? { scene: sceneContext } : {}),
-    ...(groupContext ? { group: groupContext } : {}),
-  });
   const isMedia = node.data.kind === 'MEDIA';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'optimize.prompt', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
@@ -243,9 +218,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const selectedTextModelId = typeof node.data.config.textModelId === 'string' ? node.data.config.textModelId : typeof node.data.config.model === 'string' ? node.data.config.model : undefined;
   const selectedTextProvider = textProviderConfigs.find((config) => config.id === selectedTextProviderConfigId);
   const textUnavailable = isTextNode && (!selectedTextProvider || !selectedTextModelId || !selectedTextProvider.models.some((model) => model.id === selectedTextModelId));
-  const productionBlockedReason = productionRunDisabledReason(node.data.nodeType, node.data.config);
-  const baseRunDisabledReason = productionBlockedReason ? productionBlockedReason : readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
-    ? 'Agent 编排期间只能运行图片或视频节点'
+  const baseRunDisabledReason = readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video'
+    ? '只读模式下只能运行图片或视频节点'
     : isRunning ? '节点正在运行'
     : textUnavailable ? '请选择生文服务和模型'
         : node.data.nodeType === 'generate.video' && videoProvider === 'autodl' && !autoDlEnabled ? '请先配置并启用 AutoDL'
@@ -470,6 +444,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         <details className="inspector-section" open key={`${node.id}-base`}>
           <summary><span>基础配置</span><small>内容、素材与引用</small><ChevronDown size={14} /></summary>
           <div className="inspector-section-body">
+        <label className="field"><span>节点名称</span><input aria-label="节点名称" value={node.data.name} onChange={(event) => onChange({ name: event.target.value })} /></label>
         {isMedia && !node.data.config.videoFrame && <><div className="selected-assets">{selectedAssets.map((asset) => <AssetReferenceCard key={asset.id} asset={asset} onRename={async (current, name) => { await onRenameAsset(current.id, name); if (node.data.name === current.name) onChange({ name, output: { ...node.data.output!, file: name } }); }} />)}</div><button className="button secondary full asset-replace-button" onClick={onChooseAssets}>{selectedAsset ? `替换${selectedAsset.kind === 'image' ? '图片' : selectedAsset.kind === 'audio' ? '声音' : '视频'}素材` : '选择素材'}</button>{selectedAsset && <small className="asset-replace-hint">替换时只显示同类型素材</small>}</>}
         <div className="field rich-editor-field">
           <span className="rich-editor-label">节点内容
@@ -484,29 +459,6 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           <p>{imageAnalysis.text}</p>
         </section>}
         {upstream.length > 0 && <div className="reference-list"><span>可用引用</span>{upstream.map(item => <Mention key={item.id} node={item} onHighlight={onHighlight} />)}</div>}
-          </div>
-        </details>
-        <details className="inspector-section" open key={`${node.id}-production`}>
-          <summary><span>制作变量</span><small>{node.parentId ? '空值继承所属组与场景' : '空值继承当前场景'}</small><ChevronDown size={14} /></summary>
-          <div className="inspector-section-body node-production-context">
-          <ProductionVariablesEditor
-            scope="node"
-            value={productionContext}
-            onChange={(value) => onChange({ productionContext: value })}
-            characters={projectContext?.characters ?? []}
-            locations={sceneContext ? sceneLocationsForContext(sceneContext) : []}
-            inheritedLocationId={inheritedProduction.effective.variables.locationId}
-            inheritedCharacterIds={resolvedProduction.effective.variables.characterIds}
-            sources={compiledProduction?.sources ?? resolvedProduction.sources}
-            readOnly={readOnly}
-          />
-          </div>
-        </details>
-        <details className="inspector-section" open={Boolean(compiledProduction)} key={`${node.id}-compiled`}>
-          <summary><span>编译预览</span><small>创作编译预览 · 最终提交见运行快照</small><ChevronDown size={14} /></summary>
-          <div className="inspector-section-body compiled-production-preview">
-            {compiledProduction ? <><div className="production-source-map">{Object.entries(compiledProduction.sources).map(([field, source]) => <span key={field}><code>{field.replace(/^variables\./, '')}</code><small>{source === 'project' ? '项目' : source === 'scene' ? '场景' : source === 'group' ? '组' : '节点'}</small></span>)}</div>
-            <NodeReferenceText value={compiledProduction.prompt} mentionNames={node.data.mentionNames} mentionSources={node.data.mentionSources} preformatted /></> : <p className="inspector-section-empty">保存画布后显示完整编译结果和字段来源。</p>}
           </div>
         </details>
         {node.data.runtime?.input != null && <details className="inspector-section"><summary>上次实际提交快照</summary><pre className="mv-frozen-input">{JSON.stringify(node.data.runtime.input, null, 2)}</pre></details>}

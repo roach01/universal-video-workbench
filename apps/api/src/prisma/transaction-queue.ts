@@ -1,5 +1,4 @@
-/** SQLite admits a single writer. Do not let streaming Agent events contend
- * for that writer from multiple interactive transactions in this process. */
+/** SQLite admits a single writer. Serialize interactive transactions in this process. */
 export class TransactionQueue {
   private tail: Promise<unknown> = Promise.resolve();
   run<T>(work: () => Promise<T>): Promise<T> {

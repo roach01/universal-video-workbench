@@ -1,5 +1,7 @@
 # ADR-0012: Typed production plans and deterministic canvas compilation
 
+> 已于 2026-09-15 废弃，仅供历史查阅；当前实现以 ADR-0014 为准。
+
 ## Status
 
 Accepted — 2026-09-04

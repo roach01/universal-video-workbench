@@ -12,8 +12,7 @@ afterEach(() => { cleanup(); apiJson.mockReset(); });
 describe('SetupPage', () => {
   it('initializes a zero-dependency SQLite and local-storage server by default', async () => {
     const ready = {
-      state: 'READY', runtime: 'local', databaseKind: 'sqlite', storageKind: 'local',
-      featureFlags: { agentProductionPlanV1: 'off', agentProductionMediaQc: false }, issue: null,
+      state: 'READY', runtime: 'local', databaseKind: 'sqlite', storageKind: 'local', issue: null,
     } as const;
     apiJson.mockResolvedValue(ready);
     const onStatusChange = vi.fn();

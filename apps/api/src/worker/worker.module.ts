@@ -1,5 +1,3 @@
-import { AgentProvidersModule } from '../agent-providers/agent-providers.module.js';
-import { H3QualityService } from './h3-quality.service.js';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -20,11 +18,10 @@ import { ServerConfigModule } from '../server-config/server-config.module.js';
     ScheduleModule.forRoot(),
     PrismaModule,
     AssetsModule,
-    AgentProvidersModule,
     AutoDlConfigModule,
     PromptOptimizationsModule,
     ProvidersModule,
   ],
-  providers: [H3QualityService, RunExecutorService, RunWorkerService],
+  providers: [RunExecutorService, RunWorkerService],
 })
 export class WorkerModule {}

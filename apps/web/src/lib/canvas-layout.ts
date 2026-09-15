@@ -33,7 +33,7 @@ export function canvasNodeSize(node: CanvasFlowNode): { width: number; height: n
   const measuredHeight = node.measured?.height;
   const fallback = node.data.previewAsset
     ? { width: 232, height: node.data.previewAsset.kind === 'audio' ? 126 : 188 }
-    : node.data.nodeType === 'input.text' ? { width: 248, height: 164 } : { width: 216, height: 98 };
+    : node.data.nodeType === 'input.text' ? { width: 248, height: 98 } : { width: 216, height: 98 };
   return {
     width: explicitWidth ?? measuredWidth ?? fallback.width,
     height: explicitHeight ?? measuredHeight ?? fallback.height,

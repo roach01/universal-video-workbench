@@ -158,3 +158,8 @@ export function selectedReferenceAssetIds(ids: string[], selected?: string): str
   if (!ids.includes(selected)) throw new Error('已采纳的候选不在当前结果中，请重新选择');
   return [selected];
 }
+
+export const mvShotPlanningSchema = z.object({
+  mode: z.enum(['story', 'performance', 'insert']).optional(),
+  storyTime: z.string().trim().min(1).max(120).optional(),
+}).strict();

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseSkillMarkdown, type ParsedSkill } from '../src/skills/skill-parser.js';
 import { SkillsService } from '../src/skills/skills.service.js';
-import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 
 describe('SkillsService resource snapshots', () => {
   it('backfills bundled resources into a legacy Skill version without changing its id', async () => {
@@ -52,13 +52,6 @@ describe('SkillsService resource snapshots', () => {
         enabled: true,
         readOnly: true,
         versions: [expect.objectContaining({ id: MINIMAX_H3_SYSTEM_SKILL.version.id, sourceType: 'SYSTEM' })],
-      }),
-      expect.objectContaining({
-        id: MV_PRODUCTION_SYSTEM_SKILL.id,
-        name: 'mv-production-directing',
-        enabled: true,
-        readOnly: true,
-        versions: [expect.objectContaining({ id: MV_PRODUCTION_SYSTEM_SKILL.version.id, sourceType: 'SYSTEM' })],
       }),
     ]));
   });

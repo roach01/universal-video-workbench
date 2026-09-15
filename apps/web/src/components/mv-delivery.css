@@ -1,6 +1,0 @@
-.mv-delivery-progress { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:8px 14px; border-bottom:1px solid var(--border); font-size:12px; }
-.mv-delivery-progress ol { display:flex; flex-wrap:wrap; gap:14px; list-style:none; padding:0; margin:0; color:var(--muted); }
-.mv-delivery-progress b { font-weight:500; font-variant-numeric:tabular-nums; color:var(--fg); }
-.mv-delivery-progress > span { flex:1; min-width:160px; color:var(--muted); }
-.mv-delivery-progress .button { flex-shrink:0; padding:3px 7px; font-size:12px; }
-.mv-reference > span > small { display:block; color:var(--muted); margin:3px 0; }

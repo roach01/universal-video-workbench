@@ -71,7 +71,6 @@ export class CanvasService {
   async create(userId: string, projectId: string, input: CreateCanvasInput) {
     await this.requireProject(userId, projectId);
     const canvas = await this.prisma.$transaction(async (transaction) => {
-      await this.assertNoAgentLock(transaction, projectId);
       const last = await transaction.canvas.findFirst({
         where: { projectId },
         orderBy: { sortOrder: 'desc' },
@@ -95,7 +94,6 @@ export class CanvasService {
     const duplicated = duplicateCanvasGraph(canvasGraphSchema.parse(source.graph));
     const references = this.assetReferences(duplicated.graph);
     const canvas = await this.prisma.$transaction(async (transaction) => {
-      await this.assertNoAgentLock(transaction, projectId);
       const last = await transaction.canvas.findFirst({ where: { projectId }, orderBy: { sortOrder: 'desc' }, select: { sortOrder: true } });
       const created = await transaction.canvas.create({
         data: {
@@ -117,7 +115,6 @@ export class CanvasService {
   async updateSettings(userId: string, projectId: string, canvasId: string, input: UpdateCanvasSettingsInput) {
     await this.requireCanvas(userId, projectId, canvasId);
     const canvas = await this.prisma.$transaction(async (transaction) => {
-      await this.assertNoAgentLock(transaction, projectId);
       const claimed = await transaction.canvas.updateMany({
         where: { id: canvasId, projectId, deletedAt: null, revision: input.revision },
         data: {
@@ -139,7 +136,6 @@ export class CanvasService {
   async softDelete(userId: string, projectId: string, canvasId: string): Promise<void> {
     await this.requireCanvas(userId, projectId, canvasId);
     await this.prisma.$transaction(async (transaction) => {
-      await this.assertNoAgentLock(transaction, projectId);
       const activeCount = await transaction.canvas.count({ where: { projectId, deletedAt: null } });
       if (activeCount <= 1) throw new DomainError('LAST_CANVAS_CANNOT_BE_DELETED', '项目至少需要保留一个场景', HttpStatus.CONFLICT);
       await transaction.canvas.update({ where: { id: canvasId }, data: { deletedAt: new Date() } });
@@ -170,7 +166,6 @@ export class CanvasService {
     const references = this.assetReferences(graph);
 
     return this.prisma.$transaction(async (transaction) => {
-      await this.assertNoAgentLock(transaction, projectId);
       const claimed = await transaction.canvas.updateMany({
         where: { id: canvas.id, projectId, deletedAt: null, revision: input.revision },
         data: { graph: graph as Prisma.InputJsonValue, revision: { increment: 1 } },
@@ -241,11 +236,6 @@ export class CanvasService {
     });
     if (!canvas) throw new DomainError('CANVAS_NOT_FOUND', '场景不存在', HttpStatus.NOT_FOUND);
     return canvas;
-  }
-
-  private async assertNoAgentLock(transaction: Prisma.TransactionClient, projectId: string): Promise<void> {
-    const lock = await transaction.agentProjectLock.findUnique({ where: { projectId } });
-    if (lock) throw new DomainError('AGENT_SESSION_ACTIVE', 'Agent 正在编排该场景，请先停止 Agent', HttpStatus.CONFLICT);
   }
 
   private async assertAssets(userId: string, graph: CanvasGraph): Promise<void> {

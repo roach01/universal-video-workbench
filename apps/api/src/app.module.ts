@@ -6,9 +6,6 @@ import { AuthModule } from './auth/auth.module.js';
 import { ProvidersModule } from './providers/providers.module.js';
 import { VideoIntegrationsController } from './providers/video-integrations.controller.js';
 import { AutoDlConfigModule } from './autodl-config/autodl-config.module.js';
-import { AgentProvidersModule } from './agent-providers/agent-providers.module.js';
-import { AgentProductionModule } from './agent-production/agent-production.module.js';
-import { AgentSessionsModule } from './agent-sessions/agent-sessions.module.js';
 import { AssetsModule } from './assets/assets.module.js';
 import { CapabilitiesModule } from './capabilities/capabilities.module.js';
 import { ComfyUiConfigsModule } from './comfyui-configs/comfyui-configs.module.js';
@@ -38,9 +35,6 @@ import { SystemSettingsModule } from './system-settings/system-settings.module.j
     AuthModule,
     ProvidersModule,
     AutoDlConfigModule,
-    AgentProvidersModule,
-    AgentProductionModule,
-    AgentSessionsModule,
     AssetsModule,
     ProjectsModule,
     PromptOptimizationsModule,

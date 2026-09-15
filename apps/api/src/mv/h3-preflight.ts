@@ -21,7 +21,7 @@ export interface H3PreflightResult {
 export function isManagedH3Node(node: CanvasNode): node is VideoNode {
   return node.type === 'generate.video'
     && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3')
-    && Boolean(node.config.mv || node.config.promptOptimization || node.config.productionReadiness);
+    && Boolean(node.config.mv || node.config.promptOptimization);
 }
 
 function timingIssues(node: VideoNode): H3PreflightIssue[] {
@@ -141,10 +141,6 @@ export function preflightH3CanvasNode(graph: CanvasGraph, nodeId: string): H3Pre
     if (!ids.includes(match[1]!)) result.errors.push({ code: 'H3_REFERENCE_DISCONNECTED', message: `引用 ${match[1]} 未连接到本镜，不能编译为实际媒体输入`, path: 'config.prompt' });
   }
   result.waitingForReferences = waitingForReferences;
-  const readiness = node.config.productionReadiness;
-  if (readiness && ['PLANNED', 'AWAITING_PROMPT'].includes(readiness.status)) result.errors.unshift({
-    code: 'PRODUCTION_NODE_NOT_READY', message: `${node.name} 尚待摄影或提示词，不能提交生成`, path: 'config.productionReadiness',
-  });
   const master = graph.nodes.find(item => item.type === 'asset.reference' && (item.id === 'mv-master-audio' || item.config.mediaRole === 'master-audio'));
   if (node.config.mv?.mode === 'performance' && master?.type === 'asset.reference' && node.config.audioSlice
     && !master.config.assetIds.includes(node.config.audioSlice.assetId)) result.errors.push({

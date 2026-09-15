@@ -18,4 +18,3 @@
 .asset-reference-technical code { overflow-wrap: anywhere; }
 .production-reference-role { display: block; margin-bottom: 5px; color: var(--muted); font-size: var(--font-size-caption); }
 .production-reference-description { margin-top: 5px !important; }
-.production-artifact-reference-note { color: var(--muted); font-size: var(--font-size-caption); }

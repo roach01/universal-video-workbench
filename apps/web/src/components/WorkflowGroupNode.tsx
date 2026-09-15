@@ -7,7 +7,7 @@ import NodeResizeHandles from './ui/NodeResizeHandles';
 
 function WorkflowGroupNode({ id, data, selected }: NodeProps<WorkflowGroupNodeType>) {
   return (
-    <section className={`flow-group ${selected ? 'selected' : ''} ${data.agentUpdated ? 'agent-updated' : ''}`}>
+    <section className={`flow-group ${selected ? 'selected' : ''}`}>
       <NodeResizeHandles
         nodeId={id}
         visible={selected && !data.interactionLocked}

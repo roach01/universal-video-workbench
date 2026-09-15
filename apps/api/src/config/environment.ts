@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { productionPlanFeatureModeSchema } from '@uvb/contracts';
 
 const apiDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const workspaceDirectory = path.resolve(apiDirectory, '../..');
@@ -63,8 +62,6 @@ const schema = z.object({
   WORKER_NODE_CONCURRENCY: positiveInteger(6),
   WORKER_HEARTBEAT_MS: positiveInteger(10_000),
   WORKER_STALE_AFTER_MS: positiveInteger(60_000),
-  AGENT_PRODUCTION_PLAN_V1: z.preprocess(emptyToUndefined, productionPlanFeatureModeSchema.default('off')),
-  AGENT_PRODUCTION_MEDIA_QC: booleanValue,
   ASSET_IMAGE_MAX_BYTES: positiveInteger(25 * 1024 * 1024),
   ASSET_AUDIO_MAX_BYTES: positiveInteger(200 * 1024 * 1024),
   ASSET_VIDEO_MAX_BYTES: positiveInteger(2 * 1024 * 1024 * 1024),

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { canvasGraphSchema, runDetailSchema, summarizeProductionScript } from '@uvb/contracts';
+import { canvasGraphSchema, runDetailSchema } from '@uvb/contracts';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowCanvas';
@@ -9,7 +9,7 @@ import WorkflowCanvas, { mediaFilesFromClipboard } from '../components/WorkflowC
 afterEach(cleanup);
 
 describe('WorkflowCanvas node reference context', () => {
-  it('blocks pending video runs through shortcuts and context menus', async () => {
+  it('allows manual shortcuts and context menus despite legacy production status', async () => {
     const graph = canvasGraphSchema.parse({ nodes: [{ id: 'planned', name: '待摄影视频', type: 'generate.video', position: { x: 0, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', productionReadiness: { status: 'PLANNED', missing: [] } } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
     const onRun = vi.fn(), onToast = vi.fn();
     const { container } = render(<MemoryRouter><ReactFlowProvider><div style={{ width: 1200, height: 800 }}>
@@ -20,55 +20,13 @@ describe('WorkflowCanvas node reference context', () => {
     fireEvent.click(card);
     await waitFor(() => expect(card).toHaveClass('selected'));
     fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
-    expect(onRun).not.toHaveBeenCalled();
-    expect(onToast).toHaveBeenCalledWith('待摄影方案，完成后才能生成');
+    expect(onRun).toHaveBeenCalledWith('NODE', 'planned');
+    expect(onToast).not.toHaveBeenCalled();
     fireEvent.contextMenu(card);
-    expect(screen.getByRole('button', { name: /运行当前节点/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /运行到此节点.*⇧/ })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { name: /运行当前节点/ })).toBeEnabled();
+    expect(screen.getByRole('menuitem', { name: /运行到此节点.*⇧/ })).toBeEnabled();
   });
-  it('locates reused identities and era costumes without mutating an Agent-owned canvas', async () => {
-    const graph = canvasGraphSchema.parse({ nodes: [
-      { id: 'identity', name: '人物身份 · 小伟', type: 'asset.reference', position: { x: 80, y: 80 }, config: { assetIds: ['actor'] }, productionContext: { characterIds: ['xiaowei'] } },
-      { id: 'look', name: '造型锚点 · 小伟 · 十一年后', type: 'generate.image', position: { x: 440, y: 80 }, config: { prompt: '保持人物身份', productionRole: 'character-costume.turnaround' }, productionContext: { characterIds: ['xiaowei'] } },
-    ], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
-    const onGraphChange = vi.fn();
-    const onRun = vi.fn();
-    const { container } = render(<ReactFlowProvider><div style={{ width: 1200, height: 800 }}>
-      <WorkflowCanvas assets={[]} initialGraph={graph} readOnly onGraphChange={onGraphChange} onRun={onRun}
-        productionSummary={summarizeProductionScript([])}
-        onUpload={vi.fn(async () => [])} onRenameAsset={vi.fn(async () => undefined)} onToast={vi.fn()} />
-    </div></ReactFlowProvider>);
-    const locator = screen.getByRole('combobox', { name: '定位人物与造型' });
-    expect(within(locator).getAllByRole('option').map(option => option.textContent)).toEqual(['人物与造型 2', '人物身份 · 小伟 · 已复用', '造型锚点 · 小伟 · 十一年后 · 待生成']);
-    fireEvent.change(locator, { target: { value: 'identity' } });
-    await waitFor(() => expect(container.querySelector('.react-flow__node[data-id="identity"]')).toHaveClass('selected'));
-    expect(onGraphChange).not.toHaveBeenCalled();
-    expect(onRun).not.toHaveBeenCalled();
-  });
-  it('locates a specific video at overlapping coordinates while the Agent runs without changing the graph or generating', async () => {
-    const graph = canvasGraphSchema.parse({ nodes: [
-      { id: 'later', name: '镜头 02 · 视频', type: 'generate.video', position: { x: 1360, y: 80 }, config: { editMapping: { timelineStartMs: 5000, timelineEndMs: 10000, sourceStartMs: 0, sourceEndMs: 5000 } } },
-      { id: 'first', name: '镜头 01 · 视频', type: 'generate.video', position: { x: 1360, y: 80 }, config: { editMapping: { timelineStartMs: 0, timelineEndMs: 5000, sourceStartMs: 0, sourceEndMs: 5000 } } },
-    ], edges: [], viewport: { x: 0, y: 0, zoom: 1 } });
-    const onGraphChange = vi.fn();
-    const onRun = vi.fn();
-    const { container } = render(<ReactFlowProvider><div style={{ width: 1200, height: 800 }}>
-      <WorkflowCanvas assets={[]} initialGraph={graph} readOnly onGraphChange={onGraphChange} onRun={onRun}
-        productionSummary={{ ...summarizeProductionScript([]), plannedSegments: 3, writtenSegments: 3 }}
-        onUpload={vi.fn(async () => [])} onRenameAsset={vi.fn(async () => undefined)} onToast={vi.fn()} />
-    </div></ReactFlowProvider>);
-    const locator = screen.getByRole('combobox', { name: '定位视频节点' });
-    expect(locator).toBeEnabled();
-    expect(within(locator).getAllByRole('option').map(option => option.textContent)).toEqual([
-      '视频节点 2/3', '镜头 01 · 视频 · 待生成', '镜头 02 · 视频 · 待生成',
-    ]);
-    expect(within(screen.getByRole('status', { name: 'MV 制作进度' })).getByText('已生成 0')).toBeVisible();
-    fireEvent.change(locator, { target: { value: 'first' } });
-    await waitFor(() => expect(container.querySelector('.react-flow__node[data-id="first"]')).toHaveClass('selected'));
-    expect(container.querySelector('.react-flow__node[data-id="later"]')).not.toHaveClass('selected');
-    expect(onGraphChange).not.toHaveBeenCalled();
-    expect(onRun).not.toHaveBeenCalled();
-  });
+
 
   it('gives unnamed clipboard blobs an upload-safe media filename', () => {
     const blob = new File(['image-bytes'], '', { type: 'image/png' });
@@ -357,7 +315,7 @@ describe('WorkflowCanvas node reference context', () => {
     });
   });
 
-  it('keeps selection and generation controls while an active Agent locks canvas edits', async () => {
+  it('keeps selection and generation controls in read-only mode', async () => {
     const graph = canvasGraphSchema.parse({
       nodes: [{
         id: 'image-node', name: '分镜图', type: 'generate.image', position: { x: 0, y: 0 },
@@ -374,7 +332,6 @@ describe('WorkflowCanvas node reference context', () => {
             assets={[]}
             initialGraph={graph}
             readOnly
-            agentPanel={<div>Agent 正在编排</div>}
             onGraphChange={onGraphChange}
             onUpload={vi.fn(async () => [])}
             onRenameAsset={vi.fn(async () => undefined)}
@@ -386,7 +343,6 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     const view = within(container);
-    expect(await view.findByText('Agent 正在编排')).toBeVisible();
     const nodeRunButton = container.querySelector<HTMLButtonElement>('.flow-node-run');
     expect(nodeRunButton).not.toBeNull();
     expect(nodeRunButton).toBeEnabled();
@@ -394,14 +350,10 @@ describe('WorkflowCanvas node reference context', () => {
     expect(onRun).toHaveBeenCalledWith('THROUGH', 'image-node');
     expect(view.getByTitle('自动整理节点')).toBeDisabled();
     expect(container.querySelector('.palette-slot')).not.toHaveAttribute('inert');
-    const sideTabs = within(container.querySelector('.canvas-side-tabs')!);
-    expect(sideTabs.getByRole('button', { name: '配置' })).toBeEnabled();
     expect([...container.querySelectorAll<HTMLButtonElement>('.palette-item')].every((button) => button.disabled)).toBe(true);
-    fireEvent.click(sideTabs.getByRole('button', { name: '配置' }));
     expect(container.querySelector('.canvas-side-content:not([hidden])')).not.toHaveAttribute('inert');
     fireEvent.click(container.querySelector('.react-flow__node')!);
     await waitFor(() => expect(container.querySelector('.inspector-scroll > .inspector-fields')).toBeDisabled());
-    expect(sideTabs.getByRole('button', { name: '配置' })).toHaveClass('active');
     const inspectorRunButton = view.getByRole('button', { name: '运行此节点' });
     expect(inspectorRunButton).toBeEnabled();
     fireEvent.click(inspectorRunButton);
@@ -412,7 +364,7 @@ describe('WorkflowCanvas node reference context', () => {
     expect(onGraphChange).not.toHaveBeenCalled();
   });
 
-  it('allows confirming regeneration of an existing image result while the Agent is active', async () => {
+  it('allows confirming regeneration of an existing image result in read-only mode', async () => {
     const capturedAt = '2026-08-31T09:00:00Z';
     const graph = canvasGraphSchema.parse({
       nodes: [{
@@ -437,7 +389,6 @@ describe('WorkflowCanvas node reference context', () => {
             assets={[]}
             initialGraph={graph}
             readOnly
-            agentPanel={<div>Agent 正在编排</div>}
             onGraphChange={vi.fn()}
             onUpload={vi.fn(async () => [])}
             onRenameAsset={vi.fn(async () => undefined)}
@@ -449,7 +400,6 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     fireEvent.click(container.querySelector('.react-flow__node')!);
-    fireEvent.click(within(container.querySelector('.canvas-side-tabs')!).getByRole('button', { name: '配置' }));
     fireEvent.click(await within(container).findByRole('button', { name: '运行此节点' }));
     expect(await within(container).findByRole('dialog', { name: '重新运行“分镜图”？' })).toBeVisible();
 

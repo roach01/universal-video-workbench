@@ -9,5 +9,6 @@
     "noEmit": true,
     "types": ["node", "express", "multer", "vitest/globals"]
   },
-  "include": ["src", "test", "prisma.config.ts"]
+  "include": ["src", "test", "prisma.config.ts"],
+  "exclude": ["src/codex"]
 }

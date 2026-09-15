@@ -53,7 +53,6 @@ export function buildPromptReferenceManifest(
   let pictureIndex = 0;
   let videoIndex = 0;
   let audioIndex = 0;
-  const characterSubjects = new Map<string, string>();
   const assetMediaTags = new Map<string, string>();
   return graph.nodes.flatMap((node) => {
     const source = sourceByNodeId.get(node.id);
@@ -78,12 +77,7 @@ export function buildPromptReferenceManifest(
       return { ...item, tag };
     });
     const reusableSubject = ['subject', 'scene', 'style'].includes(role) && mediaTags.length > 0;
-    const characterId = role === 'subject' && node.productionContext?.characterIds.length === 1
-      ? node.productionContext.characterIds[0] : undefined;
-    const subjectTag = reusableSubject
-      ? (characterId ? characterSubjects.get(characterId) : undefined) ?? `<Subject ${++subjectIndex}>`
-      : undefined;
-    if (characterId && subjectTag) characterSubjects.set(characterId, subjectTag);
+    const subjectTag = reusableSubject ? `<Subject ${++subjectIndex}>` : undefined;
     const businessTag = subjectTag ?? mediaTags[0]?.tag;
     return [{
       token: `{{node:${node.id}}}`,

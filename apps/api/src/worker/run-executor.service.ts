@@ -2,10 +2,8 @@ import { resolveVideoInputSources } from './video-inputs.js';
 import { VideoIntegrationsService } from '../providers/video-integrations.service.js';
 import { videoIntegrationOptionsSchema, type ExternalVideoProvider } from '@uvb/contracts';
 import { compileH3PromptForNode, isManagedH3Node } from '../mv/h3-preflight.js';
-import { assertMvLipSyncPilotAccess } from '../mv/mv-lip-sync-pilots.js';
 import { assertMvReferencesReviewed } from '../mv/mv-reference-review.js';
 export { resolveVideoInputSources } from './video-inputs.js';
-import { H3QualityService } from './h3-quality.service.js';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -180,7 +178,6 @@ export class RunExecutorService {
     @Optional() private readonly autoDlConfig?: AutoDlConfigService,
     @Optional() private readonly autoDl?: AutoDlService,
     @Optional() private readonly media?: MediaProcessingService,
-    @Optional() private readonly quality?: H3QualityService,
     @Optional() private readonly videoIntegrations?: VideoIntegrationsService,
   ) {
     const concurrency = typeof config.getOrThrow === 'function' ? config.getOrThrow('WORKER_NODE_CONCURRENCY') : 6;
@@ -910,8 +907,7 @@ export class RunExecutorService {
     const groupedIds = { image: [] as string[], audio: [] as string[], video: [] as string[] };
     const kinds = { IMAGE: 'image', AUDIO: 'audio', VIDEO: 'video' } as const;
     for (const assetId of upstreamAssetIds) groupedIds[kinds[byId.get(assetId)!.kind]].push(assetId);
-    const manualMvReview = (run.inputSnapshot as { production?: { project?: { mvReviewMode?: string } } } | null)?.production?.project?.mvReviewMode !== 'agent';
-    if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, manualMvReview, run.canvasId);
+    if (node.config.mv) await assertMvReferencesReviewed(this.prisma, run.userId, groupedIds.image, graph, run.canvasId);
     // Transport uploads each asset once, while the manifest keeps every authored
     // node token as a semantic alias of that same provider media slot.
     const semanticSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream, { deduplicateAssets: false });
@@ -972,13 +968,6 @@ export class RunExecutorService {
     const generationInputSnapshot = { ...snapshotBody, inputHash: createHash('sha256').update(canonicalJsonStringify(snapshotBody)).digest('hex') };
     await this.recordInput(state.id, { providerPrompt, generationInputSnapshot });
     if ((node.config.mv || node.config.promptOptimization) && !promptAudit.passed) throw new DomainError('H3_PROMPT_AUDIT_FAILED', promptAudit.errors.join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
-    let semanticReview: { pass: boolean; issues: string[]; notes: string[] } | undefined;
-    if (node.config.mv && !manualMvReview) {
-      if (!this.quality) throw new DomainError('H3_REVIEW_UNAVAILABLE', '最终提示词审核服务未加载');
-      const review = semanticReview = await this.quality.review(run.userId, generationInputSnapshot.inputHash, { ...snapshotBody, shot: node.config.mv, continuity: node.productionContext }, groupedIds.image);
-      await this.recordInput(state.id, { providerPrompt, generationInputSnapshot, semanticReview: review });
-      if (!review.pass) throw new DomainError('H3_SEMANTIC_REVIEW_FAILED', `最终提示词审核未通过：${review.issues.join('；')}`, HttpStatus.UNPROCESSABLE_ENTITY);
-    }
     if (await this.controlState(run.id, workerId) !== 'run') throw new Error('RUN_INTERRUPTED');
     const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
     const generationCount = node.config.generationCount ?? 1;
@@ -987,7 +976,6 @@ export class RunExecutorService {
       prompt: content,
       ...(providerPrompt !== content ? { providerPrompt } : {}),
       generationInputSnapshot,
-      ...(semanticReview ? { semanticReview } : {}),
       provider: 'autodl',
       model: autoDlModel,
       durationSeconds: node.config.durationSeconds,
@@ -1017,9 +1005,6 @@ export class RunExecutorService {
         let taskId = state.providerTaskId;
         let tokenToUse = connection.apiToken;
         if (!taskId) {
-          if (node.config.mv?.mode === 'performance' && node.config.mv.performanceMode !== 'generated-vocal') {
-            await assertMvLipSyncPilotAccess(this.prisma, { userId: run.userId, projectId: run.projectId, canvasId: run.canvasId, nodeId: node.id });
-          }
           const providerReferences = async (assetIds: string[]) => Promise.all(assetIds.map(async (assetId) => ({
             value: await this.assets.createProviderReference(run.userId, assetId),
             sizeBytes: Number(byId.get(assetId)!.size),

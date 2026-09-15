@@ -31,27 +31,23 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
-  it('shows the pending production stage on a disabled video slot before generation', () => {
+  it('keeps a manually disabled video disabled without displaying legacy production stages', () => {
     const data = { name: '镜头 01 · 视频', kind: 'VIDEO API', glyph: 'VIDEO', nodeType: 'generate.video', disabled: true,
       config: { provider: 'autodl', resolution: '768p', durationSeconds: 5, productionReadiness: { status: 'PLANNED', missing: ['摄影方案', '视频提示词'] } }, summary: '',
     };
     renderNode(data);
-    expect(screen.getAllByText('待摄影方案').length).toBeGreaterThan(0);
-    expect(screen.getByText('摄影方案；视频提示词')).toBeVisible();
+    expect(screen.getByText('视频占位')).toBeVisible();
+    expect(screen.queryByText('摄影方案；视频提示词')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
   });
-  it.each([
-    ['PLANNED', true, '待摄影方案'], ['AWAITING_PROMPT', true, '待视频提示词'],
-    ['NEEDS_REPAIR', true, '提示词需要修订'], ['AWAITING_REFERENCE', false, ''], ['READY', false, ''],
-  ])('gates the run button by production readiness %s even when the node is enabled', (status, blocked, hint) => {
+  it.each(['PLANNED', 'AWAITING_PROMPT', 'NEEDS_REPAIR', 'AWAITING_REFERENCE', 'READY'])('allows manual generation despite legacy production status %s', status => {
     const onRun = vi.fn();
     renderNode({ name: '视频占位', kind: 'VIDEO API', nodeType: 'generate.video', disabled: false, onRun,
       config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', productionReadiness: { status, missing: [] } }, summary: '' });
     const button = screen.getByRole('button', { name: '运行到此节点' });
-    if (blocked) { expect(button).toBeDisabled(); expect(button.title).toContain(hint); }
-    else expect(button).toBeEnabled();
+    expect(button).toBeEnabled();
     fireEvent.click(button);
-    expect(onRun).toHaveBeenCalledTimes(blocked ? 0 : 1);
+    expect(onRun).toHaveBeenCalledOnce();
   });
   it.each(['accepted', 'rejected'])('does not apply an old %s review to a new candidate', (status) => {
     const data = { name: '试拍', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image', config: {}, summary: 'generate.image',
@@ -149,15 +145,15 @@ describe('WorkbenchNode runtime result', () => {
     expect(unselected.container.querySelectorAll('.flow-node-resize-handle')).toHaveLength(0);
   });
 
-  it('renders text input as a document card that can receive and emit references', () => {
+  it('renders only the text body while keeping both reference handles', () => {
     const { container } = renderNode({
       name: '旁白文稿', kind: 'INPUT', glyph: 'TXT', nodeType: 'input.text',
       config: { text: '镜头从雨后的街道缓慢推进。' }, summary: 'input.text', onRename: vi.fn(),
     });
 
-    expect(screen.getByText('文本源')).toBeInTheDocument();
+    expect(container.querySelector('header')).not.toBeInTheDocument();
     expect(screen.getByText('镜头从雨后的街道缓慢推进。')).toBeInTheDocument();
-    expect(screen.getByText('13 字符')).toBeInTheDocument();
+    expect(container.querySelector('footer')).not.toBeInTheDocument();
     expect(container.querySelector('.flow-text-input-preview')).toHaveAttribute('data-empty', 'false');
     expect(container.querySelector('.react-flow__handle.target')).toBeInTheDocument();
     expect(container.querySelector('.react-flow__handle.source')).toBeInTheDocument();

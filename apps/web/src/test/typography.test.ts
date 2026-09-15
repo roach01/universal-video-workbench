@@ -20,13 +20,8 @@ describe('global typography scale', () => {
   it('keeps enlarged narrow-panel controls readable without clipping', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8');
     expect(css).toMatch(/\.palette-tabs button\s*\{[^}]*white-space:\s*nowrap/);
-    expect(css).toMatch(/\.agent-conversation-list > li > button\s*\{[^}]*min-height:\s*58px/);
-    expect(css).toMatch(/\.agent-conversation-detail-header\s*\{[^}]*min-height:\s*52px/);
     expect(css).toMatch(/\.palette-footnote\s*\{[^}]*padding:\s*8px 14px/);
   });
 
-  it('keeps the Agent panel stretched across the full inspector width', () => {
-    const css = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8');
-    expect(css).toMatch(/\.canvas-side-content > \.agent-panel\s*\{[^}]*width:\s*100%/);
-  });
+
 });

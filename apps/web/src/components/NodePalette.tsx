@@ -182,7 +182,7 @@ function NodePalette({ header, readOnly = false, onAdd, onAddAsset, assets, fold
           </section>
         )}
       </div>
-      <div className="palette-footnote">{readOnly ? <><span />Agent 工作中：可搜索、查看和选择，暂不能添加</> : tab === 'outline' ? <><ListTree size={13} />组会显示为父文件夹</> : <><span />把节点、素材或本地文件拖进画布</>}</div>
+      <div className="palette-footnote">{readOnly ? <><span />只读模式：可搜索、查看和选择，暂不能添加</> : tab === 'outline' ? <><ListTree size={13} />组会显示为父文件夹</> : <><span />把节点、素材或本地文件拖进画布</>}</div>
     </aside>
   );
 }

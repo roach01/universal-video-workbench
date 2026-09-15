@@ -39,7 +39,7 @@ function SubmissionReviewForm({ runtime, runId, readOnly }: { runtime: ReviewRun
   const isConfirmed = saved || confirmedByRuntime || latestNode?.errorCategory === 'PROVIDER_SUBMISSION_NOT_CREATED';
   const unresolved = run.data?.nodeRuns.filter(node => node.attempt === run.data!.attempt && node.status === 'NEEDS_REVIEW' && node.errorCategory === 'AMBIGUOUS_SUBMISSION').length ?? 0;
   const needsReview = run.data?.nodeRuns.some(node => node.attempt === run.data!.attempt && node.status === 'NEEDS_REVIEW');
-  const retryBlocked = readOnly ? 'Agent 正在制作中，结束后才能继续未完成项；核实记录可以先保存。'
+  const retryBlocked = readOnly ? '当前为只读模式，核实记录可以先保存。'
     : run.isError ? '运行状态读取失败，请刷新状态后重试。'
       : !run.data ? '正在读取原运行状态…'
         : run.data.attempt !== runtime.attempt ? '该运行已进入新一轮，请查看最新状态。'

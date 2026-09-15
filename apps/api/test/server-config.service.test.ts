@@ -57,7 +57,6 @@ describe('ServerConfigService', () => {
     await reloaded.load();
     expect(reloaded.getStatus()).toMatchObject({
       state: 'READY', databaseKind: 'sqlite', storageKind: 'local',
-      featureFlags: { agentProductionPlanV1: 'shadow', agentProductionMediaQc: false },
     });
     expect(reloaded.decryptCredential(reloaded.requireConfig().imageProviders[0]!.credential!)).toBe('sk-image-provider-secret');
     await expect(reloaded.getNetworkPolicies()).resolves.toMatchObject({

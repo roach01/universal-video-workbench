@@ -46,7 +46,7 @@ describe('H3 shared preflight', () => {
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:costume}} <Subject 3> is the same actor and costume in <Picture 3>.\n{{node:song}}');
     const preflight = preflightH3CanvasNode(graph, 'take');
     expect(preflight.errors).toEqual([]);
-    expect(preflight.compiledPrompt).toContain('{{node:costume}} <Subject 2> is the same actor and costume in <Picture 2>');
+    expect(preflight.compiledPrompt).toContain('{{node:costume}} <Subject 3> is the same actor and costume in <Picture 2>');
     const transport = resolveVideoInputSources('take', node.config.prompt, graph, []);
     expect(transport.flatMap(source => source.assetIds)).toEqual(['room-image', 'actor-image', 'song-asset']);
     const semantic = resolveVideoInputSources('take', node.config.prompt, graph, [], { deduplicateAssets: false });
@@ -85,7 +85,7 @@ describe('H3 shared preflight', () => {
     node.config.prompt = result.compiledPrompt;
     expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(result.compiledPrompt);
   });
-  it('keeps identity and era costume as the same subject', () => {
+  it('keeps explicit subject references separate despite shared legacy character variables', () => {
     const graph = fixture();
     graph.nodes.splice(2, 0, { id: 'costume', type: 'asset.reference', name: 'Era costume', position: { x: 0, y: 150 }, productionContext: graph.nodes[1]!.productionContext, config: { assetIds: ['costume-image'] } });
     graph.edges.push({ id: 'costume-take', source: 'costume', target: 'take', referenceRole: 'subject' });
@@ -94,14 +94,14 @@ describe('H3 shared preflight', () => {
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:costume}} <Subject 3> is the same actor in <Picture 3>.\n{{node:song}}');
     const result = preflightH3CanvasNode(graph, 'take');
     expect(result.errors).toEqual([]);
-    expect(parseH3Sections(result.providerPrompt)!.subject_definitions).toContain('<Subject 2> is the same actor in <Picture 3>');
+    expect(parseH3Sections(result.providerPrompt)!.subject_definitions).toContain('<Subject 3> is the same actor in <Picture 3>');
     graph.nodes.splice(3, 0, canvasNodeSchema.parse({ id: 'other', type: 'asset.reference', name: 'Other actor', position: { x: 0, y: 160 }, productionContext: { characterIds: ['actor-b'] }, config: { assetIds: ['other-image'] } }));
     graph.edges.push({ id: 'other-take', source: 'other', target: 'take', referenceRole: 'subject' });
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:other}} <Subject 4> is another person in <Picture 4>.\n{{node:song}}')
       .replace('The camera slowly moves closer.', '<Subject 4> stands behind the actor.');
     const withOther = preflightH3CanvasNode(graph, 'take');
     expect(withOther.errors).toEqual([]);
-    expect(withOther.providerPrompt).toContain('<Subject 3> stands behind the actor.');
+    expect(withOther.providerPrompt).toContain('<Subject 4> stands behind the actor.');
     node.config.prompt = withOther.compiledPrompt;
     expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(withOther.compiledPrompt);
   });
@@ -170,11 +170,11 @@ describe('H3 shared preflight', () => {
     expect(result.errors).toEqual([]);
     expect(result.waitingForReferences).toBe(true);
   });
-  it('prevents execution of a planned placeholder even if it was manually enabled', () => {
+  it('validates authored H3 content without blocking on historical production status', () => {
     const graph = fixture();
     const node = graph.nodes[3]!;
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.productionReadiness = { status: 'PLANNED', missing: ['摄影稿'] };
-    expect(preflightH3CanvasNode(graph, 'take').errors[0]!.code).toBe('PRODUCTION_NODE_NOT_READY');
+    expect(preflightH3CanvasNode(graph, 'take').errors).toEqual([]);
   });
 });
