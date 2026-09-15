@@ -1,4 +1,5 @@
 import { resolveVideoInputSources } from './video-inputs.js';
+import { execFile } from 'node:child_process';
 import { VideoIntegrationsService } from '../providers/video-integrations.service.js';
 import { videoIntegrationOptionsSchema, type ExternalVideoProvider } from '@uvb/contracts';
 import { compileH3PromptForNode, isManagedH3Node } from '../mv/h3-preflight.js';
@@ -144,6 +145,26 @@ export function resolveVideoInputAssetIds(nodeId: string, renderedPrompt: string
   return resolveVideoInputSources(nodeId, renderedPrompt, graph, upstream).flatMap((source) => source.assetIds);
 }
 
+
+export function resolveVideoInputReferenceRole(
+  graph: CanvasGraph,
+  sourceNodeId: string,
+  targetNodeId: string,
+): PromptReferenceRole | undefined {
+  const roles = new Set<PromptReferenceRole>();
+  const visit = (nodeId: string, inheritedRole: PromptReferenceRole | undefined, visited: Set<string>): void => {
+    if (nodeId === targetNodeId) {
+      if (inheritedRole) roles.add(inheritedRole);
+      return;
+    }
+    for (const edge of graph.edges.filter((candidate) => candidate.source === nodeId)) {
+      if (visited.has(edge.target)) continue;
+      visit(edge.target, inheritedRole ?? edge.referenceRole, new Set([...visited, edge.target]));
+    }
+  };
+  visit(sourceNodeId, undefined, new Set([sourceNodeId]));
+  return roles.size === 1 ? [...roles][0] : undefined;
+}
 
 export const AUTO_DL_INLINE_REFERENCE_MAX_BYTES = 50 * 1024 * 1024;
 
@@ -506,7 +527,7 @@ export class RunExecutorService {
       const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
       const outputDimensions = videoDimensions(node.config.aspectRatio, resolution);
       const generationCount = comfyUiMode === 'replay' ? 1 : node.config.generationCount ?? 1;
-      const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+      const inputSources = await this.prepareVideoInputSources(run, state.id, node, referencePrompt, graph, upstream);
       const upstreamAssetIds = inputSources.flatMap((source) => source.assetIds);
       const records = upstreamAssetIds.length ? await this.prisma.asset.findMany({
         where: { id: { in: [...new Set(upstreamAssetIds)] }, userId: run.userId, status: 'READY', deletedAt: null },
@@ -894,7 +915,7 @@ export class RunExecutorService {
       throw new DomainError('AUTODL_DURATION_UNSUPPORTED', `当前 AutoDL 模型支持 ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     const referencePrompt = this.renderVideoReferenceContent(node, upstream, graph);
-    const inputSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    const inputSources = await this.prepareVideoInputSources(run, state.id, node, referencePrompt, graph, upstream);
     for (const source of inputSources) {
       const sourceNode = graph.nodes.find((item) => item.id === source.nodeId);
       if ((node.config.mv || node.config.promptOptimization) && sourceNode?.type === 'generate.image' && source.assetIds.length > 1) throw new DomainError('REFERENCE_SELECTION_REQUIRED', `${sourceNode.name} 有多个候选，请先采纳一张再生成视频`);
@@ -1195,6 +1216,120 @@ export class RunExecutorService {
       }
     }
     throw lastError;
+  }
+
+  private async prepareVideoInputSources(
+    run: { userId: string; projectId: string; id: string },
+    stateId: string,
+    node: CanvasNode,
+    referencePrompt: string,
+    graph: CanvasGraph,
+    upstream: VideoInputState[],
+  ): Promise<Array<{ nodeId: string; assetIds: string[] }>> {
+    const rawSources = resolveVideoInputSources(node.id, referencePrompt, graph, upstream);
+    const preparedSources: Array<{ nodeId: string; assetIds: string[] }> = [];
+
+    for (const source of rawSources) {
+      const sourceNode = graph.nodes.find((candidate) => candidate.id === source.nodeId);
+      const referenceRole = resolveVideoInputReferenceRole(graph, source.nodeId, node.id);
+      const isFirstFrameVideo = sourceNode?.type === 'generate.video' && referenceRole === 'first-frame';
+
+      if (isFirstFrameVideo && source.assetIds.length > 0) {
+        const imageAssetIds: string[] = [];
+        for (const videoAssetId of source.assetIds) {
+          const imageAssetId = await this.resolveOrExtractTailFrameAsset(run, stateId, videoAssetId, sourceNode.name);
+          imageAssetIds.push(imageAssetId);
+        }
+        preparedSources.push({ nodeId: source.nodeId, assetIds: imageAssetIds });
+      } else {
+        preparedSources.push(source);
+      }
+    }
+
+    return preparedSources;
+  }
+
+  private async resolveOrExtractTailFrameAsset(
+    run: { userId: string; projectId: string; id: string },
+    nodeRunId: string,
+    videoAssetId: string,
+    sourceNodeName: string,
+  ): Promise<string> {
+    const frameName = `video-tail-frame-${createHash('sha256').update(videoAssetId).digest('hex')}.png`;
+    const existing = typeof this.prisma?.asset?.findFirst === 'function'
+      ? await this.prisma.asset.findFirst({
+          where: {
+            userId: run.userId,
+            sourceProjectId: run.projectId,
+            kind: 'IMAGE',
+            deletedAt: null,
+            status: 'READY',
+            originalName: frameName,
+          },
+          select: { id: true },
+        })
+      : null;
+    if (existing) return existing.id;
+
+    const temporaryDirectory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-tail-frame-'));
+    const resolvedTemporaryDirectory = path.resolve(temporaryDirectory);
+    try {
+      const materialized = typeof this.assets?.materializeReadyAssets === 'function'
+        ? (await this.assets.materializeReadyAssets(run.userId, [videoAssetId], temporaryDirectory))[0]
+        : undefined;
+      const tailFramePath = path.join(temporaryDirectory, 'tail-frame.png');
+      if (!materialized?.filePath) {
+        throw new DomainError('VIDEO_TAIL_FRAME_SOURCE_UNAVAILABLE', '无法读取首帧引用的上游视频素材', HttpStatus.UNPROCESSABLE_ENTITY, { videoAssetId });
+      }
+      await this.extractLastFrameWithFfmpeg(materialized.filePath, tailFramePath);
+      const asset = await this.assets.storeGeneratedFile({
+        userId: run.userId,
+        projectId: run.projectId,
+        runId: run.id,
+        nodeRunId,
+        name: frameName,
+        mimeType: 'image/png',
+        filePath: tailFramePath,
+        metadata: {
+          sourceVideoAssetId: videoAssetId,
+          sourceNodeName,
+          role: 'first-frame',
+        },
+      });
+      return asset.id;
+    } finally {
+      const checked = path.resolve(temporaryDirectory);
+      if (checked === resolvedTemporaryDirectory && checked.startsWith(`${path.resolve(os.tmpdir())}${path.sep}`)) {
+        await fsPromises.rm(checked, { recursive: true, force: true });
+      }
+    }
+  }
+
+  private async extractLastFrameWithFfmpeg(inputVideoPath: string, outputImagePath: string): Promise<void> {
+    const runFfmpeg = (args: string[]) => new Promise<void>((resolve, reject) => {
+      execFile('ffmpeg', args, { windowsHide: true, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 }, (error, _stdout, stderr) => {
+        if (error) return reject(Object.assign(error, { stderr }));
+        resolve();
+      });
+    });
+    try {
+      await runFfmpeg(['-version']);
+    } catch (error) {
+      throw new DomainError('FFMPEG_UNAVAILABLE', '运行环境未安装或无法执行 ffmpeg，不能提取视频尾帧', HttpStatus.SERVICE_UNAVAILABLE, { cause: error instanceof Error ? error.message : String(error) });
+    }
+    try {
+      // Decode the full primary video stream and continuously replace one image.
+      // The file left on disk is therefore the final decoded frame, including VFR inputs.
+      await runFfmpeg(['-i', inputVideoPath, '-map', '0:v:0', '-vsync', '0', '-update', '1', '-y', outputImagePath]);
+      const stat = await fsPromises.stat(outputImagePath);
+      if (!stat.isFile() || stat.size === 0) throw new Error('ffmpeg did not produce an image');
+    } catch (error) {
+      await fsPromises.rm(outputImagePath, { force: true });
+      throw new DomainError('VIDEO_TAIL_FRAME_EXTRACTION_FAILED', '无法从上游视频提取最终帧', HttpStatus.UNPROCESSABLE_ENTITY, {
+        inputVideoPath,
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   private async generatedAssetBaseName(

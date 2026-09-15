@@ -700,11 +700,15 @@ export function resolveNodeProductionContext(input: {
 function productionPromptLines(
   node: Extract<CanvasNode, { type: 'generate.image' | 'generate.video' }>,
   resolved: ReturnType<typeof resolveNodeProductionContext>,
+  upstreamVideo?: Extract<CanvasNode, { type: 'generate.video' }>,
 ): string[] {
   const neutralRole = node.type === 'generate.image' && ['character.turnaround', 'character-costume.turnaround', 'prop.turnaround'].includes(node.config.productionRole ?? '');
   if (neutralRole) return [];
   const sceneAnchor = node.type === 'generate.image' && node.config.productionRole === 'scene.anchor';
   const lines: string[] = [];
+  if (upstreamVideo) {
+    lines.push(`首帧引用：本视频 0.00 秒首帧对齐并继承上游视频“${upstreamVideo.name}”的尾帧，保持主体站位、姿态与构图的终态衔接。`);
+  }
   for (const [field, label] of projectPromptFields) {
     if (sceneAnchor && !['visualStyle', 'qualityRules', 'negativePrompt'].includes(field)) continue;
     const value = resolved.effective.project[field];
@@ -734,9 +738,14 @@ function productionPromptLines(
 
 /** Final H3 sections are already authored against resolved production context.
  * Never append raw project rules here: global casts and Chinese planning notes can
- * contradict the shot or alter its audio after review. Context stays in metadata. */
-function compileMinimaxH3ProductionPrompt(authoredPrompt: string): string | null {
+ * contradict the shot or alter its audio after review. Only an explicit video
+ * first-frame binding adds the continuity required by its extracted tail frame. */
+function compileMinimaxH3ProductionPrompt(authoredPrompt: string, upstreamVideo?: Extract<CanvasNode, { type: 'generate.video' }>): string | null {
   const sections = parseH3Sections(authoredPrompt);
+  if (sections && upstreamVideo) {
+    sections.retention_analysis += `\nTail-to-first-frame continuity: Maintain visual, posture, and spatial continuity from the tail frame of ${upstreamVideo.name} into the opening frame.`;
+    sections.detailed_description += `\nFirst frame reference: The 0.00-second opening frame strictly references and continues the final tail frame of ${upstreamVideo.name}, preserving the end-state subject position, posture, and composition.`;
+  }
   return sections ? serializeH3Sections(sections) : null;
 }
 
@@ -784,16 +793,26 @@ export function compileCanvasProductionContext(input: {
       ...(!sceneAnchor && group?.productionContext ? { group: group.productionContext } : {}),
       ...(effectiveNodeContext ? { node: effectiveNodeContext } : {}),
     });
+    const upstreamVideoEdge = graph.edges.find((edge) => edge.target === node.id && edge.referenceRole === 'first-frame'
+      && graph.nodes.some((source) => source.id === edge.source && source.type === 'generate.video'));
+    const upstreamVideo = node.type === 'generate.video'
+      ? graph.nodes.find((source): source is Extract<CanvasNode, { type: 'generate.video' }> => source.id === upstreamVideoEdge?.source && source.type === 'generate.video')
+      : undefined;
+    if (upstreamVideo && !resolved.effective.variables.firstFrameBlocking) {
+      resolved.effective.variables.firstFrameBlocking = `继承上游视频“${upstreamVideo.name}”的尾帧终态作为首帧。`;
+    }
     const currentPrompt = node.config.content?.template ?? node.config.prompt;
     const prior = node.type === 'generate.video' ? node.config.productionCompilation : undefined;
     const authoredPrompt = prior?.compiledPrompt === currentPrompt ? prior.authoredPrompt : currentPrompt;
-    const inherited = productionPromptLines(node, resolved);
+    const inherited = productionPromptLines(node, resolved, upstreamVideo);
     const structuredH3Prompt = node.type === 'generate.video'
       && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3')
-      ? compileMinimaxH3ProductionPrompt(authoredPrompt)
+      ? compileMinimaxH3ProductionPrompt(authoredPrompt, upstreamVideo)
       : null;
     const isH3 = node.type === 'generate.video' && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3');
-    const prompt = structuredH3Prompt ?? (inherited.length && !isH3
+    const prompt = structuredH3Prompt ?? (isH3 && upstreamVideo
+      ? `${inherited[0]}\n首帧调度：${resolved.effective.variables.firstFrameBlocking}\n\n${authoredPrompt}`
+      : inherited.length && !isH3
       ? `${inherited.join('\n')}\n\n节点局部指令：\n${authoredPrompt}`.trim()
       : authoredPrompt);
     nodes[node.id] = { authoredPrompt, prompt, ...resolved };
@@ -1162,9 +1181,15 @@ function normalizeComfyUiReferenceEdges(graph: CanvasGraph): void {
   const comfyUiVideoIds = new Set(graph.nodes
     .filter((node) => node.type === 'generate.video' && node.config.provider === 'comfyui')
     .map((node) => node.id));
-  graph.edges = graph.edges.map((edge) => edge.referenceRole && comfyUiVideoIds.has(edge.target)
-    ? { ...edge, referenceRole: normalizeComfyUiReferenceRole(edge.referenceRole) }
-    : edge);
+  const nodeMap = new Map(graph.nodes.map((node) => [node.id, node]));
+  graph.edges = graph.edges.map((edge) => {
+    if (!edge.referenceRole || !comfyUiVideoIds.has(edge.target)) return edge;
+    const sourceNode = nodeMap.get(edge.source);
+    if (sourceNode?.type === 'generate.video' && edge.referenceRole === 'first-frame') {
+      return edge;
+    }
+    return { ...edge, referenceRole: normalizeComfyUiReferenceRole(edge.referenceRole) };
+  });
 }
 
 function canvasNodeReferenceIds(node: CanvasNode): string[] {
@@ -1191,7 +1216,7 @@ function inferredCanvasReferenceRole(source: CanvasNode, target: CanvasNode): Pr
     if (['character.turnaround', 'character-costume.turnaround', 'prop.turnaround'].includes(source.config.productionRole ?? '')) return 'subject';
     return 'reference';
   }
-  if (source.type === 'generate.video') return 'motion';
+  if (source.type === 'generate.video') return ['comfyui', 'autodl'].includes(target.config.provider) ? 'first-frame' : 'motion';
   if (source.type === 'input.text' || source.type === 'generate.text' || source.type === 'skill.prompt' || source.type === 'optimize.prompt') return 'context';
   return 'reference';
 }
@@ -1280,15 +1305,18 @@ export function applyCanvasOperationBatch(
       }
       case 'edge.connect': {
         const id = allocateId(operation.edge.id);
+        const source = resolveId(operation.edge.source);
         const target = resolveId(operation.edge.target);
+        const sourceNode = graph.nodes.find((node) => node.id === source);
         const targetNode = graph.nodes.find((node) => node.id === target);
-        const referenceRole = operation.edge.referenceRole && targetNode?.type === 'generate.video' && targetNode.config.provider === 'comfyui'
+        const isVideoTailFrame = sourceNode?.type === 'generate.video' && operation.edge.referenceRole === 'first-frame';
+        const referenceRole = operation.edge.referenceRole && targetNode?.type === 'generate.video' && targetNode.config.provider === 'comfyui' && !isVideoTailFrame
           ? normalizeComfyUiReferenceRole(operation.edge.referenceRole)
           : operation.edge.referenceRole;
         const edge: CanvasEdge = {
           ...operation.edge,
           id,
-          source: resolveId(operation.edge.source),
+          source,
           target,
           ...(referenceRole ? { referenceRole } : {}),
         };

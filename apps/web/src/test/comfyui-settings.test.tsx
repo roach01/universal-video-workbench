@@ -17,6 +17,7 @@ describe('ComfyUiSettings', () => {
       '3': { class_type: 'SaveVideo', inputs: { video: ['2', 0] } },
     };
     apiJson.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === 'video-integrations/status' || path === 'video-integrations/libtv/models') return Promise.resolve([]);
       if (path === 'comfyui-configs' && !options) return Promise.resolve([]);
       return Promise.resolve({ id: 'cfg-1' });
     });
@@ -46,6 +47,7 @@ describe('ComfyUiSettings', () => {
       modelsFetchedAt: '2026-08-31T00:00:00.000Z', createdAt: '2026-08-31T00:00:00.000Z', updatedAt: '2026-08-31T00:00:00.000Z',
     };
     apiJson.mockImplementation((path: string, options?: { method?: string }) => {
+      if (path === 'video-integrations/status' || path === 'video-integrations/libtv/models') return Promise.resolve([]);
       if (!options && (path === 'comfyui-configs' || path === 'text-provider-configs')) return Promise.resolve([]);
       if (path === 'text-provider-configs' && options?.method === 'post') return Promise.resolve(provider);
       if (path === 'text-provider-configs/text-config-1' && options?.method === 'patch') return Promise.resolve({

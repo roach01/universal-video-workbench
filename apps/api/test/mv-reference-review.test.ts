@@ -63,6 +63,7 @@ describe('MV actual reference acceptance', () => {
 
   it('preserves matching legacy rejection and audit hashes without rewriting either', async () => {
     const { current, prisma, productionContext, data } = userRejectionFixture();
+    if (current.nodes[0]?.type === 'generate.image') current.nodes[0].config.resolution = '1k';
     Object.assign(productionContext, { mvExecution: { enabled: true, maxVideoSeconds: 60, maxImageCount: 4 } });
     // Captured with the original execution-inclusive hash for this fixture.
     const legacyHash = '210d6ee597132603c9487606aaaf357a9e915db840507ba95d0dc171666d01ce';
