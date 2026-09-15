@@ -29,7 +29,6 @@ describe('ServerConfigService', () => {
 
     await service.load();
     expect(service.getStatus().state).toBe('REQUIRED');
-    expect(service.isCorsOriginAllowed('http://localhost:55000')).toBe(true);
 
     await service.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
     const credential = service.encryptCredential('sk-image-provider-secret');
@@ -43,8 +42,6 @@ describe('ServerConfigService', () => {
       models: ['image-model-1'],
       enabled: true,
     }]);
-    await service.replaceNetworkPolicyGroup('web', { corsOrigins: ['https://workbench.example.test'] });
-    await service.replaceNetworkPolicyGroup('skills', { gitAllowedHosts: ['git.example.test'] });
 
     const serialized = await readFile(service.configPath, 'utf8');
     expect(serialized).not.toContain('sk-image-provider-secret');
@@ -55,15 +52,9 @@ describe('ServerConfigService', () => {
       state: 'READY', databaseKind: 'sqlite', storageKind: 'local',
     });
     expect(reloaded.decryptCredential(reloaded.requireConfig().imageProviders[0]!.credential!)).toBe('sk-image-provider-secret');
-    await expect(reloaded.getNetworkPolicies()).resolves.toMatchObject({
-      web: { corsOrigins: ['https://workbench.example.test'] },
-      skills: { gitAllowedHosts: ['git.example.test'] },
-    });
-    expect(reloaded.isCorsOriginAllowed('https://workbench.example.test')).toBe(true);
-    expect(reloaded.isCorsOriginAllowed('https://evil.example.test')).toBe(false);
   });
 
-  it('loads an existing deployment while discarding retired provider host policies', async () => {
+  it('loads an existing deployment while discarding all retired network policies', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-server-config-'));
     directories.push(directory);
     const service = new ServerConfigService(environment(directory));
@@ -71,17 +62,19 @@ describe('ServerConfigService', () => {
     const saved = service.requireConfig();
     await writeFile(service.configPath, JSON.stringify({
       ...saved,
-      networkPolicies: { ...saved.networkPolicies, providers: {
-        textProviderAllowedPrivateHosts: [], comfyUiAllowedHosts: ['old.internal'], imageResultAllowedHosts: [],
-      } },
+      networkPolicies: {
+        web: { corsOrigins: [] },
+        skills: { gitAllowedHosts: [] },
+        providers: { textProviderAllowedPrivateHosts: [], comfyUiAllowedHosts: ['old.internal'], imageResultAllowedHosts: [] },
+      },
     }));
 
     const reloaded = new ServerConfigService(environment(directory));
     await reloaded.load();
 
     expect(reloaded.getStatus().state).toBe('READY');
-    await expect(reloaded.getNetworkPolicies()).resolves.toEqual(saved.networkPolicies);
-    await reloaded.replaceNetworkPolicyGroup('web', saved.networkPolicies.web);
-    expect(await readFile(service.configPath, 'utf8')).not.toContain('comfyUiAllowedHosts');
+    expect(reloaded.requireConfig()).toEqual(saved);
+    await reloaded.replaceImageProviders(saved.imageProviders);
+    expect(await readFile(service.configPath, 'utf8')).not.toContain('networkPolicies');
   });
 });

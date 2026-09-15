@@ -1,17 +1,7 @@
-import ipaddr from 'ipaddr.js';
-
 export interface GitSkillSource {
   repositoryUrl: string;
   ref?: string;
   directorySegments: string[];
-}
-
-const transparentProxyFakeIpRange = ipaddr.parseCIDR('198.18.0.0/15');
-
-export function isSafeGitResolutionAddress(address: string): boolean {
-  const parsed = ipaddr.process(address);
-  if (parsed.kind() === 'ipv4' && parsed.match(transparentProxyFakeIpRange)) return true;
-  return parsed.range() === 'unicast';
 }
 
 function decodeSegment(segment: string, label: string): string {

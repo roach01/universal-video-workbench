@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { promises as dns } from 'node:dns';
 import fs, { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,11 +10,9 @@ import http from 'isomorphic-git/http/node';
 import type { InstallGitSkillInput, SkillDto } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { externalNetworkFailure } from '../common/external-request-error.js';
-import { matchesAnyHostPattern } from '../common/host-pattern.js';
 import type { Environment } from '../config/environment.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ServerConfigService } from '../server-config/server-config.service.js';
-import { isSafeGitResolutionAddress, parseGitSkillSource } from './git-source.js';
+import { parseGitSkillSource } from './git-source.js';
 import { parseSkillMarkdown, type ParsedSkill } from './skill-parser.js';
 import { decodeSkillResource, isSkillTextResource } from './skill-resources.js';
 import { readSkillPackageFromZip } from './zip-reader.js';
@@ -26,7 +23,6 @@ export class SkillsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<Environment, true>,
-    private readonly serverConfig: ServerConfigService,
   ) {}
 
   async installZip(userId: string, archive: Buffer) {
@@ -44,7 +40,7 @@ export class SkillsService {
   }
 
   async installGit(userId: string, input: InstallGitSkillInput) {
-    const url = await this.validateGitUrl(input.url);
+    const url = this.validateGitUrl(input.url);
     const source = parseGitSkillSource(url, input.ref);
     const directory = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'uvb-skill-'));
     const resolvedTemp = path.resolve(directory);
@@ -153,16 +149,9 @@ export class SkillsService {
     });
   }
 
-  private async validateGitUrl(value: string): Promise<URL> {
+  private validateGitUrl(value: string): URL {
     const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || (url.port && url.port !== '443')) throw new DomainError('SKILL_GIT_URL_REJECTED', '只允许无凭据、无查询参数的 HTTPS Git 地址');
-    const policies = await this.serverConfig.getNetworkPolicies();
-    if (!matchesAnyHostPattern(host, policies.skills.gitAllowedHosts)) {
-      throw new DomainError('SKILL_GIT_HOST_REJECTED', `Git 主机“${host}”不在允许列表。解决办法：由管理员在“系统设置 → 网络与安全 → Skill 来源”中添加该主机。`);
-    }
-    const addresses = await dns.lookup(host, { all: true });
-    if (!addresses.length || addresses.some(({ address }) => !isSafeGitResolutionAddress(address))) throw new DomainError('SKILL_GIT_PRIVATE_HOST', 'Git 地址解析到了私网或保留地址');
+    if (!['http:', 'https:'].includes(url.protocol)) throw new DomainError('SKILL_GIT_URL_REJECTED', 'Git 地址必须使用 HTTP(S)');
     return url;
   }
 

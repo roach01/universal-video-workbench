@@ -22,7 +22,12 @@ describe('ComfyUiSettings', () => {
       return Promise.resolve({ id: 'cfg-1' });
     });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    render(<QueryClientProvider client={queryClient}><ComfyUiSettings notify={vi.fn()} /></QueryClientProvider>);
+    render(<QueryClientProvider client={queryClient}><ComfyUiSettings notify={vi.fn()} isAdmin /></QueryClientProvider>);
+
+    expect(screen.queryByRole('heading', { name: '网络与安全' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('CORS Origins')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Git 主机')).not.toBeInTheDocument();
+    expect(apiJson).not.toHaveBeenCalledWith('system-settings/network-policies');
 
     fireEvent.click(screen.getByRole('button', { name: '新增 ComfyUI' }));
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: '4090 工作站' } });

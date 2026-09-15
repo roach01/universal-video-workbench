@@ -19,7 +19,7 @@ async function bootstrap(): Promise<void> {
   app.use(helmet());
   app.use(cookieParser());
   app.enableCors({
-    origin: (origin: string | undefined, callback: (error: Error | null, allow?: boolean) => void) => callback(null, serverConfig.isCorsOriginAllowed(origin)),
+    origin: true,
     credentials: true,
     exposedHeaders: ['X-Request-Id'],
   });

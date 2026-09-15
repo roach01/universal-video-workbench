@@ -471,7 +471,7 @@ function SkillsView({ skills, onRefresh, notify }: { skills: SkillDto[]; onRefre
             : <button className={`skill-toggle ${skill.enabled ? 'active' : ''}`} aria-pressed={skill.enabled} onClick={async () => { await apiJson(`skills/${skill.id}`, { method: 'patch', json: { enabled: !skill.enabled } }); await onRefresh(); notify(skill.enabled ? 'Skill 已停用' : 'Skill 已启用'); }}><span />{skill.enabled ? '已启用' : '已停用'}</button>}
           <ChevronRight size={18} />
         </article>)}
-        {!skills.length && <div className="portal-empty"><Sparkles size={30} /><strong>尚未安装 Skill</strong><p>从 ZIP 或公开 HTTPS Git 仓库安装。</p></div>}
+        {!skills.length && <div className="portal-empty"><Sparkles size={30} /><strong>尚未安装 Skill</strong><p>从 ZIP 或 HTTP(S) Git 仓库安装。</p></div>}
       </div>
       <SkillInstaller open={installerOpen} onClose={() => setInstallerOpen(false)} onInstall={async (source) => { if (source.mode === 'zip') { const body = new FormData(); body.append('file', source.file); await apiJson('skills/zip', { method: 'post', body }); } else { await apiJson('skills/git', { method: 'post', json: { url: source.url } }); } await onRefresh(); setInstallerOpen(false); notify('Skill 已验证并安装'); }} />
     </section>

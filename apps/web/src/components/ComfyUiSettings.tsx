@@ -9,7 +9,6 @@ import { apiJson, apiVoid } from '../lib/api';
 import ImageProviderSettings from './ImageProviderSettings';
 import GenerationDefaultsSettings from './GenerationDefaultsSettings';
 import TextProviderSettings from './TextProviderSettings';
-import NetworkPolicySettings from './NetworkPolicySettings';
 import AutoDlSettings from './AutoDlSettings';
 import VideoIntegrationSettings from './VideoIntegrationSettings';
 
@@ -96,7 +95,6 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
     <section className="portal-content settings-view">
       <header className="portal-heading compact"><h1>系统设置</h1></header>
       <GenerationDefaultsSettings notify={notify} />
-      {isAdmin && <NetworkPolicySettings notify={notify} />}
       <TextProviderSettings notify={notify} />
       <ImageProviderSettings notify={notify} isAdmin={isAdmin} />
       <AutoDlSettings notify={notify} />

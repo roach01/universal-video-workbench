@@ -27,8 +27,7 @@ MV 工作台与项目、场景、分组、节点的制作变量入口已移除�
 
 - 数据库类型与连接地址；
 - 本地素材或 Cloudflare R2 配置；
-- 服务器级生图 Provider 与加密凭据；
-- CORS 和 Skill Git 来源允许列表。
+- 服务器级生图 Provider 与加密凭据。
 
 自动生成的 JWT 与凭据加密密钥保存在 `data/runtime-secrets.yml`。SQLite、服务器本地素材也位于 `data/`。这些文件已被 Git 忽略；部署时应备份整个 `data/` 并限制目录访问权限。
 
@@ -96,16 +95,13 @@ docker compose down
 
 默认项只影响保存之后新建的节点。配置被删除、停用或模型失效时，默认项会显示为未配置，不会偷偷回退到其他服务。
 
-### 网络与安全
+### 网络访问
 
-管理员可按组独立保存网络允许列表，保存后 API 和 Worker 无需重启：
+API 的 CORS 放行所有网页 Origin，并支持携带登录凭据的跨域请求。
 
-- **Web 访问**：允许携带登录凭据访问 API 的 CORS Origins；
-- **Skill 来源**：允许安装 Skill 的 HTTPS Git 主机。
+Skill 可从任意 HTTP(S) Git 仓库安装，支持本机、内网和自定义端口，无需登记主机白名单。
 
-每行填写一个 Origin 或主机。Skill 主机列表支持精确主机和 `*.example.com` 子域通配符，并进行 DNS 与私网检查。
-
-旧部署的 `CORS_ORIGINS`、`SKILL_GIT_ALLOWED_HOSTS` 会在第一次读取旧版 `server.yml` 时导入一次，之后统一以系统设置为准。
+旧版 `server.yml` 中的 `networkPolicies` 配置及对应环境变量不再生效，系统设置中的“网络与安全”入口已移除。
 
 ### 模型服务
 
@@ -148,8 +144,9 @@ ComfyUI 配置包含服务地址和 API Format Workflow JSON。系统运行时�
 - `APIMART_BASE_URL`、`APIMART_API_KEY`、`APIMART_MODEL`；
 - `DATABASE_URL` 和旧 `R2_ACCOUNT_ID`、`R2_ENDPOINT`、`R2_ACCESS_KEY_ID` 等初始化凭据；
 - 模型网络白名单变量 `TEXT_PROVIDER_ALLOWED_PRIVATE_HOSTS`、`COMFYUI_ALLOWED_HOSTS`、`APIMART_RESULT_ALLOWED_HOSTS`。
+- 网页和 Skill 来源白名单变量 `CORS_ORIGINS`、`SKILL_GIT_ALLOWED_HOSTS`。
 
-数据库、R2、模型服务、CORS 和 Skill 来源应在网页设置中维护。
+数据库、R2 和模型服务应在网页设置中维护。
 
 ## 数据库与迁移
 

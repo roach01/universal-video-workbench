@@ -23,7 +23,6 @@ import { SetupModule } from './setup/setup.module.js';
 import { SetupRequiredGuard } from './setup/setup-required.guard.js';
 import { SkillsModule } from './skills/skills.module.js';
 import { TextProviderConfigsModule } from './text-provider-configs/text-provider-configs.module.js';
-import { SystemSettingsModule } from './system-settings/system-settings.module.js';
 
 @Module({
   imports: [
@@ -44,7 +43,6 @@ import { SystemSettingsModule } from './system-settings/system-settings.module.j
     ImageProviderConfigsModule,
     ComfyUiConfigsModule,
     GenerationDefaultsModule,
-    SystemSettingsModule,
     CapabilitiesModule,
   ],
   controllers: [HealthController, VideoIntegrationsController],

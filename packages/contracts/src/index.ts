@@ -1842,44 +1842,6 @@ export type ServerSetupStatus = z.infer<typeof serverSetupStatusSchema>;
 export const serverConnectionTestResultSchema = z.object({ ok: z.literal(true), message: z.string() });
 export type ServerConnectionTestResult = z.infer<typeof serverConnectionTestResultSchema>;
 
-const httpOriginSchema = z.string().trim().url().max(1_000).refine((value) => {
-  const url = new URL(value);
-  return (url.protocol === 'http:' || url.protocol === 'https:')
-    && !url.username && !url.password && !url.search && !url.hash
-    && (url.pathname === '' || url.pathname === '/');
-}, '请输入不含路径、凭据或参数的 HTTP(S) Origin').transform((value) => new URL(value).origin);
-
-const hostPatternSchema = z.string().trim().min(1).max(255).transform((value) => value.toLowerCase()).refine((value) => {
-  const hostname = value.startsWith('*.') ? value.slice(2) : value;
-  return Boolean(hostname)
-    && !hostname.includes('/') && !hostname.includes('@') && !hostname.includes('?') && !hostname.includes('#')
-    && /^(?:\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)$/i.test(hostname);
-}, '请输入主机名、IP 或 *.example.com 形式的子域通配符');
-
-const uniqueList = <T extends z.ZodType<string>>(item: T, label: string) => z.array(item).min(1, `${label}至少保留一项`).max(100)
-  .refine((values) => new Set(values).size === values.length, `${label}不能包含重复项`);
-
-export const webAccessPolicySchema = z.object({
-  corsOrigins: uniqueList(httpOriginSchema, 'CORS Origin'),
-});
-export type WebAccessPolicy = z.infer<typeof webAccessPolicySchema>;
-
-export const skillNetworkPolicySchema = z.object({
-  gitAllowedHosts: uniqueList(hostPatternSchema, 'Skill Git 主机'),
-});
-export type SkillNetworkPolicy = z.infer<typeof skillNetworkPolicySchema>;
-
-export const networkPoliciesSchema = z.object({
-  web: webAccessPolicySchema,
-  skills: skillNetworkPolicySchema,
-});
-export type NetworkPolicies = z.infer<typeof networkPoliciesSchema>;
-
-export const networkPoliciesDefaults: NetworkPolicies = {
-  web: { corsOrigins: ['http://127.0.0.1:55000', 'http://localhost:55000'] },
-  skills: { gitAllowedHosts: ['github.com', 'gitee.com', 'gitlab.com'] },
-};
-
 export const imageProviderProtocolSchema = z.enum(['apimart-async', 'openai-images']);
 export type ImageProviderProtocol = z.infer<typeof imageProviderProtocolSchema>;
 export const createImageProviderConfigInputSchema = z.object({
