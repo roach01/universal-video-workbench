@@ -81,3 +81,9 @@ docker compose -p uvb-canvas-agent -f compose.yaml -f compose.agent.yaml up -d -
 ```
 
 验收页面 `http://localhost:55010`，API `http://localhost:55011`。独立数据卷 `uvb_canvas_agent_acceptance_20260915`；本机验收卷使用原数据的副本，主实例保持在 55000。全新数据卷走常规初始化。已提供 MySQL、PostgreSQL、SQLite 迁移；本次实际容器和事务验收使用 SQLite。
+
+### 55000 交付
+
+2026-09-15 按用户要求，将提交 `768eeea` 构建的 API、Worker、Web 镜像部署到原 `universal-video-workbench` Compose 项目，页面改用 `http://localhost:55000`，API 使用 55001。沿用原数据卷 `universal-video-workbench_uvb_data`、运行配置和宿主机 CLI 连接；源码继续保留在本功能分支。
+
+替换前确认没有运行中的生成任务，备份并校验 SQLite 数据库及配置，保留旧镜像标签用于回退。迁移后账号、素材数量和全部画布内容校验一致，登录与 Agent 接口检查通过。55010 的临时验收容器已停止，其数据卷保留。
