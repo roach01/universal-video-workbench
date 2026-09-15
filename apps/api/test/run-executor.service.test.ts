@@ -1,9 +1,4 @@
 import { HttpStatus } from '@nestjs/common';
-import { execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { ProviderSubmissionUncertainError } from '../src/providers/provider-errors.js';
@@ -14,11 +9,8 @@ import {
   AUTO_DL_INLINE_REFERENCE_MAX_BYTES,
   normalizeGeneratedAssetTitle,
   resolveVideoInputAssetIds,
-  resolveVideoInputReferenceRole,
   RunExecutorService,
 } from '../src/worker/run-executor.service.js';
-
-const execFileAsync = promisify(execFile);
 
 const textSelection = { textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' };
 const textResult = (text: string) => ({ text, provider: 'deepseek' as const, configName: 'DeepSeek' });
@@ -859,21 +851,20 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it.each([
-    { cancelBeforeSubmit: false, sharedReference: false, tailFrame: false },
-    { cancelBeforeSubmit: true, sharedReference: false, tailFrame: false },
-    { cancelBeforeSubmit: false, sharedReference: true, tailFrame: false },
-    { cancelBeforeSubmit: false, sharedReference: false, tailFrame: true },
-  ])('prepares AutoDL references ($cancelBeforeSubmit, shared $sharedReference, tail frame $tailFrame)', async ({ cancelBeforeSubmit, sharedReference, tailFrame }) => {
+    { cancelBeforeSubmit: false, sharedReference: false },
+    { cancelBeforeSubmit: true, sharedReference: false },
+    { cancelBeforeSubmit: false, sharedReference: true },
+  ])('prepares AutoDL references and respects cancellation before submission ($cancelBeforeSubmit, shared reference $sharedReference)', async ({ cancelBeforeSubmit, sharedReference }) => {
     const authoredPrompt = [
       'subject_definitions:',
-      tailFrame ? '{{node:reference}} <Picture 9> is the previous shot tail frame.' : '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
+      '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
       ...(sharedReference ? ['{{node:costume}} <Subject 10> is the same character and costume, derived from <Picture 10>.'] : []),
       '',
       'summary:',
-      tailFrame ? 'Continue walking from <Picture 9>.' : '<Subject 9> walks toward the camera.',
+      '<Subject 9> walks toward the camera.',
       '',
       'retention_analysis:',
-      tailFrame ? 'Preserve the posture in <Picture 9>.' : 'Keep <Subject 9> identity stable.',
+      'Keep <Subject 9> identity stable.',
       '',
       'detailed_description:',
       '[Shot 1] The character walks toward the camera in one continuous shot.',
@@ -886,7 +877,7 @@ describe('RunExecutorService diagnostics', () => {
     ].join('\n');
     const graph = {
       nodes: [
-        { id: 'reference', type: tailFrame ? 'generate.video' : 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] }, config: tailFrame ? { provider: 'autodl', prompt: 'Previous shot' } : { assetIds: ['image-1'] } },
+        { id: 'reference', type: 'asset.reference', name: '人物参考', position: { x: 0, y: 0 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } },
         ...(sharedReference ? [{ id: 'costume', type: 'asset.reference', name: '原图服装', position: { x: 0, y: 100 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } }] : []),
         {
           id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
@@ -897,7 +888,7 @@ describe('RunExecutorService diagnostics', () => {
           },
         },
       ],
-      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node', ...(tailFrame ? { referenceRole: 'first-frame' } : {}) }, ...(sharedReference ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
+      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }, ...(sharedReference ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -907,7 +898,7 @@ describe('RunExecutorService diagnostics', () => {
           id: 'run-autodl', userId: 'user-1', projectId: 'project-1', batchId: null, attempt: 1, workerId: 'worker-1',
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
-            { id: 'reference-run', nodeId: 'reference', nodeType: tailFrame ? 'generate.video' : 'asset.reference', attempt: 1, status: tailFrame ? 'SUCCEEDED' : 'WAITING', output: tailFrame ? { assetIds: ['previous-video'] } : null, providerTaskId: null, errorCategory: null, errorMessage: null },
+            { id: 'reference-run', nodeId: 'reference', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
             ...(sharedReference ? [{ id: 'costume-run', nodeId: 'costume', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }] : []),
             { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
@@ -959,7 +950,6 @@ describe('RunExecutorService diagnostics', () => {
       autoDl as never,
     );
 
-    if (tailFrame) vi.spyOn(service as any, 'resolveOrExtractTailFrameAsset').mockResolvedValue('image-1');
     await service.execute('run-autodl', 'worker-1');
     if (cancelBeforeSubmit) {
       expect(autoDl.submit).not.toHaveBeenCalled();
@@ -970,7 +960,7 @@ describe('RunExecutorService diagnostics', () => {
     expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
       model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12,
       resolution: '768p横', imageUrls: [localImageReference], audioUrls: [],
-      prompt: expect.stringContaining(tailFrame ? '<Picture 1> is the previous shot tail frame.' : '<Subject 1> is the fixed character, derived from <Picture 1>.'),
+      prompt: expect.stringContaining('<Subject 1> is the fixed character, derived from <Picture 1>.'),
     }));
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
@@ -1466,106 +1456,5 @@ describe('RunExecutorService diagnostics', () => {
       graph as never,
       [{ nodeId: 'optimizer', output: { kind: 'text', text: 'cached' } }],
     )).toEqual(['asset-a', 'asset-b']);
-  });
-
-  it('resolves and extracts upstream video tail frame as an image input for first-frame reference', async () => {
-    const graph = {
-      nodes: [
-        { id: 'video-1', type: 'generate.video', name: '上一镜', position: { x: 0, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '第一镜' } },
-        { id: 'video-2', type: 'generate.video', name: '当前镜', position: { x: 300, y: 0 }, config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: '{{node:video-1}} 接着动作', durationSeconds: 6, aspectRatio: '16:9', resolution: '720p' } },
-      ],
-      edges: [
-        { id: 'v1-v2', source: 'video-1', target: 'video-2', referenceRole: 'first-frame' },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    } as const;
-
-    const assets = {
-      materializeReadyAssets: vi.fn().mockResolvedValue([{ id: 'video-asset-1', filePath: 'test.mp4' }]),
-      storeGeneratedFile: vi.fn().mockResolvedValue({ id: 'tail-frame-image-asset' }),
-    };
-    const prisma = {
-      asset: {
-        findFirst: vi.fn().mockResolvedValue(null),
-        findMany: vi.fn().mockResolvedValue([
-          { id: 'tail-frame-image-asset', kind: 'IMAGE', size: 1024 },
-        ]),
-      },
-      textProviderConfig: { findMany: vi.fn().mockResolvedValue([]) },
-    };
-    const service = new RunExecutorService(
-      prisma as never,
-      {} as never,
-      {} as never,
-      assets as never,
-      { getOrThrow: () => 6 } as never,
-      {} as never,
-    );
-    vi.spyOn(service as any, 'extractLastFrameWithFfmpeg').mockImplementation(async (...args: unknown[]) => {
-      await fs.writeFile(String(args[1]), 'extracted-frame');
-    });
-
-    const prepared = await (service as any).prepareVideoInputSources(
-      { userId: 'user-1', projectId: 'project-1', id: 'run-1' },
-      'state-1',
-      graph.nodes[1],
-      '{{node:video-1}} 接着动作',
-      graph as never,
-      [{ nodeId: 'video-1', output: { assetIds: ['video-asset-1'] } }],
-    );
-
-    expect(prepared).toEqual([{ nodeId: 'video-1', assetIds: ['tail-frame-image-asset'] }]);
-    expect(prisma.asset.findFirst).toHaveBeenCalledWith({ where: {
-      userId: 'user-1', sourceProjectId: 'project-1', kind: 'IMAGE', status: 'READY', deletedAt: null,
-      originalName: expect.stringMatching(/^video-tail-frame-[a-f0-9]{64}\.png$/),
-    }, select: { id: true } });
-    expect(assets.storeGeneratedFile).toHaveBeenCalledWith(expect.objectContaining({
-      name: expect.stringMatching(/^video-tail-frame-[a-f0-9]{64}\.png$/),
-      mimeType: 'image/png',
-      metadata: expect.objectContaining({
-        sourceVideoAssetId: 'video-asset-1',
-        role: 'first-frame',
-      }),
-    }));
-  });
-
-  it('resolves a transitive video role without treating a missing direct edge as first-frame', () => {
-    const graph = {
-      nodes: [
-        { id: 'source', type: 'generate.video', name: '动作', position: { x: 0, y: 0 }, config: { provider: 'autodl', prompt: '动作' } },
-        { id: 'optimizer', type: 'optimize.prompt', name: '优化', position: { x: 1, y: 0 }, config: { prompt: '', targetModel: 'minimax-h3' } },
-        { id: 'target', type: 'generate.video', name: '目标', position: { x: 2, y: 0 }, config: { provider: 'autodl', prompt: '' } },
-      ],
-      edges: [
-        { id: 'source-optimizer', source: 'source', target: 'optimizer', referenceRole: 'motion' },
-        { id: 'optimizer-target', source: 'optimizer', target: 'target', referenceRole: 'context' },
-      ],
-      viewport: { x: 0, y: 0, zoom: 1 },
-    } as never;
-    expect(resolveVideoInputReferenceRole(graph, 'source', 'target')).toBe('motion');
-  });
-
-  it('extracts the actual final decoded frame and rejects invalid video data', async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'uvb-final-frame-test-'));
-    const input = path.join(directory, 'red-blue.mp4');
-    const output = path.join(directory, 'tail.png');
-    const invalid = path.join(directory, 'invalid.mp4');
-    try {
-      await execFileAsync('ffmpeg', [
-        '-f', 'lavfi', '-i', 'color=c=red:s=16x16:d=1:r=1',
-        '-f', 'lavfi', '-i', 'color=c=blue:s=16x16:d=1:r=1',
-        '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0',
-        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', input,
-      ]);
-      await fs.writeFile(invalid, 'not a video');
-      const service = new RunExecutorService({} as never, {} as never, {} as never, {} as never, { getOrThrow: () => 6 } as never, {} as never);
-      await (service as any).extractLastFrameWithFfmpeg(input, output);
-      const { stdout } = await execFileAsync('ffmpeg', ['-i', output, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { encoding: 'buffer' });
-      expect(stdout[2]!).toBeGreaterThan(stdout[0]!);
-      await expect((service as any).extractLastFrameWithFfmpeg(invalid, output)).rejects.toMatchObject({ code: 'VIDEO_TAIL_FRAME_EXTRACTION_FAILED' });
-      await expect(fs.stat(output)).rejects.toThrow();
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
   });
 });

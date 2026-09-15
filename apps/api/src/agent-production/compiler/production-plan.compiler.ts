@@ -176,7 +176,7 @@ function productionSource(plan: ProductionPlanV1, refs: ArtifactRef[]) {
 
 function nodeMediaKind(node: CanvasNode, role: PromptReferenceRole): ResolvedReference['mediaKind'] {
   if (node.type === 'generate.image') return 'image';
-  if (node.type === 'generate.video') return role === 'first-frame' ? 'image' : 'video';
+  if (node.type === 'generate.video') return 'video';
   if (node.type === 'asset.reference') {
     if (role === 'audio') return 'audio';
     if (role === 'motion') return 'video';
@@ -452,10 +452,7 @@ export class ProductionPlanCompiler {
     };
     const addEdge = (source: string, target: string, role: PromptReferenceRole) => {
       if (source === target) return;
-      const sourceNode = [...desiredNodes.values(), ...baseline.nodes].find((node) => node.id === source);
-      const normalizedRole = sourceNode?.type === 'generate.video' && role === 'first-frame'
-        ? role
-        : normalizeComfyUiReferenceRole(role);
+      const normalizedRole = normalizeComfyUiReferenceRole(role);
       if (desiredEdges.some((edge) => edge.source === source && edge.target === target && edge.referenceRole === normalizedRole)) return;
       desiredEdges.push({ source, target, referenceRole: normalizedRole });
     };

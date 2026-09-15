@@ -2615,7 +2615,6 @@ export class AgentSessionsService {
       const edges = incomingEdges.get(video.id) ?? [];
       const directIds = new Set(edges.map((edge) => edge.source));
       const directImages = graph.nodes.filter((node) => directIds.has(node.id) && (node.type === 'generate.image' || node.type === 'asset.reference'));
-      const directVideos = graph.nodes.filter((node) => directIds.has(node.id) && node.type === 'generate.video');
       const comfyUiOmniReference = video.config.provider === 'comfyui' || video.config.provider === 'autodl';
       const expectedRole = (node: CanvasGraph['nodes'][number]) => node.type === 'generate.image'
         ? node.config.productionRole === 'shot.keyframe' ? (comfyUiOmniReference ? 'keyframe' : 'first-frame')
@@ -2642,12 +2641,6 @@ export class AgentSessionsService {
         const subjectNumber = subjectNodes.indexOf(node) + 1;
         if (subjectNumber > 0 && (!bindingLine.includes(`<Subject ${subjectNumber}>`) || !bindingLine.includes(`derived from <Picture ${pictureNumber}>`))) {
           issues.push(`${node.name} 应写为 <Subject ${subjectNumber}> derived from <Picture ${pictureNumber}>`);
-        }
-      }
-      for (const node of directVideos) {
-        const edgeRole = edges.find((edge) => edge.source === node.id)?.referenceRole;
-        if (edgeRole && !['first-frame', 'motion', 'reference'].includes(edgeRole)) {
-          issues.push(`${node.name} 作为视频引用的 referenceRole 应为 first-frame、motion 或 reference，当前为 ${edgeRole}`);
         }
       }
       const missingSections = h3Sections.filter((section) => !new RegExp(`(?:^|\\n)${section}\\s*:`, 'i').test(template));
@@ -3385,7 +3378,7 @@ export class AgentSessionsService {
       '先评估用户已有参考素材，再规划一致性资产。已有 asset.reference 足以固定人物身份时，直接把它作为 subject 身份来源连入人物穿最终服装的正侧背三视图（character-costume.turnaround），不要重复生成人物基础三视图；只有没有可用人物参考时才创建 character.turnaround。穿搭锚点要结合剧情实际场景、服装和随身物件。简单场景可用一个 scene.anchor，复杂场景按空间区域、关键交互区或状态变化拆成多个 scene.anchor。凡是跨镜复用、推动剧情、被人物拿取/插拔/开关、会改变状态、需要特写或其结构错误会破坏动作的物品与装置，都创建独立 prop.turnaround；会变化的道具提示词必须同时定义状态 0、状态 1、触发动作、固定结构和手持尺度。只属于布景且无人交互的物品留在 scene.anchor，不滥建锚点。每项使用稳定 continuityKey。',
       '生产前先锁定视觉风格、镜头语言、声音基线、质量规则和禁用项，并写入 project 制作常量；地点、GEO、灯光、轴线、环境声和地点人物按空间写入 scene.locations。编译器只注入节点或组所选地点，不要复制到每个节点原始提示词。只有 referenceRole=style 的输入可以定义画风，其他参考不转移来源画风。',
       '每个关键帧把本镜构图、人物状态、首帧调度等差异写入 node；每个视频或预览把动作、节拍、机位、表演、对白与声音写入 node。确有多个节点共享同一组变量时才写 group。每镜只有一个主运镜或明确固定机位，禁止无动机环绕、变焦、甩镜和跳轴。',
-      '再做镜头：先判断关键帧是否必要。动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe，shot.video 直接连接最少的人物穿装与场景锚点；若需严格承接上一镜头的动作、姿态或空间终态，可直接引用上一镜视频节点并设置 referenceRole="first-frame"，系统会自动提取上一镜尾帧作为本镜首帧并注入连续性提示词与尾帧承接约束，无需额外创建静态 shot.keyframe；精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才建关键帧。关键帧存在时用 continuityKeys 记录其制作锚点，但视频不重复连接关键帧已经可靠承载的场景、构图和道具状态，只保留必要身份素材。复杂且 Provider 支持的运镜可按需使用 motion 参考；camera.preview 不是 motion 输入。',
+      '再做镜头：先判断关键帧是否必要。动作主导、走位变化或运镜主导的片段默认不建 shot.keyframe，shot.video 直接连接最少的人物穿装与场景锚点；精确构图、匹配剪辑、复杂遮挡或起始空间关系确需锁定时才建关键帧。关键帧存在时用 continuityKeys 记录其制作锚点，但视频不重复连接关键帧已经可靠承载的场景、构图和道具状态，只保留必要身份素材。复杂且 Provider 支持的运镜可按需使用 motion 参考；camera.preview 不是 motion 输入。',
       '节点名称和图片提示词默认使用中文；MiniMax H3 视频的六段字段名、镜头和动作结构使用清晰英文，对白保留原语言。引用必须在用户可编辑的富文本中写成 {{node:节点ID}}，前端会显示为 @节点名称，绝不能把裸节点 ID 写进可见提示词。服务端会根据 token、content.mentions 和生产变量自动补齐缺失连线，但你仍应提交正确引用与 referenceRole。',
       gptImage2PromptPolicy,
       '视频提示词必须完整 @ 引用同一批输入：{{node:节点ID}} 只绑定画布节点，不代表 MiniMax H3 编号，也不决定 Provider 输入顺序。config.prompt 与 config.content.template 使用相同文字；config.content.mentions 列出这些 ID；config.content.html 为每个引用写 data-type="mention"、data-id="节点ID" 的 span，不得使用 data-node-id。',

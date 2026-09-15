@@ -323,10 +323,9 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const referenceKind = (item: WorkflowNode) => item.data.nodeType === 'asset.reference' && item.data.config.videoFrame ? 'image'
     : item.data.previewAsset?.kind ?? item.data.output?.kind
       ?? (item.data.nodeType === 'generate.image' ? 'image' : item.data.nodeType === 'generate.video' ? 'video' : undefined);
-  const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? (item.data.nodeType === 'generate.video' && node.data.nodeType === 'generate.video' ? 'first-frame' : 'motion') : referenceKind(item) === 'audio' ? 'audio' : 'context';
+  const defaultReferenceRole = (item: WorkflowNode) => referenceKind(item) === 'image' ? 'subject' : referenceKind(item) === 'video' ? 'motion' : referenceKind(item) === 'audio' ? 'audio' : 'context';
   const selectedReferenceRole = (item: WorkflowNode) => {
     const role = referenceRoles[item.id] ?? legacyReferenceRoles[item.id] ?? defaultReferenceRole(item);
-    if (referenceKind(item) === 'video' && role === 'first-frame') return 'first-frame';
     return isComfyUiOmniReference ? normalizeComfyUiReferenceRole(role) : role;
   };
   const referenceRoleOptions = (item: WorkflowNode) => referenceKind(item) === 'image'
@@ -334,7 +333,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
       ? [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '画面 / 构图' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
       : [{ value: 'subject', label: '人物 / 服装 / 物件' }, { value: 'first-frame', label: '首帧' }, { value: 'last-frame', label: '尾帧' }, { value: 'keyframe', label: '关键帧' }, { value: 'style', label: '风格' }, { value: 'scene', label: '场景' }, { value: 'reference', label: '普通参考' }]
     : referenceKind(item) === 'video'
-      ? [...(item.data.nodeType === 'generate.video' ? [{ value: 'first-frame', label: '首帧（上一镜尾帧）' }] : []), { value: 'motion', label: '动作参考' }, { value: 'reference', label: '普通参考' }]
+      ? [{ value: 'motion', label: '动作参考' }, { value: 'reference', label: '普通参考' }]
       : referenceKind(item) === 'audio'
         ? [{ value: 'audio', label: '声音参考' }, { value: 'reference', label: '普通参考' }]
         : [{ value: 'context', label: '文字上下文' }, { value: 'reference', label: '普通参考' }];
@@ -372,11 +371,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
       for (let index = 0; index < mediaCount; index += 1) tags.push(`<Picture ${++pictureIndex}>`);
       if (['subject', 'scene', 'style'].includes(role)) tags.push(`<Subject ${++subjectIndex}>`);
     } else if (kind === 'video') {
-      if (role === 'first-frame') {
-        for (let index = 0; index < mediaCount; index += 1) tags.push(`<Picture ${++pictureIndex}>`);
-      } else {
-        for (let index = 0; index < mediaCount; index += 1) tags.push(`<Video ${++videoIndex}>`);
-      }
+      for (let index = 0; index < mediaCount; index += 1) tags.push(`<Video ${++videoIndex}>`);
     } else if (kind === 'audio') {
       for (let index = 0; index < mediaCount; index += 1) tags.push(`<Audio ${++audioIndex}>`);
     }
