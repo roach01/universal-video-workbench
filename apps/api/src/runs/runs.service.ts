@@ -9,6 +9,7 @@ import { ZipArchive } from 'archiver';
 import {
   AUTO_DL_MODEL_CAPABILITIES,
   AUTO_DL_DEFAULT_MODEL,
+  abandonSubmissionInputSchema,
   canvasGraphSchema,
   comfyUiVideoAssetMetadataSchema,
   compileComfyUiWorkflowTemplate,
@@ -19,6 +20,7 @@ import {
   sceneProductionContextSchema,
   validateRunnableGraph,
   type AssetKind,
+  type AbandonSubmissionInput,
   type CandidateProvenanceDto,
   type CanvasGraph,
   type CanvasNode,
@@ -239,7 +241,7 @@ export class RunsService {
       } } },
       select: { id: true },
     });
-    if (unresolvedSubmission) throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', '所选节点仍有提交结果不明的任务，请先核实提交；新建运行也不能跳过核实。', HttpStatus.CONFLICT, { runId: unresolvedSubmission.id });
+    if (unresolvedSubmission) throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', '所选节点有提交结果待确认，请在画布节点上放弃本次提交，或核实提交后再运行。', HttpStatus.CONFLICT, { runId: unresolvedSubmission.id });
     const reusableIds = input.mode === 'ALL'
       ? selectedIds
       : input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
@@ -899,6 +901,50 @@ export class RunsService {
     return this.detail(userId, runId);
   }
 
+  async abandonSubmission(userId: string, runId: string, nodeRunId: string, rawInput: AbandonSubmissionInput) {
+    const input = abandonSubmissionInputSchema.parse(rawInput);
+    const abandonedAt = new Date();
+    const category = 'PROVIDER_SUBMISSION_ABANDONED';
+    const message = '已放弃本次提交，可修改节点后重新运行；服务商端任务可能仍在执行。';
+    await this.prisma.$transaction(async transaction => {
+      const run = await transaction.run.findFirst({ where: { id: runId, userId }, select: { status: true, attempt: true } });
+      if (!run || run.attempt !== input.attempt || !['NEEDS_REVIEW', 'FAILED', 'CANCELLED'].includes(run.status)) {
+        throw new DomainError('SUBMISSION_REVIEW_STALE', '本轮仍在运行、状态已变化或无权操作，请刷新后重试。', HttpStatus.CONFLICT);
+      }
+      const nodeRun = await transaction.nodeRun.findFirst({
+        where: { id: nodeRunId, runId, attempt: input.attempt },
+        select: { nodeId: true, status: true, provider: true, providerTaskId: true, errorCategory: true, errorMessage: true },
+      });
+      if (nodeRun?.status === 'CANCELLED' && nodeRun.errorCategory === category) return;
+      if (!nodeRun || nodeRun.status !== 'NEEDS_REVIEW' || nodeRun.errorCategory !== 'AMBIGUOUS_SUBMISSION' || nodeRun.providerTaskId !== null) {
+        throw new DomainError('SUBMISSION_REVIEW_NOT_ALLOWED', '只能放弃尚无任务号的待确认提交，请刷新后检查当前任务。', HttpStatus.CONFLICT);
+      }
+      const original = { status: nodeRun.status, errorCategory: nodeRun.errorCategory, errorMessage: nodeRun.errorMessage, providerTaskId: nodeRun.providerTaskId };
+      const claim = await transaction.run.updateMany({
+        where: { id: runId, userId, attempt: input.attempt, status: run.status }, data: { updatedAt: abandonedAt },
+      });
+      if (claim.count !== 1) throw new DomainError('SUBMISSION_REVIEW_STALE', '运行状态已变化，请刷新后重试。', HttpStatus.CONFLICT);
+      const updated = await transaction.nodeRun.updateMany({
+        where: { id: nodeRunId, runId, attempt: input.attempt, status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', providerTaskId: null },
+        data: { status: 'CANCELLED', errorCategory: category, errorMessage: message },
+      });
+      if (updated.count !== 1) throw new DomainError('SUBMISSION_REVIEW_STALE', '任务状态已变化，请刷新后重试。', HttpStatus.CONFLICT);
+      await transaction.auditLog.create({ data: {
+        userId, action: 'RUN_SUBMISSION_ABANDONED', entityType: 'NodeRun', entityId: nodeRunId,
+        data: { runId, nodeId: nodeRun.nodeId, attempt: input.attempt, provider: nodeRun.provider, abandonedAt: abandonedAt.toISOString(),
+          original },
+      } });
+      const remainingReview = await transaction.nodeRun.findFirst({ where: { runId, attempt: input.attempt, status: 'NEEDS_REVIEW' }, select: { errorCategory: true, errorMessage: true } });
+      const remainingFailure = await transaction.nodeRun.findFirst({ where: { runId, attempt: input.attempt, status: 'FAILED' }, select: { errorCategory: true, errorMessage: true } });
+      const remaining = remainingReview ?? remainingFailure;
+      await transaction.run.update({ where: { id: runId }, data: {
+        status: remainingReview ? 'NEEDS_REVIEW' : remainingFailure ? 'FAILED' : 'CANCELLED',
+        errorCategory: remaining?.errorCategory ?? category, errorMessage: remaining?.errorMessage ?? message,
+      } });
+    });
+    return this.detail(userId, runId);
+  }
+
   async retry(userId: string, runId: string) {
     const run = await this.prisma.run.findFirst({
       where: { id: runId, userId },
@@ -907,7 +953,7 @@ export class RunsService {
     if (!run) throw new DomainError('RUN_NOT_FOUND', '运行不存在', HttpStatus.NOT_FOUND);
     if (!['FAILED', 'CANCELLED', 'NEEDS_REVIEW'].includes(run.status)) throw new DomainError('RUN_NOT_RETRYABLE', '当前运行无法重试', HttpStatus.CONFLICT);
     if (run.status === 'NEEDS_REVIEW') {
-      throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', 'Provider 提交状态不确定，请先在 Provider 控制台确认，避免重复扣费', HttpStatus.CONFLICT);
+      throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', '提交结果待确认，请在画布节点上放弃本次提交，或核实提交后再运行。', HttpStatus.CONFLICT);
     }
     const graph = canvasGraphSchema.parse(run.canvasVersion.graph);
     const previousNodes = run.nodeRuns.filter((nodeRun) => nodeRun.attempt === run.attempt);

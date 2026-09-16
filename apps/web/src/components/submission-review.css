@@ -13,3 +13,8 @@
 .submission-review .button { align-self: flex-start; min-height: 30px; font-size: var(--font-size-caption); }
 .submission-review-saved { color: var(--accent-strong); }
 .submission-review-retry { display: flex; flex-direction: column; gap: 9px; padding-top: 9px; border-top: 1px solid var(--border); }
+.submission-abandon { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.submission-abandon .button { min-height: 28px; padding: 4px 9px; color: var(--fg); font-size: var(--font-size-caption); }
+.submission-abandon [role="alert"] { font-size: var(--font-size-caption); overflow-wrap: anywhere; }
+.submission-review-details > summary { cursor: pointer; color: var(--muted); }
+.submission-review-details > :not(summary) { margin-top: 9px; }

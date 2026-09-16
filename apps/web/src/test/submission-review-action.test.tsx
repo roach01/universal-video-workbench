@@ -29,11 +29,21 @@ function setup(value: NodeRuntimeDto = runtime, readOnly = false) {
   return { ...view, client, invalidate };
 }
 function enterEvidence() {
+  fireEvent.click(screen.getByText('核对服务商记录'));
   fireEvent.change(screen.getByRole('textbox', { name: '核对说明' }), { target: { value: evidence } });
   fireEvent.click(screen.getByRole('checkbox', { name: '我已核实，确认服务商未创建此次任务' }));
 }
 
 describe('submission review action', () => {
+  it('lets the user abandon locally without entering evidence or submitting a generation', async () => {
+    apiJsonMock.mockResolvedValue({ ...confirmedRun, status: 'CANCELLED', errorCategory: 'PROVIDER_SUBMISSION_ABANDONED', nodeRuns: [{ ...runtime, status: 'CANCELLED', errorCategory: 'PROVIDER_SUBMISSION_ABANDONED' }] });
+    const { invalidate } = setup();
+    fireEvent.click(screen.getByRole('button', { name: '放弃本次提交' }));
+    await waitFor(() => expect(apiJsonMock).toHaveBeenCalledWith('runs/run/nodes/node-run/abandon-submission', { method: 'post', retry: 0, json: { attempt: 2 } }));
+    expect(apiJsonMock.mock.calls.some(([path]) => path.endsWith('/retry') || path.endsWith('/confirm-not-created'))).toBe(false);
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ queryKey: ['node-runtimes'] })));
+  });
+
   it('renders nothing without an actionable runtime and does not require a QueryClient', () => {
     const { rerender } = render(<SubmissionReviewAction runtime={undefined} />);
     rerender(<SubmissionReviewAction runtime={{ ...runtime, status: 'RUNNING' }} />);
@@ -45,6 +55,7 @@ describe('submission review action', () => {
   it('requires independent evidence and an explicit assertion, then saves without retrying', async () => {
     apiJsonMock.mockResolvedValue(confirmedRun);
     const { client, invalidate } = setup();
+    fireEvent.click(screen.getByText('核对服务商记录'));
     expect(screen.getByText(/没有日志本身不等于任务未创建/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /打开 AutoDL 调用日志/ })).toHaveAttribute('href', 'https://autodl.art/large-model/call-logs');
     expect(screen.getByText('AutoDL')).toBeInTheDocument();
@@ -124,6 +135,7 @@ describe('submission review action', () => {
   it('recognizes a confirmation made in another view on the same runtime without asking for duplicate evidence', async () => {
     apiJsonMock.mockResolvedValue(confirmedRun);
     const { rerender, client } = setup();
+    fireEvent.click(screen.getByText('核对服务商记录'));
     expect(screen.getByRole('textbox', { name: '核对说明' })).toBeVisible();
     rerender(<QueryClientProvider client={client}><SubmissionReviewAction runtime={confirmedRuntime} /></QueryClientProvider>);
     expect(screen.queryByRole('textbox', { name: '核对说明' })).not.toBeInTheDocument();

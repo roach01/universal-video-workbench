@@ -40,10 +40,12 @@ describe('NodeInspector', () => {
     const onRun = vi.fn();
     render(<MemoryRouter><NodeInspector node={video} readOnly upstream={[]} assets={[]} onChange={vi.fn()} onRun={onRun}
       onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
-    const run = screen.getByRole('button', { name: /运行此节点：提交结果尚未核实/ });
+    const run = screen.getByRole('button', { name: /运行此节点：提交结果待确认/ });
     expect(run).toBeDisabled();
     fireEvent.click(run);
     expect(onRun).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '放弃本次提交' })).toBeEnabled();
+    fireEvent.click(screen.getByText('核对服务商记录'));
     expect(screen.getByRole('textbox', { name: '核对说明' })).toBeEnabled();
     expect(screen.getByRole('checkbox', { name: '我已核实，确认服务商未创建此次任务' })).toBeEnabled();
   });

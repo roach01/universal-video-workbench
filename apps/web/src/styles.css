@@ -782,6 +782,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-generated-placeholder.failed > svg, .flow-generated-placeholder.failed > strong { color: #d89283; }
 .flow-generated-placeholder small { display: -webkit-box; max-width: 100%; overflow: hidden; color: #bb796d; font-size: var(--font-size-caption); line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .flow-generated-placeholder small svg { margin-right: 5px; vertical-align: -2px; }
+.flow-generated-placeholder.with-submission-action { padding: 40px 12px 12px; gap: 6px; }
+.flow-node-submission-action { position: absolute; z-index: 7; bottom: 8px; left: 8px; right: 8px; display: flex; justify-content: center; }
 .flow-media-actions { position: absolute; z-index: 7; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px; }
 .flow-media-partial { display: inline-flex; height: 26px; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid rgba(215, 119, 98, .55); border-radius: 6px; background: rgba(22, 14, 12, .84); color: #f0b5a7; font-size: var(--font-size-caption); backdrop-filter: blur(8px); }
 .flow-media-progress { display: inline-flex; height: 26px; align-items: center; padding: 0 7px; border: 1px solid rgba(101, 214, 165, .38); border-radius: 6px; background: rgba(8, 25, 18, .84); color: #a9e8cb; font: 650 var(--font-size-caption) 'Geist Mono Variable', monospace; backdrop-filter: blur(8px); }

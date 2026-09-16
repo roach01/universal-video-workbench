@@ -1,4 +1,5 @@
 import { ReactFlowProvider } from '@xyflow/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,24 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('offers abandonment directly on a selected uncertain node, including a partial result', () => {
+    const data = { name: '待处理视频', kind: 'VIDEO', nodeType: 'generate.video', config: { provider: 'autodl' },
+      runtime: { id: 'nr', runId: 'run', nodeId: 'image-node', status: 'NEEDS_REVIEW', attempt: 1, provider: 'autodl', providerTaskId: null,
+        errorCategory: 'AMBIGUOUS_SUBMISSION', artifacts: [] },
+    };
+    const props = { ...baseProps, data } as unknown as ComponentProps<typeof WorkbenchNode>;
+    const client = new QueryClient();
+    const view = render(<QueryClientProvider client={client}><ReactFlowProvider><WorkbenchNode {...props} /></ReactFlowProvider></QueryClientProvider>);
+    expect(screen.queryByRole('button', { name: '放弃本次提交' })).not.toBeInTheDocument();
+    view.rerender(<QueryClientProvider client={client}><ReactFlowProvider><WorkbenchNode {...props} selected /></ReactFlowProvider></QueryClientProvider>);
+    expect(screen.getByRole('button', { name: '放弃本次提交' })).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: '核对说明' })).not.toBeInTheDocument();
+    const partial = { ...props, data: { ...props.data, runtime: { ...data.runtime, artifacts: [{ id: 'video', kind: 'VIDEO', name: '已有视频', url: '/partial.mp4' }] } } } as unknown as ComponentProps<typeof WorkbenchNode>;
+    view.rerender(<QueryClientProvider client={client}><ReactFlowProvider><WorkbenchNode {...partial} selected /></ReactFlowProvider></QueryClientProvider>);
+    expect(screen.getByRole('button', { name: '放弃本次提交' })).toBeVisible();
+    expect(view.container.querySelector('video')).toBeInTheDocument();
+  });
+
   it.each([
     { status: 'SUBMITTING', output: {}, expected: '提交中' },
     { status: 'RUNNING', output: { providerCompletedAt: '2026-09-16T09:00:00.000Z' }, expected: '等待视频返回' },

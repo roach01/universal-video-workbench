@@ -1109,7 +1109,8 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     UPSTREAM_NODE_FAILED: { suggestion: '先修复或重试失败的上游节点；上游成功后再运行当前节点。', retryable: true },
     UPSTREAM_OUTPUT_UNAVAILABLE: { suggestion: '对应素材已删除或未就绪，请先重新运行提示中的上游节点。', retryable: true },
     LIBTV_PROVIDER_DISABLED: { suggestion: 'LibTV 当前只保存配置；请切换到 ComfyUI 后运行。', retryable: false },
-    AMBIGUOUS_SUBMISSION: { suggestion: '前往 Provider 控制台核对任务与扣费状态，确认后再手动处理。', retryable: false },
+    AMBIGUOUS_SUBMISSION: { suggestion: '可在画布节点上放弃本次提交，再修改或重新运行；服务商端任务可能仍在执行。', retryable: false },
+    PROVIDER_SUBMISSION_ABANDONED: { suggestion: '已放弃本次提交，可修改画布节点后重新运行。', retryable: true },
     PROVIDER_SUBMISSION_NOT_CREATED: { suggestion: '已记录人工核实。可点击“继续未完成项”沿用原运行参数再次提交，可能产生费用；已完成结果会保留。', retryable: true },
     R2_NOT_CONFIGURED: { suggestion: '在服务器初始化配置中重新填写 R2 存储信息。', retryable: true },
     PROVIDER_RESULT_INVALID: { suggestion: '检查 Provider 返回的 MIME 类型与响应内容是否为有效媒体文件。', retryable: true },
@@ -1132,6 +1133,9 @@ export const confirmSubmissionNotCreatedInputSchema = z.object({
   evidence: z.string().trim().min(10).max(2_000),
 }).strict();
 export type ConfirmSubmissionNotCreatedInput = z.infer<typeof confirmSubmissionNotCreatedInputSchema>;
+
+export const abandonSubmissionInputSchema = z.object({ attempt: z.number().int().positive() }).strict();
+export type AbandonSubmissionInput = z.infer<typeof abandonSubmissionInputSchema>;
 
 export const runSchema = z.object({
   stopScheduling: z.boolean().optional(),

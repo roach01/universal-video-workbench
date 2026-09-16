@@ -7,6 +7,7 @@ import type { WorkflowNode } from '../types';
 import ImageLightboxPreview from './ImageLightboxPreview';
 import MediaPreview from './MediaPreview';
 import NodeReferenceText from './NodeReferenceText';
+import { AbandonSubmissionAction, submissionRunBlockedReason } from './SubmissionReviewAction';
 import VideoPlayer from './VideoPlayer';
 import AppTooltip from './ui/AppTooltip';
 import InlineEdit from './ui/InlineEdit';
@@ -115,8 +116,12 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const missingMasterAudio = sourceOnly && data.config.mediaRole === 'master-audio' && (!Array.isArray(data.config.assetIds) || !data.config.assetIds.length);
   const preview = nodePreview(data);
   const runtime = data.runtime;
+  const submissionBlocked = submissionRunBlockedReason(runtime);
+  const abandoned = runtime?.errorCategory === 'PROVIDER_SUBMISSION_ABANDONED';
+  const canAbandon = Boolean(runtime?.runId && runtime.providerTaskId == null && submissionBlocked);
+  const abandonControl = selected && canAbandon ? <AbandonSubmissionAction runtime={runtime} /> : null;
   const waitingForVideo = runtime?.status === 'RUNNING' && runtime.provider === 'autodl' && Boolean(runtimeValue(runtime.output, 'providerCompletedAt'));
-  const runtimeLabel = waitingForVideo ? '等待视频返回' : missingMasterAudio ? '待导入' : runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
+  const runtimeLabel = abandoned ? '已放弃' : waitingForVideo ? '等待视频返回' : missingMasterAudio ? '待导入' : runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
   const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video' || extractedFrame;
   const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
@@ -167,11 +172,11 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     : data.nodeType === 'generate.video'
     ? `${videoResolutionLabel(data.config)} · ${videoDurationLabel(data.config)} · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
-  const runControl = runnable && <AppTooltip content={(data.runLocked ? '只读模式下只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点')}><button
+  const runControl = runnable && <AppTooltip content={(submissionBlocked || (data.runLocked ? '只读模式下只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点'))}><button
     type="button"
     className={`flow-node-run nodrag nopan ${generatedMediaNode ? 'media-run-control' : ''}`}
     aria-label="运行到此节点"
-    disabled={Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
+    disabled={Boolean(submissionBlocked) || Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
     onPointerDown={(event) => event.stopPropagation()}
     onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
   >{running ? <LoaderCircle className="spin" size={12} /> : <Play size={12} fill="currentColor" />}</button></AppTooltip>;
@@ -205,11 +210,12 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           </div>
         </div> : videoArtifact ? <div className="flow-node-runtime flow-node-video-result">
           <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact hoverPreview /> : <span>{videoArtifact.name}</span>}</div>
-        </div> : <div className={`flow-generated-placeholder ${failed ? 'failed' : ''}`}>
-          {data.nodeType === 'generate.video' ? <Film size={24} /> : <ImageIcon size={24} />}
-          <strong>{runtime?.status === 'NEEDS_REVIEW' ? '提交结果待确认' : failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : (data.nodeType === 'generate.video' ? '视频占位' : '图片占位')}</strong>
+        </div> : <div className={`flow-generated-placeholder ${failed ? 'failed' : ''} ${abandonControl ? 'with-submission-action' : ''}`}>
+          {!abandonControl && (data.nodeType === 'generate.video' ? <Film size={24} /> : <ImageIcon size={24} />)}
+          <strong>{abandoned ? '已放弃 · 可重新运行' : runtime?.status === 'NEEDS_REVIEW' ? '提交结果待确认' : failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : (data.nodeType === 'generate.video' ? '视频占位' : '图片占位')}</strong>
           <span>{placeholderMeta}</span>
-          {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
+          {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{canAbandon ? '未收到任务回执，可放弃后修改或重新运行' : runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
+          {abandonControl}
         </div>
       ) : missingMasterAudio ? (
         <AppTooltip content={<div className="full-text-tooltip">{authoredTemplate(data) || '尚未导入原曲。选择节点后添加音频素材。'}</div>}>
@@ -236,8 +242,9 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           {preview.meta && <small>{preview.meta}</small>}
         </div>
       )}
+        {abandonControl && (mediaArtifacts.length > 0 || !generatedMediaNode) && <div className="flow-node-submission-action">{abandonControl}</div>}
         {generatedMediaNode && selected && <div className="flow-media-actions">
-          <span className="flow-media-status">{running ? runtimeLabel : failed ? '生成未完成' : mediaArtifacts.length ? '已生成' : '待生成'}</span>
+          <span className="flow-media-status">{abandoned ? '已放弃' : running ? runtimeLabel : failed ? '生成未完成' : mediaArtifacts.length ? '已生成' : '待生成'}</span>
           {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />已完成 {mediaProgressLabel}</span>}
           {running && requestedDraws > 1 && <span className="flow-media-progress" aria-label={`生成进度 ${mediaProgressLabel}`}>{mediaProgressLabel}</span>}
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}

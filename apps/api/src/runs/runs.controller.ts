@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
-import { confirmSubmissionNotCreatedInputSchema, createRunInputSchema, type ConfirmSubmissionNotCreatedInput, type CreateRunInput } from '@uvb/contracts';
+import { abandonSubmissionInputSchema, confirmSubmissionNotCreatedInputSchema, createRunInputSchema, type AbandonSubmissionInput, type ConfirmSubmissionNotCreatedInput, type CreateRunInput } from '@uvb/contracts';
 import { create as createContentDisposition } from 'content-disposition';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -117,6 +117,16 @@ export class RunsController {
     @Body(new ZodValidationPipe(confirmSubmissionNotCreatedInputSchema)) input: ConfirmSubmissionNotCreatedInput,
   ) {
     return this.runs.confirmSubmissionNotCreated(user.id, runId, nodeRunId, input);
+  }
+
+  @Post('runs/:runId/nodes/:nodeRunId/abandon-submission')
+  abandonSubmission(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('runId') runId: string,
+    @Param('nodeRunId') nodeRunId: string,
+    @Body(new ZodValidationPipe(abandonSubmissionInputSchema)) input: AbandonSubmissionInput,
+  ) {
+    return this.runs.abandonSubmission(user.id, runId, nodeRunId, input);
   }
 
   @Post('batches')
