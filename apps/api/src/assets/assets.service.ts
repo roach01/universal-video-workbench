@@ -269,7 +269,7 @@ export class AssetsService {
     return asset;
   }
 
-  async storeGeneratedFile(input: { userId: string; projectId: string; runId?: string; nodeRunId?: string; name: string; mimeType: string; filePath: string; metadata?: Prisma.InputJsonValue }) {
+  async storeGeneratedFile(input: { userId: string; projectId: string; runId?: string; nodeRunId?: string; name: string; mimeType: string; filePath: string; metadata?: Prisma.InputJsonValue; sourceType?: 'UPLOAD' | 'GENERATED' }) {
     const stats = await fsPromises.stat(input.filePath);
     const kind = this.kindForMime(input.mimeType);
     if (stats.size > this.limitFor(kind)) throw new DomainError('PROVIDER_RESULT_TOO_LARGE', 'Provider 返回素材超过大小限制', HttpStatus.PAYLOAD_TOO_LARGE);
@@ -285,7 +285,7 @@ export class AssetsService {
         sourceProjectId: input.projectId,
         sourceRunId: input.runId ?? null,
         sourceNodeRunId: input.nodeRunId ?? null,
-        sourceType: 'GENERATED',
+        sourceType: input.sourceType ?? 'GENERATED',
         kind: prismaKinds[kind],
         status: 'READY',
         originalName: sanitizeFilename(input.name) || `generated-${id}`,

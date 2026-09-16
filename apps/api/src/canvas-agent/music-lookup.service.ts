@@ -9,6 +9,10 @@ export const songSearchSchema = z.object({
   album: z.string().trim().min(1).max(200).optional(),
 }).strict().refine(value => value.query || value.title, '请提供歌名或搜索关键词');
 export const songLyricsSchema = z.object({ recordId: z.number().int().positive() }).strict();
+export const songCanvasSchema = songLyricsSchema.extend({
+  audioAssetId: z.string().min(1).max(128).optional(),
+  audioUrl: z.url().max(4000).optional(),
+}).strict().refine(value => !(value.audioAssetId && value.audioUrl), '已有音频和下载地址只能选择一种');
 const trackSchema = z.object({
   id: z.number().int().positive(), trackName: z.string(), artistName: z.string(), albumName: z.string(),
   duration: z.number().nonnegative(), instrumental: z.boolean(),

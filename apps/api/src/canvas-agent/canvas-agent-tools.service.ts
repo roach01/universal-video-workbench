@@ -16,7 +16,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { CanvasService } from '../projects/canvas.service.js';
 import { TextProviderConfigsService } from '../text-provider-configs/text-provider-configs.service.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../skills/system-skills.js';
-import { MusicLookupService, songSearchSchema, songLyricsSchema } from './music-lookup.service.js';
+import { MusicLookupService, songSearchSchema, songLyricsSchema, songCanvasSchema } from './music-lookup.service.js';
+import { MusicCanvasService } from './music-canvas.service.js';
 
 const inspectSchema = z.object({ nodeIds: z.array(z.string().min(1)).max(500).optional() }).strict();
 const capabilitiesSchema = z.object({ nodeTypes: z.array(z.enum(editableNodeTypes)).optional(), guide: z.literal('minimax-h3').optional() }).strict();
@@ -27,7 +28,8 @@ const specs = [
   { name: 'canvas_inspect_asset', description: '查看当前画布已引用或已生成的素材；返回现有描述、媒体信息，支持视觉时提供图片。不能触发生成。', schema: assetSchema },
   { name: 'canvas_apply', description: '按读取的 baseRevision 原子提交 operations。操作按数组顺序执行；node.create.ref 是本批临时别名，后续操作可以引用。正文用 content 的 text/reference 项；parameters 只能使用 capabilities 中的可编辑字段。node.update 省略字段保留原值，unsetParameters 明确清空可选参数。edge.connect 同时可更新 referenceRole。位置为画布绝对坐标。canvas.layout 默认只整理本批新节点，整理已有节点必须指定 nodeIds。成功返回真实 ID 映射与增量修改；后续调用使用真实 ID。问题待答或团队停止时不能修改。', schema: canvasApplyInputSchema },
   { name: 'music_search', description: '根据歌名、歌手、专辑或关键词查询歌曲及歌词版本。已知歌名时用 title 和 artist/album 精确筛选，优先于 query；否则用 query 搜索。返回真实 recordId、时长与歌词可用性；核对录音版本后用 music_lyrics 读取。搜索的是歌曲元数据，不提供听音识曲。', schema: songSearchSchema },
-  { name: 'music_lyrics', description: '读取 music_search 返回的指定 recordId 的歌词和现有 LRC 时间标签。用于歌曲内容分析、MV 分段和镜头规划；无时间标签时不能编造卡点。', schema: songLyricsSchema },
+  { name: 'music_lyrics', description: '只读查询已核实 recordId 的歌词与 LRC 时间标签，不修改画布。用于歌曲内容分析；时间标签不是音频节拍。制作 MV 等任务需要保存歌曲素材时使用 music_add_to_canvas。', schema: songLyricsSchema },
+  { name: 'music_add_to_canvas', description: '把已确认 recordId 的歌曲素材加入当前画布：保存歌词/LRC与来源，复用匹配音频或尝试下载同歌手、同歌名、同时长的完整录音；可指定 audioAssetId 或 audioUrl。获取不到音频时保留待导入节点并说明原因。重复调用复用节点，不覆盖用户编辑。返回真实节点 ID、增量修改和缺失状态。仅在用户的画布创作任务需要这些素材时调用，纯查询不调用；问题待答或团队停止时不能修改。', schema: songCanvasSchema },
 ];
 export function canvasAgentToolDefinitions(): DynamicToolSpec[] {
   return specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: z.toJSONSchema(spec.schema) as JsonValue }));
@@ -44,6 +46,7 @@ export class CanvasAgentToolsService {
     private readonly assets: AssetsService, private readonly defaults: GenerationDefaultsService,
     private readonly textProviders: TextProviderConfigsService, private readonly imageProviders: ImageProviderConfigsService,
     private readonly music: MusicLookupService,
+    private readonly musicCanvas: MusicCanvasService,
   ) {}
 
   async call(name: string, args: unknown, context: CanvasAgentToolContext): Promise<DynamicToolCallResponse> {
@@ -127,6 +130,7 @@ export class CanvasAgentToolsService {
       }
     } else if (name === 'music_search') result = await this.music.search(songSearchSchema.parse(args));
     else if (name === 'music_lyrics') result = await this.music.lyrics(songLyricsSchema.parse(args).recordId);
+    else if (name === 'music_add_to_canvas') result = await this.musicCanvas.add(songCanvasSchema.parse(args), context);
     else throw new DomainError('CANVAS_TOOL_NOT_FOUND', '未知画布工具：' + name);
     return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(result) }] };
   }

@@ -4,6 +4,7 @@ import { generateCanvasAgentTitle } from '../src/canvas-agent/canvas-agent-title
 import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js';
 import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
 import { MusicLookupService } from '../src/canvas-agent/music-lookup.service.js';
+import { MusicCanvasService } from '../src/canvas-agent/music-canvas.service.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { canvasDatabase } from './helpers/canvas-database.js';
 import type { CanvasAgentBrain } from '@uvb/contracts';
@@ -74,7 +75,9 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const runtime = { retain: async () => () => {}, withClient: async (_user: string, work: (client: Harness) => unknown) => work(harness) };
     const codex = { getStatus: async () => ({ state: 'CONNECTED' }), models: async () => [{ id: 'test-model', supportedReasoningEfforts: [{ effort: 'high' }], inputModalities: ['text'] }] };
     const textProviders = { connection: () => ({ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'not-used' }) };
-    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never, new MusicLookupService());
+    const music = new MusicLookupService();
+    const musicCanvas = new MusicCanvasService(db.prisma, db.service, music, { search: async () => [] } as never);
+    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never, music, musicCanvas);
     const makeService = () => {
       const service = new CanvasAgentService(db!.prisma, db!.service, runtime as never, codex as never, textProviders as never, tools);
       services.push(service); return service;
@@ -88,8 +91,19 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const session = await agent.create(db.userId, { projectId: db.projectId, canvasId: db.canvasId, brain });
     await agent.message(db.userId, session.id, { text: '基于参考做三个方案', selectedNodeIds: [] });
     const root = (await agent.get(db.userId, session.id)).threads.find(thread => !thread.parentThreadId)!;
-    return { ...db, agent, makeService, harness, codex, brain, sessionId: session.id, root };
+    return { ...db, agent, makeService, harness, codex, brain, music, sessionId: session.id, root };
   }
+  it('keeps lyric lookup read-only and publishes only explicit materialization as a canvas change', async () => {
+    const { harness, root, music, agent, userId, sessionId, service, projectId, canvasId } = await setup();
+    vi.spyOn(music, 'lyrics').mockResolvedValue({ source: 'LRCLIB', recordId: 42, title: '测试歌曲', artist: '测试歌手', album: '', durationSeconds: 30,
+      instrumental: false, hasLyrics: true, hasTimedLyrics: true, sourceUrl: 'https://example.test/42', plainLyrics: '测试文字', syncedLyrics: '[00:01.00]测试文字', timing: 'recording-specific-lyric-timestamps', note: '' });
+    expect(await harness.call(root.id, 'music_lyrics', { recordId: 42 })).toMatchObject({ success: true });
+    expect((await service.getById(userId, projectId, canvasId)).graph.nodes).toHaveLength(0);
+    expect((await agent.events(userId, sessionId)).find(event => event.type === 'tool.completed')?.data.changeSet).toBeUndefined();
+    expect(await harness.call(root.id, 'music_add_to_canvas', { recordId: 42 })).toMatchObject({ success: true });
+    const completed = (await agent.events(userId, sessionId)).find(event => event.type === 'tool.completed' && event.data.tool === 'music_add_to_canvas');
+    expect(completed?.data.changeSet).toMatchObject({ revision: 1, changes: expect.arrayContaining([expect.objectContaining({ entity: 'node' })]) });
+  });
   it.each(['codex', 'deepseek'] as const)('%s persists global defaults independently of Codex login', async provider => {
     const { agent, codex, brain, userId, projectId, canvasId, sessionId } = await setup(provider);
     codex.getStatus = async () => ({ state: 'DISCONNECTED' });
@@ -144,7 +158,7 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
   });
   it.each(['codex', 'deepseek'] as const)('%s uses the same canvas and music tools and native answers, including child writes', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
-    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics']);
+    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics', 'music_add_to_canvas']);
     expect(harness.starts[0]!.config['agents.default_subagent_model']).toBe('test-model');
     expect(harness.starts[0]!.config['features.multi_agent_v2.multi_agent_mode_hint_text']).toContain('允许自主分工');
     expect(await harness.call(root.id, 'canvas_capabilities', { nodeTypes: ['generate.image'] })).toMatchObject({ success: true });

@@ -199,6 +199,10 @@ export default function CanvasPage() {
     syncingRef.current = true;
     try {
       const updates = await apiJson<CanvasChangeSet[]>('projects/' + current.projectId + '/canvases/' + current.id + '/changes?after=' + current.revision);
+      if (updates.some(update => update.changes.some(change => change.entity === 'node' && (change.path.includes('assetIds')
+        || (!change.path.length && (change.after as { config?: { assetIds?: string[] } } | undefined)?.config?.assetIds?.length))))) {
+        void queryClient.invalidateQueries({ queryKey: ['assets', 'project', current.projectId] });
+      }
       let base = current;
       for (const update of updates) {
         if (canvasRef.current?.id !== current.id) return;
@@ -214,7 +218,7 @@ export default function CanvasPage() {
       // Auto-save reports connection failures; background synchronization retries on its next tick.
       if (error instanceof ApiClientError && error.status === 404) notify('当前画布已删除');
     } finally { syncingRef.current = false; }
-  }, [notify, receiveCanvas]);
+  }, [notify, queryClient, receiveCanvas]);
   useEffect(() => {
     if (!canvasId) return;
     const timer = window.setInterval(() => { void syncCanvas(); }, 1_000);

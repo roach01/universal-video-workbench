@@ -405,7 +405,8 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     try {
       const result = await this.tools.call(params.tool, params.arguments, { ...live, threadId: params.threadId, callId: params.callId });
       const content = result.contentItems.find(item => item.type === 'inputText');
-      const summary = params.tool === 'canvas_apply' && content?.type === 'inputText' ? JSON.parse(content.text) : undefined;
+      const payload = ['canvas_apply', 'music_add_to_canvas'].includes(params.tool) && content?.type === 'inputText' ? JSON.parse(content.text) : undefined;
+      const summary = params.tool === 'music_add_to_canvas' ? payload?.changeSet : payload;
       const output = result.contentItems.map(item => item.type === 'inputText' ? { type: 'text', text: item.text } : { type: 'image', text: '图片已提供给模型' });
       await this.event(live.sessionId, params.threadId, 'tool.completed', { tool: params.tool, callId: params.callId, success: result.success, durationMs: Date.now() - startedAt, output, ...(summary ? { changeSet: summary } : {}) });
       return result;

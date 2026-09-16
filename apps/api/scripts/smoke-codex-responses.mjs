@@ -71,12 +71,13 @@ const server = createServer(async (request, response) => {
     else if (rootStep === 3) { assert(answered, 'Model continued without a real answer'); rootStep++; respond(response, tool('canvas_capabilities', { nodeTypes: ['generate.video'], guide: 'minimax-h3' })); }
     else if (rootStep === 4) { rootStep++; respond(response, tool('music_search', { title: '测试歌曲', artist: '测试歌手' })); }
     else if (rootStep === 5) { rootStep++; respond(response, tool('music_lyrics', { recordId: 42 })); }
-    else if (rootStep === 6) { rootStep++; respond(response, tool('canvas_inspect_asset', { assetId: 'fixture-image' })); }
-    else if (rootStep === 7) { rootStep++; respond(response, tool(spawnName, { message: 'CHILD_PROTOCOL_FIXTURE: 用画布工具创建一个文本节点，然后结束。', ...(version === 'v2' ? { task_name: 'protocol_child', fork_turns: 'all' } : { fork_context: true }) })); }
+    else if (rootStep === 6) { rootStep++; respond(response, tool('music_add_to_canvas', { recordId: 42 })); }
+    else if (rootStep === 7) { rootStep++; respond(response, tool('canvas_inspect_asset', { assetId: 'fixture-image' })); }
+    else if (rootStep === 8) { rootStep++; respond(response, tool(spawnName, { message: 'CHILD_PROTOCOL_FIXTURE: 用画布工具创建一个文本节点，然后结束。', ...(version === 'v2' ? { task_name: 'protocol_child', fork_turns: 'all' } : { fork_context: true }) })); }
     else if (!childStep || !calls.some(call => call.tool === 'canvas_apply' && call.threadId !== rootThreadId)) {
       await sleep(100);
       respond(response, tool('canvas_inspect', {}));
-    } else if (rootStep === 8) { rootStep++; respond(response, tool(plan, { plan: [{ step: '调研歌曲', status: 'completed' }] })); }
+    } else if (rootStep === 9) { rootStep++; respond(response, tool(plan, { plan: [{ step: '调研歌曲', status: 'completed' }] })); }
     else respond(response, { id: 'msg_root', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '协议验收完成。' }] });
   } catch (error) { failure = error; response.writeHead(500, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: { message: error.message } })); }
 });
@@ -140,6 +141,7 @@ try {
   assert(plans.some(plan => plan.threadId !== rootThreadId && plan.plan.some(step => step.step === '写入内容' && step.status === 'inProgress')), 'Child plan stage was not exposed');
   assert(plans.some(plan => plan.threadId === rootThreadId && plan.plan.every(step => step.status === 'completed')), 'Plan completion was not exposed');
   assert(calls.some(call => call.tool === 'music_search') && calls.some(call => call.tool === 'music_lyrics'));
+  assert(calls.some(call => call.tool === 'music_add_to_canvas'));
   for (const thread of children) {
     const read = await client.request('thread/read', { threadId: thread.id, includeTurns: false });
     assert.equal(read.thread.modelProvider, 'uvb_text'); assert.equal(read.thread.model, 'deepseek-v4-pro'); assert.equal(read.thread.reasoningEffort, 'high');
