@@ -31,6 +31,29 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it('shows missing master audio explicitly instead of a completed text result', () => {
+    const { container } = renderNode({ name: '原曲音频', kind: 'MEDIA', nodeType: 'asset.reference', summary: '首次获取记录',
+      config: { assetIds: [], mediaRole: 'master-audio', content: { template: '音源不可下载，歌词已保存。', mentions: [] } },
+      runtime: { status: 'SUCCEEDED', artifacts: [], output: { kind: 'assets', assetIds: [], text: '音源不可下载，歌词已保存。' } },
+    });
+    expect(screen.getByText('原曲待导入')).toBeVisible();
+    expect(screen.getByText('尚未获取音频文件')).toBeVisible();
+    expect(screen.queryByText('完成')).not.toBeInTheDocument();
+    expect(container.querySelector('.flow-node-text-result')).not.toBeInTheDocument();
+    expect(container.querySelector('audio')).not.toBeInTheDocument();
+  });
+
+  it('keeps an imported audio player visible when the reference has a text acquisition record', () => {
+    renderNode({ name: '原曲音频', kind: 'MEDIA', nodeType: 'asset.reference', summary: '已导入',
+      config: { assetIds: ['audio'], mediaRole: 'master-audio' },
+      previewAsset: { id: 'audio', kind: 'audio', name: '原曲', url: '/original.mp3', mimeType: 'audio/mpeg' },
+      runtime: { status: 'SUCCEEDED', artifacts: [], output: { kind: 'assets', assetIds: ['audio'], text: '首次获取记录：已导入原曲' } },
+    });
+    expect(screen.getByLabelText('原曲 音频预览')).toHaveAttribute('src', '/original.mp3');
+    expect(screen.queryByText('首次获取记录：已导入原曲')).not.toBeInTheDocument();
+    expect(screen.queryByText('原曲待导入')).not.toBeInTheDocument();
+  });
+
   it('previews the selected cover while retaining all generated candidates', () => {
     renderNode({ name: '多抽', kind: 'IMAGE API', nodeType: 'generate.image', config: {}, summary: '', coverAssetId: 'second',
       runtime: { status: 'SUCCEEDED', artifacts: [

@@ -745,6 +745,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .flow-node-preview { display: grid; min-height: 0; flex: 1; align-content: start; gap: 6px; overflow: hidden; padding: 10px 11px 11px; }
 .flow-node-preview p { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted-strong); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: var(--node-preview-lines, 3); }
 .flow-node-preview small { overflow: hidden; color: var(--muted); font: var(--font-size-caption) 'Geist Mono Variable', monospace; text-overflow: ellipsis; white-space: nowrap; }
+.flow-missing-audio strong { display: flex; align-items: center; gap: 6px; color: var(--muted-strong); font-size: var(--font-size-label); font-weight: 500; }
 .node-reference-token { display: inline-flex; max-width: 100%; min-height: 19px; align-items: center; overflow: hidden; padding: 0 5px; border: 1px solid rgba(72, 169, 131, .32); border-radius: 4px; background: rgba(72, 169, 131, .11); color: var(--accent-strong); font-family: 'Geist Mono Variable', monospace; font-size: inherit; line-height: 1.35; text-overflow: ellipsis; vertical-align: middle; white-space: nowrap; }
 button.node-reference-token { appearance: none; cursor: pointer; text-align: left; }
 button.node-reference-token:hover { border-color: rgba(72, 169, 131, .58); background: rgba(72, 169, 131, .17); color: #b8ecd7; }

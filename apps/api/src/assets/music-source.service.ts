@@ -47,7 +47,7 @@ export class MusicSourceService {
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) { await response.body?.cancel(); url = new URL(response.headers.get('location')!, url); continue; }
       break;
     }
-    if (!response?.ok || !response.headers.get('content-type')?.startsWith('audio/')) { await response?.body?.cancel(); throw new DomainError('MUSIC_AUDIO_UNAVAILABLE', '该版本没有可下载的完整音频，请选择其他版本或导入原曲文件'); }
+    if (!response?.ok || !response.headers.get('content-type')?.startsWith('audio/')) { await response?.body?.cancel(); throw new DomainError('MUSIC_AUDIO_UNAVAILABLE', '当前网易云来源未返回可下载的音频文件，尚未导入原曲'); }
     return this.saveResponse(response, userId, projectId, title, expectedDurationMs, { provider: 'netease', songId, sourceUrl: `https://music.163.com/#/song?id=${songId}` });
   }
 

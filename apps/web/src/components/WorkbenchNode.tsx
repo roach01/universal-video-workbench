@@ -1,6 +1,6 @@
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { autoDlVideoDimensions, renderRichTextTemplate, selectCoverArtifact, videoAspectRatioSchema, videoDimensions, videoResolutionSchema } from '@uvb/contracts';
-import { CircleAlert, Film, Image as ImageIcon, LoaderCircle, Play } from 'lucide-react';
+import { CircleAlert, Film, Image as ImageIcon, LoaderCircle, Play, Volume2 } from 'lucide-react';
 import { memo, type CSSProperties } from 'react';
 import { generatedNodeSize } from '../lib/canvas-layout';
 import type { WorkflowNode } from '../types';
@@ -112,9 +112,10 @@ function runtimeValue(value: unknown, key: string): string {
 function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) {
   const extractedFrame = data.nodeType === 'asset.reference' && Boolean(data.config.videoFrame);
   const sourceOnly = data.nodeType === 'asset.reference' && !extractedFrame;
+  const missingMasterAudio = sourceOnly && data.config.mediaRole === 'master-audio' && (!Array.isArray(data.config.assetIds) || !data.config.assetIds.length);
   const preview = nodePreview(data);
   const runtime = data.runtime;
-  const runtimeLabel = runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
+  const runtimeLabel = missingMasterAudio ? '待导入' : runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
   const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video' || extractedFrame;
   const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
@@ -188,7 +189,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       {!isTextInput && <header className={`flow-node-title ${mediaOnlyResult ? 'flow-media-node-title' : ''}`}>
         <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />
         {!mediaOnlyResult && ((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
-          {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
+          {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${missingMasterAudio ? '' : runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
           {runControl}
         </div>}
       </header>}
@@ -209,12 +210,19 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           <span>{placeholderMeta}</span>
           {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
         </div>
+      ) : missingMasterAudio ? (
+        <AppTooltip content={<div className="full-text-tooltip">{authoredTemplate(data) || '尚未导入原曲。选择节点后添加音频素材。'}</div>}>
+          <div className="flow-node-preview flow-missing-audio">
+            <strong><Volume2 size={15} />原曲待导入</strong>
+            <small>尚未获取音频文件</small>
+          </div>
+        </AppTooltip>
       ) : failed ? (
         <div className="flow-node-runtime flow-node-failure">
           <PromptText data={data} value={prompt} className="flow-node-prompt" />
           <div role="alert"><CircleAlert size={13} /><AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><span>{runtime.errorMessage || '节点执行失败'}</span></AppTooltip></div>
         </div>
-      ) : runtime?.status === 'SUCCEEDED' && outputText ? (
+      ) : runtime?.status === 'SUCCEEDED' && outputText && !sourceOnly ? (
         <div className="flow-node-runtime flow-node-text-result">
           <small>输入</small><PromptText data={data} value={prompt} className="flow-node-text-clamp input" />
           <small>输出</small><PromptText data={data} value={outputText} template={outputText} className="flow-node-text-clamp output" />
