@@ -35,7 +35,7 @@ import sanitizeFilename from 'sanitize-filename';
 import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { selectNodeIds, selectVideoInputNodeIds } from './run-selection.js';
+import { selectGroupGraph, selectNodeIds, selectVideoInputNodeIds } from './run-selection.js';
 import { isManagedH3Node, preflightH3CanvasNode } from '../mv/h3-preflight.js';
 
 function outputAssetIds(output: unknown): string[] {
@@ -186,10 +186,15 @@ export class RunsService {
     if (!canvas) throw new DomainError('PROJECT_NOT_FOUND', '项目或画布不存在', HttpStatus.NOT_FOUND);
     const parsed = canvasGraphSchema.safeParse(canvas.graph);
     if (!parsed.success) throw new DomainError('INVALID_CANVAS', '画布数据不合法', HttpStatus.UNPROCESSABLE_ENTITY, parsed.error.flatten());
-    const validation = validateRunnableGraph(parsed.data);
+    let runnableGraph = parsed.data;
+    if (input.mode === 'GROUP') {
+      try { runnableGraph = selectGroupGraph(parsed.data, input.targetGroupId); }
+      catch (error) { throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法'); }
+    }
+    const validation = validateRunnableGraph(runnableGraph);
     if (!validation.valid) throw new DomainError('CANVAS_NOT_RUNNABLE', '画布当前无法运行', HttpStatus.UNPROCESSABLE_ENTITY, { errors: validation.errors });
     const sceneContext = normalizeSceneProductionContext(sceneProductionContextSchema.parse(canvas.productionContext ?? {}));
-    const executionGraph = canvasGraphSchema.parse(parsed.data);
+    const executionGraph = canvasGraphSchema.parse(runnableGraph);
     // Production variables are retired. Keep the stored graph for history, but
     // submit only the node's authored prompt and explicit connected references.
     for (const node of executionGraph.nodes) {
@@ -206,7 +211,7 @@ export class RunsService {
 
     let selectedIds: string[];
     try {
-      selectedIds = selectNodeIds(parsed.data, input.mode, input.targetNodeId);
+      selectedIds = selectNodeIds(runnableGraph, input.mode, input.targetNodeId, input.targetGroupId);
     } catch (error) {
       throw new DomainError('INVALID_RUN_TARGET', error instanceof Error ? error.message : '运行目标不合法');
     }
@@ -221,6 +226,7 @@ export class RunsService {
           canvasId: canvas.id,
           status: { in: ['QUEUED', 'RUNNING', 'PAUSED'] },
           targetNodeId: input.targetNodeId ?? null,
+          targetGroupId: input.targetGroupId ?? null,
           ...(input.targetNodeId ? { mode: { in: ['NODE', 'THROUGH'] } } : { mode: input.mode }),
         },
         select: { id: true },
@@ -229,7 +235,7 @@ export class RunsService {
       if (activeDuplicate) {
         throw new DomainError(
           'RUN_ALREADY_ACTIVE',
-          input.targetNodeId ? '该节点已有任务在运行或排队，请等待完成后再生成' : '画布已有整图任务在运行或排队',
+          input.targetNodeId ? '该节点已有任务在运行或排队，请等待完成后再生成' : input.mode === 'GROUP' ? '该分组已有任务在运行或排队' : '画布已有整图任务在运行或排队',
           HttpStatus.CONFLICT,
           { runId: activeDuplicate.id },
         );
@@ -242,7 +248,7 @@ export class RunsService {
       select: { id: true },
     });
     if (unresolvedSubmission) throw new DomainError('RUN_RETRY_REQUIRES_REVIEW', '所选节点有提交结果待确认，请在画布节点上放弃本次提交，或核实提交后再运行。', HttpStatus.CONFLICT, { runId: unresolvedSubmission.id });
-    const reusableIds = input.mode === 'ALL'
+    const reusableIds = input.mode === 'ALL' || input.mode === 'GROUP'
       ? selectedIds
       : input.targetNodeId && ['NODE', 'THROUGH'].includes(input.mode)
         ? selectNodeIds(parsed.data, 'THROUGH', input.targetNodeId).filter((nodeId) => nodeId !== input.targetNodeId)
@@ -469,6 +475,7 @@ export class RunsService {
           batchId: batchId ?? null,
           mode: input.mode,
           targetNodeId: input.targetNodeId ?? null,
+          targetGroupId: input.targetGroupId ?? null,
           progress: 0,
           ...(input.variables ? { variables: input.variables as Prisma.InputJsonValue } : {}),
           inputSnapshot: {
@@ -1152,13 +1159,14 @@ export class RunsService {
     return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
   }
 
-  private toDto(run: Pick<Run, 'id' | 'projectId' | 'canvasId' | 'mode' | 'targetNodeId' | 'status' | 'stopScheduling' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
+  private toDto(run: Pick<Run, 'id' | 'projectId' | 'canvasId' | 'mode' | 'targetNodeId' | 'targetGroupId' | 'status' | 'stopScheduling' | 'progress' | 'attempt' | 'errorCategory' | 'errorMessage' | 'createdAt' | 'updatedAt'>) {
     return {
       id: run.id,
       projectId: run.projectId,
       canvasId: run.canvasId,
       mode: run.mode,
       targetNodeId: run.targetNodeId,
+      targetGroupId: run.targetGroupId ?? null,
       status: run.status,
       progress: run.progress,
       stopScheduling: run.stopScheduling ?? false,

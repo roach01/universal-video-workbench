@@ -331,9 +331,9 @@ export default function CanvasPage() {
     }
   }, [notify, queryClient]);
 
-  const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL', targetNodeId?: string) => {
+  const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL' | 'GROUP', targetId?: string) => {
     if (!projectId || !canvasId) return;
-    const creationKey = `${canvasId}:${mode}:${targetNodeId ?? 'canvas'}`;
+    const creationKey = `${canvasId}:${mode}:${targetId ?? 'canvas'}`;
     if (creatingRunKeysRef.current.has(creationKey)) {
       notify('相同任务正在提交，请勿重复点击');
       return;
@@ -344,9 +344,9 @@ export default function CanvasPage() {
         notify('画布保存失败，未创建运行');
         return;
       }
-      await apiJson<RunDto>('runs', { method: 'post', json: { projectId, canvasId, mode, ...(targetNodeId ? { targetNodeId } : {}) } });
+      await apiJson<RunDto>('runs', { method: 'post', json: { projectId, canvasId, mode, ...(targetId ? mode === 'GROUP' ? { targetGroupId: targetId } : { targetNodeId: targetId } : {}) } });
       await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
-      notify(mode === 'ALL' ? '整张画布已进入运行队列' : '节点已进入运行队列');
+      notify(mode === 'ALL' ? '整张画布已进入运行队列' : mode === 'GROUP' ? '分组已进入运行队列' : '节点已进入运行队列');
     } catch (error) {
       notify(error instanceof Error ? error.message : '运行创建失败');
     } finally {
@@ -487,7 +487,8 @@ export default function CanvasPage() {
   const saveIcon = saveStatus === 'saving' ? <LoaderCircle className="spin" size={14} /> : saveStatus === 'error' ? <CircleAlert size={14} /> : <Check size={14} />;
   const currentScene = scenes.data?.find((scene) => scene.id === canvas.data.id) ?? canvas.data;
   const nodeNames = new Map(canvasGraphSchema.parse(canvas.data.graph).nodes.map((node) => [node.id, node.name]));
-  const runTargetLabel = (run: RunDto) => run.targetNodeId ? nodeNames.get(run.targetNodeId) ?? '已删除节点' : run.mode === 'ALL' ? '整张画布' : '批量运行';
+  const groupNames = new Map(canvas.data.graph.groups?.map((group) => [group.id, group.name]));
+  const runTargetLabel = (run: RunDto) => run.targetGroupId ? groupNames.get(run.targetGroupId) ?? '已删除分组' : run.targetNodeId ? nodeNames.get(run.targetNodeId) ?? '已删除节点' : run.mode === 'ALL' ? '整张画布' : '批量运行';
   const headlineLabel = runningCount > 0
     ? `运行中 ${runningCount}${queuedCount > 0 ? ` · 等待 ${queuedCount}` : ''}`
     : queuedCount > 0 ? `等待运行 ${queuedCount}` : headlineRun ? runLabels[headlineRun.status] ?? headlineRun.status : '暂无运行';
@@ -520,7 +521,7 @@ export default function CanvasPage() {
           <button type="button" className="button secondary canvas-artifact-download" aria-label="下载画布全部产物" title="将画布上的全部产物打包为 ZIP" disabled={downloadingArtifacts} onClick={() => void downloadCanvasArtifacts()}>
             {downloadingArtifacts ? <LoaderCircle className="spin" size={15} /> : <Download size={15} />}{downloadingArtifacts ? '打包中' : '下载产物'}
           </button>
-          <button className="button primary run-all" onClick={() => void createRun('ALL')}><Play size={15} fill="currentColor" />运行画布</button>
+          <button className="button primary run-all" title="按依赖顺序运行整张画布，复用已有结果" onClick={() => void createRun('ALL')}><Play size={15} fill="currentColor" />运行画布</button>
         </div>
       </header>
       <div className="canvas-workbench">

@@ -1039,7 +1039,7 @@ export const updateAssetInputSchema = z.object({
 }).refine((value) => value.name !== undefined || value.folderId !== undefined || value.imageAnalysis !== undefined, { message: '至少提供一个素材更新字段' });
 export type UpdateAssetInput = z.infer<typeof updateAssetInputSchema>;
 
-export const runModeSchema = z.enum(['NODE', 'THROUGH', 'ALL', 'BATCH']);
+export const runModeSchema = z.enum(['NODE', 'THROUGH', 'ALL', 'BATCH', 'GROUP']);
 export const runStatusSchema = z.enum(['QUEUED', 'RUNNING', 'PAUSED', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'NEEDS_REVIEW']);
 export const nodeRunStatusSchema = z.enum(['WAITING', 'SUBMITTING', 'RUNNING', 'SUCCEEDED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW', 'CANCELLED']);
 export const artifactKindSchema = canvasResultArtifactKindSchema;
@@ -1123,7 +1123,15 @@ export const createRunInputSchema = z.object({
   canvasId: idSchema.optional(),
   mode: runModeSchema.default('ALL'),
   targetNodeId: idSchema.optional(),
+  targetGroupId: idSchema.optional(),
   variables: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((value, context) => {
+  if (value.mode === 'GROUP') {
+    if (!value.targetGroupId) context.addIssue({ code: 'custom', path: ['targetGroupId'], message: '请选择要运行的分组' });
+    if (value.targetNodeId) context.addIssue({ code: 'custom', path: ['targetNodeId'], message: '运行分组时不能指定单个节点' });
+  } else if (value.targetGroupId) {
+    context.addIssue({ code: 'custom', path: ['targetGroupId'], message: '仅运行分组时可指定分组' });
+  }
 });
 export type CreateRunInput = z.infer<typeof createRunInputSchema>;
 
@@ -1144,6 +1152,7 @@ export const runSchema = z.object({
   canvasId: idSchema,
   mode: runModeSchema,
   targetNodeId: idSchema.nullable(),
+  targetGroupId: idSchema.nullable().optional(),
   status: runStatusSchema,
   progress: z.number().int(),
   attempt: z.number().int(),

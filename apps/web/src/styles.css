@@ -809,6 +809,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-group-title { display: grid; height: 40px; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 5px; padding: 0 9px 0 11px; border-bottom: 1px solid rgba(117, 133, 125, .24); color: var(--muted); }
 .flow-group-title > span { padding-left: 5px; color: var(--muted); font: var(--font-size-caption) 'Geist Mono Variable', monospace; }
 .flow-group-title .inline-edit-value { font-size: var(--font-size-label); }
+.flow-group.selected .flow-group-title { grid-template-columns: 18px minmax(0, 1fr) auto auto; }
+.flow-group-title .icon-button { width: 26px; height: 26px; }
 .canvas-topbar { position: absolute; z-index: 7; top: 13px; right: 13px; left: 13px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
 .tool-group { display: inline-flex; align-items: center; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: rgba(23, 27, 26, .92); box-shadow: 0 9px 28px rgba(0, 0, 0, .22); backdrop-filter: blur(12px); pointer-events: auto; }
 .tool-group button { display: inline-flex; min-height: 31px; align-items: center; gap: 6px; padding: 0 9px; border-radius: 6px; background: transparent; color: var(--muted-strong); font-size: var(--font-size-label); }
@@ -924,7 +926,6 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .group-inspector > header strong, .group-inspector > header small { display: block; }
 .group-inspector > header strong { font-size: var(--font-size-label); }
 .group-inspector > header small { margin-top: 2px; color: var(--muted); font-size: var(--font-size-caption); }
-.group-inspector .inspector-actions { grid-template-columns: 1fr; }
 .node-inspector.empty { align-content: center; justify-items: center; gap: 8px; padding: 30px; color: var(--muted); text-align: center; }
 .node-inspector.empty strong { color: var(--muted-strong); }
 .node-inspector.empty p { max-width: 250px; margin: 0; font-size: var(--font-size-label); line-height: 1.55; }

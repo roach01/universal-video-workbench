@@ -52,6 +52,46 @@ const copiedImageGraph = {
 };
 
 describe('RunsService detail', () => {
+  it('freezes only a group and its inputs, reuses completed results, and records the group target', async () => {
+    const now = new Date();
+    const graph = { nodes: [
+      { id: 'input', type: 'input.text', name: '输入', position: { x: 0, y: 0 }, config: { text: '当前正文' } },
+      { id: 'text', type: 'generate.text', name: '文案', position: { x: 0, y: 0 }, config: { ...textSelection, prompt: '写文案' } },
+      { id: 'output', type: 'output', name: '组内输出', groupId: 'shots', position: { x: 0, y: 0 }, config: {} },
+      { id: 'draft', type: 'generate.image', name: '组外草稿', position: { x: 0, y: 0 }, config: { prompt: '' } },
+    ], groups: [{ id: 'shots', name: '镜头组', position: { x: 0, y: 0 }, width: 600, height: 400 }],
+    edges: [{ id: 'a', source: 'input', target: 'text' }, { id: 'b', source: 'text', target: 'output' }], viewport: { x: 0, y: 0, zoom: 1 } };
+    const tx = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version' }) },
+      run: { create: vi.fn().mockResolvedValue({ id: 'run', projectId: 'project', canvasId: 'canvas', mode: 'GROUP', targetNodeId: null, targetGroupId: 'shots', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'nr', nodeId: 'text' }] }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas', revision: 1, graph, project: { id: 'project' } }) },
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([{ id: 'cached', nodeId: 'text', status: 'SUCCEEDED', input: null, output: { kind: 'text', text: '已有文案' }, finishedAt: now, artifacts: [] }]) },
+      $transaction: (work: (client: typeof tx) => unknown) => work(tx),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+    const result = await service.create('user', { projectId: 'project', mode: 'GROUP', targetGroupId: 'shots' });
+    expect(result).toMatchObject({ mode: 'GROUP', targetGroupId: 'shots', targetNodeId: null });
+    const created = tx.run.create.mock.calls[0]![0].data;
+    expect(created).toMatchObject({ mode: 'GROUP', targetGroupId: 'shots' });
+    expect(created.inputSnapshot.graph.nodes.map((node: { id: string }) => node.id)).toEqual(['input', 'text', 'output']);
+    expect(created.inputSnapshot.rawGraph.nodes).toHaveLength(4);
+    expect(created.nodeRuns.create).toEqual([
+      { nodeId: 'input', nodeType: 'input.text' },
+      expect.objectContaining({ nodeId: 'text', provider: 'cache', status: 'SUCCEEDED' }),
+      { nodeId: 'output', nodeType: 'output' },
+    ]);
+    prisma.run.findFirst.mockResolvedValueOnce({ id: 'run' });
+    await expect(service.create('user', { projectId: 'project', mode: 'GROUP', targetGroupId: 'shots' })).rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
+    expect(prisma.run.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: expect.objectContaining({ mode: 'GROUP', targetGroupId: 'shots' }) }));
+    expect(tx.run.create).toHaveBeenCalledTimes(1);
+    await expect(service.create('user', { projectId: 'project', mode: 'GROUP', targetGroupId: 'missing' })).rejects.toMatchObject({ code: 'INVALID_RUN_TARGET' });
+    prisma.canvas.findFirst.mockResolvedValueOnce({ id: 'canvas', revision: 1, graph: { ...graph, nodes: [] }, project: { id: 'project' } });
+    await expect(service.create('user', { projectId: 'project', mode: 'GROUP', targetGroupId: 'shots' })).rejects.toMatchObject({ code: 'EMPTY_RUN' });
+  });
+
   it('submits authored prompts without retired project, scene, group or node variables', async () => {
     const now = new Date();
     const graph = {

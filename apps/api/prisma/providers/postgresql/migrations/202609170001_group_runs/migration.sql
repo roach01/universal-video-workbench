@@ -1,0 +1,2 @@
+ALTER TYPE "RunMode" ADD VALUE 'GROUP';
+ALTER TABLE "Run" ADD COLUMN "targetGroupId" TEXT;

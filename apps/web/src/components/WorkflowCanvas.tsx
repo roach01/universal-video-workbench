@@ -75,7 +75,7 @@ interface WorkflowCanvasProps {
   onUpload: (files: File[], onProgress?: MediaUploadProgressHandler, folderId?: string) => Promise<MediaAsset[]>;
   onRenameAsset: (assetId: string, name: string) => Promise<void>;
   onClearAssetImageAnalysis?: (assetId: string) => Promise<void>;
-  onRun: (mode: 'NODE' | 'THROUGH', targetNodeId: string) => void;
+  onRun: (mode: 'NODE' | 'THROUGH' | 'GROUP' | 'ALL', targetId?: string) => void;
   onToast: (message: string) => void;
   runs?: RunDetailDto[];
   nodeRuntimes?: NodeRuntimeDto[];
@@ -432,6 +432,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     onRunRef.current(mode, nodeId);
   }, [onToast]);
   const runThroughNode = useCallback((id: string) => requestNodeRun('THROUGH', id), [requestNodeRun]);
+  const runGroup = useCallback((id: string) => { if (!readOnly) onRunRef.current('GROUP', id); }, [readOnly]);
   const renderNodes = useMemo<CanvasFlowNode[]>(() => {
     const result = decorateCanvasNodes(nodes, renderNodeCacheRef.current, {
       runtimeByNode,
@@ -446,11 +447,12 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       ...node,
       data: {
         ...node.data,
+        ...(isWorkflowGroup(node) ? { onRun: runGroup } : {}),
         interactionLocked: readOnly,
         runLocked: readOnly && node.data.nodeType !== 'generate.image' && node.data.nodeType !== 'generate.video',
       },
     }) as CanvasFlowNode);
-  }, [assetUrls, mentionNames, mentionSources, nodes, readOnly, renameEntity, runThroughNode, runtimeByNode]);
+  }, [assetUrls, mentionNames, mentionSources, nodes, readOnly, renameEntity, runGroup, runThroughNode, runtimeByNode]);
   const renderedContentNodes = useMemo(() => renderNodes.filter(isWorkflowNode), [renderNodes]);
   const selectedRuntimeNodes = useStableNodeList(renderedContentNodes.filter((node) => node.id === selectedId));
   const selectedRuntimeNode = selectedRuntimeNodes[0] ?? null;
@@ -695,7 +697,10 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     setNodes((items) => items.map((node) => isWorkflowNode(node) ? { ...node, data: { ...node.data, highlighted: node.id === id } } : node));
     window.setTimeout(() => setNodes((items) => items.map((node) => isWorkflowNode(node) ? { ...node, data: { ...node.data, highlighted: false } } : node)), 1400);
   }, [setNodes]);
-  const runSelected = useCallback((through = false) => { if (selectedNode) requestNodeRun(through ? 'THROUGH' : 'NODE', selectedNode.id); }, [requestNodeRun, selectedNode]);
+  const runSelected = useCallback((through = false) => {
+    if (selectedGroup) runGroup(selectedGroup.id);
+    else if (selectedNode) requestNodeRun(through ? 'THROUGH' : 'NODE', selectedNode.id);
+  }, [requestNodeRun, runGroup, selectedGroup, selectedNode]);
 
   const groupSelected = useCallback(() => {
     if (groupableSelected.length < 2) { onToast('请先选择至少两个未分组节点'); return; }
@@ -897,6 +902,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     onSelect: menuAction(() => addNodeFromPalette(item, context?.position, context?.sourceId)),
   }));
   const selectionMenuItems: CanvasMenuItem[] = [
+    { label: '运行画布', disabled: !contentNodes.some(node => !node.data.disabled), separator: true, onSelect: menuAction(() => onRunRef.current('ALL')) },
     { label: '粘贴节点', shortcut: 'Ctrl/⌘ V', disabled: !clipboardRef.current?.nodes.length, separator: true, onSelect: menuAction(() => pasteSelection(context?.position)) },
     { label: '全选节点', disabled: !nodes.length, onSelect: menuAction(() => {
       setNodes(items => items.map(item => ({ ...item, selected: true })));
@@ -924,6 +930,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const menuItems: CanvasMenuItem[] = context?.sourceId ? addMenuItems
     : contextEdge ? [{ label: '删除连线', shortcut: 'Delete', onSelect: menuAction(() => deleteEdges([contextEdge.id])) }]
       : contextNode && isWorkflowGroup(contextNode) ? [
+        { label: '运行组', shortcut: 'Ctrl/⌘ ↵', disabled: !contextNode.data.childCount, onSelect: menuAction(() => runGroup(contextNode.id)) },
         { label: '复制分组', onSelect: menuAction(() => copySelection([contextNode.id])) },
         { label: '解组', shortcut: '⇧ Ctrl/⌘ G', onSelect: menuAction(() => ungroup(contextNode.id)) },
       ] : contextNode ? nodeMenuItems : [...addMenuItems, ...selectionMenuItems];
@@ -1022,7 +1029,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         </div>}
         {sidePanel && <div className="canvas-agent-tab-content" role="tabpanel" id={panelId + '-agent'} aria-labelledby={panelId + '-agent-tab'} hidden={!sidePanelOpen}>{sidePanel(contentNodes)}</div>}
         <div className="canvas-side-content" role={sidePanel ? 'tabpanel' : undefined} id={panelId + '-nodes'} aria-labelledby={sidePanel ? panelId + '-nodes-tab' : undefined} hidden={sidePanelOpen}>{selectedGroup
-          ? <GroupInspector group={selectedGroup} readOnly={readOnly} onUngroup={() => ungroup(selectedGroup.id)} />
+          ? <GroupInspector group={selectedGroup} readOnly={readOnly} onRun={() => runGroup(selectedGroup.id)} onUngroup={() => ungroup(selectedGroup.id)} />
           : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
       </aside>
       {!readOnly && context && <CanvasMenu x={context.x} y={context.y} title={menuTitle} items={menuItems} onClose={closeContext} />}

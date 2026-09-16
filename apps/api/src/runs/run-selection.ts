@@ -1,7 +1,33 @@
-import type { CanvasGraph } from '@uvb/contracts';
+import type { CanvasGraph, CreateRunInput } from '@uvb/contracts';
 import { validateRunnableGraph } from '@uvb/contracts';
 
-export function selectNodeIds(graph: CanvasGraph, mode: 'NODE' | 'THROUGH' | 'ALL' | 'BATCH', targetNodeId?: string): string[] {
+// Freeze only the group's dependency closure, so unrelated drafts cannot block it
+// during either API validation or worker execution.
+export function selectGroupGraph(graph: CanvasGraph, targetGroupId?: string): CanvasGraph {
+  if (!targetGroupId || !graph.groups?.some((group) => group.id === targetGroupId)) throw new Error('目标分组不存在');
+  const enabled = new Set(graph.nodes.filter((node) => !node.disabled).map((node) => node.id));
+  const selected = new Set(graph.nodes.filter((node) => node.groupId === targetGroupId && enabled.has(node.id)).map((node) => node.id));
+  const pending = [...selected];
+  for (let index = 0; index < pending.length; index += 1) {
+    for (const edge of graph.edges.filter((edge) => edge.target === pending[index])) {
+      if (!enabled.has(edge.source) || selected.has(edge.source)) continue;
+      selected.add(edge.source);
+      pending.push(edge.source);
+    }
+  }
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((node) => selected.has(node.id)),
+    edges: graph.edges.filter((edge) => selected.has(edge.source) && selected.has(edge.target)),
+  };
+}
+
+export function selectNodeIds(graph: CanvasGraph, mode: CreateRunInput['mode'], targetNodeId?: string, targetGroupId?: string): string[] {
+  if (mode === 'GROUP') {
+    const validation = validateRunnableGraph(selectGroupGraph(graph, targetGroupId));
+    if (!validation.valid) throw new Error(validation.errors.join('; '));
+    return validation.order;
+  }
   const validation = validateRunnableGraph(graph);
   if (!validation.valid) throw new Error(validation.errors.join('; '));
   const enabled = new Set(graph.nodes.filter((node) => !node.disabled).map((node) => node.id));

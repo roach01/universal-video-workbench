@@ -75,6 +75,7 @@ export interface WorkflowGroupData extends Record<string, unknown> {
   interactionLocked?: boolean;
   productionContext?: ProductionVariables;
   onRename?: (groupId: string, name: string) => void;
+  onRun?: (groupId: string) => void;
 }
 
 export type WorkflowGroupNode = Node<WorkflowGroupData, 'group'>;

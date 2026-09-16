@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CanvasGraph } from '@uvb/contracts';
-import { selectNodeIds } from '../src/runs/run-selection.js';
+import { selectGroupGraph, selectNodeIds } from '../src/runs/run-selection.js';
 
 const graph: CanvasGraph = {
   nodes: [
@@ -18,6 +18,35 @@ const graph: CanvasGraph = {
 };
 
 describe('run node selection', () => {
+  const groupedGraph: CanvasGraph = {
+    ...graph,
+    groups: [{ id: 'shots', name: '镜头组', position: { x: 0, y: 0 }, width: 600, height: 400 }],
+    nodes: graph.nodes.map(node => node.id === 'c' ? { ...node, groupId: 'shots' } : node),
+  };
+
+  it('runs the group and its upstream dependencies without unrelated branches or disabled members', () => {
+    const input = { ...groupedGraph, nodes: [...groupedGraph.nodes,
+      { ...graph.nodes[3]!, id: 'disabled', groupId: 'shots', disabled: true },
+    ] };
+    expect(selectNodeIds(input, 'GROUP', undefined, 'shots')).toEqual(['a', 'b', 'c']);
+    expect(selectGroupGraph(input, 'shots').edges.map(edge => edge.id)).toEqual(['ab', 'bc']);
+  });
+
+  it('ignores unrelated invalid drafts but rejects invalid dependencies inside the run scope', () => {
+    const draft = { ...graph.nodes[1]!, id: 'draft', config: { prompt: '' } };
+    const input = { ...groupedGraph, nodes: [...groupedGraph.nodes, draft] } as CanvasGraph;
+    expect(selectNodeIds(input, 'GROUP', undefined, 'shots')).toEqual(['a', 'b', 'c']);
+    expect(() => selectNodeIds({ ...input, edges: [...input.edges, { id: 'draft-c', source: 'draft', target: 'c' }] }, 'GROUP', undefined, 'shots')).toThrow('生文节点尚未选择');
+    expect(() => selectNodeIds({ ...groupedGraph, edges: [...groupedGraph.edges, { id: 'ca', source: 'c', target: 'a' }] }, 'GROUP', undefined, 'shots')).toThrow('循环依赖');
+  });
+
+  it('rejects a missing group and selects nothing for an empty or fully disabled group', () => {
+    expect(() => selectNodeIds(groupedGraph, 'GROUP')).toThrow('目标分组不存在');
+    expect(() => selectNodeIds(groupedGraph, 'GROUP', undefined, 'missing')).toThrow('目标分组不存在');
+    expect(selectNodeIds({ ...groupedGraph, nodes: groupedGraph.nodes.filter(node => node.id !== 'c') }, 'GROUP', undefined, 'shots')).toEqual([]);
+    expect(selectNodeIds({ ...groupedGraph, nodes: groupedGraph.nodes.map(node => ({ ...node, disabled: true })) }, 'GROUP', undefined, 'shots')).toEqual([]);
+  });
+
   it('selects only the target for NODE and all ancestors for THROUGH', () => {
     expect(selectNodeIds(graph, 'NODE', 'c')).toEqual(['c']);
     expect(selectNodeIds(graph, 'THROUGH', 'c')).toEqual(['a', 'b', 'c']);

@@ -30,7 +30,7 @@ vi.mock('../store/session', () => ({
 
 
 vi.mock('../components/WorkflowCanvas', () => ({
-  default: (props: { initialGraph: CanvasGraph; runs?: Array<{ id: string }>; nodeRuntimes?: Array<{ id: string }>; onGraphChange: (graph: CanvasGraph) => void; graphSnapshotRef?: { current: (() => CanvasGraph) | null } }) => {
+  default: (props: { initialGraph: CanvasGraph; runs?: Array<{ id: string }>; nodeRuntimes?: Array<{ id: string }>; onRun: (mode: 'GROUP', id: string) => void; onGraphChange: (graph: CanvasGraph) => void; graphSnapshotRef?: { current: (() => CanvasGraph) | null } }) => {
     const [selected, setSelected] = useState(false);
     const runtimeRuns = props.runs ?? [];
     return <>
@@ -39,6 +39,7 @@ vi.mock('../components/WorkflowCanvas', () => ({
       <button type="button" onClick={() => props.onGraphChange({ ...graph, nodes: graph.nodes.map((node) => ({ ...node, config: { text: 'changed again' } })) })}>继续编辑画布</button>
       <button type="button" onClick={() => { if (props.graphSnapshotRef) props.graphSnapshotRef.current = () => ({ ...graph, nodes: graph.nodes.map(node => ({ ...node, config: { text: 'changed' } })) }); }}>只更新编辑器草稿</button>
       <button type="button" onClick={() => props.onGraphChange(props.initialGraph)}>上报当前画布</button>
+      <button type="button" onClick={() => props.onRun('GROUP', 'shots')}>运行测试组</button>
       <output aria-label="画布运行">{runtimeRuns.map((run) => run.id).join(',')}</output>
       <output aria-label="画布节点运行">{(props.nodeRuntimes ?? []).map((runtime) => runtime.id).join(',')}</output>
     </>;
@@ -342,7 +343,12 @@ describe('CanvasPage state continuity', () => {
   });
 
 
-  it.each([false, true])('saves the current editor snapshot before running and blocks a failed save (%s)', async failSave => {
+  it.each([
+    { mode: 'ALL', button: '运行画布', failSave: false },
+    { mode: 'ALL', button: '运行画布', failSave: true },
+    { mode: 'GROUP', button: '运行测试组', failSave: false },
+    { mode: 'GROUP', button: '运行测试组', failSave: true },
+  ])('saves the editor snapshot before $mode and blocks a failed save ($failSave)', async ({ mode, button, failSave }) => {
     const base = apiJsonMock.getMockImplementation()!;
     const saved = structuredClone(await base('projects/project-1/canvases/canvas-1'));
     const submitted: CanvasGraph[] = [];
@@ -363,13 +369,14 @@ describe('CanvasPage state continuity', () => {
       <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
     </MemoryRouter></QueryClientProvider>);
     fireEvent.click(await screen.findByRole('button', { name: '只更新编辑器草稿' }));
-    fireEvent.click(screen.getByRole('button', { name: '运行画布' }));
+    fireEvent.click(screen.getByRole('button', { name: button }));
     if (failSave) {
       await screen.findByText('画布保存失败，未创建运行');
       expect(submitted).toEqual([]);
     } else {
       await waitFor(() => expect(submitted).toHaveLength(1));
       expect(submitted[0]!.nodes[0]).toMatchObject({ config: { text: 'changed' } });
+      expect(apiJsonMock).toHaveBeenCalledWith('runs', { method: 'post', json: { projectId: 'project-1', canvasId: 'canvas-1', mode, ...(mode === 'GROUP' ? { targetGroupId: 'shots' } : {}) } });
     }
     expect(saveAttempted).toBe(true);
   });

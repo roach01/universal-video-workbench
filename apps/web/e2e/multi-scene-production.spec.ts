@@ -22,7 +22,7 @@ test('creates scenes, groups nodes and runs nodes without production variables',
       productionContext: emptySceneContext, deletedAt: null, graph: emptyGraph(), updatedAt: now,
     },
   ]]);
-  const runRequests: Array<{ projectId: string; canvasId: string; mode: string; targetNodeId?: string }> = [];
+  const runRequests: Array<{ projectId: string; canvasId: string; mode: string; targetNodeId?: string; targetGroupId?: string }> = [];
   const runs: Array<Record<string, unknown>> = [];
   const runDetails = new Map<string, Record<string, unknown>>();
   let ungroupedNodeId = '';
@@ -100,11 +100,11 @@ test('creates scenes, groups nodes and runs nodes without production variables',
     }
     if (path === 'runs' && method === 'GET') return route.fulfill({ json: runs });
     if (path === 'runs' && method === 'POST') {
-      const body = request.postDataJSON() as { projectId: string; canvasId: string; mode: string; targetNodeId?: string };
+      const body = request.postDataJSON() as (typeof runRequests)[number];
       runRequests.push(body);
       const run = {
         id: `run-${runRequests.length}`, projectId: body.projectId, canvasId: body.canvasId, mode: body.mode,
-        targetNodeId: body.targetNodeId ?? null, status: 'SUCCEEDED', progress: 100, attempt: 1,
+        targetNodeId: body.targetNodeId ?? null, targetGroupId: body.targetGroupId ?? null, status: 'SUCCEEDED', progress: 100, attempt: 1,
         errorCategory: null, errorMessage: null, diagnostic: null, createdAt: now, updatedAt: now,
       };
       runs.unshift(run);
@@ -207,4 +207,38 @@ test('creates scenes, groups nodes and runs nodes without production variables',
 
   await expect(page.getByRole('button', { name: 'Agent', exact: true })).toHaveCount(0);
   await expect(inspector.getByRole('textbox', { name: '节点名称', exact: true })).toBeEditable();
+
+  const submitted = async (message: string) => {
+    const toast = page.getByRole('status').filter({ hasText: message });
+    await expect(toast).toBeVisible();
+    await expect(toast).toBeHidden();
+  };
+  await groupCard.hover({ position: { x: 18, y: 18 } });
+  await expect(groupCard.getByRole('button', { name: '运行组“共享镜头”' })).toHaveCount(0);
+  await groupCard.click({ position: { x: 18, y: 18 } });
+  await groupCard.getByRole('button', { name: '运行组“共享镜头”' }).click();
+  await expect.poll(() => runRequests.at(-1)).toEqual({ projectId: 'project-1', canvasId: 'canvas-2', mode: 'GROUP', targetGroupId: groupId });
+  await submitted('分组已进入运行队列');
+  await groupInspector.getByRole('button', { name: '运行组', exact: true }).click();
+  await expect.poll(() => runRequests.filter(run => run.mode === 'GROUP').length).toBe(2);
+  await submitted('分组已进入运行队列');
+  await groupCard.click({ button: 'right', position: { x: 18, y: 18 } });
+  await page.getByRole('menuitem', { name: '运行组' }).click();
+  await expect.poll(() => runRequests.filter(run => run.mode === 'GROUP').length).toBe(3);
+  await submitted('分组已进入运行队列');
+  await groupCard.click({ position: { x: 18, y: 18 } });
+  await page.keyboard.press('Control+Enter');
+  await expect.poll(() => runRequests.filter(run => run.mode === 'GROUP').length).toBe(4);
+  await submitted('分组已进入运行队列');
+  await page.getByRole('button', { name: '运行画布', exact: true }).click();
+  await expect.poll(() => runRequests.at(-1)).toEqual({ projectId: 'project-1', canvasId: 'canvas-2', mode: 'ALL' });
+  await submitted('整张画布已进入运行队列');
+  await canvas.click({ button: 'right', position: { x: 20, y: 100 } });
+  await page.getByRole('menuitem', { name: '运行画布' }).click();
+  await expect.poll(() => runRequests.filter(run => run.mode === 'ALL').length).toBe(2);
+  await page.locator('.latest-run').click();
+  await expect(page.getByRole('button', { name: '共享镜头 · 运行完成' }).first()).toBeVisible();
+  await page.locator('.latest-run').click();
+  await groupCard.click({ position: { x: 18, y: 18 } });
+  await page.screenshot({ path: 'test-results/group-run-controls.png' });
 });
