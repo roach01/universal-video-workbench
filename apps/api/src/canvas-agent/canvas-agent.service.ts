@@ -1,4 +1,4 @@
-import { HttpStatus, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { HttpStatus, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Prisma, type CanvasAgentSession } from '@prisma/client';
 import {
   canvasAgentBrainSchema, type CanvasAgentBrain, type CanvasAgentSessionDto, type CanvasAgentEventDto, type CanvasAgentSettings,
@@ -24,6 +24,7 @@ import { CanvasService } from '../projects/canvas.service.js';
 import { TextProviderService } from '../providers/text-provider.service.js';
 import { canvasAgentToolDefinitions, CanvasAgentToolsService } from './canvas-agent-tools.service.js';
 import { canvasAgentDelegationInstructions, canvasAgentInstructions } from './canvas-agent-instructions.js';
+import { generateCanvasAgentTitle } from './canvas-agent-title.js';
 
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -48,6 +49,8 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
   private readonly clients = new WeakMap<CodexAppServerClient, { queue: Promise<void> }>();
   private readonly threads = new Map<string, { sessionId: string; epoch: number }>();
   private readonly starting = new Set<string>();
+  private readonly naming = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private readonly logger = new Logger(CanvasAgentService.name);
 
   constructor(
     private readonly prisma: PrismaService, private readonly canvas: CanvasService,
@@ -61,11 +64,13 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
     await this.prisma.canvasAgentThread.updateMany({ where: { status: 'RUNNING' }, data: { status: 'INTERRUPTED', turnId: null } });
   }
 
-  onModuleDestroy() {
+  async onModuleDestroy() {
+    for (const { controller } of this.naming.values()) controller.abort();
     for (const waiter of this.questions.values()) waiter.reject(new Error('Agent 服务正在重启'));
     this.questions.clear();
     for (const live of this.live.values()) live.release();
     this.live.clear();
+    await Promise.all([...this.naming.values()].map(item => item.done));
   }
 
   async create(userId: string, input: { projectId: string; canvasId: string; brain: CanvasAgentBrain }) {
@@ -96,11 +101,11 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
   async get(userId: string, sessionId: string): Promise<CanvasAgentSessionDto> {
     const session = await this.prisma.canvasAgentSession.findFirst({
       where: { id: sessionId, userId, canvas: { deletedAt: null, project: { userId, deletedAt: null } } },
-      include: { canvas: { select: { projectId: true } }, threads: true, questions: { where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' } } },
+      include: { canvas: { select: { projectId: true } }, threads: true, questions: { where: { status: 'PENDING' }, orderBy: { createdAt: 'asc' } }, events: { where: { type: 'user.message' }, orderBy: { id: 'asc' }, take: 1, select: { data: true } } },
     });
     if (!session) throw new DomainError('CANVAS_AGENT_NOT_FOUND', 'Agent 会话不存在', HttpStatus.NOT_FOUND);
     return {
-      id: session.id, canvasId: session.canvasId, projectId: session.canvas.projectId, status: session.status,
+      id: session.id, title: session.title ?? this.firstQuestionTitle(session.events[0]?.data), canvasId: session.canvasId, projectId: session.canvas.projectId, status: session.status,
       brain: canvasAgentBrainSchema.parse(session.brain), createdAt: session.createdAt.toISOString(), updatedAt: session.updatedAt.toISOString(),
       threads: session.threads.map(thread => ({ id: thread.id, parentThreadId: thread.parentThreadId, name: thread.name, status: thread.status })),
       questions: session.questions.map(question => ({ id: question.id, threadId: question.threadId, status: question.status, questions: (question.payload as unknown as ToolRequestUserInputParams).questions })),
@@ -240,6 +245,7 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
       await this.registerThread(live, threadId, null, '主智能体');
       const state = await this.prisma.canvasAgentSession.findUniqueOrThrow({ where: { id: sessionId } });
       if (state.epoch !== live.epoch || state.status !== 'RUNNING') { this.release(sessionId); return; }
+      if (!session.title) this.nameSession(live);
       const selectionText = selectedNodeIds.length ? '\n当前选中节点 ID：' + selectedNodeIds.join(', ') : '\n当前未选中节点。';
       const started = await client.request<TurnStartResponse>('turn/start', { threadId, model: brain.modelId, effort: brain.reasoningEffort, input: [{ type: 'text', text: text + selectionText, text_elements: [] }], environments: [], runtimeWorkspaceRoots: [] }, 60_000);
       const active = await this.prisma.canvasAgentSession.findUniqueOrThrow({ where: { id: sessionId } });
@@ -255,6 +261,33 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
       this.release(sessionId);
       throw error;
     } finally { this.starting.delete(sessionId); }
+  }
+
+  private firstQuestionTitle(data: unknown): string {
+    return [...this.firstQuestionText(data).replace(/\s+/g, ' ').trim()].slice(0, 40).join('') || '新对话';
+  }
+
+  private firstQuestionText(data: unknown): string {
+    const question = object(data);
+    const references = (question.references ?? []) as Array<{ nodeId: string; name: string }>;
+    return String(question.text ?? '').replace(/\{\{node:([^{}]+)\}\}/g, (_, id: string) => '@' + (references.find(ref => ref.nodeId === id)?.name ?? '画布节点'));
+  }
+
+  private nameSession(live: LiveSession) {
+    if (this.naming.has(live.sessionId)) return;
+    const controller = new AbortController();
+    const done = (async () => {
+      const first = await this.prisma.canvasAgentEvent.findFirst({ where: { sessionId: live.sessionId, type: 'user.message' }, orderBy: { id: 'asc' } });
+      if (!first) return;
+      const title = await this.runtime.withClient(live.userId, client => generateCanvasAgentTitle(client, live.brain, this.firstQuestionText(first.data), controller.signal), live.profile);
+      if (controller.signal.aborted) return;
+      await this.prisma.$transaction(async transaction => {
+        const updated = await transaction.canvasAgentSession.updateMany({ where: { id: live.sessionId, title: null }, data: { title } });
+        if (updated.count) await transaction.canvasAgentEvent.create({ data: { sessionId: live.sessionId, type: 'session.named', data: { title } } });
+      });
+    })().catch(error => { if (!controller.signal.aborted) this.logger.warn('会话命名失败，暂用首条消息：' + textError(error)); })
+      .finally(() => this.naming.delete(live.sessionId));
+    this.naming.set(live.sessionId, { controller, done });
   }
 
   private async resolveProfile(userId: string, brain: CanvasAgentBrain, requireLogin = true): Promise<{ profile: CodexRuntimeProfile; supportsVision: boolean }> {

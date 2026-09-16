@@ -1,5 +1,5 @@
 import type { CanvasAgentEventDto, CanvasAgentSessionDto } from '@uvb/contracts';
-import { Check, ChevronRight, CircleAlert, LoaderCircle, Wrench } from 'lucide-react';
+import { Bot, Check, ChevronRight, CircleAlert, LoaderCircle } from 'lucide-react';
 import type { WorkflowNode } from '../types';
 import AgentMarkdown from './AgentMarkdown';
 
@@ -27,8 +27,9 @@ export function agentTimelineEntries(events: CanvasAgentEventDto[]): Entry[] {
       if (!entry) { entry = { key, type, role: '', text: '', data: {}, time: event.createdAt }; byKey.set(key, entry); entries.push(entry); }
       Object.assign(entry.data, Object.fromEntries(Object.entries(data).filter(([, value]) => value !== null && value !== undefined)));
       if (event.type === 'tool.completed') entry.complete = true;
-    } else if (['user.message', 'error', 'answer', 'plan', 'thread.task'].includes(event.type)) {
+    } else if (['user.message', 'error', 'answer', 'plan', 'thread.task', 'thread.status'].includes(event.type)) {
       let text = String(data.text ?? data.message ?? '');
+      if (event.type === 'thread.status') text = agentStatusLabels[String(data.status)] ?? String(data.status);
       if (event.type === 'answer') text = Object.values(data.answers as Record<string, { answers: string[] }>).flatMap(answer => answer.answers).join('；');
       const references = (data.references ?? []) as Array<{ nodeId: string; name: string }>;
       text = text.replace(/\{\{node:([^{}]+)\}\}/g, (_, id: string) => '@' + (references.find(ref => ref.nodeId === id)?.name ?? id));
@@ -55,9 +56,9 @@ export function agentThreadActivity(thread: Thread, events: CanvasAgentEventDto[
 export function agentActivityGroups(entries: Entry[]): Array<Entry | ActivityGroup> {
   const output: Array<Entry | ActivityGroup> = [];
   for (const entry of entries) {
-    if (entry.type === 'message') { output.push(entry); continue; }
+    if (entry.type !== 'tool') { output.push(entry); continue; }
     const stage = entry.data.stage as { id: string; name: string } | undefined;
-    const fallback = entry.type === 'collaboration' ? '协作分工' : entry.data.tool === 'canvas_apply' ? '写入画布' : String(entry.data.tool).startsWith('music_') ? '查询歌曲' : '读取画布与素材';
+    const fallback = entry.data.tool === 'canvas_apply' ? '写入画布' : String(entry.data.tool).startsWith('music_') ? '查询歌曲' : '读取画布与素材';
     const stageId = stage?.id ?? fallback;
     const previous = output.at(-1);
     if (previous?.type === 'activity' && previous.stageId === stageId) previous.entries.push(entry);
@@ -92,17 +93,30 @@ export default function CanvasAgentTimeline({ events, threads, threadId, nodes, 
   const root = threads.find(thread => !thread.parentThreadId);
   const target = threadId ?? root?.id;
   const visible = events.filter(event => event.threadId === target || (!threadId && !event.threadId));
+  // Older sessions can have a child snapshot without its parent's spawn event.
+  // Place that child at its first recorded activity, rather than in a separate roster.
+  for (const child of threads.filter(item => item.parentThreadId === target)) {
+    if (visible.some(event => event.type === 'collaboration' && (event.data.receiverThreadIds as string[] | undefined)?.includes(child.id))) continue;
+    const first = events.find(event => event.threadId === child.id);
+    if (first) visible.push({ ...first, threadId: target ?? null, type: 'collaboration', data: { itemId: 'child:' + child.id, kind: 'spawned', receiverThreadIds: [child.id] } });
+  }
+  visible.sort((a, b) => a.id - b.id);
   const entries = agentActivityGroups(agentTimelineEntries(visible));
   const thread = threads.find(thread => thread.id === target);
-  const renderCall = (entry: Entry) => entry.type === 'tool'
-    ? <ToolEntry key={entry.key} entry={entry} thread={thread} nodes={nodes} />
-    : <details key={entry.key} className="canvas-agent-tool collaboration"><summary>{entry.data.status === 'inProgress' ? <LoaderCircle className="spin" size={13} /> : <Wrench size={13} />}<span>{collaborationLabels[String(entry.data.tool ?? entry.data.kind)] ?? '协作调度'}</span><small>{entry.data.status === 'inProgress' ? '进行中' : entry.data.status === 'failed' ? '失败' : entry.data.status === 'interrupted' ? '已中断' : ''}</small><ChevronRight className="disclosure" size={13} /></summary><div className="canvas-agent-tool-detail">
-      {typeof entry.data.prompt === 'string' && <AgentMarkdown>{entry.data.prompt}</AgentMarkdown>}
-      {(entry.data.receiverThreadIds as string[] | undefined)?.map(id => <button type="button" className="canvas-agent-thread-link" key={id} onClick={() => onOpenThread(id)}>{threads.find(thread => thread.id === id)?.name ?? '协作智能体'}<ChevronRight size={13} /></button>)}
-    </div></details>;
   return <>
     {!entries.length && <p className="canvas-agent-empty">{threadId ? '正在等待该智能体的执行记录。' : '告诉我你想如何修改画布。输入 @ 可以选择节点；需求较宽泛时，我会先问清楚。'}</p>}
     {entries.map(entry => {
+      if (entry.type === 'collaboration') return <section key={entry.key} className="canvas-agent-collaboration">
+        <div className="canvas-agent-collaboration-label"><Bot size={14} /><span>{collaborationLabels[String(entry.data.tool ?? entry.data.kind)] ?? '协作调度'}</span>{entry.data.status === 'inProgress' ? <LoaderCircle className="spin" size={13} /> : entry.data.status === 'failed' ? <small>失败</small> : entry.data.status === 'interrupted' ? <small>已中断</small> : null}</div>
+        {(entry.data.receiverThreadIds as string[] | undefined)?.map(id => {
+          const child = threads.find(item => item.id === id);
+          return <button type="button" className="canvas-agent-collaborator" key={id} onClick={() => onOpenThread(id)}>
+            <span><strong title={child?.name ?? '协作智能体'}>{child?.name || '协作智能体'}</strong><small>{child ? agentThreadActivity(child, events) : '查看执行过程'}</small></span><small>{agentStatusLabels[child?.status ?? ''] ?? ''}</small><ChevronRight size={14} />
+          </button>;
+        })}
+        {typeof entry.data.prompt === 'string' && <details className="canvas-agent-assignment"><summary>本次指令</summary><AgentMarkdown>{entry.data.prompt}</AgentMarkdown></details>}
+      </section>;
+      if (entry.type === 'message' && entry.role === 'thread.status') return threadId ? <div key={entry.key} className="canvas-agent-state"><span>{entry.text}</span><time>{new Date(entry.time).toLocaleTimeString()}</time></div> : null;
       if (entry.type !== 'activity') return <article key={entry.key} className={'canvas-agent-message ' + entry.role}><small title={entry.role === 'agent' ? thread?.name ?? '智能体' : undefined}>{entry.role === 'user' ? '你' : entry.role === 'thread.task' ? '分配的任务' : entry.role === 'plan' ? '工作计划' : entry.role === 'agent' ? thread?.name ?? '智能体' : '运行提示'}</small><AgentMarkdown>{entry.text}</AgentMarkdown></article>;
       const failed = entry.entries.filter(item => item.type === 'tool' ? item.complete && item.data.success === false : item.data.status === 'failed').length;
       const unfinished = entry.entries.some(item => item.type === 'tool' ? !item.complete : item.data.status === 'inProgress');
@@ -110,7 +124,7 @@ export default function CanvasAgentTimeline({ events, threads, threadId, nodes, 
       const interrupted = (unfinished && !running) || entry.entries.some(item => item.data.status === 'interrupted');
       return <details key={entry.key} className={'canvas-agent-activity' + (failed ? ' has-failure' : '')}>
         <summary><ChevronRight className="disclosure" size={14} /><span title={entry.name}>{entry.name}</span><small>{entry.entries.length} 项{failed ? ' · ' + failed + ' 项失败' : interrupted ? ' · 已中断' : ''}</small>{running ? <LoaderCircle className="spin" size={13} /> : failed || interrupted ? <CircleAlert size={13} /> : <Check size={13} />}</summary>
-        <div className="canvas-agent-activity-items">{entry.entries.map(renderCall)}</div>
+        <div className="canvas-agent-activity-items">{entry.entries.map(item => <ToolEntry key={item.key} entry={item} thread={thread} nodes={nodes} />)}</div>
       </details>;
     })}
   </>;

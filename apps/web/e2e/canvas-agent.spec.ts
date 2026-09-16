@@ -9,9 +9,10 @@ async function mockApp(page: Page, options: { disconnected?: boolean; modelFailu
   const messages: Array<{ text: string; selectedNodeIds: string[] }> = [];
   const canvas = { id: 'canvas', projectId: 'project', name: '画布', revision: 0, sortOrder: 0, deletedAt: null, updatedAt: now, productionContext: {},
     graph: canvasGraphSchema.parse({ nodes: [{ id: 'source', name: '风格参考', type: 'input.text', position: { x: 80, y: 100 }, config: { text: '低饱和，柔和光线' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }) };
-  const session = { id: 'session', projectId: 'project', canvasId: 'canvas', brain, status: 'IDLE', createdAt: now, updatedAt: now, questions: [], threads: [
+  const session = { id: 'session', title: '参考人物的故事与分镜', projectId: 'project', canvasId: 'canvas', brain, status: 'IDLE', createdAt: now, updatedAt: now, questions: [], threads: [
     { id: 'root', parentThreadId: null, name: '主智能体', status: 'DONE' },
     ...(options.events ? [{ id: 'child', parentThreadId: 'root', name: options.childName ?? '方案设计', status: 'DONE' }] : []),
+    ...(options.events?.some(event => event.threadId === 'grandchild') ? [{ id: 'grandchild', parentThreadId: 'child', name: '素材调研', status: 'DONE' }] : []),
   ] };
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript(hasSession => {
@@ -40,9 +41,10 @@ async function mockApp(page: Page, options: { disconnected?: boolean; modelFailu
       if (modelFailure) return route.fulfill({ status: 502, json: { error: { code: 'MODELS_FAILED', message: '模型服务暂时不可用' } } });
       return route.fulfill({ json: ['test-model', 'other-model'].map((id, index) => ({ id, displayName: index ? '另一个模型' : '验收模型', isDefault: !index, defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ effort: 'high', description: '' }, { effort: 'low', description: '' }] })) });
     }
-    if (path === 'canvas-agent/sessions') return route.fulfill({ json: request.method() === 'POST' ? session : options.events ? [session] : [] });
+    if (path === 'canvas-agent/sessions') return route.fulfill({ json: request.method() === 'POST' ? session : options.events ? [session, { ...session, id: 'history', title: '城市夜景风格探索', status: 'STOPPED', threads: [] }] : [] });
     if (path === 'canvas-agent/sessions/session/messages') { messages.push(request.postDataJSON()); return route.fulfill({ json: session }); }
     if (path === 'canvas-agent/sessions/session/events') return route.fulfill({ contentType: 'text/event-stream', body: [{ type: 'snapshot', session }, ...(options.events ?? []).map(event => ({ type: 'event', event }))].map(payload => 'data: ' + JSON.stringify(payload) + '\n\n').join('') });
+    if (path === 'canvas-agent/sessions/history/events') return route.fulfill({ contentType: 'text/event-stream', body: 'data: ' + JSON.stringify({ type: 'snapshot', session: { ...session, id: 'history', title: '城市夜景风格探索', status: 'STOPPED', threads: [] } }) + '\n\ndata: ' + JSON.stringify({ type: 'event', event: { id: 101, type: 'user.message', threadId: null, data: { text: '探索城市的夜景风格' }, createdAt: now } }) + '\n\n' });
     return route.fulfill({ json: [] });
   });
   return { messages, settings: () => settings, modelCalls: () => modelCalls, restoreCatalog: () => { modelFailure = false; } };
@@ -64,6 +66,60 @@ test('shows Codex models before login and saves defaults from the shared setting
   await expect(dialog).toHaveCount(0);
   expect(app.settings().brain.modelId).toBe('other-model');
   expect(app.modelCalls()).toBeGreaterThan(0);
+});
+
+test('keeps history beside the conversation heading, shows model titles and restores the selected session', async ({ page }) => {
+  await mockApp(page, { events: [{ id: 1, type: 'user.message', threadId: 'root', data: { text: '根据人物创作故事分镜' }, createdAt: '2026-09-15T12:00:00Z' }] });
+  await page.goto('/projects/project/canvases/canvas');
+  await page.getByRole('tab', { name: '智能体', exact: true }).click();
+  const pane = page.getByRole('tabpanel', { name: '智能体', exact: true });
+  await expect(pane.locator('.canvas-agent-configuration')).toHaveText('Codex · test-model · high');
+  await expect(pane.getByRole('link', { name: /设置/ })).toHaveCount(0);
+  await expect(pane.locator('.canvas-agent-team')).toHaveCount(0);
+  const history = pane.locator('.canvas-agent-header').getByRole('button', { name: '历史', exact: true });
+  await history.click();
+  const dialog = page.getByRole('dialog', { name: '历史对话', exact: true });
+  await expect(dialog.getByRole('button', { name: /参考人物的故事与分镜/ })).toHaveAttribute('aria-current', 'true');
+  await page.screenshot({ path: '../../artifacts/agent-session-history.png' });
+  await dialog.getByRole('button', { name: /城市夜景风格探索/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(history).toBeFocused();
+  await expect(pane).toContainText('探索城市的夜景风格');
+  await expect(pane).not.toContainText('根据人物创作故事分镜');
+  expect(await page.evaluate(() => localStorage.getItem('canvas-agent:canvas'))).toBe('history');
+  await pane.getByRole('button', { name: '新会话', exact: true }).click();
+  await expect(pane).not.toContainText('探索城市的夜景风格');
+  expect(await page.evaluate(() => localStorage.getItem('canvas-agent:canvas'))).toBeNull();
+});
+
+test('navigates nested autonomous agents inside a single modal starting with the initial prompt', async ({ page }) => {
+  const event = (id: number, type: string, threadId: string, data: Record<string, unknown>): CanvasAgentEventDto => ({ id, type, threadId, data, createdAt: '2026-09-15T12:00:00Z' });
+  await mockApp(page, { events: [
+    event(1, 'collaboration', 'root', { itemId: 'spawn', tool: 'spawnAgent', receiverThreadIds: ['child'], prompt: '设计故事' }),
+    event(2, 'thread.status', 'child', { status: 'RUNNING' }),
+    event(3, 'tool.started', 'child', { callId: 'read', tool: 'canvas_inspect' }),
+    event(4, 'thread.task', 'child', { itemId: 'task', text: '设计故事的初始提示词' }),
+    event(5, 'collaboration', 'child', { itemId: 'nested', tool: 'spawnAgent', receiverThreadIds: ['grandchild'], prompt: '查找合适素材' }),
+    event(6, 'thread.task', 'grandchild', { itemId: 'nested-task', text: '查找合适素材的初始提示词' }),
+    event(7, 'message', 'grandchild', { itemId: 'reply', text: '已找到三个素材' }),
+    event(8, 'thread.status', 'grandchild', { status: 'DONE' }),
+  ] });
+  await page.goto('/projects/project/canvases/canvas');
+  await page.getByRole('tab', { name: '智能体', exact: true }).click();
+  await page.locator('.canvas-agent-collaborator').filter({ hasText: '方案设计' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.canvas-agent-thread-transcript > :first-child')).toContainText('设计故事的初始提示词');
+  await dialog.getByRole('button', { name: /素材调研/ }).click();
+  await expect(dialog).toHaveCount(1);
+  await expect(dialog).toHaveAccessibleName('素材调研');
+  await expect(dialog).toContainText('查找合适素材的初始提示词');
+  await expect(dialog).toContainText('已找到三个素材');
+  await expect(dialog.locator('.canvas-agent-state')).toContainText('完成');
+  await dialog.getByRole('button', { name: '返回上级智能体' }).click();
+  await expect(dialog).toHaveAccessibleName('方案设计');
+  await expect(dialog).toContainText('设计故事的初始提示词');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
 });
 
 test('shows a failed model request and recovers on explicit retry', async ({ page }) => {
@@ -129,10 +185,13 @@ test('renders Markdown and compact AI-named phases without overflowing the sideb
   await phase.locator(':scope > summary').click();
   const noOverflow = () => pane.locator('.canvas-agent-panel, .canvas-agent-conversation, .canvas-agent-team').evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth + 1));
   expect(await noOverflow()).toBe(true);
-  await pane.locator('.canvas-agent-team button').click();
-  await expect(pane.getByRole('heading', { name: '前半段分镜' })).toBeVisible();
-  expect(await noOverflow()).toBe(true);
-  await conversation.evaluate(element => { element.scrollTop = 0; });
+  await pane.locator('.canvas-agent-collaborator').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: '前半段分镜' })).toBeVisible();
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  expect((await dialog.boundingBox())!.width).toBeGreaterThan(700);
+  await expect(dialog.locator('footer').getByRole('button', { name: '关闭' })).toBeInViewport();
+  await dialog.locator('.modal-body').evaluate(element => { element.scrollTop = 0; });
   await page.screenshot({ path: '../../artifacts/agent-redesign-long-content.png' });
 });
 
@@ -193,16 +252,24 @@ test('expands tool arguments/results and opens a child conversation with its tas
   await expect(tool.locator('pre').filter({ hasText: 'nodeIds' })).toContainText('source');
   await tool.getByText('返回结果', { exact: true }).click();
   await expect(tool).toContainText('低饱和，柔和光线');
-  await pane.locator('.canvas-agent-team button').filter({ hasText: '方案设计' }).click();
-  await expect(pane.locator('.canvas-agent-thread-header')).toContainText('方案设计');
-  await expect(pane).toContainText('请设计三个构图方案');
-  await expect(pane.locator('.canvas-agent-message.agent')).toHaveText('方案设计三个方案已完成。');
-  await pane.locator('.canvas-agent-activity > summary').filter({ hasText: '写入内容' }).click();
-  await pane.locator('.canvas-agent-tool > summary').filter({ hasText: '修改画布' }).click();
-  await pane.getByText('调用参数', { exact: true }).click();
-  await expect(pane.locator('pre').filter({ hasText: 'node.create' })).toContainText('方案一');
+  const card = pane.locator('.canvas-agent-collaborator').filter({ hasText: '方案设计' });
+  await card.click();
+  const dialog = page.getByRole('dialog', { name: '方案设计', exact: true });
+  await expect(dialog).toContainText('请设计三个构图方案');
+  await expect(dialog.locator('.canvas-agent-thread-transcript > article').first()).toContainText('初始提示词');
+  await expect(dialog.locator('.canvas-agent-message.agent')).toHaveText('方案设计三个方案已完成。');
+  const scrollTop = await page.locator('.canvas-agent-conversation').evaluate(element => element.scrollTop);
+  await page.mouse.move(1200, 500);
+  await page.mouse.wheel(0, -800);
+  expect(await page.locator('.canvas-agent-conversation').evaluate(element => element.scrollTop)).toBe(scrollTop);
+  await dialog.locator('.canvas-agent-activity > summary').filter({ hasText: '写入内容' }).click();
+  await dialog.locator('.canvas-agent-tool > summary').filter({ hasText: '修改画布' }).click();
+  await dialog.getByText('调用参数', { exact: true }).click();
+  await expect(dialog.locator('pre').filter({ hasText: 'node.create' })).toContainText('方案一');
   await page.screenshot({ path: '../../artifacts/agent-child-tools.png' });
-  await pane.getByRole('button', { name: '返回主对话' }).click();
+  await dialog.locator('footer').getByRole('button', { name: '关闭' }).click();
+  await expect(card).toBeFocused();
+  expect(await pane.locator('.canvas-agent-conversation').evaluate(element => element.scrollTop)).toBe(scrollTop);
   await expect(pane).toContainText('参考 @风格参考');
   await expect(pane.locator('.canvas-agent-message.agent')).toHaveCount(0);
 });

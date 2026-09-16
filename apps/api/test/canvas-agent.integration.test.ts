@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateCanvasAgentTitle } from '../src/canvas-agent/canvas-agent-title.js';
 import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js';
 import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
 import { MusicLookupService } from '../src/canvas-agent/music-lookup.service.js';
 import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { canvasDatabase } from './helpers/canvas-database.js';
 import type { CanvasAgentBrain } from '@uvb/contracts';
+
+vi.mock('../src/canvas-agent/canvas-agent-title.js', () => ({ generateCanvasAgentTitle: vi.fn() }));
+beforeEach(() => { vi.mocked(generateCanvasAgentTitle).mockReset().mockResolvedValue('参考图的三个方案'); });
 
 class Harness {
   listeners: Array<(method: string, params: unknown) => void> = [];
@@ -63,7 +67,7 @@ class Harness {
 describe('canvas Agent lifecycle with durable questions and team state', () => {
   let db: Awaited<ReturnType<typeof canvasDatabase>> | undefined;
   const services: CanvasAgentService[] = [];
-  afterEach(async () => { services.forEach(service => service.onModuleDestroy()); services.length = 0; await db?.close(); db = undefined; });
+  afterEach(async () => { await Promise.all(services.map(service => service.onModuleDestroy())); services.length = 0; await db?.close(); db = undefined; });
   async function setup(provider: 'codex' | 'deepseek' = 'codex') {
     db = await canvasDatabase();
     const harness = new Harness();
@@ -96,6 +100,26 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     else expect((await agent.create(userId, { projectId, canvasId, brain })).brain).toEqual(brain);
     await expect(agent.saveSettings(userId, { ...brain, modelId: 'removed-model' })).rejects.toThrow();
     expect(await agent.settings(userId)).toEqual({ brain });
+  });
+  it.each(['codex', 'deepseek'] as const)('%s automatically names from the first question, persists the title, and does not rename on follow-up or restart', async provider => {
+    const { agent, makeService, userId, sessionId, brain } = await setup(provider);
+    await vi.waitFor(async () => expect((await agent.get(userId, sessionId)).title).toBe('参考图的三个方案'));
+    expect(generateCanvasAgentTitle).toHaveBeenCalledExactlyOnceWith(expect.anything(), brain, '基于参考做三个方案', expect.any(AbortSignal));
+    await agent.stop(userId, sessionId);
+    await agent.message(userId, sessionId, { text: '再加一个方案', selectedNodeIds: [] });
+    expect(generateCanvasAgentTitle).toHaveBeenCalledTimes(1);
+    expect((await makeService().get(userId, sessionId)).title).toBe('参考图的三个方案');
+    expect((await agent.events(userId, sessionId)).filter(event => event.type === 'session.named')).toHaveLength(1);
+  });
+  it('keeps the conversation usable after naming fails and retries with the original question', async () => {
+    vi.mocked(generateCanvasAgentTitle).mockRejectedValueOnce(new Error('provider unavailable'));
+    const { agent, userId, sessionId } = await setup();
+    await vi.waitFor(() => expect(generateCanvasAgentTitle).toHaveBeenCalledTimes(1));
+    expect(await agent.get(userId, sessionId)).toMatchObject({ status: 'RUNNING', title: '基于参考做三个方案' });
+    await agent.stop(userId, sessionId);
+    await agent.message(userId, sessionId, { text: '完全不同的后续问题', selectedNodeIds: [] });
+    await vi.waitFor(async () => expect((await agent.get(userId, sessionId)).title).toBe('参考图的三个方案'));
+    expect(vi.mocked(generateCanvasAgentTitle).mock.calls[1]?.[2]).toBe('基于参考做三个方案');
   });
   it('resolves explicit node mentions and records tool arguments and results for replay', async () => {
     const { harness, root, agent, userId, sessionId } = await setup();

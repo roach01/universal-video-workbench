@@ -388,14 +388,37 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-agent-header strong { font-size: 12px; }
 .canvas-agent-header small { color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-header .icon-button { width: 26px; height: 26px; }
-.canvas-agent-history { min-width: 0; padding: 0 14px; font-size: var(--font-size-caption); border-bottom: 1px solid var(--border); }
-.canvas-agent-history > summary { display: flex; align-items: center; gap: 7px; min-height: 34px; list-style: none; cursor: pointer; color: var(--muted); }
-.canvas-agent-history > summary > svg:last-child { margin-left: auto; }
-.canvas-agent-history > .app-select-trigger { width: 100%; margin-bottom: 10px; }
-.canvas-agent-team { padding: 0 14px; border-bottom: 1px solid var(--border); font-size: var(--font-size-caption); }
-.canvas-agent-team > summary { display: flex; align-items: center; gap: 7px; min-height: 36px; list-style: none; cursor: pointer; color: var(--muted); }
-.canvas-agent-team > summary > span { flex: 1; }
-.canvas-agent-team small { color: var(--muted); }
+.canvas-agent-history-button, .canvas-agent-back { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 5px; background: transparent; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-history-button:hover, .canvas-agent-back:hover { color: var(--fg); background: var(--fg-soft); }
+.modal.canvas-agent-history-modal { width: min(560px, 100%); }
+.canvas-agent-history-list > button { display: flex; width: 100%; align-items: center; gap: 12px; padding: 14px 6px; border-bottom: 1px solid var(--border); background: transparent; text-align: left; color: var(--muted); }
+.canvas-agent-history-list > button:hover, .canvas-agent-history-list > button[aria-current="true"] { background: var(--fg-soft); color: var(--fg); }
+.canvas-agent-history-list > button > span { flex: 1; min-width: 0; }
+.canvas-agent-history-list strong { display: block; margin-bottom: 5px; color: var(--fg); font-size: var(--font-size-body); font-weight: 500; overflow-wrap: anywhere; }
+.canvas-agent-history-list small { font-size: var(--font-size-caption); color: var(--muted); overflow-wrap: anywhere; }
+.canvas-agent-history-list > button > small, .canvas-agent-history-list svg { flex-shrink: 0; }
+.canvas-agent-collaboration { min-width: 0; margin: 14px 0 20px; }
+.canvas-agent-collaboration-label { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-collaboration-label small { font-size: inherit; }
+.canvas-agent-collaborator { display: flex; width: 100%; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--muted); text-align: left; }
+.canvas-agent-collaborator + .canvas-agent-collaborator { margin-top: 6px; }
+.canvas-agent-collaborator:hover { background: var(--fg-soft); color: var(--fg); }
+.canvas-agent-collaborator > span { flex: 1; min-width: 0; }
+.canvas-agent-collaborator strong, .canvas-agent-collaborator small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
+.canvas-agent-collaborator strong { margin-bottom: 5px; color: var(--fg); font-weight: 500; }
+.canvas-agent-collaborator > small, .canvas-agent-collaborator > svg { flex-shrink: 0; }
+.canvas-agent-assignment { margin-top: 7px; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-assignment > summary { cursor: pointer; padding: 4px 0; }
+.canvas-agent-assignment .agent-markdown { padding: 8px 0; }
+.modal.canvas-agent-thread-modal { width: min(820px, 100%); }
+.canvas-agent-thread-modal > header > div { min-width: 0; overflow-wrap: anywhere; }
+.canvas-agent-thread-modal > header h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-agent-thread-modal .agent-markdown :is(h1,h2,h3,h4,h5,h6) { font-size: var(--font-size-body); }
+.canvas-agent-thread-modal .agent-markdown p { margin: 10px 0; color: inherit; }
+.canvas-agent-thread-context { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 20px; color: var(--muted); font-size: var(--font-size-caption); }
+.canvas-agent-thread-context > span { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.canvas-agent-thread-transcript { min-width: 0; }
+.canvas-agent-state { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 14px 0; color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-conversation { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 18px 16px; }
 .canvas-agent-empty { color: var(--muted); font-size: 12px; line-height: 1.7; }
 .canvas-agent-message { min-width: 0; margin: 0 0 22px; }
@@ -493,19 +516,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-agent-tab-content[hidden] { display: none; }
 .canvas-agent-configuration { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .canvas-agent-configuration small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--font-size-caption); }
-.canvas-agent-configuration a, .canvas-agent-config-notice a { flex-shrink: 0; color: var(--accent-strong); font-size: var(--font-size-caption); }
 .canvas-agent-config-notice { margin: 0; padding: 8px 12px; color: var(--muted); font-size: 12px; line-height: 1.6; }
-.canvas-agent-team { min-width: 0; flex-shrink: 0; }
-.canvas-agent-team-list { max-height: 150px; overflow-y: auto; overflow-x: hidden; padding-bottom: 6px; }
-.canvas-agent-team-list > button { display: flex; width: 100%; min-width: 0; align-items: center; gap: 8px; padding: 8px 6px; border-radius: 4px; background: transparent; text-align: left; color: var(--muted); }
-.canvas-agent-team-list > button:hover, .canvas-agent-team-list > button[aria-pressed="true"] { color: var(--fg); background: var(--fg-soft); }
-.canvas-agent-team-list > button > span { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
-.canvas-agent-team-list strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-size: var(--font-size-caption); font-weight: 500; }
-.canvas-agent-team-list small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
-.canvas-agent-thread-status, .canvas-agent-team-list svg { flex-shrink: 0; }
-.canvas-agent-thread-header { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
-.canvas-agent-thread-header strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
-.canvas-agent-thread-header small { margin-left: auto; flex-shrink: 0; white-space: nowrap; color: var(--muted); font-size: var(--font-size-caption); }
 .canvas-agent-tool { margin: 9px 0; border: 1px solid var(--border); border-radius: 5px; font-size: var(--font-size-caption); }
 .canvas-agent-tool > summary { display: flex; align-items: center; gap: 7px; padding: 9px; color: var(--muted-strong); cursor: pointer; list-style: none; }
 .canvas-agent-tool > summary span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -518,7 +529,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .canvas-agent-tool-detail details > summary { padding: 3px 0; cursor: pointer; }
 .canvas-agent-tool-detail ul { margin: 6px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; line-height: 1.7; }
 .canvas-agent-tool-detail pre { max-height: 300px; overflow: auto; padding: 8px; margin: 6px 0; background: var(--bg); color: var(--muted-strong); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-size: var(--font-size-caption); line-height: 1.6; }
-.canvas-agent-thread-link { display: flex; width: 100%; justify-content: space-between; padding: 7px 0; background: transparent; color: var(--accent-strong); text-align: left; }
 .canvas-agent-composer .rich-editor-content { min-height: 72px; max-height: 170px; overflow: auto; padding: 8px; font-size: 12px; }
 .canvas-agent-composer .rich-editor { background: var(--bg); }
 .agent-settings-fields { display: grid; gap: 10px; }

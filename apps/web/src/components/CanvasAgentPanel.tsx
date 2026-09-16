@@ -1,14 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import type { CanvasAgentEventDto, CanvasAgentQuestion, CanvasAgentSessionDto, CanvasAgentSettings, CodexProviderStatus, RichTextContent } from '@uvb/contracts';
-import { ArrowLeft, ChevronDown, ChevronRight, History, LoaderCircle, Plus, Send, Square, Users } from 'lucide-react';
+import { Check, ChevronRight, History, LoaderCircle, Plus, Send, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { apiFetch, apiJson } from '../lib/api';
 import type { WorkflowNode } from '../types';
 import RichTextEditor from './RichTextEditor';
-import CanvasAgentTimeline, { agentStatusLabels, agentThreadActivity } from './CanvasAgentTimeline';
-import AgentMarkdown from './AgentMarkdown';
-import AppSelect from './ui/AppSelect';
+import CanvasAgentTimeline, { agentStatusLabels } from './CanvasAgentTimeline';
+import CanvasAgentThreadModal from './CanvasAgentThreadModal';
+import AppModal from './ui/AppModal';
 
 interface Props {
   projectId: string; canvasId: string; open: boolean; nodes: WorkflowNode[];
@@ -23,6 +22,7 @@ export default function CanvasAgentPanel({ projectId, canvasId, open, nodes, sel
   const [content, setContent] = useState<RichTextContent>(emptyContent);
   const [editorRevision, setEditorRevision] = useState(0);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [connected, setConnected] = useState(false);
@@ -39,8 +39,6 @@ export default function CanvasAgentPanel({ projectId, canvasId, open, nodes, sel
   });
   const brain = session?.brain ?? settings.data?.brain;
   const threads = session?.threads ?? [];
-  const children = threads.filter(thread => thread.parentThreadId);
-  const selectedThread = threads.find(thread => thread.id === threadId);
   const authenticated = brain?.provider !== 'codex' || codex.data?.state === 'CONNECTED';
   useEffect(() => {
     if (!sessionId) { setSession(null); setEvents([]); setConnected(false); return; }
@@ -86,8 +84,7 @@ export default function CanvasAgentPanel({ projectId, canvasId, open, nodes, sel
     return () => controller.abort();
   }, [sessionId, canvasId]);
 
-  useEffect(() => { if (following.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [events, session?.questions.length, open, threadId]);
-  const openThread = (id: string | null) => { following.current = true; setThreadId(id); };
+  useEffect(() => { if (!threadId && !historyOpen && following.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [events, session?.questions.length, open]);
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setError('');
@@ -103,25 +100,20 @@ export default function CanvasAgentPanel({ projectId, canvasId, open, nodes, sel
       void sessions.refetch();
     }
     const updated = await apiJson<CanvasAgentSessionDto>('canvas-agent/sessions/' + current + '/messages', { method: 'post', json: { text: content.template, selectedNodeIds } });
-    setSession(updated); setContent(emptyContent); setEditorRevision(value => value + 1); openThread(null);
+    setSession(updated); setContent(emptyContent); setEditorRevision(value => value + 1); following.current = true;
   });
   const active = session?.status === 'RUNNING' || session?.status === 'WAITING';
-  const task = threadId ? [...events].reverse().find(event => event.type === 'collaboration' && typeof event.data.prompt === 'string' && (event.data.receiverThreadIds as string[] | undefined)?.includes(threadId))?.data.prompt : null;
   return <section className="canvas-agent-panel" hidden={!open} aria-label="画布智能体">
-    <header className="canvas-agent-header"><span><strong>对话</strong><small>{session ? agentStatusLabels[session.status] ?? session.status : '新会话'}</small></span><button type="button" className="icon-button quiet" title="新会话" disabled={busy} onClick={() => { setSessionId(null); setSession(null); setContent(emptyContent); setEditorRevision(value => value + 1); setThreadId(null); setError(''); localStorage.removeItem('canvas-agent:' + canvasId); }}><Plus size={15} /></button></header>
-    <div className="canvas-agent-configuration"><small>{brain ? (brain.provider === 'codex' ? 'Codex' : 'DeepSeek') + ' · ' + brain.modelId + ' · ' + brain.reasoningEffort : settings.isLoading ? '正在读取配置…' : '尚未配置智能体'}</small><Link to="/settings#canvas-agent-settings">设置</Link></div>
+    <header className="canvas-agent-header"><span><strong>对话</strong><small>{session ? agentStatusLabels[session.status] ?? session.status : '新会话'}</small></span><div><button type="button" className="canvas-agent-history-button" disabled={busy} onClick={() => { setHistoryOpen(true); void sessions.refetch(); }}><History size={14} />历史</button><button type="button" className="icon-button quiet" title="新会话" aria-label="新会话" disabled={busy} onClick={() => { setSessionId(null); setSession(null); setEvents([]); setContent(emptyContent); setEditorRevision(value => value + 1); setThreadId(null); setError(''); following.current = true; localStorage.removeItem('canvas-agent:' + canvasId); }}><Plus size={15} /></button></div></header>
+    <div className="canvas-agent-configuration"><small>{brain ? (brain.provider === 'codex' ? 'Codex' : 'DeepSeek') + ' · ' + brain.modelId + ' · ' + brain.reasoningEffort : settings.isLoading ? '正在读取配置…' : '请在系统设置中配置智能体'}</small></div>
     {(settings.error || codex.error) && <p className="canvas-agent-error" role="alert">{settings.error?.message ?? codex.error?.message}<button type="button" onClick={() => { void settings.refetch(); void codex.refetch(); }}>重试</button></p>}
-    {brain?.provider === 'codex' && !authenticated && <p className="canvas-agent-config-notice">{codex.isLoading ? '正在检查 Codex 登录状态…' : codex.data?.issue ?? 'Codex 尚未登录，请到设置页完成设备码登录。'} <Link to="/settings#canvas-agent-settings">前往设置</Link></p>}
-    {!!sessions.data?.length && <details className="canvas-agent-history"><summary><History size={13} />历史会话<ChevronDown size={13} /></summary><AppSelect ariaLabel="历史会话" value={sessionId ?? 'new'} options={[{ value: 'new', label: '新会话' }, ...sessions.data.map(item => ({ value: item.id, label: new Date(item.createdAt).toLocaleString() + ' · ' + item.brain.modelId }))]} onValueChange={value => { setSessionId(value === 'new' ? null : value); setSession(null); setThreadId(null); }} /></details>}
-    {!!children.length && <details className="canvas-agent-team" open><summary><Users size={13} /><span>协作智能体</span><small>{children.length}</small><ChevronDown size={13} /></summary><div className="canvas-agent-team-list">{children.map(thread => <button type="button" key={thread.id} aria-pressed={threadId === thread.id} onClick={() => openThread(thread.id)}><span><strong title={thread.name ?? '协作智能体'}>{thread.name || '协作智能体'}</strong><small>{agentThreadActivity(thread, events)}</small></span><small className="canvas-agent-thread-status">{agentStatusLabels[thread.status] ?? thread.status}</small><ChevronRight size={13} /></button>)}</div></details>}
-    {threadId && <header className="canvas-agent-thread-header"><button type="button" className="icon-button quiet" aria-label="返回主对话" onClick={() => openThread(null)}><ArrowLeft size={15} /></button><strong>{selectedThread?.name ?? '协作智能体'}</strong><small>{agentStatusLabels[selectedThread?.status ?? ''] ?? ''}</small></header>}
+    {brain?.provider === 'codex' && !authenticated && <p className="canvas-agent-config-notice">{codex.isLoading ? '正在检查 Codex 登录状态…' : codex.data?.issue ?? 'Codex 尚未登录，请到系统设置完成设备码登录。'}</p>}
     <div className="canvas-agent-conversation" ref={scrollRef} onScroll={() => { const element = scrollRef.current; if (element) following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60; }}>
-      {typeof task === 'string' && !events.some(event => event.threadId === threadId && event.type === 'thread.task') && <details className="canvas-agent-tool"><summary>分配的任务</summary><AgentMarkdown>{task}</AgentMarkdown></details>}
-      <CanvasAgentTimeline events={events} threads={threads} threadId={threadId} nodes={nodes} onOpenThread={openThread} />
+      <CanvasAgentTimeline events={events} threads={threads} threadId={null} nodes={nodes} onOpenThread={setThreadId} />
       {session?.questions.map(question => <AgentQuestionCard key={question.id} question={question} busy={busy} onAnswer={answers => run(async () => {
         const updated = await apiJson<CanvasAgentSessionDto>('canvas-agent/sessions/' + session.id + '/answers/' + question.id, { method: 'post', json: { answers } }); setSession(updated);
       })} />)}
-      {(threadId ? selectedThread?.status === 'RUNNING' : session?.status === 'RUNNING') && <div className="canvas-agent-working"><LoaderCircle className="spin" size={13} />{threadId ? '子智能体正在工作' : '正在处理画布'}</div>}
+      {session?.status === 'RUNNING' && <div className="canvas-agent-working"><LoaderCircle className="spin" size={13} />正在处理画布</div>}
     </div>
     {error && <div className="canvas-agent-error" role="alert">{error}</div>}
     {sessionId && !connected && <small className="canvas-agent-connection">正在连接会话，已提交的任务会继续保留。</small>}
@@ -136,6 +128,15 @@ export default function CanvasAgentPanel({ projectId, canvasId, open, nodes, sel
         <button type="submit" className="button primary" disabled={busy || active || !content.template.trim() || !brain || !authenticated}>{busy ? <LoaderCircle className="spin" size={14} /> : <Send size={14} />}发送</button>
       </div></footer>
     </form>
+    {open && historyOpen && <AppModal title="历史对话" description="当前画布的对话记录" className="canvas-agent-history-modal" onClose={() => setHistoryOpen(false)} footer={<button type="button" className="button secondary" onClick={() => setHistoryOpen(false)}>关闭</button>}>
+      {sessions.isLoading && <p className="canvas-agent-empty">正在读取历史对话…</p>}
+      {sessions.error && <p role="alert" className="canvas-agent-error">历史对话加载失败。<button type="button" onClick={() => void sessions.refetch()}>重试</button></p>}
+      {!sessions.isLoading && !sessions.error && !sessions.data?.length && <p className="canvas-agent-empty">还没有历史对话。</p>}
+      <div className="canvas-agent-history-list">{sessions.data?.map(item => <button type="button" key={item.id} aria-current={item.id === sessionId ? 'true' : undefined} onClick={() => { if (item.id !== sessionId) { setSessionId(item.id); setSession(null); setEvents([]); following.current = true; } setHistoryOpen(false); }}>
+        <span><strong>{item.id === sessionId ? session?.title ?? item.title : item.title}</strong><small>{new Date(item.createdAt).toLocaleString()} · {item.brain.modelId}</small></span><small>{agentStatusLabels[item.status] ?? item.status}</small>{item.id === sessionId ? <Check size={15} /> : <ChevronRight size={15} />}
+      </button>)}</div>
+    </AppModal>}
+    {open && threadId && <CanvasAgentThreadModal threadId={threadId} threads={threads} events={events} nodes={nodes} onClose={() => setThreadId(null)} />}
   </section>;
 }
 

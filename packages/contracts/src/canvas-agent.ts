@@ -40,7 +40,7 @@ export interface CanvasAgentQuestion {
   questions: Array<{ id: string; header: string; question: string; isOther: boolean; isSecret: boolean; options: Array<{ label: string; description: string }> | null }>;
 }
 export interface CanvasAgentSessionDto {
-  id: string; canvasId: string; projectId: string; status: string; brain: CanvasAgentBrain;
+  id: string; title: string; canvasId: string; projectId: string; status: string; brain: CanvasAgentBrain;
   createdAt: string; updatedAt: string;
   questions: CanvasAgentQuestion[];
   threads: Array<{ id: string; parentThreadId: string | null; name: string | null; status: string }>;

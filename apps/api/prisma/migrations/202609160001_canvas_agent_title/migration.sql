@@ -1,0 +1,1 @@
+ALTER TABLE `CanvasAgentSession` ADD COLUMN `title` VARCHAR(120) NULL;

@@ -11,6 +11,7 @@ import { CodexAppServerClient } from '../dist/codex/codex-app-server.client.js';
 import { createCodexAppServerLaunch } from '../dist/codex/codex-runtime.manager.js';
 import { canvasAgentToolDefinitions } from '../dist/canvas-agent/canvas-agent-tools.service.js';
 import { canvasAgentDelegationInstructions } from '../dist/canvas-agent/canvas-agent-instructions.js';
+import { generateCanvasAgentTitle } from '../dist/canvas-agent/canvas-agent-title.js';
 
 const dataDirectory = await mkdtemp(path.join(tmpdir(), 'uvb-codex-protocol-'));
 const requests = [], calls = [], children = [], plans = [];
@@ -41,6 +42,12 @@ const server = createServer(async (request, response) => {
     assert.equal(request.url, '/responses'); assert.equal(request.headers.authorization, 'Bearer smoke-key');
     const body = JSON.parse(raw); requests.push(body);
     const names = toolNames(body.tools ?? []);
+    if (JSON.stringify(body.input).includes('TITLE_PROTOCOL_FIXTURE')) {
+      assert.deepEqual(names, [], 'Session naming must not expose canvas, input or collaboration tools');
+      assert.equal(body.text?.format?.type, 'json_schema');
+      respond(response, { id: 'msg_title', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"title":"参考图的三个方案"}' }] });
+      return;
+    }
     for (const { name } of canvasAgentToolDefinitions()) assert(names.includes(name), 'Missing dynamic tool ' + name);
     const ask = names.find(name => name.endsWith('request_user_input'));
     assert(ask, 'Native request_user_input not exposed: ' + names.join(', '));
@@ -137,7 +144,9 @@ try {
     const read = await client.request('thread/read', { threadId: thread.id, includeTurns: false });
     assert.equal(read.thread.modelProvider, 'uvb_text'); assert.equal(read.thread.model, 'deepseek-v4-pro'); assert.equal(read.thread.reasoningEffort, 'high');
   }
-  console.log(JSON.stringify({ codex: '0.154.0', collaboration: version, dynamicTools: canvasAgentToolDefinitions().length, officialPlans: true, officialQuestions: true, answeredContinuation: true, nativeChildren: children.length, childCanvasWrite: true, childReceivedTask: true }));
+  const title = await generateCanvasAgentTitle(client, { provider: 'deepseek', modelId: 'deepseek-v4-pro', reasoningEffort: 'high' }, 'TITLE_PROTOCOL_FIXTURE: 基于参考图设计三个方案', new AbortController().signal);
+  assert.equal(title, '参考图的三个方案');
+  console.log(JSON.stringify({ codex: '0.154.0', collaboration: version, dynamicTools: canvasAgentToolDefinitions().length, officialPlans: true, officialQuestions: true, answeredContinuation: true, nativeChildren: children.length, childCanvasWrite: true, childReceivedTask: true, isolatedSessionTitle: true }));
 } catch (error) {
   if (stderr.trim()) process.stderr.write(stderr + '\n');
   throw error;

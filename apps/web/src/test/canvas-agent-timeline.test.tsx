@@ -62,16 +62,29 @@ describe('Agent execution timeline', () => {
     expect(container.querySelector('details')).not.toHaveAttribute('open');
     expect(screen.getByText('1 项 · 已中断')).toBeVisible();
   });
-  it('shows native collaboration progress and failures without resetting the group', () => {
+  it('shows native collaboration progress inline without hiding it in a tool group', () => {
     const started = event(1, 'collaboration', { itemId: 'spawn', tool: 'spawnAgent', status: 'inProgress' });
     const { container, rerender } = render(<CanvasAgentTimeline {...props} events={[started]} />);
-    const group = container.querySelector('.canvas-agent-activity')!;
-    expect(group.querySelector(':scope > summary .spin')).not.toBeNull();
+    const group = container.querySelector('.canvas-agent-collaboration')!;
+    expect(container.querySelector('.canvas-agent-activity')).toBeNull();
+    expect(group.querySelector('.spin')).not.toBeNull();
     rerender(<CanvasAgentTimeline {...props} events={[started, event(2, 'collaboration', { itemId: 'spawn', status: 'failed' })]} />);
-    expect(container.querySelector('.canvas-agent-activity')).toBe(group);
-    expect(screen.getByText('1 项 · 1 项失败')).toBeVisible();
+    expect(container.querySelector('.canvas-agent-collaboration')).toBe(group);
+    expect(screen.getByText('失败')).toBeVisible();
     expect(group.querySelector('.spin')).toBeNull();
     rerender(<CanvasAgentTimeline {...props} events={[started, event(2, 'collaboration', { itemId: 'spawn', status: 'interrupted' })]} />);
-    expect(screen.getByText('1 项 · 已中断')).toBeVisible();
+    expect(screen.getByText('已中断')).toBeVisible();
+  });
+  it('places a collaborator between the messages that used it and opens its execution details', () => {
+    const child = { id: 'child', parentThreadId: 'root', name: '分镜设计', status: 'RUNNING' };
+    const events = [event(1, 'message', { itemId: 'before', text: '开始分工' }), event(2, 'collaboration', { itemId: 'spawn', tool: 'spawnAgent', receiverThreadIds: ['child'] }), event(3, 'message', { itemId: 'after', text: '继续整理' })];
+    const { container, rerender } = render(<CanvasAgentTimeline {...props} events={events} threads={[...props.threads, child]} />);
+    const card = screen.getByRole('button', { name: /分镜设计/ });
+    expect(card).toHaveTextContent('工作中');
+    expect(container.children[1]).toContainElement(card);
+    fireEvent.click(card);
+    expect(props.onOpenThread).toHaveBeenCalledWith('child');
+    rerender(<CanvasAgentTimeline {...props} events={events} threads={[...props.threads, { ...child, status: 'DONE' }]} />);
+    expect(card).toHaveTextContent('完成');
   });
 });
