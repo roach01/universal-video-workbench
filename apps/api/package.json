@@ -74,6 +74,7 @@
     "rxjs": "7.8.2",
     "sanitize-filename": "1.6.4",
     "semver": "7.8.5",
+    "undici": "7.29.1",
     "yaml": "2.9.0",
     "yauzl": "3.4.0",
     "zod": "4.4.3"

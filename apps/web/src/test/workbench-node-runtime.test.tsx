@@ -31,6 +31,17 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it.each([
+    { status: 'SUBMITTING', output: {}, expected: '提交中' },
+    { status: 'RUNNING', output: { providerCompletedAt: '2026-09-16T09:00:00.000Z' }, expected: '等待视频返回' },
+    { status: 'NEEDS_REVIEW', output: {}, expected: '提交结果待确认' },
+  ])('shows $expected without labelling a delayed AutoDL request as failed', ({ status, output, expected }) => {
+    renderNode({ name: '视频', kind: 'VIDEO', nodeType: 'generate.video', config: { provider: 'autodl', generationCount: 1 }, summary: '',
+      runtime: { status, provider: 'autodl', artifacts: [], output, errorMessage: status === 'NEEDS_REVIEW' ? '提交结果不确定' : null },
+    });
+    expect(screen.getByText(new RegExp(expected))).toBeVisible();
+    expect(screen.queryByText('生成失败')).not.toBeInTheDocument();
+  });
   it.each(['IMAGE', 'VIDEO'])('shows %s overlays only while selected and keeps the same media element', kind => {
     const data = { name: '镜头预览', kind, nodeType: kind === 'IMAGE' ? 'generate.image' : 'generate.video',
       config: { provider: 'autodl', generationCount: 2 }, summary: '', onRun: vi.fn(),

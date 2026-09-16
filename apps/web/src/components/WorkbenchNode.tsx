@@ -115,7 +115,8 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const missingMasterAudio = sourceOnly && data.config.mediaRole === 'master-audio' && (!Array.isArray(data.config.assetIds) || !data.config.assetIds.length);
   const preview = nodePreview(data);
   const runtime = data.runtime;
-  const runtimeLabel = missingMasterAudio ? '待导入' : runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
+  const waitingForVideo = runtime?.status === 'RUNNING' && runtime.provider === 'autodl' && Boolean(runtimeValue(runtime.output, 'providerCompletedAt'));
+  const runtimeLabel = waitingForVideo ? '等待视频返回' : missingMasterAudio ? '待导入' : runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
   const prompt = preview.body;
   const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video' || extractedFrame;
   const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
@@ -206,7 +207,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           <div className="flow-node-output-media">{videoArtifact.url ? <VideoPlayer src={videoArtifact.url} mimeType={videoArtifact.mimeType} resourceKey={videoArtifact.assetId ?? videoArtifact.id} title={videoArtifact.name} compact hoverPreview /> : <span>{videoArtifact.name}</span>}</div>
         </div> : <div className={`flow-generated-placeholder ${failed ? 'failed' : ''}`}>
           {data.nodeType === 'generate.video' ? <Film size={24} /> : <ImageIcon size={24} />}
-          <strong>{failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : (data.nodeType === 'generate.video' ? '视频占位' : '图片占位')}</strong>
+          <strong>{runtime?.status === 'NEEDS_REVIEW' ? '提交结果待确认' : failed ? '生成失败' : running ? `${runtimeLabel ?? '运行中'} · ${mediaProgressLabel}` : extractedFrame ? '等待来源视频，自动抽帧' : (data.nodeType === 'generate.video' ? '视频占位' : '图片占位')}</strong>
           <span>{placeholderMeta}</span>
           {failed && <AppTooltip content={<div className="full-text-tooltip">{runtime.errorMessage || '节点执行失败'}</div>}><small role="alert"><CircleAlert size={12} />{runtime.errorMessage || '节点执行失败'}</small></AppTooltip>}
         </div>

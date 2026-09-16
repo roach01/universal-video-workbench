@@ -27,7 +27,7 @@ describe('RunWorkerService', () => {
   it('keeps a failed AutoDL node failed while only rechecking its existing task result', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-04T10:00:00.000Z'));
-    const completedAt = new Date('2026-09-04T09:25:25.668Z');
+    const completedAt = new Date('2026-09-04T09:55:00.000Z');
     const updateNodeRuns = vi.fn();
     const updateRuns = vi.fn();
     const prisma = {
@@ -65,7 +65,7 @@ describe('RunWorkerService', () => {
   it('queues the local attachment step when the final expired-task check finds a video URL', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-04T12:00:00.000Z'));
-    const completedAt = new Date('2026-09-04T09:25:25.668Z');
+    const completedAt = new Date('2026-09-04T09:55:00.000Z');
     const updateNodeRuns = vi.fn()
       .mockResolvedValueOnce({ count: 1 })
       .mockResolvedValueOnce({ count: 1 });
@@ -110,7 +110,7 @@ describe('RunWorkerService', () => {
   it('checks an expired failed task only once per worker process when no URL exists', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-04T12:00:00.000Z'));
-    const completedAt = new Date('2026-09-04T09:25:25.668Z');
+    const completedAt = new Date('2026-09-04T09:55:00.000Z');
     const updateNodeRuns = vi.fn().mockResolvedValue({ count: 1 });
     const candidate = {
       id: 'node-run-autodl', runId: 'run-1', attempt: 1, providerTaskId: 'existing-task-id',
@@ -136,60 +136,27 @@ describe('RunWorkerService', () => {
     expect(updateNodeRuns).toHaveBeenCalledOnce();
     expect(updateNodeRuns).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 'node-run-autodl', status: 'FAILED' }),
-      data: { errorMessage: 'AutoDL 任务完成超过等待时限，仍未返回视频地址' },
+      data: { errorMessage: 'AutoDL 任务完成后已继续查询 10 分钟，仍未返回视频地址' },
     }));
   });
 
-  it('restores a node incorrectly marked running by the previous recovery deployment', async () => {
-    const completedAt = new Date('2026-09-04T09:25:25.668Z');
-    const updateNodeRuns = vi.fn().mockResolvedValue({ count: 1 });
-    const updateRuns = vi.fn().mockResolvedValue({ count: 1 });
+  it('resumes a running task waiting for its result without marking it failed on startup', async () => {
+    const completedAt = new Date(Date.now() - 60_000);
+    const node = { id: 'node-run-autodl', attempt: 1, status: 'RUNNING', provider: 'autodl', providerTaskId: 'existing-task-id', output: { _autoDlCompletedAt: completedAt.toISOString() } };
     const prisma = {
       refresh: vi.fn().mockResolvedValue(true),
-      run: { updateMany: updateRuns },
-      nodeRun: {
-        findMany: vi.fn().mockResolvedValue([{
-          id: 'node-run-autodl', runId: 'run-1', attempt: 1,
-          output: { _autoDlCompletedAt: completedAt.toISOString() },
-          startedAt: new Date('2026-09-04T10:31:11.273Z'),
-          run: {
-            attempt: 1,
-            nodeRuns: [
-              { id: 'node-run-autodl', attempt: 1, status: 'RUNNING', errorCategory: null, errorMessage: null },
-              { id: 'node-review', attempt: 1, status: 'NEEDS_REVIEW', errorCategory: 'AMBIGUOUS_SUBMISSION', errorMessage: '需人工确认' },
-            ],
-          },
-        }]),
-        updateMany: updateNodeRuns,
-      },
-      $transaction: vi.fn((callback: (client: typeof prisma) => unknown) => callback(prisma)),
+      run: { findMany: vi.fn().mockResolvedValue([{ id: 'run-1', attempt: 1, nodeRuns: [node] }]), update: vi.fn().mockResolvedValue({}) },
+      nodeRun: { findMany: vi.fn().mockResolvedValue([node]), updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
     };
     const worker = new RunWorkerService(prisma as never, { execute: vi.fn() } as never, {
-      getOrThrow: () => 2,
+      getOrThrow: (key: string) => ({ WORKER_CONCURRENCY: 2, WORKER_STALE_AFTER_MS: 60_000 }[key]),
     } as never);
-
-    await worker.restoreRequeuedAutoDlOutputMissingRuns();
-
-    expect(updateNodeRuns).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ id: 'node-run-autodl', status: 'RUNNING', providerTaskId: { not: null } }),
-      data: expect.objectContaining({
-        status: 'FAILED',
-        errorCategory: 'AUTODL_VIDEO_OUTPUT_MISSING',
-        startedAt: null,
-        finishedAt: completedAt,
-      }),
-    }));
-    expect(updateNodeRuns.mock.calls[0]?.[0]?.data).not.toHaveProperty('providerTaskId');
-    expect(updateRuns).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ id: 'run-1', status: { in: ['QUEUED', 'RUNNING'] } }),
-      data: expect.objectContaining({
-        status: 'NEEDS_REVIEW',
-        errorCategory: 'AMBIGUOUS_SUBMISSION',
-        errorMessage: '需人工确认',
-      }),
-    }));
+    await worker.onApplicationBootstrap();
+    expect(prisma.run.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'run-1' }, data: expect.objectContaining({ status: 'QUEUED' }) }));
+    expect(prisma.nodeRun.findMany).not.toHaveBeenCalled();
+    expect(prisma.nodeRun.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ providerTaskId: null }) }));
+    expect(node).toMatchObject({ status: 'RUNNING', providerTaskId: 'existing-task-id', output: { _autoDlCompletedAt: completedAt.toISOString() } });
   });
-
   it('executes only runs won by the atomic QUEUED to RUNNING claim', async () => {
     const execute = vi.fn().mockResolvedValue(undefined);
     const updateMany = vi.fn()

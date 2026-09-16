@@ -4,12 +4,18 @@ import { pipeline } from 'node:stream/promises';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AutoDlModel } from '@uvb/contracts';
+import { Agent } from 'undici';
 import { DomainError } from '../common/domain-error.js';
-import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
+import { externalErrorDetail, externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
 import type { Environment } from '../config/environment.js';
 import { ProviderSubmissionUncertainError } from './provider-errors.js';
 
 export const AUTODL_BASE_URL = 'https://autodl.art';
+export const AUTODL_SUBMIT_TIMEOUT_MS = 10 * 60_000;
+export const AUTODL_RESULT_GRACE_MS = 10 * 60_000;
+// Native fetch also has a five-minute transport timeout. Extending only the
+// abort signal would still cut off receipts arriving later than five minutes.
+const submissionDispatcher = new Agent({ headersTimeout: AUTODL_SUBMIT_TIMEOUT_MS, bodyTimeout: AUTODL_SUBMIT_TIMEOUT_MS });
 
 export interface AutoDlVideoInput {
   model: AutoDlModel;
@@ -33,6 +39,7 @@ export type AutoDlResultCheck =
 type AutoDlEnvelope = {
   code?: unknown;
   msg?: unknown;
+  request_id?: unknown;
   data?: {
     task_id?: unknown;
     status?: unknown;
@@ -68,21 +75,34 @@ export class AutoDlService {
     input.imageUrls.forEach((url, index) => { payload[`ref_image_${index}`] = url; });
     input.audioUrls.forEach((url, index) => { payload[`ref_audio_${index}`] = url; });
     let response: Response;
+    let body: AutoDlEnvelope;
     try {
-      response = await fetch(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/${input.model}`, {
+      const init = {
         method: 'POST', headers: this.headers(apiToken), body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(this.config.getOrThrow('AUTODL_REQUEST_TIMEOUT_MS')),
-      });
+        signal: AbortSignal.timeout(AUTODL_SUBMIT_TIMEOUT_MS), dispatcher: submissionDispatcher,
+      };
+      response = await fetch(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/${input.model}`, init);
+      if (!response.ok) {
+        const error = await this.httpError(response, 'AUTODL_REQUEST_REJECTED', '提交视频任务');
+        if (response.status >= 500 || response.status === 408) throw new ProviderSubmissionUncertainError('AutoDL', { cause: error });
+        throw error;
+      }
+      // A body timeout is just as ambiguous as losing the response headers.
+      body = await this.json(response, 'AUTODL_RESPONSE_INVALID');
     } catch (error) {
+      if (error instanceof ProviderSubmissionUncertainError || (error instanceof DomainError && !['AUTODL_RESPONSE_INVALID', 'AUTODL_UNREACHABLE'].includes(error.code))) throw error;
       throw new ProviderSubmissionUncertainError('AutoDL', { cause: error });
     }
-    if (!response.ok) throw await this.httpError(response, 'AUTODL_REQUEST_REJECTED', '提交视频任务');
-    const body = await this.json(response, 'AUTODL_RESPONSE_INVALID');
     const taskId = body.data?.task_id;
-    if (body.code !== 'Success' || typeof taskId !== 'string' || !taskId) {
-      throw new DomainError('AUTODL_RESPONSE_INVALID', 'AutoDL 提交成功但未返回任务 ID', HttpStatus.BAD_GATEWAY);
+    // Keep any usable receipt: querying it is read-only, whereas discarding it
+    // can make the user submit (and pay for) the same generation again.
+    if (typeof taskId === 'string' && taskId.trim()) return taskId.trim();
+    const requestId = typeof body.request_id === 'string' && /^[\w-]{1,128}$/.test(body.request_id) ? body.request_id : undefined;
+    const detail = externalErrorDetail(body);
+    if (body.code !== undefined && body.code !== 'Success') {
+      throw new DomainError('AUTODL_REQUEST_REJECTED', `AutoDL 未返回任务回执${detail ? `：${detail}` : ''}${requestId ? `（请求编号 ${requestId}）` : ''}`, HttpStatus.BAD_GATEWAY, { providerCode: body.code, requestId });
     }
-    return taskId;
+    throw new ProviderSubmissionUncertainError('AutoDL', { cause: new Error(`响应缺少可查询的任务 ID${requestId ? `（请求编号 ${requestId}）` : ''}`) });
   }
 
   async waitForResult(
@@ -98,17 +118,22 @@ export class AutoDlService {
       ? new Date(recordedCompletion)
       : undefined;
     let queried = false;
-    const deadline = () => completedWithoutResultAt ? completedWithoutResultAt.getTime() + timeout : taskDeadline;
+    const deadline = () => completedWithoutResultAt ? completedWithoutResultAt.getTime() + AUTODL_RESULT_GRACE_MS : taskDeadline;
     while (!queried || Date.now() < deadline()) {
       if (await control() !== 'run') throw new Error('RUN_INTERRUPTED');
       queried = true;
       let result: AutoDlResultCheck;
       try {
-        result = await this.queryResult(apiToken, taskId);
+        const remaining = deadline() - Date.now();
+        const requestTimeout = this.config.getOrThrow('AUTODL_REQUEST_TIMEOUT_MS');
+        result = await this.queryResult(apiToken, taskId, remaining > 0 ? Math.min(requestTimeout, remaining) : requestTimeout);
       } catch (error) {
-        if (!(error instanceof DomainError) || error.code !== 'AUTODL_UNREACHABLE') throw error;
+        const httpStatus = error instanceof DomainError ? (error.details as { httpStatus?: number } | undefined)?.httpStatus : undefined;
+        const retryable = error instanceof DomainError && (['AUTODL_UNREACHABLE', 'AUTODL_RATE_LIMITED'].includes(error.code)
+          || (error.code === 'AUTODL_STATUS_QUERY_FAILED' && httpStatus !== undefined && (httpStatus >= 500 || [404, 408].includes(httpStatus))));
+        if (!retryable) throw error;
         if (Date.now() >= deadline()) break;
-        await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
+        await new Promise((resolve) => setTimeout(resolve, Math.min(this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS'), Math.max(0, deadline() - Date.now()))));
         continue;
       }
       if (result.state === 'ready') return result.url;
@@ -117,20 +142,19 @@ export class AutoDlService {
           completedWithoutResultAt = new Date();
           await options.onCompletedWithoutResult?.(completedWithoutResultAt);
         }
-        throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务成功，但没有返回视频地址', HttpStatus.BAD_GATEWAY);
       }
       if (Date.now() >= deadline()) break;
-      await new Promise((resolve) => setTimeout(resolve, this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS')));
+      await new Promise((resolve) => setTimeout(resolve, Math.min(this.config.getOrThrow('AUTODL_POLL_INTERVAL_MS'), Math.max(0, deadline() - Date.now()))));
     }
     if (completedWithoutResultAt) {
-      throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务完成超过等待时限，仍未返回视频地址', HttpStatus.GATEWAY_TIMEOUT);
+      throw new DomainError('AUTODL_VIDEO_OUTPUT_MISSING', 'AutoDL 任务完成后已继续查询 10 分钟，仍未返回视频地址', HttpStatus.GATEWAY_TIMEOUT);
     }
     throw new DomainError('AUTODL_TASK_TIMEOUT', 'AutoDL 视频任务等待超时', HttpStatus.GATEWAY_TIMEOUT);
   }
 
-  async queryResult(apiToken: string, taskId: string): Promise<AutoDlResultCheck> {
+  async queryResult(apiToken: string, taskId: string, timeoutMs = this.config.getOrThrow('AUTODL_REQUEST_TIMEOUT_MS')): Promise<AutoDlResultCheck> {
     const response = await this.request(`${AUTODL_BASE_URL}/api/v1/comfyui/comfyui_workflow/result/${encodeURIComponent(taskId)}`, {
-      method: 'GET', headers: this.headers(apiToken),
+      method: 'GET', headers: this.headers(apiToken), signal: AbortSignal.timeout(timeoutMs),
     }, '查询视频任务');
     if (!response.ok) throw await this.httpError(response, 'AUTODL_STATUS_QUERY_FAILED', '查询视频任务');
     const body = await this.json(response, 'AUTODL_RESPONSE_INVALID');
@@ -139,7 +163,7 @@ export class AutoDlService {
     if (status === 'SUCCESS' || status === 'COMPLETED') {
       const results = Array.isArray(body.data.results) ? body.data.results : [];
       const video = results.find((item): item is { url: string; type?: string } => Boolean(
-        item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string'
+        item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string' && Boolean((item as { url: string }).url.trim())
         && (!('type' in item) || (item as { type?: unknown }).type === 'video'),
       ));
       if (!video) return { state: 'completed-without-result' };
@@ -195,12 +219,18 @@ export class AutoDlService {
   }
 
   private async json(response: Response, code: string): Promise<AutoDlEnvelope> {
-    try { return await response.json() as AutoDlEnvelope; }
-    catch { throw new DomainError(code, 'AutoDL 返回了无法解析的响应', HttpStatus.BAD_GATEWAY); }
+    let body: unknown;
+    try { body = await response.json(); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw new DomainError('AUTODL_UNREACHABLE', externalNetworkFailure('AutoDL', '读取响应', error), HttpStatus.BAD_GATEWAY);
+      throw new DomainError(code, 'AutoDL 返回了无法解析的响应', HttpStatus.BAD_GATEWAY);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DomainError(code, 'AutoDL 返回了无法解析的响应', HttpStatus.BAD_GATEWAY);
+    return body as AutoDlEnvelope;
   }
 
   private async httpError(response: Response, code: string, action: string): Promise<DomainError> {
-    const details = (await response.text()).slice(0, 2_000);
+    const details = (await response.text().catch(() => '')).slice(0, 2_000);
     if (response.status === 401) return new DomainError('AUTODL_AUTH_FAILED', 'AutoDL Token 无效或已过期', HttpStatus.UNAUTHORIZED);
     if (response.status === 403) return new DomainError('AUTODL_ACCESS_DENIED', 'AutoDL 拒绝访问，请检查 Token 分组、权限和账户余额', HttpStatus.FORBIDDEN);
     if (response.status === 429) return new DomainError('AUTODL_RATE_LIMITED', 'AutoDL 请求过于频繁，请稍后重试', HttpStatus.TOO_MANY_REQUESTS);

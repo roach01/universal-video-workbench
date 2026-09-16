@@ -158,7 +158,9 @@ function uniqueArchivePath(folder: string, fileName: string, used: Set<string>):
 
 function publicNodeOutput(value: Prisma.JsonValue | null): Prisma.JsonValue | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('_')));
+  const output = Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith('_')));
+  if (typeof value._autoDlCompletedAt === 'string') output.providerCompletedAt = value._autoDlCompletedAt;
+  return output;
 }
 
 @Injectable()

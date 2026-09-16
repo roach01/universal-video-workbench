@@ -899,6 +899,18 @@ describe('RunsService detail', () => {
     })]);
   });
 
+  it('exposes the delayed-result timestamp without exposing private provider credentials', async () => {
+    const now = new Date('2026-09-16T09:00:00.000Z');
+    const runtime = {
+      id: 'node-run-waiting', nodeId: 'video-node', nodeType: 'generate.video', status: 'RUNNING', attempt: 1, provider: 'autodl',
+      input: null, output: { kind: 'assets', assetIds: [], _autoDlCompletedAt: now.toISOString(), _autoDlToken: 'private-token', _completedDraws: 0 },
+      errorCategory: null, errorMessage: null, startedAt: now, finishedAt: null, updatedAt: now, createdAt: now, artifacts: [],
+    };
+    const prisma = { asset: { findMany: vi.fn().mockResolvedValue([]) }, nodeRun: { findMany: vi.fn().mockResolvedValueOnce([runtime]).mockResolvedValueOnce([]) } };
+    const runtimes = await new RunsService(prisma as never, {} as never).listNodeRuntimes('user-1', 'canvas-1');
+    expect(runtimes[0]?.output).toEqual({ kind: 'assets', assetIds: [], providerCompletedAt: now.toISOString() });
+  });
+
   it('does not let an older active runtime hide a newer successful result', async () => {
     const oldCreatedAt = new Date('2026-09-04T03:03:27.000Z');
     const newCreatedAt = new Date('2026-09-04T03:41:07.000Z');
