@@ -229,12 +229,15 @@ export class CanvasAgentService implements OnModuleInit, OnModuleDestroy {
       };
       let threadId = session.rootThreadId;
       if (threadId) {
-        await client.request('thread/resume', { threadId, model: brain.modelId, modelProvider: resolved.profile.type === 'responses' ? 'uvb_text' : 'openai', config, developerInstructions: canvasAgentInstructions, excludeTurns: true }, 60_000);
+        // Loaded threads ignore resume overrides. Unload this inactive thread
+        // first, then replace its base instructions without losing history.
+        await client.request('thread/unsubscribe', { threadId });
+        await client.request('thread/resume', { threadId, model: brain.modelId, modelProvider: resolved.profile.type === 'responses' ? 'uvb_text' : 'openai', config, baseInstructions: canvasAgentInstructions, excludeTurns: true }, 60_000);
       } else {
         const params: ThreadStartParams = {
           model: brain.modelId, modelProvider: resolved.profile.type === 'responses' ? 'uvb_text' : 'openai',
           allowProviderModelFallback: false, config, approvalPolicy: 'never', sandbox: 'read-only',
-          baseInstructions: canvasAgentInstructions, developerInstructions: canvasAgentInstructions,
+          baseInstructions: canvasAgentInstructions,
           ephemeral: false, historyMode: 'paginated', environments: [], runtimeWorkspaceRoots: [],
           dynamicTools: canvasAgentToolDefinitions(),
         };

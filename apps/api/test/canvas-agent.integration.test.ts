@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateCanvasAgentTitle } from '../src/canvas-agent/canvas-agent-title.js';
+import { canvasAgentInstructions } from '../src/canvas-agent/canvas-agent-instructions.js';
 import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js';
 import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
 import { MusicLookupService } from '../src/canvas-agent/music-lookup.service.js';
@@ -19,6 +20,8 @@ class Harness {
   threads = new Map<string, { id: string; parentThreadId: string | null; model: string; modelProvider: string; reasoningEffort: string; turnId?: string }>();
   starts: Record<string, any>[] = [];
   turns: Record<string, any>[] = [];
+  resumes: Record<string, any>[] = [];
+  unsubscribed: string[] = [];
   interrupted: string[] = [];
   beforeTurnResponse?: () => Promise<void>;
   onNotification(listener: typeof this.listeners[number]) { this.listeners.push(listener); return () => {}; }
@@ -32,9 +35,11 @@ class Harness {
       this.threads.set(thread.id, thread); return { thread };
     }
     if (method === 'thread/read' || method === 'thread/resume') {
+      if (method === 'thread/resume') this.resumes.push(params);
       const thread = this.threads.get(params.threadId)!;
       return { thread, initialTurnsPage: params.initialTurnsPage && thread.turnId ? { data: [{ id: thread.turnId, status: 'inProgress', items: [] }] } : null };
     }
+    if (method === 'thread/unsubscribe') { this.unsubscribed.push(params.threadId); return { status: 'unsubscribed' }; }
     if (method === 'turn/start') {
       this.turns.push(params);
       const thread = this.threads.get(params.threadId)!;
@@ -93,6 +98,21 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const root = (await agent.get(db.userId, session.id)).threads.find(thread => !thread.parentThreadId)!;
     return { ...db, agent, makeService, harness, codex, brain, music, sessionId: session.id, root };
   }
+  it.each(['codex', 'deepseek'] as const)('%s reloads the existing thread with current base instructions before continuing', async provider => {
+    const { harness, root, agent, userId, sessionId } = await setup(provider);
+    const request = vi.spyOn(harness, 'request');
+    harness.emit('turn/completed', { threadId: root.id, turn: { id: harness.threads.get(root.id)!.turnId, status: 'completed' } });
+    await vi.waitFor(async () => expect((await agent.get(userId, sessionId)).status).toBe('IDLE'));
+    await agent.message(userId, sessionId, { text: '按最新约束修正人物设定图', selectedNodeIds: [] });
+    expect((await agent.get(userId, sessionId)).threads.find(thread => !thread.parentThreadId)?.id).toBe(root.id);
+    expect(harness.starts).toHaveLength(1);
+    expect(harness.unsubscribed).toContain(root.id);
+    expect(harness.resumes.at(-1)).toMatchObject({ threadId: root.id, baseInstructions: canvasAgentInstructions });
+    const methods = request.mock.calls.map(([method]) => method);
+    expect(methods.indexOf('thread/unsubscribe')).toBeLessThan(methods.indexOf('thread/resume'));
+    expect(methods.indexOf('thread/resume')).toBeLessThan(methods.indexOf('turn/start'));
+    expect(harness.turns.at(-1)?.input[0].text).toContain('按最新约束修正人物设定图');
+  });
   it('keeps lyric lookup read-only and publishes only explicit materialization as a canvas change', async () => {
     const { harness, root, music, agent, userId, sessionId, service, projectId, canvasId } = await setup();
     vi.spyOn(music, 'lyrics').mockResolvedValue({ source: 'LRCLIB', recordId: 42, title: '测试歌曲', artist: '测试歌手', album: '', durationSeconds: 30,

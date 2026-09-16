@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CodexAppServerClient } from '../dist/codex/codex-app-server.client.js';
 import { createCodexAppServerLaunch } from '../dist/codex/codex-runtime.manager.js';
 import { canvasAgentToolDefinitions } from '../dist/canvas-agent/canvas-agent-tools.service.js';
-import { canvasAgentDelegationInstructions } from '../dist/canvas-agent/canvas-agent-instructions.js';
+import { canvasAgentDelegationInstructions, canvasAgentInstructions } from '../dist/canvas-agent/canvas-agent-instructions.js';
 import { generateCanvasAgentTitle } from '../dist/canvas-agent/canvas-agent-title.js';
 
 const dataDirectory = await mkdtemp(path.join(tmpdir(), 'uvb-codex-protocol-'));
@@ -18,6 +18,7 @@ const requests = [], calls = [], children = [], plans = [];
 const version = process.argv[2] ?? 'v1';
 let rootThreadId, questionReceived = false, answered = false, completed = false, failure;
 let sequence = 0, rootStep = 0, childStep = 0;
+let seedingHistory = true;
 const toolNames = tools => tools.flatMap(tool => tool.type === 'namespace' ? tool.tools.map(item => tool.name + '.' + item.name) : [tool.name]);
 function respond(response, item) {
   response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
@@ -42,12 +43,18 @@ const server = createServer(async (request, response) => {
     assert.equal(request.url, '/responses'); assert.equal(request.headers.authorization, 'Bearer smoke-key');
     const body = JSON.parse(raw); requests.push(body);
     const names = toolNames(body.tools ?? []);
+    if (seedingHistory) {
+      respond(response, { id: 'msg_seed', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'History recorded.' }] });
+      return;
+    }
     if (JSON.stringify(body.input).includes('TITLE_PROTOCOL_FIXTURE')) {
       assert.deepEqual(names, [], 'Session naming must not expose canvas, input or collaboration tools');
       assert.equal(body.text?.format?.type, 'json_schema');
       respond(response, { id: 'msg_title', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"title":"参考图的三个方案"}' }] });
       return;
     }
+    assert.equal(body.instructions, canvasAgentInstructions, 'Resumed root and native children must use current base instructions');
+    assert(JSON.stringify(body.input).includes('EXISTING_CANVAS_HISTORY_FIXTURE'), 'Refreshing instructions must preserve prior conversation');
     for (const { name } of canvasAgentToolDefinitions()) assert(names.includes(name), 'Missing dynamic tool ' + name);
     const ask = names.find(name => name.endsWith('request_user_input'));
     assert(ask, 'Native request_user_input not exposed: ' + names.join(', '));
@@ -121,14 +128,24 @@ try {
     calls.push(params);
     return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify({ revision: params.tool === 'canvas_apply' ? 1 : 0, nodes: [], applied: params.tool === 'canvas_apply' }) }] };
   });
+  const config = { 'agents.default_subagent_model': 'deepseek-v4-pro', 'agents.default_subagent_reasoning_effort': 'high', 'features.multi_agent_v2.multi_agent_mode_hint_text': canvasAgentDelegationInstructions };
   const started = await client.request('thread/start', {
     model: 'deepseek-v4-pro', modelProvider: 'uvb_text', approvalPolicy: 'never', sandbox: 'read-only',
-    config: { 'agents.default_subagent_model': 'deepseek-v4-pro', 'agents.default_subagent_reasoning_effort': 'high', 'features.multi_agent_v2.multi_agent_mode_hint_text': canvasAgentDelegationInstructions },
-    baseInstructions: 'Use native plans, questions and collaboration plus the supplied canvas and music tools.',
+    config,
+    baseInstructions: 'LEGACY_CANVAS_BASE: use four full-body directions for a character sheet.',
+    developerInstructions: 'LEGACY_CANVAS_DEVELOPER: use four full-body directions for a character sheet.',
     ephemeral: false, historyMode: 'paginated', environments: [], runtimeWorkspaceRoots: [],
     dynamicTools: canvasAgentToolDefinitions(),
   });
   rootThreadId = started.thread.id;
+  await client.request('turn/start', { threadId: rootThreadId, input: [{ type: 'text', text: 'EXISTING_CANVAS_HISTORY_FIXTURE', text_elements: [] }], effort: 'high', environments: [], runtimeWorkspaceRoots: [] });
+  const seedDeadline = Date.now() + 15000;
+  while (!completed && !failure && Date.now() < seedDeadline) await sleep(50);
+  assert(completed && !failure, 'Could not record the initial conversation');
+  seedingHistory = false;
+  completed = false;
+  await client.request('thread/unsubscribe', { threadId: rootThreadId });
+  await client.request('thread/resume', { threadId: rootThreadId, model: 'deepseek-v4-pro', modelProvider: 'uvb_text', config, baseInstructions: canvasAgentInstructions, excludeTurns: true });
   await client.request('turn/start', { threadId: rootThreadId, input: [{ type: 'text', text: 'Run the canvas protocol fixture.', text_elements: [] }], effort: 'high', environments: [], runtimeWorkspaceRoots: [] });
   const deadline = Date.now() + 45000;
   while (!completed && !failure && Date.now() < deadline) await sleep(100);
@@ -148,7 +165,7 @@ try {
   }
   const title = await generateCanvasAgentTitle(client, { provider: 'deepseek', modelId: 'deepseek-v4-pro', reasoningEffort: 'high' }, 'TITLE_PROTOCOL_FIXTURE: 基于参考图设计三个方案', new AbortController().signal);
   assert.equal(title, '参考图的三个方案');
-  console.log(JSON.stringify({ codex: '0.154.0', collaboration: version, dynamicTools: canvasAgentToolDefinitions().length, officialPlans: true, officialQuestions: true, answeredContinuation: true, nativeChildren: children.length, childCanvasWrite: true, childReceivedTask: true, isolatedSessionTitle: true }));
+  console.log(JSON.stringify({ codex: '0.154.0', collaboration: version, dynamicTools: canvasAgentToolDefinitions().length, officialPlans: true, officialQuestions: true, answeredContinuation: true, nativeChildren: children.length, childCanvasWrite: true, childReceivedTask: true, refreshedInstructions: true, preservedHistory: true, isolatedSessionTitle: true }));
 } catch (error) {
   if (stderr.trim()) process.stderr.write(stderr + '\n');
   throw error;
