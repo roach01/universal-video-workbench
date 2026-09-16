@@ -164,7 +164,7 @@ test('creates scenes, groups nodes and runs nodes without production variables',
 
   const renameNode = async (id: string, name: string) => {
     const card = page.locator(`${flowNode(id)} .flow-card`);
-    await card.hover();
+    await card.click({ position: { x: 8, y: 8 } });
     await card.getByTitle('点击修改节点名称').click();
     const input = card.getByRole('textbox', { name: '修改节点名称' });
     await input.fill(name);

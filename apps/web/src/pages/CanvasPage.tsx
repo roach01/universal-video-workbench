@@ -284,12 +284,12 @@ export default function CanvasPage() {
     if (await persistCanvas(latest.graph)) notify('画布已手动保存');
   }, [canvasId, captureEditorDraft, notify, persistCanvas, saveCanvas]);
 
-  const beforeAgentSend = useCallback(async () => {
+  const saveCurrentDraft = useCallback(async () => {
     saveCanvas.cancel();
     captureEditorDraft();
     const latest = latestGraphRef.current;
-    return latest ? persistCanvas(latest.graph) : false;
-  }, [captureEditorDraft, persistCanvas, saveCanvas]);
+    return latest && latest.canvasId === canvasId ? persistCanvas(latest.graph) : false;
+  }, [canvasId, captureEditorDraft, persistCanvas, saveCanvas]);
 
   const resolveCanvasConflict = useCallback(async (keepLocal: boolean) => {
     const conflict = conflictRef.current;
@@ -340,7 +340,7 @@ export default function CanvasPage() {
     }
     creatingRunKeysRef.current.add(creationKey);
     try {
-      if (await saveCanvas.flush() === false) {
+      if (!(await saveCurrentDraft())) {
         notify('画布保存失败，未创建运行');
         return;
       }
@@ -352,17 +352,17 @@ export default function CanvasPage() {
     } finally {
       creatingRunKeysRef.current.delete(creationKey);
     }
-  }, [canvasId, nodeRuntimes, notify, projectId, runs, saveCanvas]);
+  }, [canvasId, nodeRuntimes, notify, projectId, runs, saveCurrentDraft]);
 
   const optimizeVideoPrompt = useCallback(async (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => {
-    if (await saveCanvas.flush() === false) throw new Error('画布保存失败，未执行提示词优化');
+    if (!(await saveCurrentDraft())) throw new Error('画布保存失败，未执行提示词优化');
     const current = canvasRef.current;
     if (!current) throw new Error('画布尚未准备完成');
     return apiJson<OptimizeVideoPromptResult>('prompt-optimizations/video', {
       method: 'post',
       json: { ...input, projectId: current.projectId, canvasId: current.id, canvasRevision: current.revision },
     });
-  }, [saveCanvas]);
+  }, [saveCurrentDraft]);
 
   const retryRun = useCallback(async (runId: string) => {
     try {
@@ -398,7 +398,7 @@ export default function CanvasPage() {
 
   const updateSceneSettings = useCallback(async (patch: { name?: string }) => {
     if (!projectId || !canvasId) return false;
-    if (await saveCanvas.flush() === false) return false;
+    if (!(await saveCurrentDraft())) return false;
     const current = canvasRef.current;
     if (!current || current.id !== canvasId) return false;
     try {
@@ -413,7 +413,7 @@ export default function CanvasPage() {
       if (error instanceof ApiClientError && error.status === 409) await queryClient.invalidateQueries({ queryKey: ['canvas', projectId, canvasId] });
       return false;
     }
-  }, [canvasId, notify, projectId, queryClient, saveCanvas]);
+  }, [canvasId, notify, projectId, queryClient, saveCurrentDraft]);
 
   const renameScene = useCallback(async (name: string) => {
     if (await updateSceneSettings({ name })) notify('场景名称已更新');
@@ -421,35 +421,35 @@ export default function CanvasPage() {
 
   const switchScene = useCallback(async (nextCanvasId: string) => {
     if (!projectId || !canvasId || nextCanvasId === canvasId) return;
-    if (await saveCanvas.flush() === false) { notify('当前画布保存失败，未切换场景'); return; }
+    if (!(await saveCurrentDraft())) { notify('当前画布保存失败，未切换场景'); return; }
     navigate(`/projects/${projectId}/canvases/${nextCanvasId}`);
-  }, [canvasId, navigate, notify, projectId, saveCanvas]);
+  }, [canvasId, navigate, notify, projectId, saveCurrentDraft]);
 
   const createScene = useCallback(async () => {
     if (!projectId) return;
-    if (await saveCanvas.flush() === false) return;
+    if (!(await saveCurrentDraft())) return;
     try {
       const created = await apiJson<CanvasDto>(`projects/${projectId}/canvases`, { method: 'post', json: { name: '新场景' } });
       await queryClient.invalidateQueries({ queryKey: ['canvases', projectId] });
       navigate(`/projects/${projectId}/canvases/${created.id}`);
       notify('已新建场景');
     } catch (error) { notify(error instanceof Error ? error.message : '新建场景失败'); }
-  }, [navigate, notify, projectId, queryClient, saveCanvas]);
+  }, [navigate, notify, projectId, queryClient, saveCurrentDraft]);
 
   const duplicateScene = useCallback(async () => {
     if (!projectId || !canvasId) return;
-    if (await saveCanvas.flush() === false) return;
+    if (!(await saveCurrentDraft())) return;
     try {
       const duplicated = await apiJson<CanvasDto>(`projects/${projectId}/canvases/${canvasId}/duplicate`, { method: 'post', json: {} });
       await queryClient.invalidateQueries({ queryKey: ['canvases', projectId] });
       navigate(`/projects/${projectId}/canvases/${duplicated.id}`);
       notify('场景已复制，节点与引用 ID 已重新映射');
     } catch (error) { notify(error instanceof Error ? error.message : '复制场景失败'); }
-  }, [canvasId, navigate, notify, projectId, queryClient, saveCanvas]);
+  }, [canvasId, navigate, notify, projectId, queryClient, saveCurrentDraft]);
 
   const deleteScene = useCallback(async () => {
     if (!projectId || !canvasId) return;
-    if (await saveCanvas.flush() === false) return;
+    if (!(await saveCurrentDraft())) return;
     const next = scenes.data?.find((scene) => scene.id !== canvasId);
     if (!next) { notify('项目至少需要保留一个场景'); return; }
     try {
@@ -458,7 +458,7 @@ export default function CanvasPage() {
       navigate(`/projects/${projectId}/canvases/${next.id}`);
       notify('场景已删除');
     } catch (error) { notify(error instanceof Error ? error.message : '删除场景失败'); }
-  }, [canvasId, navigate, notify, projectId, queryClient, saveCanvas, scenes.data]);
+  }, [canvasId, navigate, notify, projectId, queryClient, saveCurrentDraft, scenes.data]);
 
   const downloadCanvasArtifacts = useCallback(async () => {
     if (!canvasId || !canvas.data || downloadingArtifacts) return;
@@ -530,7 +530,7 @@ export default function CanvasPage() {
             initialGraph={latestGraphRef.current?.canvasId === canvas.data.id ? latestGraphRef.current.graph : canvasGraphSchema.parse(canvas.data.graph)}
             sidePanelOpen={agentOpen}
             onSidePanelChange={setAgentOpen}
-            sidePanel={nodes => <CanvasAgentPanel key={canvas.data.id} projectId={projectId!} canvasId={canvas.data.id} open={agentOpen} nodes={nodes} selectedNodeIds={agentSelection} beforeSend={beforeAgentSend} onCanvasChange={() => { void syncCanvas(); }} />}
+            sidePanel={nodes => <CanvasAgentPanel key={canvas.data.id} projectId={projectId!} canvasId={canvas.data.id} open={agentOpen} nodes={nodes} selectedNodeIds={agentSelection} beforeSend={saveCurrentDraft} onCanvasChange={() => { void syncCanvas(); }} />}
             onSelectionChange={setAgentSelection}
             graphSnapshotRef={graphSnapshotRef}
             paletteHeader={<SceneSelector

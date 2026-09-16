@@ -343,6 +343,10 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     const view = within(container);
+    expect(container.querySelector('.flow-node-run')).toBeNull();
+    fireEvent.mouseEnter(container.querySelector('.react-flow__node')!);
+    expect(container.querySelector('.flow-node-run')).toBeNull();
+    fireEvent.click(container.querySelector('.react-flow__node')!);
     const nodeRunButton = container.querySelector<HTMLButtonElement>('.flow-node-run');
     expect(nodeRunButton).not.toBeNull();
     expect(nodeRunButton).toBeEnabled();
@@ -352,7 +356,6 @@ describe('WorkflowCanvas node reference context', () => {
     expect(container.querySelector('.palette-slot')).not.toHaveAttribute('inert');
     expect([...container.querySelectorAll<HTMLButtonElement>('.palette-item')].every((button) => button.disabled)).toBe(true);
     expect(container.querySelector('.canvas-side-content:not([hidden])')).not.toHaveAttribute('inert');
-    fireEvent.click(container.querySelector('.react-flow__node')!);
     await waitFor(() => expect(container.querySelector('.inspector-scroll > .inspector-fields')).toBeDisabled());
     const inspectorRunButton = view.getByRole('button', { name: '运行此节点' });
     expect(inspectorRunButton).toBeEnabled();

@@ -342,6 +342,38 @@ describe('CanvasPage state continuity', () => {
   });
 
 
+  it.each([false, true])('saves the current editor snapshot before running and blocks a failed save (%s)', async failSave => {
+    const base = apiJsonMock.getMockImplementation()!;
+    const saved = structuredClone(await base('projects/project-1/canvases/canvas-1'));
+    const submitted: CanvasGraph[] = [];
+    let saveAttempted = false;
+    apiJsonMock.mockImplementation(async (path: string, options?: { json?: { requestId: string; changes: CanvasChange[] } }) => {
+      if (path.endsWith('/operations')) {
+        saveAttempted = true;
+        if (failSave) throw new ApiClientError({ message: '保存发生冲突' } as never, 409);
+        saved.graph = applyCanvasChanges(saved.graph, options!.json!.changes);
+        return { requestId: options!.json!.requestId, baseRevision: saved.revision, revision: ++saved.revision, changes: options!.json!.changes, idMap: {}, diagnostics: [] };
+      }
+      if (path === 'projects/project-1/canvases/canvas-1') return structuredClone(saved);
+      if (path === 'runs') { submitted.push(structuredClone(saved.graph)); return { id: 'new-run' }; }
+      return base(path, options);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: '只更新编辑器草稿' }));
+    fireEvent.click(screen.getByRole('button', { name: '运行画布' }));
+    if (failSave) {
+      await screen.findByText('画布保存失败，未创建运行');
+      expect(submitted).toEqual([]);
+    } else {
+      await waitFor(() => expect(submitted).toHaveLength(1));
+      expect(submitted[0]!.nodes[0]).toMatchObject({ config: { text: 'changed' } });
+    }
+    expect(saveAttempted).toBe(true);
+  });
+
   it('keeps an editor change that has not reached debounced autosave when a remote move arrives', async () => {
     const base = apiJsonMock.getMockImplementation()!;
     const saved = await base('projects/project-1/canvases/canvas-1');
