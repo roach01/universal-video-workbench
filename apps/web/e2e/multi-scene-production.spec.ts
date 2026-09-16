@@ -133,6 +133,7 @@ test('creates scenes, groups nodes and runs nodes without production variables',
   await page.getByLabel('邮箱').fill('director@example.com');
   await page.getByLabel('密码').fill('password-123');
   await page.getByRole('button', { name: '创建账号' }).click();
+  await expect(page).toHaveURL(/\/projects$/);
   await page.goto('/projects/project-1/canvases/canvas-1');
 
   await page.getByRole('button', { name: '默认项目', exact: true }).click();
