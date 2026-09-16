@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { applyCanvasChanges, canvasGraphSchema, diffCanvasGraphs, runDetailSchema, type CanvasChangeSet } from '@uvb/contracts';
 
 for (const count of [1, 4]) {
-  test(`${count} image results keep the large preview loaded while run URLs refresh`, async ({ page }) => {
+  test(`${count} image results keep the large preview loaded while run URLs refresh`, async ({ page }, testInfo) => {
     const now = new Date().toISOString();
     let revision = 0;
     const graph = canvasGraphSchema.parse({
@@ -65,8 +65,13 @@ for (const count of [1, 4]) {
     });
     await page.goto('/projects/project/canvases/canvas');
     const card = page.locator('.react-flow__node[data-id="image"]');
-    await card.click({ position: { x: 8, y: 8 } });
     await expect(card.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
+    await card.hover();
+    await expect(card.locator('.flow-media-node-title, .flow-media-actions')).toHaveCount(0);
+    await card.screenshot({ path: testInfo.outputPath('hover-preview.png') });
+    await card.click({ position: { x: 8, y: 8 } });
+    await expect(card.getByRole('button', { name: '生图结果', exact: true })).toBeVisible();
+    await expect(card.locator('.flow-media-actions')).toBeVisible();
     const inspector = page.locator('.node-inspector');
     await expect(inspector.getByText('采纳候选（下游只使用这一份）')).toHaveCount(0);
     await expect(inspector.getByRole('button', { name: '初审通过' })).toHaveCount(0);
@@ -102,6 +107,9 @@ for (const count of [1, 4]) {
       await page.keyboard.press('Escape');
       await page.reload();
       await expect(card.getByRole('img', { name: '结果2.png' })).toBeVisible();
+      await card.hover();
+      await expect(card.getByLabel('4 个生成结果')).toHaveCount(0);
+      await card.click({ position: { x: 8, y: 8 } });
       await expect(card.getByLabel('4 个生成结果')).toBeVisible();
     }
   });

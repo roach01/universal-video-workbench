@@ -76,7 +76,10 @@ export function buildPromptReferenceManifest(
       if (key) assetMediaTags.set(key, tag);
       return { ...item, tag };
     });
-    const reusableSubject = ['subject', 'scene', 'style'].includes(role) && mediaTags.length > 0;
+    // Generic image links can define people or props too. Omitting them lets a
+    // later scene take their Subject ID and corrupt every action reference.
+    const reusableSubject = mediaTags.length > 0 && (['subject', 'scene', 'style'].includes(role)
+      || (['context', 'reference'].includes(role) && mediaTags.some(item => item.kind === 'image')));
     const subjectTag = reusableSubject ? `<Subject ${++subjectIndex}>` : undefined;
     const businessTag = subjectTag ?? mediaTags[0]?.tag;
     return [{
@@ -149,7 +152,9 @@ export function normalizeMinimaxH3ReferenceTags(
   for (let index = 0; index < lines.length; index += 1) {
     const reference = references.find((candidate) => lines[index]!.includes(candidate.token));
     if (!reference) continue;
-    for (const kind of ['Subject', 'Picture', 'Video', 'Audio'] as const) {
+    // Subject references must change globally or remain ambiguous for audit.
+    // Fixing only a definition would silently leave its actions on another entity.
+    for (const kind of ['Picture', 'Video', 'Audio'] as const) {
       lines[index] = replaceReferenceTags(lines[index]!, kind, desiredReferenceTags(reference, kind));
     }
   }

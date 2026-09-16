@@ -186,7 +186,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       />
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
       <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result generated-media-node' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
-      {!isTextInput && <header className={`flow-node-title ${mediaOnlyResult ? 'flow-media-node-title' : ''}`}>
+      {!isTextInput && (!mediaOnlyResult || selected) && <header className={`flow-node-title ${mediaOnlyResult ? 'flow-media-node-title' : ''}`}>
         <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />
         {!mediaOnlyResult && ((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
           {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${missingMasterAudio ? '' : runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
@@ -235,7 +235,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
           {preview.meta && <small>{preview.meta}</small>}
         </div>
       )}
-        {generatedMediaNode && <div className="flow-media-actions">
+        {generatedMediaNode && selected && <div className="flow-media-actions">
           <span className="flow-media-status">{running ? runtimeLabel : failed ? '生成未完成' : mediaArtifacts.length ? '已生成' : '待生成'}</span>
           {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />已完成 {mediaProgressLabel}</span>}
           {running && requestedDraws > 1 && <span className="flow-media-progress" aria-label={`生成进度 ${mediaProgressLabel}`}>{mediaProgressLabel}</span>}

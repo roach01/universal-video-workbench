@@ -21,7 +21,7 @@ export interface H3PreflightResult {
 export function isManagedH3Node(node: CanvasNode): node is VideoNode {
   return node.type === 'generate.video'
     && (node.config.provider === 'autodl' || node.config.promptOptimization?.targetModel === 'minimax-h3')
-    && Boolean(node.config.mv || node.config.promptOptimization);
+    && Boolean(node.config.mv || node.config.promptOptimization || parseH3Sections(node.config.content?.template ?? node.config.prompt));
 }
 
 function timingIssues(node: VideoNode): H3PreflightIssue[] {

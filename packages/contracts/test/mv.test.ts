@@ -45,6 +45,26 @@ describe('MV final input invariants', () => {
     expect(parseH3Sections(serialized)!.summary).toBe('[reference generation + keyframe completion] Retain this framing.');
     expect(serializeH3Sections(parseH3Sections(serialized)!)).toBe(serialized);
   });
+  it.each(['At 0 seconds,', 'At 0.000 seconds,', 'At local 0.00 seconds,', 'At 00:00.000,'])('accepts a zero-time opening (%s) without changing actions or later cuts', opening => {
+    const sections = parseH3Sections(prompt)!;
+    const action = '<Subject 1> lowers the rose.\n0.000–3.200: The hand opens.\n[Shot 2] At 00:04.800, the camera cuts to the rose.';
+    sections.detailed_description = `[Shot 1] ${opening} ${action}`;
+    const raw = Object.entries(sections).map(([name, value]) => `${name}:\n${value}`).join('\n\n');
+    const input = { imageCount: 1, audioCount: 1, durationSeconds: 13 };
+    expect(auditH3Prompt(raw, input).errors).toEqual([]);
+    const serialized = serializeH3Sections(sections);
+    expect(parseH3Sections(serialized)!.detailed_description).toBe(`[Shot 1] ${action}`);
+    expect(serializeH3Sections(parseH3Sections(serialized)!)).toBe(serialized);
+    expect(auditH3Prompt(serialized, input).errors).toEqual([]);
+  });
+  it.each(['At 1.000 seconds,', 'At local 0.50 seconds,', 'At 00:00.500,'])('rejects a nonzero opening (%s)', opening => {
+    const invalid = prompt.replace('[Shot 1]', `[Shot 1] ${opening}`);
+    expect(auditH3Prompt(invalid, { imageCount: 1, audioCount: 1, durationSeconds: 13 }).errors).toContain('Shot 1 必须从 0 秒开始；后续镜头使用切镜时间');
+  });
+  it('rejects two different definitions that reuse the same subject ID', () => {
+    const collision = prompt.replace('<Audio 1> is the original recording.', '<Subject 1> is the bridge environment in <Picture 2>.\n<Audio 1> is the original recording.');
+    expect(auditH3Prompt(collision, { imageCount: 2, audioCount: 1, durationSeconds: 8 }).errors).toContain('<Subject 1> 重复定义；不同人物、场景或道具必须使用独立编号');
+  });
   it('accepts prompt-defined opening and ending pictures in full-reference format', () => {
     const sections = parseH3Sections(prompt)!;
     sections.subject_definitions += '\n<Picture 2> is the first frame of [Shot 1] at 0.00 seconds.\n<Picture 3> is the last frame of [Shot 1] at 15.00 seconds.';

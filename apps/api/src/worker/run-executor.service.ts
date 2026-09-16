@@ -943,10 +943,10 @@ export class RunExecutorService {
       promptAudit.errors = [...new Set([...promptAudit.errors, ...preparedH3.errors.map(issue => issue.message)])];
       promptAudit.passed = false;
     }
-    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v2', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
+    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v3', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
     const generationInputSnapshot = { ...snapshotBody, inputHash: createHash('sha256').update(canonicalJsonStringify(snapshotBody)).digest('hex') };
     await this.recordInput(state.id, { providerPrompt, generationInputSnapshot });
-    if ((node.config.mv || node.config.promptOptimization) && !promptAudit.passed) throw new DomainError('H3_PROMPT_AUDIT_FAILED', promptAudit.errors.join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
+    if ((node.config.mv || node.config.promptOptimization || parsedH3) && !promptAudit.passed) throw new DomainError('H3_PROMPT_AUDIT_FAILED', promptAudit.errors.join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
     if (await this.controlState(run.id, workerId) !== 'run') throw new Error('RUN_INTERRUPTED');
     const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
     const generationCount = node.config.generationCount ?? 1;

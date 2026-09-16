@@ -37,6 +37,36 @@ non_diegetic_music:
 }
 
 describe('H3 shared preflight', () => {
+  it.each(['context', 'reference'] as const)('keeps a %s image subject distinct from the scene when input order changes', referenceRole => {
+    const graph = fixture();
+    graph.edges.find(edge => edge.source === 'actor')!.referenceRole = referenceRole;
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    delete node.config.mv;
+    const result = preflightH3CanvasNode(graph, 'take');
+    expect(result.errors).toEqual([]);
+    expect(result.providerPrompt).toContain('<Subject 2> is the actor in <Picture 2>');
+    expect(result.providerPrompt).toContain('<Subject 1> is the room in <Picture 1>');
+    expect(result.providerPrompt).toContain('<Subject 2> holds the lamp in <Subject 1>');
+    node.config.prompt = result.compiledPrompt;
+    expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(result.compiledPrompt);
+  });
+  it('rejects ambiguous authored subjects instead of repairing only their definition lines', () => {
+    const graph = fixture();
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    delete node.config.mv;
+    node.config.prompt = node.config.prompt.replaceAll('<Subject 2>', '<Subject 1>');
+    expect(preflightH3CanvasNode(graph, 'take').errors.some(issue => issue.message.includes('重复定义'))).toBe(true);
+  });
+  it('keeps ordinary freeform video prompts outside the six-field H3 audit', () => {
+    const graph = fixture();
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    delete node.config.mv;
+    node.config.prompt = 'The actor walks across the room.';
+    expect(preflightH3CanvasNode(graph, 'take')).toMatchObject({ errors: [], compiledPrompt: '' });
+  });
   it.each([undefined, 'actor-b', 'missing'])('uses only the generated cover in preflight and downstream inputs (%s)', coverAssetId => {
     const graph = fixture();
     graph.nodes[1] = canvasNodeSchema.parse({ ...graph.nodes[1], type: 'generate.image', config: { prompt: 'actor' }, coverAssetId,

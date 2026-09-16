@@ -49,6 +49,11 @@ export function parseH3Sections(prompt: string): H3Sections | null {
   return Object.fromEntries(matches.map((m, i) => [H3_SECTION_NAMES[i], [m[2], prompt.slice(m.index! + m[0].length, matches[i + 1]?.index ?? prompt.length)].filter(Boolean).join('\n').trim()])) as H3Sections;
 }
 
+function normalizeH3OpeningTimestamp(description: string): string {
+  // Zero is the initial state, not a cut. Keep every action and later cut intact.
+  return description.replace(/(^[ \t]*\[Shot 1\])[ \t]+At[ \t]+(?:local[ \t]+)?(?:0+(?:\.0+)?[ \t]+seconds?|00:00(?:\.0+)?)[ \t]*,[ \t]*/gim, '$1 ');
+}
+
 export function serializeH3Sections(sections: H3Sections): string {
   const taskTypes = ['keyframe completion', 'reference generation', 'video editing', 'video continuation', 'audio reuse', 'audio reference'];
   const taskBlock = `\\[(?:${taskTypes.join('|')})(?:\\s*\\+\\s*(?:${taskTypes.join('|')}))*\\]`;
@@ -56,7 +61,8 @@ export function serializeH3Sections(sections: H3Sections): string {
     const types = [...new Set([...prefix.matchAll(/\[([^\]]+)\]/g)].flatMap((match) => match[1]!.split('+').map((value) => value.trim())))];
     return `[${types.join(' + ')}] `;
   }).trim();
-  return H3_SECTION_NAMES.map((name) => `${name}:\n${name === 'summary' ? summary : sections[name].trim()}`).join('\n\n');
+  const normalized = { ...sections, summary, detailed_description: normalizeH3OpeningTimestamp(sections.detailed_description) };
+  return H3_SECTION_NAMES.map((name) => `${name}:\n${normalized[name].trim()}`).join('\n\n');
 }
 
 export interface H3PromptAudit {
@@ -99,16 +105,20 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
       for (let i = 1; i <= count; i++) if (!tags.includes(i)) errors.push(`缺少实际输入 <${kind} ${i}> 的引用`);
       for (const n of new Set(tags)) if (n < 1 || n > count) errors.push(`<${kind} ${n}> 没有对应的实际输入`);
     }
-    const definitions = new Set([...sections.subject_definitions.matchAll(/^\s*<Subject (\d+)>\s+(?:is|are|refers\s+to|represents)\b/gim)].map((m) => m[1]));
-    for (const m of prompt.matchAll(/<Subject (\d+)>/g)) if (!definitions.has(m[1])) errors.push(`<Subject ${m[1]}> 未定义`);
+    const definitions = new Set<string>();
+    for (const match of sections.subject_definitions.matchAll(/^\s*<Subject (\d+)>\s+(?:is|are|refers\s+to|represents)\b/gim)) {
+      if (definitions.has(match[1]!)) errors.push(`<Subject ${match[1]}> 重复定义；不同人物、场景或道具必须使用独立编号`);
+      definitions.add(match[1]!);
+    }
+    for (const m of prompt.matchAll(/<Subject (\d+)>/g)) if (!definitions.has(m[1]!)) errors.push(`<Subject ${m[1]}> 未定义`);
     for (const id of definitions) if (!sections.detailed_description.includes(`<Subject ${id}>`)) warnings.push(`<Subject ${id}> 未在动作正文中使用，请核实是否多余参考`);
     let previous = 0;
-    const shots = [...sections.detailed_description.matchAll(/^\s*\[Shot (\d+)\]([^\n]*)/gm)];
+    const shots = [...normalizeH3OpeningTimestamp(sections.detailed_description).matchAll(/^\s*\[Shot (\d+)\]([^\n]*)/gm)];
     if (!shots.length) errors.push('镜头段落必须以 [Shot 1] 开头');
     for (const [index, m] of shots.entries()) {
       if (Number(m[1]) !== index + 1) errors.push('Shot 编号必须从 1 连续递增，不得重复或跳号');
       const time = m[2]!.match(/^\s+At (\d{2}):(\d{2}\.\d{3})(?:,|\s)/);
-      if (index === 0) { if (/^\s+At\s+\d/.test(m[2]!)) errors.push('Shot 1 不应附加切镜时间'); continue; }
+      if (index === 0) { if (/^\s+At\s+(?:local\s+)?\d/i.test(m[2]!)) errors.push('Shot 1 必须从 0 秒开始；后续镜头使用切镜时间'); continue; }
       if (!time) { errors.push(`Shot ${m[1]} 缺少 At MM:SS.mmm 切镜时间`); continue; }
       const t = Number(time[1]) * 60 + Number(time[2]);
       if (Number(time[2]) >= 60 || t <= previous || t >= input.durationSeconds) errors.push(`Shot ${m[1]} 切镜时间越界或不递增`);

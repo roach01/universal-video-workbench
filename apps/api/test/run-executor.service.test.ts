@@ -810,14 +810,16 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it.each([
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false },
-    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false },
-    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false },
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true },
-  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates }) => {
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false },
+    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false, duplicateSubject: false },
+    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false, duplicateSubject: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true, duplicateSubject: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: true },
+  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates, duplicate: $duplicateSubject)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates, duplicateSubject }) => {
     const authoredPrompt = [
       'subject_definitions:',
       '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
+      ...(duplicateSubject ? ['<Subject 9> is the room surrounding the character.'] : []),
       ...(sharedReference ? ['{{node:costume}} <Subject 10> is the same character and costume, derived from <Picture 10>.'] : []),
       '',
       'summary:',
@@ -915,6 +917,13 @@ describe('RunExecutorService diagnostics', () => {
     );
 
     await service.execute('run-autodl', 'worker-1');
+    if (duplicateSubject) {
+      expect(autoDl.submit).not.toHaveBeenCalled();
+      expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'video-run' }, data: expect.objectContaining({ status: 'FAILED', errorCategory: 'H3_PROMPT_AUDIT_FAILED', errorMessage: expect.stringContaining('重复定义') }),
+      }));
+      return;
+    }
     if (cancelBeforeSubmit) {
       expect(autoDl.submit).not.toHaveBeenCalled();
       expect(prisma.run.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'CANCELLED' }) }));

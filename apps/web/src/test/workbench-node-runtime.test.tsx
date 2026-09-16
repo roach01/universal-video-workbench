@@ -31,6 +31,35 @@ function renderNode(data: Record<string, unknown>, selected = false, dimensions:
 }
 
 describe('WorkbenchNode runtime result', () => {
+  it.each(['IMAGE', 'VIDEO'])('shows %s overlays only while selected and keeps the same media element', kind => {
+    const data = { name: '镜头预览', kind, nodeType: kind === 'IMAGE' ? 'generate.image' : 'generate.video',
+      config: { provider: 'autodl', generationCount: 2 }, summary: '', onRun: vi.fn(),
+      runtime: { status: 'SUCCEEDED', artifacts: [
+        { id: 'first', kind, assetId: 'first', name: '预览素材', url: kind === 'IMAGE' ? '/first.png' : '/first.mp4' },
+        { id: 'second', kind, assetId: 'second', name: '另一个素材', url: kind === 'IMAGE' ? '/second.png' : '/second.mp4' },
+      ] },
+    };
+    const props = { ...baseProps, data } as unknown as ComponentProps<typeof WorkbenchNode>;
+    const view = render(<ReactFlowProvider><WorkbenchNode {...props} /></ReactFlowProvider>);
+    const media = view.container.querySelector(kind === 'IMAGE' ? 'img' : 'video');
+    expect(media).toBeInTheDocument();
+    fireEvent.mouseEnter(view.container.querySelector('.flow-card')!);
+    expect(screen.queryByText('镜头预览')).not.toBeInTheDocument();
+    expect(screen.queryByText('已生成')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('2 个生成结果')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '运行到此节点' })).not.toBeInTheDocument();
+    view.rerender(<ReactFlowProvider><WorkbenchNode {...props} selected /></ReactFlowProvider>);
+    expect(screen.getByRole('button', { name: '镜头预览' })).toBeVisible();
+    expect(screen.getByText('已生成')).toBeVisible();
+    expect(screen.getByLabelText('2 个生成结果')).toBeVisible();
+    expect(screen.getByRole('button', { name: '运行到此节点' })).toBeVisible();
+    expect(view.container.querySelector(kind === 'IMAGE' ? 'img' : 'video')).toBe(media);
+    view.rerender(<ReactFlowProvider><WorkbenchNode {...props} selected={false} /></ReactFlowProvider>);
+    fireEvent.mouseEnter(view.container.querySelector('.flow-card')!);
+    expect(view.container.querySelector('.flow-media-node-title')).not.toBeInTheDocument();
+    expect(view.container.querySelector('.flow-media-actions')).not.toBeInTheDocument();
+    expect(view.container.querySelector(kind === 'IMAGE' ? 'img' : 'video')).toBe(media);
+  });
   it('shows missing master audio explicitly instead of a completed text result', () => {
     const { container } = renderNode({ name: '原曲音频', kind: 'MEDIA', nodeType: 'asset.reference', summary: '首次获取记录',
       config: { assetIds: [], mediaRole: 'master-audio', content: { template: '音源不可下载，歌词已保存。', mentions: [] } },
@@ -60,7 +89,7 @@ describe('WorkbenchNode runtime result', () => {
         { id: 'first', kind: 'IMAGE', assetId: 'first', name: '第一张', url: '/first.png' },
         { id: 'second', kind: 'IMAGE', assetId: 'second', name: '第二张', url: '/second.png' },
       ] },
-    });
+    }, true);
     expect(screen.getByRole('img', { name: '第二张' })).toHaveAttribute('src', '/second.png');
     expect(screen.queryByRole('img', { name: '第一张' })).not.toBeInTheDocument();
     expect(screen.getByLabelText('2 个生成结果')).toBeVisible();
@@ -70,7 +99,7 @@ describe('WorkbenchNode runtime result', () => {
     const data = { name: '镜头 01 · 视频', kind: 'VIDEO API', glyph: 'VIDEO', nodeType: 'generate.video', disabled: true,
       config: { provider: 'autodl', resolution: '768p', durationSeconds: 5, productionReadiness: { status: 'PLANNED', missing: ['摄影方案', '视频提示词'] } }, summary: '',
     };
-    renderNode(data);
+    renderNode(data, true);
     expect(screen.getByText('视频占位')).toBeVisible();
     expect(screen.queryByText('摄影方案；视频提示词')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
@@ -78,7 +107,7 @@ describe('WorkbenchNode runtime result', () => {
   it.each(['PLANNED', 'AWAITING_PROMPT', 'NEEDS_REPAIR', 'AWAITING_REFERENCE', 'READY'])('allows manual generation despite legacy production status %s', status => {
     const onRun = vi.fn();
     renderNode({ name: '视频占位', kind: 'VIDEO API', nodeType: 'generate.video', disabled: false, onRun,
-      config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', productionReadiness: { status, missing: [] } }, summary: '' });
+      config: { provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', productionReadiness: { status, missing: [] } }, summary: '' }, true);
     const button = screen.getByRole('button', { name: '运行到此节点' });
     expect(button).toBeEnabled();
     fireEvent.click(button);
@@ -89,7 +118,7 @@ describe('WorkbenchNode runtime result', () => {
       mediaReview: { status, assetId: 'new-candidate', note: '旧图审核' },
       runtime: { status: 'SUCCEEDED', artifacts: [{ id: 'result', kind: 'IMAGE', assetId: 'new-candidate', name: '新候选', url: '/new.png' }] },
     };
-    renderNode(data);
+    renderNode(data, true);
     expect(screen.getByText('已生成')).toBeVisible();
     expect(screen.queryByText('待初审')).not.toBeInTheDocument();
     expect(screen.queryByText('审片通过')).not.toBeInTheDocument();
@@ -239,7 +268,7 @@ describe('WorkbenchNode runtime result', () => {
       name: '图生图', kind: 'IMAGE API', glyph: 'T2I', nodeType: 'generate.image',
       config: { prompt: '西装定妆照', size: '1:1', resolution: '1k', imageAssetIds: [] }, summary: 'generate.image',
       onRun,
-    });
+    }, true);
 
     fireEvent.click(screen.getByRole('button', { name: '运行到此节点' }));
 
@@ -256,7 +285,7 @@ describe('WorkbenchNode runtime result', () => {
         aspectRatio: '16:9', resolution: '768p', durationSeconds: 12, generationCount: 1,
       },
       summary: 'generate.video', onRun,
-    });
+    }, true);
 
     const runButton = screen.getByRole('button', { name: '运行到此节点' });
     expect(runButton).toBeEnabled();
@@ -300,7 +329,7 @@ describe('WorkbenchNode runtime result', () => {
         status: 'RUNNING', input: { prompt: '{"kind":"assets","assetIds":["private-id"]} 西装定妆照' }, output: null,
         errorCategory: null, errorMessage: null, diagnostic: null, mediaProgress: { completed: 0, requested: 4, remaining: 4 }, artifacts: [],
       },
-    });
+    }, true);
 
     expect(screen.getByText('运行中 · 0 / 4')).toBeInTheDocument();
     expect(screen.getByLabelText('生成进度 0 / 4')).toBeInTheDocument();
@@ -318,7 +347,7 @@ describe('WorkbenchNode runtime result', () => {
       runtime: {
         status: 'WAITING', input: null, output: null, errorCategory: null, errorMessage: null, diagnostic: null, artifacts: [],
       },
-    });
+    }, true);
 
     expect(screen.getByText('等待中 · 0 / 1')).toBeInTheDocument();
     expect(screen.queryByText('生成失败')).not.toBeInTheDocument();
@@ -339,7 +368,7 @@ describe('WorkbenchNode runtime result', () => {
             artifacts: [{ id: 'artifact-1', kind: 'IMAGE', name: '定妆图.png', mimeType: 'image/png', assetId: 'asset-output', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
           },
           onRename: vi.fn(),
-    });
+    }, true);
 
     expect(screen.getByRole('img', { name: '定妆图.png' })).toHaveStyle({ objectFit: 'contain', maxWidth: '100%', maxHeight: '100%' });
     expect(container.querySelector('.flow-card')).toHaveClass('media-only-result');
@@ -365,7 +394,7 @@ describe('WorkbenchNode runtime result', () => {
           { id: 'artifact-2', kind: 'IMAGE', name: '定妆图-02.png', mimeType: 'image/png', assetId: 'asset-2', url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
         ],
       },
-    });
+    }, true);
 
     expect(container.querySelector('.flow-node-shell')).toHaveClass('media-stack');
     expect(screen.getByLabelText('2 个生成结果')).toHaveTextContent('×2');
@@ -428,7 +457,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByRole('button', { name: '查看大图：定妆图.png' })).toBeInTheDocument();
   });
 
-  it('keeps an editable title over the bare hover preview after a video node succeeds', () => {
+  it('shows an editable title when a generated video is selected', () => {
     const { container } = renderNode({
       name: '视频生成', kind: 'VIDEO API', glyph: 'VID', nodeType: 'generate.video',
       config: { prompt: '镜头缓慢推进', provider: 'comfyui', comfyUiConfigId: 'cfg-1' }, summary: 'generate.video',
@@ -438,7 +467,7 @@ describe('WorkbenchNode runtime result', () => {
         artifacts: [{ id: 'artifact-video', kind: 'VIDEO', name: '镜头.mp4', mimeType: 'video/mp4', assetId: 'video-output', url: 'https://r2.example/result.mp4' }],
       },
       onRename: vi.fn(),
-    });
+    }, true);
 
     expect(container.querySelector('.video-player-shell')).toBeInTheDocument();
     expect(container.querySelector('.video-player-shell')).toHaveAttribute('data-fit', 'contain');
@@ -464,7 +493,7 @@ describe('WorkbenchNode runtime result', () => {
         errorCategory: 'COMFYUI_STATUS_FAILED', errorMessage: '第二抽状态查询失败', diagnostic: null,
         artifacts: [{ id: 'artifact-video', kind: 'VIDEO', name: '两抽成片-01.mp4', mimeType: 'video/mp4', assetId: 'video-output', url: 'https://r2.example/result.mp4' }],
       },
-    });
+    }, true);
 
     expect(container.querySelector('video.video-player')).toBeInTheDocument();
     expect(screen.getByText(/已完成 1 \/ 2/)).toBeInTheDocument();
