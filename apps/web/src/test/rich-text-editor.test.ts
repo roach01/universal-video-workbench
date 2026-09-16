@@ -1,8 +1,31 @@
 import { describe, expect, it } from 'vitest';
+import { Editor } from '@tiptap/react';
+import Mention from '@tiptap/extension-mention';
+import StarterKit from '@tiptap/starter-kit';
+import { applyCanvasOperations, canvasGraphSchema } from '@uvb/contracts';
 import { serializeRichTextDocument } from '../components/RichTextEditor';
 import { promptPreview } from '../components/WorkbenchNode';
 
 describe('serializeRichTextDocument', () => {
+  it('round-trips tool-created inline references through Tiptap without collecting them at the end', () => {
+    let sequence = 0;
+    const { graph, idMap } = applyCanvasOperations(canvasGraphSchema.parse({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } }), [
+      { type: 'node.create', ref: 'person', nodeType: 'input.text', name: '人物' },
+      { type: 'node.create', ref: 'scene', nodeType: 'input.text', name: '旧桥' },
+      { type: 'node.create', ref: 'video', nodeType: 'generate.video', content: [
+        { type: 'text', text: 'subject_definitions:\n人物：' }, { type: 'reference', nodeId: 'person' },
+        { type: 'text', text: '，场景：' }, { type: 'reference', nodeId: 'scene' },
+        { type: 'text', text: '\nnon_diegetic_music:\nN/A' },
+      ] },
+    ], () => 'node-' + ++sequence);
+    const value = graph.nodes.find(node => node.id === idMap.video)!.config.content!;
+    const editor = new Editor({ extensions: [StarterKit, Mention], content: value.html });
+    try {
+      expect(serializeRichTextDocument(editor.getJSON() as Parameters<typeof serializeRichTextDocument>[0])).toMatchObject({ template: value.template, mentions: [idMap.person, idMap.scene] });
+      expect(editor.getText()).toBe('subject_definitions:\n人物：@人物，场景：@旧桥\nnon_diegetic_music:\nN/A');
+    } finally { editor.destroy(); }
+  });
+
   it('keeps formatting out of provider text while preserving upstream mention ids', () => {
     expect(serializeRichTextDocument({
       type: 'doc',

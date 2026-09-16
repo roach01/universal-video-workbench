@@ -156,6 +156,31 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     await expect(agent.message(userId, sessionId, { text: '{{node:deleted}}', selectedNodeIds: [] })).rejects.toMatchObject({ code: 'CANVAS_REFERENCE_NOT_FOUND' });
     expect(harness.turns).toHaveLength(count);
   });
+  it('preserves a child’s inline references through storage and inspection, with dependencies kept out of the body', async () => {
+    const { harness, root, service, userId, projectId, canvasId } = await setup();
+    const child = harness.spawn(root.id);
+    const content = [
+      { type: 'text', text: 'subject_definitions:\nMan: ' }, { type: 'reference', nodeId: 'person' },
+      { type: 'text', text: '\nScene: ' }, { type: 'reference', nodeId: 'scene' },
+      { type: 'text', text: '\ndetailed_description:\nThe man returns to ' }, { type: 'reference', nodeId: 'scene' },
+      { type: 'text', text: '.\nnon_diegetic_music:\nN/A' },
+    ];
+    const applied = await harness.call(child.id, 'canvas_apply', { baseRevision: 0, operations: [
+      ...['person', 'scene', 'plan'].map(ref => ({ type: 'node.create', ref, nodeType: 'input.text', name: ref })),
+      { type: 'node.create', ref: 'video', nodeType: 'generate.video', content },
+      { type: 'edge.connect', source: 'plan', target: 'video', referenceRole: 'context' },
+    ] }) as { success: boolean; contentItems: Array<{ text: string }> };
+    expect(applied.success).toBe(true);
+    const { idMap } = JSON.parse(applied.contentItems[0]!.text) as { idMap: Record<string, string> };
+    const { graph } = await service.getById(userId, projectId, canvasId);
+    const video = graph.nodes.find(node => node.id === idMap.video)!;
+    expect(video.config.content?.template).toBe('subject_definitions:\nMan: {{node:' + idMap.person + '}}\nScene: {{node:' + idMap.scene + '}}\ndetailed_description:\nThe man returns to {{node:' + idMap.scene + '}}.\nnon_diegetic_music:\nN/A');
+    expect(video.config.content?.mentions).toEqual([idMap.person, idMap.scene]);
+    expect(graph.edges.filter(edge => edge.target === video.id).map(edge => edge.source).sort()).toEqual([idMap.person, idMap.scene, idMap.plan].sort());
+    const inspected = await harness.call(root.id, 'canvas_inspect', { nodeIds: [video.id] }) as { contentItems: Array<{ text: string }> };
+    expect(JSON.parse(inspected.contentItems[0]!.text).nodes.find((node: { id: string }) => node.id === video.id).content)
+      .toEqual(content.map(part => part.type === 'reference' ? { ...part, nodeId: idMap[part.nodeId!] } : part));
+  });
   it.each(['codex', 'deepseek'] as const)('%s uses the same canvas and music tools and native answers, including child writes', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
     expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics', 'music_add_to_canvas']);

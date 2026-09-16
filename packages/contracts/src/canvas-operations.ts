@@ -10,8 +10,15 @@ const position = z.object({ x: z.number().finite(), y: z.number().finite() }).st
 export const editableNodeTypes = ['input.text', 'asset.reference', 'generate.text', 'generate.image', 'generate.video', 'skill.prompt', 'output'] as const;
 export const canvasContentSchema = z.array(z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string().max(20_000) }).strict(),
-  z.object({ type: z.literal('reference'), nodeId: id }).strict(),
-])).max(200);
+  z.object({ type: z.literal('reference'), nodeId: id }).strict().describe('正文当前位置的行内 @ 节点引用；不是附件或引用清单。文本来源在运行时会在此处展开。'),
+])).max(200).meta({
+  description: '按数组顺序拼成正文，text/reference 必须在语义使用处交替排列；服务端不会替你移动引用。不要把整篇正文放进一个 text 后再集中追加 reference。仅建立依赖使用 edge.connect，不塞进正文。',
+  examples: [[
+    { type: 'text', text: '人物：' }, { type: 'reference', nodeId: 'person' },
+    { type: 'text', text: '。场景：' }, { type: 'reference', nodeId: 'scene' },
+    { type: 'text', text: '。镜头缓慢推进。' },
+  ]],
+});
 export type CanvasContent = z.infer<typeof canvasContentSchema>;
 const parameters = z.record(z.string(), z.unknown());
 export const canvasOperationSchema = z.discriminatedUnion('type', [
