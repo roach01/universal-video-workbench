@@ -54,6 +54,19 @@ function normalizeH3OpeningTimestamp(description: string): string {
   return description.replace(/(^[ \t]*\[Shot 1\])[ \t]+At[ \t]+(?:local[ \t]+)?(?:0+(?:\.0+)?[ \t]+seconds?|00:00(?:\.0+)?)[ \t]*,[ \t]*/gim, '$1 ');
 }
 
+function normalizeH3Description(description: string): string {
+  const first = description.match(/\[Shot (\d+)\]/u);
+  const prefix = first ? description.slice(0, first.index).trim() : '';
+  if (first?.[1] !== '1' || !prefix) return normalizeH3OpeningTimestamp(description);
+  const shots = normalizeH3OpeningTimestamp(description.slice(first.index));
+  // Keep an invalid nonzero opening visible to the timing audit. Style notes
+  // must never hide or repair an authored cut time, shot number, or action.
+  if (/^\[Shot 1\]\s+At\s+(?:local\s+)?\d/iu.test(shots)) return `${prefix}\n${shots}`;
+  // LLMs sometimes put shared visual notes on the same line before Shot 1.
+  // Fold those notes into its paragraph; later shots and timestamps stay intact.
+  return `[Shot 1] ${prefix}\n${shots.slice('[Shot 1]'.length).trimStart()}`;
+}
+
 export function serializeH3Sections(sections: H3Sections): string {
   const taskTypes = ['keyframe completion', 'reference generation', 'video editing', 'video continuation', 'audio reuse', 'audio reference'];
   const taskBlock = `\\[(?:${taskTypes.join('|')})(?:\\s*\\+\\s*(?:${taskTypes.join('|')}))*\\]`;
@@ -61,7 +74,7 @@ export function serializeH3Sections(sections: H3Sections): string {
     const types = [...new Set([...prefix.matchAll(/\[([^\]]+)\]/g)].flatMap((match) => match[1]!.split('+').map((value) => value.trim())))];
     return `[${types.join(' + ')}] `;
   }).trim();
-  const normalized = { ...sections, summary, detailed_description: normalizeH3OpeningTimestamp(sections.detailed_description) };
+  const normalized = { ...sections, summary, detailed_description: normalizeH3Description(sections.detailed_description) };
   return H3_SECTION_NAMES.map((name) => `${name}:\n${normalized[name].trim()}`).join('\n\n');
 }
 
@@ -113,7 +126,7 @@ export function auditH3Prompt(prompt: string, input: { imageCount: number; audio
     for (const m of prompt.matchAll(/<Subject (\d+)>/g)) if (!definitions.has(m[1]!)) errors.push(`<Subject ${m[1]}> 未定义`);
     for (const id of definitions) if (!sections.detailed_description.includes(`<Subject ${id}>`)) warnings.push(`<Subject ${id}> 未在动作正文中使用，请核实是否多余参考`);
     let previous = 0;
-    const shots = [...normalizeH3OpeningTimestamp(sections.detailed_description).matchAll(/^\s*\[Shot (\d+)\]([^\n]*)/gm)];
+    const shots = [...normalizeH3Description(sections.detailed_description).matchAll(/^\s*\[Shot (\d+)\]([^\n]*)/gm)];
     if (!shots.length) errors.push('镜头段落必须以 [Shot 1] 开头');
     for (const [index, m] of shots.entries()) {
       if (Number(m[1]) !== index + 1) errors.push('Shot 编号必须从 1 连续递增，不得重复或跳号');

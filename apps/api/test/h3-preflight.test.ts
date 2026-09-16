@@ -37,6 +37,23 @@ non_diegetic_music:
 }
 
 describe('H3 shared preflight', () => {
+  it('compiles style notes before Shot 1 through the same API and worker preflight without changing the canvas', () => {
+    const graph = fixture();
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    delete node.config.mv;
+    node.config.prompt = node.config.prompt.replace('[Shot 1]', 'Live-action cinema, natural lighting and realistic skin. [Shot 1]')
+      .replace('The camera slowly moves closer.', 'The camera slowly moves closer.\n[Shot 2] At 00:04.000, the camera cuts to the lamp.');
+    const authored = node.config.prompt;
+    const result = preflightH3CanvasNode(graph, node.id);
+    expect(result.errors).toEqual([]);
+    expect(parseH3Sections(result.providerPrompt)!.detailed_description).toMatch(/^\[Shot 1\] Live-action cinema/);
+    expect(result.providerPrompt).toContain('[Shot 2] At 00:04.000,');
+    expect(node.config.prompt).toBe(authored);
+    node.config.prompt = result.compiledPrompt;
+    expect(preflightH3CanvasNode(graph, node.id)).toEqual(result);
+  });
+
   it.each(['prefix', 'suffix', 'multiline'] as const)('binds two states of one prop without merging media slots or renumbering subjects (%s)', placement => {
     const graph = canvasGraphSchema.parse({ nodes: [
       ...['rose', 'closed', 'open'].map(id => ({ id, name: id, type: 'asset.reference', position: { x: 0, y: 0 }, config: { assetIds: [`${id}-image`] } })),

@@ -2,6 +2,31 @@ import { describe, expect, it } from 'vitest';
 import { auditH3Prompt, audioSliceSpecSchema, compileCanvasProductionContext, canvasGraphSchema, parseH3Sections, serializeH3Sections, projectProductionContextSchema, duplicateCanvasGraph, videoFrameSelectionSchema, findCreativeExecutionDirective } from '../src/index.js';
 const prompt = `subject_definitions\n<Subject 1> is the singer in <Picture 1>.\n<Audio 1> is the original recording.\nsummary\n[reference generation + audio reuse] <Subject 1> sings to <Audio 1>.\nretention_analysis\n<Subject 1>: fully_preserved.\n<Audio 1>: fully_copy - reuse the complete recording.\ndetailed_description\n[Shot 1] <Subject 1> (S1) sings <d>[Chinese] 测试.</d> in sync with <Audio 1>.\noverall_soundscape\nN/A\nnon_diegetic_music\n<Audio 1> supplies the complete soundtrack.`;
 describe('MV final input invariants', () => {
+  it.each([' ', '\n\n'])('keeps leading style notes inside Shot 1 without hiding later cuts (%j)', separator => {
+    const sections = parseH3Sections(prompt)!;
+    const style = 'Live-action cinema, soft natural light. Keep realistic skin and understated expressions.';
+    const action = '<Subject 1> sits beside the window.';
+    const cut = '[Shot 2] At 00:04.000, the camera cuts to the table.';
+    sections.detailed_description = `${style}${separator}[Shot 1] ${action}\n\n${cut}`;
+    const raw = prompt.replace(parseH3Sections(prompt)!.detailed_description, sections.detailed_description);
+    expect(auditH3Prompt(raw, { imageCount: 1, audioCount: 1, durationSeconds: 8 }).errors).toEqual([]);
+    const compiled = serializeH3Sections(sections);
+    const description = parseH3Sections(compiled)!.detailed_description;
+    expect(description).toBe(`[Shot 1] ${style}\n${action}\n\n${cut}`);
+    expect(serializeH3Sections(parseH3Sections(compiled)!)).toBe(compiled);
+  });
+
+  it('normalizes zero after leading style notes but retains invalid opening and cut times', () => {
+    const sections = parseH3Sections(prompt)!;
+    const compile = (description: string) => serializeH3Sections({ ...sections, detailed_description: description });
+    const audit = (description: string) => auditH3Prompt(compile(description), { imageCount: 1, audioCount: 1, durationSeconds: 8 });
+    expect(parseH3Sections(compile('Natural light. [Shot 1] At 00:00.000, <Subject 1> walks.'))!.detailed_description).toBe('[Shot 1] Natural light.\n<Subject 1> walks.');
+    expect(audit('Natural light. [Shot 1] At 00:02.000, <Subject 1> walks.').errors).toContain('Shot 1 必须从 0 秒开始；后续镜头使用切镜时间');
+    expect(audit('Natural light. [Shot 1] <Subject 1> walks.\n[Shot 2] At 00:09.000, cut closer.').errors).toContain('Shot 2 切镜时间越界或不递增');
+    expect(audit('Natural light. [Shot 2] At 00:04.000, cut closer.').passed).toBe(false);
+    expect(audit('Natural light. [Shot 1] <Subject 1> walks.\n[Shot 1] <Subject 1> sits.').errors).toContain('Shot 编号必须从 1 连续递增，不得重复或跳号');
+  });
+
   it('separates operational pauses from legitimate visual holding actions', () => {
     for (const text of ['PLANNING ONLY', 'HOLD: do not submit until validator repaired', '演唱暂停生成', '等待程序修复', '不触碰 S11 暂停分支', 'After clearance, generate the take']) expect(findCreativeExecutionDirective(text)).not.toBeNull();
     for (const text of ['Hold the lamp steadily.', 'The actor pauses at the doorway.', '小伟暂停脚步，握住门把手。', 'No new vocals are requested.']) expect(findCreativeExecutionDirective(text)).toBeNull();
