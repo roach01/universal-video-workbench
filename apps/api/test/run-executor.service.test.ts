@@ -810,15 +810,17 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it.each([
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false },
-    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false, duplicateSubject: false },
-    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false, duplicateSubject: false },
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true, duplicateSubject: false },
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: true },
-  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates, duplicate: $duplicateSubject)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates, duplicateSubject }) => {
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false },
+    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false },
+    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false, duplicateSubject: false, multiState: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true, duplicateSubject: false, multiState: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: true, multiState: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: true },
+  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates, duplicate: $duplicateSubject, states: $multiState)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates, duplicateSubject, multiState }) => {
     const authoredPrompt = [
       'subject_definitions:',
-      '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
+      multiState ? '<Subject 9> is the fixed character, derived from <Picture 9>{{node:reference}} for identity and <Picture 10>{{node:costume}} for costume.'
+        : '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
       ...(duplicateSubject ? ['<Subject 9> is the room surrounding the character.'] : []),
       ...(sharedReference ? ['{{node:costume}} <Subject 10> is the same character and costume, derived from <Picture 10>.'] : []),
       '',
@@ -843,18 +845,18 @@ describe('RunExecutorService diagnostics', () => {
           config: multipleCandidates ? { prompt: '人物参考' } : { assetIds: ['image-1'] },
           ...(multipleCandidates ? { coverAssetId: 'image-2', selectedOutputAssetId: 'old-selection', mediaReview: { assetId: 'image-2', status: 'rejected', note: 'legacy review' } } : {}),
         },
-        ...(sharedReference ? [{ id: 'costume', type: 'asset.reference', name: '原图服装', position: { x: 0, y: 100 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: ['image-1'] } }] : []),
+        ...(sharedReference || multiState ? [{ id: 'costume', type: 'asset.reference', name: '原图服装', position: { x: 0, y: 100 }, productionContext: { characterIds: ['same-actor'] }, config: { assetIds: [multiState ? 'image-2' : 'image-1'] } }] : []),
         {
           id: 'video-node', type: 'generate.video', name: 'AutoDL 成片', position: { x: 220, y: 0 },
           config: {
             provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: authoredPrompt,
             durationSeconds: 12, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
-            ...(sharedReference ? { promptOptimization: { targetModel: 'minimax-h3' } } : {}),
+            ...(sharedReference || multiState ? { promptOptimization: { targetModel: 'minimax-h3' } } : {}),
             ...(multipleCandidates ? { mv: { takeId: 'take', mode: 'story' }, promptOptimization: { targetModel: 'minimax-h3' } } : {}),
           },
         },
       ],
-      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }, ...(sharedReference ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
+      edges: [{ id: 'reference-video', source: 'reference', target: 'video-node' }, ...(sharedReference || multiState ? [{ id: 'costume-video', source: 'costume', target: 'video-node' }] : [])],
       viewport: { x: 0, y: 0, zoom: 1 },
     };
     const prisma = {
@@ -865,7 +867,7 @@ describe('RunExecutorService diagnostics', () => {
           inputSnapshot: { graph }, canvasVersion: { graph },
           nodeRuns: [
             { id: 'reference-run', nodeId: 'reference', nodeType: multipleCandidates ? 'generate.image' : 'asset.reference', attempt: 1, status: multipleCandidates ? 'SUCCEEDED' : 'WAITING', output: multipleCandidates ? { kind: 'assets', assetIds: ['image-1', 'image-2'] } : null, providerTaskId: null, errorCategory: null, errorMessage: null },
-            ...(sharedReference ? [{ id: 'costume-run', nodeId: 'costume', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }] : []),
+            ...(sharedReference || multiState ? [{ id: 'costume-run', nodeId: 'costume', nodeType: 'asset.reference', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null }] : []),
             { id: 'video-run', nodeId: 'video-node', nodeType: 'generate.video', attempt: 1, status: 'WAITING', output: null, providerTaskId: null, errorCategory: null, errorMessage: null },
           ],
         }),
@@ -875,7 +877,7 @@ describe('RunExecutorService diagnostics', () => {
       },
       nodeRun: { update: vi.fn().mockResolvedValue({}), updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
       asset: {
-        findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE', size: BigInt(11) }, ...(multipleCandidates ? [{ id: 'image-2', kind: 'IMAGE', size: BigInt(11) }] : [])]),
+        findMany: vi.fn().mockResolvedValue([{ id: 'image-1', kind: 'IMAGE', size: BigInt(11) }, ...(multipleCandidates || multiState ? [{ id: 'image-2', kind: 'IMAGE', size: BigInt(11) }] : [])]),
         findUnique: vi.fn().mockResolvedValue({ id: 'video-asset', sourceRunId: 'run-autodl', kind: 'VIDEO', originalName: 'AutoDL 成片.mp4', mimeType: 'video/mp4', metadata: { autoDlGeneration: { provider: 'autodl', model: 'minimax_h3_lightx2v_v5_15s', taskId: 'autodl-task-1' } } }),
       },
       artifact: { create: vi.fn().mockResolvedValue({}) },
@@ -932,15 +934,22 @@ describe('RunExecutorService diagnostics', () => {
 
     expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
       model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12,
-      resolution: '768p横', imageUrls: [multipleCandidates ? secondImageReference : localImageReference], audioUrls: [],
-      prompt: expect.stringContaining('<Subject 1> is the fixed character, derived from <Picture 1>.'),
+      resolution: '768p横', imageUrls: [multipleCandidates ? secondImageReference : localImageReference, ...(multiState ? [secondImageReference] : [])], audioUrls: [],
+      prompt: expect.stringContaining('<Subject 9> is the fixed character, derived from <Picture 1>'),
     }));
-    expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Subject 9>');
+    expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 9> walks toward the camera.');
     expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 9>');
     if (sharedReference) {
-      expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 2> is the same character and costume, derived from <Picture 1>.');
+      expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 10> is the same character and costume, derived from <Picture 1>.');
       expect(autoDl.submit.mock.calls[0]?.[1].prompt).not.toContain('<Picture 10>');
       expect(assets.createProviderReference).toHaveBeenCalledTimes(1);
+    }
+    if (multiState) {
+      const prompt = autoDl.submit.mock.calls[0]?.[1].prompt;
+      expect(prompt).toContain('<Picture 1> for identity and <Picture 2> for costume.');
+      expect(prompt).not.toContain('<Subject 2>');
+      expect(prompt).not.toContain('{{node:');
+      expect(assets.createProviderReference).toHaveBeenCalledTimes(2);
     }
     expect(assets.createProviderReference).toHaveBeenCalledWith('user-1', multipleCandidates ? 'image-2' : 'image-1');
     expect(autoDl.waitForResult).toHaveBeenCalledWith('token-1', 'autodl-task-1', expect.any(Function), expect.objectContaining({

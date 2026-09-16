@@ -4,7 +4,8 @@ import {
 } from '@uvb/contracts';
 import { selectVideoInputNodeIds } from '../runs/run-selection.js';
 import {
-  buildPromptReferenceManifest, normalizeMinimaxH3ReferenceTags, stripCanvasReferenceTokens,
+  buildPromptReferenceManifest, minimaxH3ReferenceBindingIssues, minimaxH3ReferenceSubjectTags,
+  normalizeMinimaxH3ReferenceTags, stripCanvasReferenceTokens,
   type PromptReferenceManifestItem, type PromptReferenceSource,
 } from '../worker/prompt-optimizer.js';
 
@@ -56,12 +57,20 @@ export function compileH3PromptForNode(
   const errors = timingIssues(node);
   const add = (code: string, message: string, path: string) => errors.push({ code, message, path });
   let compiledPrompt = normalizeMinimaxH3ReferenceTags(template, references);
+  if (node.config.promptOptimization?.targetModel === 'minimax-h3') {
+    for (const message of minimaxH3ReferenceBindingIssues(compiledPrompt, references)) {
+      add('MINIMAX_H3_REFERENCE_BINDING_INVALID', message, 'config.prompt.subject_definitions');
+    }
+  }
   const sections = parseH3Sections(compiledPrompt);
   const lipSync = node.config.mv?.mode === 'performance' && node.config.mv.performanceMode !== 'generated-vocal';
   if (lipSync && sections) {
     const characterIds = node.productionContext?.characterIds ?? [];
     const performerId = node.config.mv?.performerCharacterId ?? (characterIds.length === 1 ? characterIds[0] : undefined);
-    const personReferences = references.filter(ref => {
+    const personReferences = references.map(ref => {
+      const subjects = minimaxH3ReferenceSubjectTags(compiledPrompt, ref.token);
+      return { ...ref, subjectTag: subjects.length === 1 ? subjects[0] : undefined };
+    }).filter(ref => {
       if (ref.role !== 'subject' || !ref.subjectTag || !ref.mediaTags.some(tag => tag.kind === 'image')) return false;
       const source = graph.nodes.find(item => item.id === ref.nodeId);
       if (source?.type === 'asset.reference' && source.config.videoFrame) return false;

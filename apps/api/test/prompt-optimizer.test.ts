@@ -129,7 +129,7 @@ describe('MiniMax H3 prompt optimizer', () => {
     expect(removeUnknownCanvasReferenceTokens('{{node:image-1}} <Subject 1> 与 {{node:invented}} 同行', references)).toBe('{{node:image-1}} <Subject 1> 与 同行');
   });
 
-  it('rebinds H3 Picture and Subject tags to the actual provider input order', () => {
+  it('rebinds H3 media slots while preserving authored subject identities throughout the prompt', () => {
     const references: PromptReferenceManifestItem[] = [
       { token: '{{node:character}}', nodeId: 'character', nodeName: '人物', nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject', mediaTags: [{ kind: 'image', tag: '<Picture 1>' }], subjectTag: '<Subject 1>', businessTag: '<Subject 1>' },
       { token: '{{node:garage}}', nodeId: 'garage', nodeName: '地下车库', nodeType: 'generate.image', mediaKinds: ['image'], role: 'scene', mediaTags: [{ kind: 'image', tag: '<Picture 2>' }], subjectTag: '<Subject 2>', businessTag: '<Subject 2>' },
@@ -147,12 +147,12 @@ describe('MiniMax H3 prompt optimizer', () => {
 
     expect(normalizeMinimaxH3ReferenceTags(authored, references)).toBe([
       'subject_definitions:',
-      '{{node:garage}} <Subject 2> is the fixed garage, derived from <Picture 2>.',
-      '{{node:character}} <Subject 1> is the fixed character, derived from <Picture 1>.',
+      '{{node:garage}} <Subject 1> is the fixed garage, derived from <Picture 2>.',
+      '{{node:character}} <Subject 2> is the fixed character, derived from <Picture 1>.',
       '{{node:keyframe}} <Picture 3> is the composition reference.',
       '',
       'summary:',
-      '<Subject 1> enters <Subject 2> using the composition in <Picture 3>.',
+      '<Subject 2> enters <Subject 1> using the composition in <Picture 3>.',
     ].join('\n'));
   });
 
@@ -172,10 +172,35 @@ describe('MiniMax H3 prompt optimizer', () => {
 
     const issues = minimaxH3ReferenceBindingIssues(invalid, references).join('\n');
 
-    expect(issues).toContain('每行只能绑定一个画布节点');
+    expect(issues).toContain('引用片段缺少 <Picture 1>');
     expect(issues).toContain('双候选穿搭');
     expect(issues).toContain('<Picture 3>');
     expect(issues).toContain('场景');
     expect(issues).toContain('<Picture 4>');
+  });
+
+  it('rejects an ambiguous old media number instead of repairing only definitions and misdirecting actions', () => {
+    const references: PromptReferenceManifestItem[] = ['open', 'closed'].map((id, index) => ({
+      token: `{{node:${id}}}`, nodeId: id, nodeName: id, nodeType: 'asset.reference', mediaKinds: ['image'], role: 'subject',
+      mediaTags: [{ kind: 'image', tag: `<Picture ${index + 1}>` }], subjectTag: `<Subject ${index + 1}>`,
+    }));
+    const prompt = '<Subject 4> is the box from <Picture 1>{{node:open}} open and <Picture 1>{{node:closed}} closed.\n[Shot 1] Start from <Picture 1>.';
+    const normalized = normalizeMinimaxH3ReferenceTags(prompt, references);
+    expect(normalized).toBe(prompt);
+    expect(minimaxH3ReferenceBindingIssues(normalized, references)).toContainEqual(expect.stringContaining('closed 的引用片段缺少 <Picture 2>'));
+  });
+
+  it('binds multiple media from one source while keeping picture, video and audio numbering independent', () => {
+    const references: PromptReferenceManifestItem[] = [{
+      token: '{{node:source}}', nodeId: 'source', nodeName: 'source', nodeType: 'asset.reference', role: 'reference', mediaKinds: ['image', 'video', 'audio'],
+      mediaTags: [{ kind: 'image', tag: '<Picture 1>' }, { kind: 'image', tag: '<Picture 2>' }, { kind: 'video', tag: '<Video 1>' }, { kind: 'audio', tag: '<Audio 1>' }],
+    }];
+    const prompt = '{{node:source}} <Subject 7> is the actor in <Picture 4> and <Picture 5>, with motion from <Video 4> and voice from <Audio 5>.\n<Subject 7> moves as in <Video 4>.';
+    const normalized = normalizeMinimaxH3ReferenceTags(prompt, references);
+    expect(normalized).toContain('<Picture 1> and <Picture 2>');
+    expect(normalized).toContain('<Subject 7> moves as in <Video 1>');
+    expect(normalized).toContain('<Audio 1>');
+    expect(minimaxH3ReferenceBindingIssues(normalized, references)).toEqual([]);
+    expect(normalizeMinimaxH3ReferenceTags(normalized, references)).toBe(normalized);
   });
 });

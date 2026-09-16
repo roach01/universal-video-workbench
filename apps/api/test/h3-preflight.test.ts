@@ -37,6 +37,51 @@ non_diegetic_music:
 }
 
 describe('H3 shared preflight', () => {
+  it.each(['prefix', 'suffix', 'multiline'] as const)('binds two states of one prop without merging media slots or renumbering subjects (%s)', placement => {
+    const graph = canvasGraphSchema.parse({ nodes: [
+      ...['rose', 'closed', 'open'].map(id => ({ id, name: id, type: 'asset.reference', position: { x: 0, y: 0 }, config: { assetIds: [`${id}-image`] } })),
+      { id: 'take', name: 'Box closes', type: 'generate.video', position: { x: 400, y: 0 }, config: {
+        provider: 'autodl', resolution: '768p', durationSeconds: 8, promptOptimization: { targetModel: 'minimax-h3' },
+        prompt: `subject_definitions:
+<Subject 4> is one walnut box, derived from ${placement === 'prefix' ? '{{node:open}} <Picture 1> for its open state, and {{node:closed}} <Picture 2> for its closed state.' : `<Picture 1>{{node:open}} for its open state, and${placement === 'multiline' ? '\n' : ' '}<Picture 2>{{node:closed}} for its closed state.`}
+<Subject 5> is the rose, derived from <Picture 3>{{node:rose}}.
+summary:
+[reference generation] <Subject 4> closes beside <Subject 5>.
+retention_analysis:
+<Subject 4>: fully_preserved, both images show the same physical box. <Subject 5>: fully_preserved.
+detailed_description:
+[Shot 1] The lid of <Subject 4> slowly closes beside <Subject 5>, starting from <Picture 1> and ending at <Picture 2>.
+overall_soundscape:
+A soft wooden click.
+non_diegetic_music:
+N/A`,
+      } },
+    ], edges: ['rose', 'closed', 'open'].map(id => ({ id: `${id}-take`, source: id, target: 'take', referenceRole: 'subject' })), viewport: { x: 0, y: 0, zoom: 1 } });
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    const preflight = preflightH3CanvasNode(graph, node.id);
+    expect(preflight.errors).toEqual([]);
+    expect(preflight.providerPrompt).toContain('<Subject 4> is one walnut box');
+    expect(preflight.providerPrompt).toContain('<Subject 5> is the rose, derived from <Picture 1>');
+    expect(preflight.providerPrompt).toContain('starting from <Picture 3> and ending at <Picture 2>');
+    const sources = resolveVideoInputSources(node.id, node.config.prompt, graph, [], { deduplicateAssets: false });
+    const manifest = buildPromptReferenceManifest(graph, node.id, sources.map(source => ({ nodeId: source.nodeId, mediaKinds: ['image'], media: source.assetIds.map(assetId => ({ assetId, kind: 'image' })) })));
+    const workerPrompt = normalizeMinimaxH3ReferenceTags(node.config.prompt, manifest);
+    expect(minimaxH3ReferenceBindingIssues(workerPrompt, manifest)).toEqual([]);
+    expect(parseH3Sections(workerPrompt)).toEqual(parseH3Sections(preflight.compiledPrompt));
+    node.config.prompt = preflight.compiledPrompt;
+    expect(preflightH3CanvasNode(graph, node.id).compiledPrompt).toBe(preflight.compiledPrompt);
+  });
+
+  it('rejects missing token/media bindings in preflight before the worker receives them', () => {
+    const graph = fixture();
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    node.config.promptOptimization = { targetModel: 'minimax-h3' };
+    node.config.prompt = node.config.prompt.replace('{{node:actor}} ', '');
+    expect(preflightH3CanvasNode(graph, node.id).errors).toContainEqual(expect.objectContaining({ code: 'MINIMAX_H3_REFERENCE_BINDING_INVALID' }));
+  });
+
   it.each(['context', 'reference'] as const)('keeps a %s image subject distinct from the scene when input order changes', referenceRole => {
     const graph = fixture();
     graph.edges.find(edge => edge.source === 'actor')!.referenceRole = referenceRole;
@@ -45,9 +90,9 @@ describe('H3 shared preflight', () => {
     delete node.config.mv;
     const result = preflightH3CanvasNode(graph, 'take');
     expect(result.errors).toEqual([]);
-    expect(result.providerPrompt).toContain('<Subject 2> is the actor in <Picture 2>');
-    expect(result.providerPrompt).toContain('<Subject 1> is the room in <Picture 1>');
-    expect(result.providerPrompt).toContain('<Subject 2> holds the lamp in <Subject 1>');
+    expect(result.providerPrompt).toContain('<Subject 1> is the actor in <Picture 2>');
+    expect(result.providerPrompt).toContain('<Subject 2> is the room in <Picture 1>');
+    expect(result.providerPrompt).toContain('<Subject 1> holds the lamp in <Subject 2>');
     node.config.prompt = result.compiledPrompt;
     expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(result.compiledPrompt);
   });
@@ -122,13 +167,27 @@ describe('H3 shared preflight', () => {
     const graph = fixture();
     const result = preflightH3CanvasNode(graph, 'take');
     expect(result.errors).toEqual([]);
-    expect(result.providerPrompt).toContain('<Subject 2> lip-syncs');
-    expect(result.providerPrompt).toContain('<Subject 2> holds the lamp in <Subject 1>');
+    expect(result.providerPrompt).toContain('<Subject 1> lip-syncs');
+    expect(result.providerPrompt).toContain('<Subject 1> holds the lamp in <Subject 2>');
     expect(result.providerPrompt).not.toContain('{{node:');
     const node = graph.nodes[3]!;
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.prompt = result.compiledPrompt;
     expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(result.compiledPrompt);
+  });
+  it('keeps the singer on the authored subject when identity and costume images jointly define it', () => {
+    const graph = fixture();
+    graph.nodes.splice(2, 0, canvasNodeSchema.parse({ id: 'costume', type: 'asset.reference', name: 'Costume', position: { x: 0, y: 150 }, productionContext: { characterIds: ['actor-a'] }, config: { assetIds: ['costume-image'] } }));
+    graph.edges.push({ id: 'costume-take', source: 'costume', target: 'take', referenceRole: 'subject' });
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    node.config.prompt = node.config.prompt.replace('{{node:actor}} <Subject 1> is the actor in <Picture 1>.', '<Subject 1> is the actor from <Picture 1>{{node:actor}} with the costume from <Picture 3>{{node:costume}}.');
+    const result = preflightH3CanvasNode(graph, node.id);
+    expect(result.errors).toEqual([]);
+    expect(result.providerPrompt).toContain('<Subject 1> lip-syncs');
+    expect(result.providerPrompt).not.toContain('<Subject 3>');
+    node.config.prompt = result.compiledPrompt;
+    expect(preflightH3CanvasNode(graph, node.id).compiledPrompt).toBe(result.compiledPrompt);
   });
   it('keeps explicit subject references separate despite shared legacy character variables', () => {
     const graph = fixture();
@@ -170,14 +229,14 @@ describe('H3 shared preflight', () => {
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:other}} <Subject 3> is the other actor in <Picture 3>.\n{{node:song}}');
     const first = preflightH3CanvasNode(graph, 'take');
     expect(first.errors).toEqual([]);
-    expect(first.providerPrompt).toContain('<Subject 2> lip-syncs');
+    expect(first.providerPrompt).toContain('<Subject 1> lip-syncs');
     node.config.prompt = first.compiledPrompt;
     node.config.mv!.performerCharacterId = 'actor-b';
     const second = preflightH3CanvasNode(graph, 'take');
     expect(second.errors).toEqual([]);
     expect(second.providerPrompt).toContain('<Subject 3> lip-syncs');
-    expect(second.providerPrompt).not.toContain('<Subject 2> lip-syncs');
-    expect(second.providerPrompt).toContain('<Subject 2> holds the lamp in <Subject 1>');
+    expect(second.providerPrompt).not.toContain('<Subject 1> lip-syncs');
+    expect(second.providerPrompt).toContain('<Subject 1> holds the lamp in <Subject 2>');
     node.config.prompt = second.compiledPrompt;
     expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(second.compiledPrompt);
   });

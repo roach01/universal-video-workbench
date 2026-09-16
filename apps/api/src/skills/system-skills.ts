@@ -23,7 +23,7 @@ export const MINIMAX_H3_SYSTEM_SKILL: SystemSkillDefinition = {
   capability: 'minimax-h3-prompt',
   version: {
     id: 'system-skill-minimax-h3-v1',
-    version: '2.0.1',
+    version: '2.0.2',
     promptTemplate: [
       '把用户消息编译为可直接提交给 MiniMax H3 的视频提示词。',
       '只输出最终提示词正文，不输出标题、分析、确认语、模式名或 Markdown 代码围栏。',
@@ -31,6 +31,7 @@ export const MINIMAX_H3_SYSTEM_SKILL: SystemSkillDefinition = {
       'Picture、Video、Audio 编号严格匹配系统清单中的工作流输入顺序，不受 token 在文字里的出现顺序影响。',
       '人物、服装、物件、场景和风格作为可复用 Subject，并明确写成 <Subject N> is ... derived from <Picture N>；首帧、尾帧和关键帧直接使用对应 Picture。',
       '每个 Subject 编号只定义一次，不同人物、场景和道具不得共用编号；全文使用相同编号指代同一实体。身份、服装和材质在定义与保留项中说明，动作段只补充当前镜头必需的姿态、位置和变化，不反复罗列整套外观或大量禁止事项。',
+      '同一人物或道具的不同视角、开合状态可以用多张 Picture 共同定义一个 Subject，无需按图片数量拆分主体。每个画布 token 保留一次并紧接其媒体标签；同一行引用多张图时，各 token 分别紧邻对应的 Picture。',
       '多参考使用 subject_definitions、summary、retention_analysis、detailed_description、overall_soundscape、non_diegetic_music 六段结构。',
       '六段字段名、镜头、动作和物理反应使用清晰英文，对白保留原语言。',
       'detailed_description 是精确时间计划：先写 0 秒已经成立的地点、站位、朝向、手中物与动静状态，再用连续、不重叠的时间段覆盖系统指定时长，结束状态服从剪辑计划，不强制停顿。',
