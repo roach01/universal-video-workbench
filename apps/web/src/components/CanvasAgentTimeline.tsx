@@ -11,6 +11,19 @@ type Entry = { key: string; type: 'message' | 'tool' | 'collaboration'; role: st
 type ActivityGroup = { key: string; type: 'activity'; name: string; stageId: string; entries: Entry[] };
 const pretty = (value: unknown): string => { if (typeof value === 'string') { try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; } } return JSON.stringify(value, null, 2) ?? ''; };
 
+function skillName(data: Record<string, unknown>): string | undefined {
+  const args = data.arguments as { name?: unknown; guide?: unknown } | undefined;
+  if (data.tool === 'skill_read' && typeof args?.name === 'string' && args.name.trim()) return args.name.trim();
+  if (data.tool === 'canvas_capabilities' && args?.guide === 'minimax-h3') return 'h3-prompt-writing';
+  return undefined;
+}
+
+function toolLabel(data: Record<string, unknown>): string {
+  const name = skillName(data);
+  if (name) return `${data.success === true ? '调用了' : '调用'} ${name} 技能`;
+  return canvasToolLabels[String(data.tool)] ?? String(data.tool);
+}
+
 export function agentTimelineEntries(events: CanvasAgentEventDto[]): Entry[] {
   const entries: Entry[] = [], byKey = new Map<string, Entry>();
   for (const event of events) {
@@ -49,14 +62,17 @@ export function agentThreadActivity(thread: Thread, events: CanvasAgentEventDto[
   const own = events.filter(event => event.threadId === thread.id);
   const latest = [...own].reverse().find(event => ['tool.started', 'tool.completed', 'message', 'thread.task'].includes(event.type));
   if (!latest) return thread.status === 'RUNNING' ? '正在接收任务' : '展开查看执行过程';
-  if (latest.type.startsWith('tool.')) return (canvasToolLabels[String(latest.data.tool)] ?? '调用工具') + (latest.type === 'tool.started' ? '…' : latest.data.success ? ' · 完成' : ' · 失败');
+  if (latest.type.startsWith('tool.')) {
+    const started = typeof latest.data.callId === 'string' ? [...own].reverse().find(event => event.type === 'tool.started' && event.data.callId === latest.data.callId) : undefined;
+    return toolLabel({ ...started?.data, ...latest.data }) + (latest.type === 'tool.started' ? '…' : latest.data.success ? ' · 完成' : ' · 失败');
+  }
   return String(latest.data.text ?? '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
 }
 
 export function agentActivityGroups(entries: Entry[]): Array<Entry | ActivityGroup> {
   const output: Array<Entry | ActivityGroup> = [];
   for (const entry of entries) {
-    if (entry.type !== 'tool') { output.push(entry); continue; }
+    if (entry.type !== 'tool' || entry.data.tool === 'skill_read' || skillName(entry.data)) { output.push(entry); continue; }
     const stage = entry.data.stage as { id: string; name: string } | undefined;
     const fallback = ['canvas_apply', 'music_add_to_canvas'].includes(String(entry.data.tool)) ? '写入画布' : String(entry.data.tool).startsWith('music_') ? '查询歌曲' : '读取画布与素材';
     const stageId = stage?.id ?? fallback;
@@ -68,7 +84,7 @@ export function agentActivityGroups(entries: Entry[]): Array<Entry | ActivityGro
 }
 
 function ToolEntry({ entry, thread, nodes }: { entry: Entry; thread: Thread | undefined; nodes: WorkflowNode[] }) {
-  const label = canvasToolLabels[String(entry.data.tool)] ?? String(entry.data.tool);
+  const label = toolLabel(entry.data);
   const interrupted = !entry.complete && thread && !['RUNNING', 'WAITING'].includes(thread.status);
   const state = entry.complete ? entry.data.success ? '完成' : '失败' : interrupted ? '已中断' : '执行中';
   const changes = (entry.data.changeSet as { changes?: Array<{ entity: string; id: string; path: string[]; before?: unknown; after?: unknown }> } | undefined)?.changes;
@@ -106,6 +122,7 @@ export default function CanvasAgentTimeline({ events, threads, threadId, nodes, 
   return <>
     {!entries.length && <p className="canvas-agent-empty">{threadId ? '正在等待该智能体的执行记录。' : '告诉我你想如何修改画布。输入 @ 可以选择节点；需求较宽泛时，我会先问清楚。'}</p>}
     {entries.map(entry => {
+      if (entry.type === 'tool') return <ToolEntry key={entry.key} entry={entry} thread={thread} nodes={nodes} />;
       if (entry.type === 'collaboration') return <section key={entry.key} className="canvas-agent-collaboration">
         <div className="canvas-agent-collaboration-label"><Bot size={14} /><span>{collaborationLabels[String(entry.data.tool ?? entry.data.kind)] ?? '协作调度'}</span>{entry.data.status === 'inProgress' ? <LoaderCircle className="spin" size={13} /> : entry.data.status === 'failed' ? <small>失败</small> : entry.data.status === 'interrupted' ? <small>已中断</small> : null}</div>
         {(entry.data.receiverThreadIds as string[] | undefined)?.map(id => {
