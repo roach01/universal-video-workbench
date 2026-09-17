@@ -25,7 +25,7 @@ const assetSchema = z.object({ assetId: z.string().min(1) }).strict();
 const skillReadSchema = z.object({ name: z.string().min(1), resource: z.string().min(1).optional() }).strict();
 const specs = [
   { name: 'canvas_inspect', description: '读取当前画布版本、所有节点摘要、选中节点及指定节点的详细正文和上游引用。首次修改前必须读取；冲突后重新读取。nodeIds 省略时详读用户选中的节点。', schema: inspectSchema },
-  { name: 'canvas_capabilities', description: '查询节点可编辑参数、默认值、可用生成服务和模型。写 MiniMax H3 视频提示词前传 guide="minimax-h3" 读取内置 h3-prompt-writing skill 和官方参考规则。缺少生成配置可保留草稿。', schema: capabilitiesSchema },
+  { name: 'canvas_capabilities', description: '查询节点可编辑参数、默认值、可用生成服务、模型及 Skill 目录。目录仅含名称、用途和版本；用 skill_read 按需读取正文与资源。guide="minimax-h3" 保留为旧版 H3 指南入口。缺少生成配置可保留草稿。', schema: capabilitiesSchema },
   { name: 'canvas_inspect_asset', description: '查看当前画布已引用或已生成的素材；返回现有描述、媒体信息，支持视觉时提供图片。不能触发生成。', schema: assetSchema },
   { name: 'canvas_apply', description: '按读取的 baseRevision 原子提交 operations。操作按数组顺序执行；node.create.ref 是本批临时别名，后续操作可以引用。content 按数组顺序拼成正文：在人物、场景、道具等实际使用处交替写 text/reference，不能把全部引用作为附件堆在正文末尾。reference 会在当前位置显示为 @，文本来源在运行时就地展开。仅需上游依赖用 edge.connect，不追加正文引用；它也可更新 referenceRole。parameters 只能使用 capabilities 中的可编辑字段。node.update 省略字段保留原值，unsetParameters 明确清空可选参数。位置为画布绝对坐标。canvas.layout 默认只整理本批新节点，整理已有节点必须指定 nodeIds。成功返回真实 ID 映射与增量修改；后续调用使用真实 ID。问题待答或团队停止时不能修改。', schema: canvasApplyInputSchema },
   { name: 'music_search', description: '根据歌名、歌手、专辑或关键词查询歌曲及歌词版本。已知歌名时用 title 和 artist/album 精确筛选，优先于 query；否则用 query 搜索。返回真实 recordId、时长与歌词可用性；核对录音版本后用 music_lyrics 读取。搜索的是歌曲元数据，不提供听音识曲。', schema: songSearchSchema },
