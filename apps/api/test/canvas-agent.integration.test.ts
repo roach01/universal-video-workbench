@@ -6,7 +6,7 @@ import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js'
 import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
 import { MusicLookupService } from '../src/canvas-agent/music-lookup.service.js';
 import { MusicCanvasService } from '../src/canvas-agent/music-canvas.service.js';
-import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
 import { canvasDatabase } from './helpers/canvas-database.js';
 import type { CanvasAgentBrain } from '@uvb/contracts';
 
@@ -203,7 +203,7 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
   });
   it.each(['codex', 'deepseek'] as const)('%s uses the same canvas and music tools and native answers, including child writes', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
-    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics', 'music_add_to_canvas']);
+    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics', 'music_add_to_canvas', 'skill_read']);
     expect(harness.starts[0]!.config['agents.default_subagent_model']).toBe('test-model');
     expect(harness.starts[0]!.config['features.multi_agent_v2.multi_agent_mode_hint_text']).toContain('允许自主分工');
     expect(await harness.call(root.id, 'canvas_capabilities', { nodeTypes: ['generate.image'] })).toMatchObject({ success: true });
@@ -281,6 +281,68 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     await prisma.autoDlConfig.update({ where: { userId }, data: { enabled: false } });
     expect((await decoded({ nodeTypes: ['generate.video'] })).video.preferred).toBeNull();
   });
+  it.each(['codex', 'deepseek'] as const)('%s discovers skills without loading their bodies and reads only the requested resource in parent and child threads', async provider => {
+    const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
+    const mv = MV_PRODUCTION_SYSTEM_SKILL;
+    const instructions = harness.starts[0]!.baseInstructions as string;
+    expect(instructions).toContain(mv.description);
+    for (const skill of [mv, MINIMAX_H3_SYSTEM_SKILL]) {
+      expect(instructions).not.toContain(skill.version.promptTemplate);
+      for (const resource of Object.values(skill.version.resources)) expect(instructions).not.toContain(resource);
+    }
+    const read = async (threadId: string, tool: string, args: unknown) => {
+      const result = await harness.call(threadId, tool, args) as { success: boolean; contentItems: Array<{ text: string }> };
+      expect(result.success).toBe(true);
+      return JSON.parse(result.contentItems[0]!.text);
+    };
+    const catalog = await read(root.id, 'canvas_capabilities', { nodeTypes: ['input.text'] });
+    expect(catalog.skills).toContainEqual(expect.objectContaining({ name: mv.name, description: mv.description }));
+    expect(JSON.stringify(catalog)).not.toContain(JSON.stringify(mv.version.promptTemplate));
+    const body = await read(root.id, 'skill_read', { name: mv.name });
+    expect(body).toEqual({ name: mv.name, version: mv.version.version, instructions: mv.version.promptTemplate, resources: ['references/visual-anchors.md'] });
+    expect(body).not.toHaveProperty('content');
+    const child = harness.spawn(root.id);
+    const resource = await read(child.id, 'skill_read', { name: mv.name, resource: body.resources[0] });
+    expect(resource).toEqual({ name: mv.name, version: mv.version.version, resource: body.resources[0], content: mv.version.resources[body.resources[0]] });
+    expect(resource).not.toHaveProperty('instructions');
+    const h3 = await read(child.id, 'skill_read', { name: MINIMAX_H3_SYSTEM_SKILL.name });
+    expect(h3.resources).toEqual(Object.keys(MINIMAX_H3_SYSTEM_SKILL.version.resources));
+    expect(h3.instructions).toBe(MINIMAX_H3_SYSTEM_SKILL.version.promptTemplate);
+    expect((await service.getById(userId, projectId, canvasId)).revision).toBe(0);
+    const completed = (await agent.events(userId, sessionId)).filter(event => event.type === 'tool.completed' && event.data.tool === 'skill_read');
+    expect(completed).toHaveLength(3);
+    expect(completed.every(event => !event.data.changeSet)).toBe(true);
+  });
+
+  it('reads only enabled skills owned by the current user and rejects unknown resource paths', async () => {
+    const { harness, root, prisma, userId } = await setup();
+    const other = await prisma.user.create({ data: { email: 'other@example.test', displayName: 'Other', passwordHash: 'unused' } });
+    const add = (owner: string, name: string, enabled: boolean) => prisma.skill.create({ data: {
+      userId: owner, name, enabled, description: 'Task-specific instructions',
+      versions: { create: { version: '1.0.0', sourceType: 'ZIP', manifest: {}, checksum: name, promptTemplate: 'Only the requested workflow', resources: { 'references/detail.md': 'Requested detail', 'references/unrelated.md': 'Unrequested detail' } } },
+    } });
+    await add(userId, 'enabled-workflow', true);
+    await add(userId, 'disabled-workflow', false);
+    await add(other.id, 'private-workflow', true);
+    const read = async (args: unknown) => harness.call(root.id, 'skill_read', args) as Promise<{ success: boolean; contentItems: Array<{ text: string }> }>;
+    const available = await read({ name: 'enabled-workflow' });
+    expect(available.success).toBe(true);
+    expect(JSON.parse(available.contentItems[0]!.text)).toMatchObject({ instructions: 'Only the requested workflow', resources: ['references/detail.md', 'references/unrelated.md'] });
+    const detail = await read({ name: 'enabled-workflow', resource: 'references/detail.md' });
+    expect(JSON.parse(detail.contentItems[0]!.text)).toMatchObject({ content: 'Requested detail' });
+    expect(detail.contentItems[0]!.text).not.toContain('Unrequested detail');
+    for (const name of ['disabled-workflow', 'private-workflow', 'missing-workflow']) {
+      const denied = await read({ name });
+      expect(denied.success).toBe(false);
+      expect(JSON.parse(denied.contentItems[0]!.text).code).toBe('SKILL_NOT_FOUND');
+    }
+    for (const resource of ['../SKILL.md', 'toString', 'references/missing.md']) {
+      const denied = await read({ name: 'mv-production', resource });
+      expect(denied.success).toBe(false);
+      expect(JSON.parse(denied.contentItems[0]!.text).code).toBe('SKILL_RESOURCE_NOT_FOUND');
+    }
+  });
+
   it('records native child assignments and collaboration prompts for the child detail view', async () => {
     const { harness, root, agent, userId, sessionId } = await setup();
     const child = harness.spawn(root.id);

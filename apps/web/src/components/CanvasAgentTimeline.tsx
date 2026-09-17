@@ -4,7 +4,7 @@ import type { WorkflowNode } from '../types';
 import AgentMarkdown from './AgentMarkdown';
 
 export const agentStatusLabels: Record<string, string> = { IDLE: '就绪', RUNNING: '工作中', WAITING: '等待回答', STOPPED: '已停止', PAUSED: '待恢复', FAILED: '运行失败', INTERRUPTED: '已中断', DONE: '完成' };
-export const canvasToolLabels: Record<string, string> = { canvas_inspect: '查看画布', canvas_capabilities: '查询节点配置', canvas_inspect_asset: '查看素材', canvas_apply: '修改画布', music_search: '搜索歌曲', music_lyrics: '读取歌词', music_add_to_canvas: '添加歌曲素材' };
+export const canvasToolLabels: Record<string, string> = { canvas_inspect: '查看画布', canvas_capabilities: '查询节点配置', canvas_inspect_asset: '查看素材', canvas_apply: '修改画布', music_search: '搜索歌曲', music_lyrics: '读取歌词', music_add_to_canvas: '添加歌曲素材', skill_read: '读取 Skill' };
 const collaborationLabels: Record<string, string> = { spawnAgent: '创建子智能体', spawned: '创建子智能体', sendInput: '分配任务', followupTask: '分配任务', sendMessage: '发送消息', interacted: '协作消息', wait: '等待子智能体', resumeAgent: '继续子智能体', closeAgent: '结束子智能体', interruptAgent: '停止子智能体', completed: '子智能体完成', interrupted: '子智能体已停止', listAgents: '查看团队' };
 type Thread = CanvasAgentSessionDto['threads'][number];
 type Entry = { key: string; type: 'message' | 'tool' | 'collaboration'; role: string; text: string; data: Record<string, unknown>; complete?: boolean; time: string };

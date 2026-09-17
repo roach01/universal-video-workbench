@@ -15,13 +15,14 @@ import { ImageProviderConfigsService } from '../image-provider-configs/image-pro
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CanvasService } from '../projects/canvas.service.js';
 import { TextProviderConfigsService } from '../text-provider-configs/text-provider-configs.service.js';
-import { MINIMAX_H3_SYSTEM_SKILL } from '../skills/system-skills.js';
+import { MINIMAX_H3_SYSTEM_SKILL, SYSTEM_SKILLS } from '../skills/system-skills.js';
 import { MusicLookupService, songSearchSchema, songLyricsSchema, songCanvasSchema } from './music-lookup.service.js';
 import { MusicCanvasService } from './music-canvas.service.js';
 
 const inspectSchema = z.object({ nodeIds: z.array(z.string().min(1)).max(500).optional() }).strict();
 const capabilitiesSchema = z.object({ nodeTypes: z.array(z.enum(editableNodeTypes)).optional(), guide: z.literal('minimax-h3').optional() }).strict();
 const assetSchema = z.object({ assetId: z.string().min(1) }).strict();
+const skillReadSchema = z.object({ name: z.string().min(1), resource: z.string().min(1).optional() }).strict();
 const specs = [
   { name: 'canvas_inspect', description: '读取当前画布版本、所有节点摘要、选中节点及指定节点的详细正文和上游引用。首次修改前必须读取；冲突后重新读取。nodeIds 省略时详读用户选中的节点。', schema: inspectSchema },
   { name: 'canvas_capabilities', description: '查询节点可编辑参数、默认值、可用生成服务和模型。写 MiniMax H3 视频提示词前传 guide="minimax-h3" 读取内置 h3-prompt-writing skill 和官方参考规则。缺少生成配置可保留草稿。', schema: capabilitiesSchema },
@@ -30,6 +31,7 @@ const specs = [
   { name: 'music_search', description: '根据歌名、歌手、专辑或关键词查询歌曲及歌词版本。已知歌名时用 title 和 artist/album 精确筛选，优先于 query；否则用 query 搜索。返回真实 recordId、时长与歌词可用性；核对录音版本后用 music_lyrics 读取。搜索的是歌曲元数据，不提供听音识曲。', schema: songSearchSchema },
   { name: 'music_lyrics', description: '只读查询已核实 recordId 的歌词与 LRC 时间标签，不修改画布。用于歌曲内容分析；时间标签不是音频节拍。制作 MV 等任务需要保存歌曲素材时使用 music_add_to_canvas。', schema: songLyricsSchema },
   { name: 'music_add_to_canvas', description: '把已确认 recordId 的歌曲素材加入当前画布：保存歌词/LRC与来源，复用匹配音频或尝试下载同歌手、同歌名、同时长的完整录音；可指定 audioAssetId 或 audioUrl。获取不到音频时保留待导入节点并说明原因。重复调用复用节点，不覆盖用户编辑。返回真实节点 ID、增量修改和缺失状态。仅在用户的画布创作任务需要这些素材时调用，纯查询不调用；问题待答或团队停止时不能修改。', schema: songCanvasSchema },
+  { name: 'skill_read', description: '按名称读取当前任务需要的内置或已启用 Skill。省略 resource 只返回正文和资源路径；提供返回的 resource 路径只读取该资源。只读，不执行 Skill、不修改画布。名称与用途见基础指令及 canvas_capabilities.skills。', schema: skillReadSchema },
 ];
 export function canvasAgentToolDefinitions(): DynamicToolSpec[] {
   return specs.map(spec => ({ type: 'function', name: spec.name, description: spec.description, inputSchema: z.toJSONSchema(spec.schema) as JsonValue }));
@@ -97,17 +99,35 @@ export class CanvasAgentToolsService {
         this.defaults.get(context.userId), this.textProviders.list(context.userId), this.imageProviders.list(),
         this.prisma.comfyUiConfig.findMany({ where: { userId: context.userId }, select: { id: true, name: true } }),
         this.prisma.autoDlConfig.findUnique({ where: { userId: context.userId }, select: { enabled: true } }),
-        this.prisma.skill.findMany({ where: { userId: context.userId, enabled: true }, select: { id: true, name: true, versions: { select: { id: true, version: true }, orderBy: { createdAt: 'desc' }, take: 1 } } }),
+        this.prisma.skill.findMany({ where: { userId: context.userId, enabled: true }, select: { id: true, name: true, description: true, versions: { select: { id: true, version: true }, orderBy: { createdAt: 'desc' }, take: 1 } } }),
       ]);
       result = {
         nodes: (input.nodeTypes ?? editableNodeTypes).map(type => ({ type, parameters: z.toJSONSchema(canvasNodeParameterSchema(type, editableNodeParameters[type])), defaults: defaultCanvasNodeConfig(type, defaults) })),
         textProviders: text.map(config => ({ id: config.id, name: config.name, models: config.models })),
         imageProviders: image.filter(config => config.enabled).map(config => ({ id: config.id, name: config.name, models: config.models })),
-        comfyUiConfigs: comfy, autoDlEnabled: autoDl?.enabled ?? false, skills,
+        comfyUiConfigs: comfy, autoDlEnabled: autoDl?.enabled ?? false,
+        skills: [
+          ...SYSTEM_SKILLS.map(skill => ({ id: skill.id, name: skill.name, description: skill.description, versions: [{ id: skill.version.id, version: skill.version.version }] })),
+          ...skills.filter(skill => !SYSTEM_SKILLS.some(system => system.name.toLowerCase() === skill.name.toLowerCase())),
+        ],
         video: { autoDlModels: AUTO_DL_MODEL_CAPABILITIES, preferred: autoDl?.enabled ? { provider: 'autodl', autoDlModel: AUTO_DL_DEFAULT_MODEL, resolution: '768p' } : null,
           promptSkill: { name: MINIMAX_H3_SYSTEM_SKILL.name, version: MINIMAX_H3_SYSTEM_SKILL.version.version, guide: 'minimax-h3' } },
         ...(input.guide ? { promptGuidance: MINIMAX_H3_SYSTEM_SKILL.version } : {}),
       };
+    } else if (name === 'skill_read') {
+      const input = skillReadSchema.parse(args);
+      const system = SYSTEM_SKILLS.find(skill => skill.name === input.name);
+      const installed = system ? undefined : await this.prisma.skill.findFirst({
+        where: { userId: context.userId, name: input.name, enabled: true },
+        include: { versions: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      });
+      const version = system?.version ?? installed?.versions[0];
+      if (!version) throw new DomainError('SKILL_NOT_FOUND', 'Skill 不存在或未启用：' + input.name, HttpStatus.NOT_FOUND);
+      const resources = Object.fromEntries(Object.entries(version.resources ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+      if (input.resource && !Object.hasOwn(resources, input.resource)) throw new DomainError('SKILL_RESOURCE_NOT_FOUND', 'Skill 中没有该资源：' + input.resource, HttpStatus.NOT_FOUND);
+      result = input.resource
+        ? { name: input.name, version: version.version, resource: input.resource, content: resources[input.resource] }
+        : { name: input.name, version: version.version, instructions: version.promptTemplate, resources: Object.keys(resources) };
     } else if (name === 'canvas_inspect_asset') {
       const input = assetSchema.parse(args);
       const reference = await this.prisma.asset.findFirst({

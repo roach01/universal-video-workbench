@@ -1,5 +1,7 @@
 import { H3_REFERENCE_GUIDE, H3_BASE_GUIDE } from './h3-official-guide.js';
 import type { SkillDto } from '@uvb/contracts';
+import { readFileSync } from 'node:fs';
+import { parseSkillMarkdown } from './skill-parser.js';
 
 export interface SystemSkillVersion {
   id: string;
@@ -12,7 +14,7 @@ export interface SystemSkillDefinition {
   id: string;
   name: string;
   description: string;
-  capability: 'minimax-h3-prompt';
+  capability: 'minimax-h3-prompt' | 'canvas-mv-production';
   version: SystemSkillVersion;
 }
 
@@ -46,7 +48,16 @@ export const MINIMAX_H3_SYSTEM_SKILL: SystemSkillDefinition = {
   },
 };
 
-export const SYSTEM_SKILLS = [MINIMAX_H3_SYSTEM_SKILL] as const;
+const mvSkill = parseSkillMarkdown(readFileSync(new URL('../../skills/mv-production/SKILL.md', import.meta.url), 'utf8'), {
+  'references/visual-anchors.md': readFileSync(new URL('../../skills/mv-production/references/visual-anchors.md', import.meta.url), 'utf8'),
+});
+export const MV_PRODUCTION_SYSTEM_SKILL: SystemSkillDefinition = {
+  id: 'system-skill-mv-production', name: mvSkill.manifest.name, description: mvSkill.manifest.description,
+  capability: 'canvas-mv-production',
+  version: { id: 'system-skill-mv-production-v1', version: mvSkill.manifest.version, promptTemplate: mvSkill.promptTemplate, resources: mvSkill.resources },
+};
+
+export const SYSTEM_SKILLS = [MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL] as const;
 
 export function systemSkillVersionById(versionId: string): (SystemSkillVersion & { skill: SystemSkillDefinition }) | undefined {
   const skill = SYSTEM_SKILLS.find((candidate) => candidate.version.id === versionId);
