@@ -12,9 +12,10 @@ import { CanvasAgentService } from './canvas-agent.service.js';
 import { CanvasAgentToolsService } from './canvas-agent-tools.service.js';
 import { MusicLookupService } from './music-lookup.service.js';
 import { MusicCanvasService } from './music-canvas.service.js';
+import { CanvasAudioService } from './canvas-audio.service.js';
 
 @Module({
   imports: [AuthModule, AgentProvidersModule, AssetsModule, GenerationDefaultsModule, ImageProviderConfigsModule, ProvidersModule, ProjectsModule, TextProviderConfigsModule],
-  controllers: [CanvasAgentController], providers: [CanvasAgentService, CanvasAgentToolsService, MusicLookupService, MusicCanvasService],
+  controllers: [CanvasAgentController], providers: [CanvasAgentService, CanvasAgentToolsService, MusicLookupService, MusicCanvasService, CanvasAudioService],
 })
 export class CanvasAgentModule {}

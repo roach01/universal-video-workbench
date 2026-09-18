@@ -26,6 +26,15 @@ const config = {
 describe('TextProviderService', () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it('rejects audio sent to a text-only model before submitting or exposing credentials', async () => {
+    const prisma = { textProviderConfig: { findFirst: vi.fn().mockResolvedValue({ discoveredModels: ['text-model'], manualModels: [], audioModelIds: [] }) } };
+    const credentials = { decrypt: vi.fn() };
+    const service = new TextProviderService(prisma as never, credentials as never, config as never);
+    await expect(service.generate({ userId: 'user', configId: 'provider', model: 'text-model', prompt: '听取音频', audio: Buffer.from('audio') })).rejects.toMatchObject({ code: 'TEXT_PROVIDER_AUDIO_UNSUPPORTED' });
+    expect(openAiMocks.create).not.toHaveBeenCalled();
+    expect(credentials.decrypt).not.toHaveBeenCalled();
+  });
+
   it('discovers DeepSeek models through the fixed official base URL', async () => {
     openAiMocks.list.mockResolvedValue({ data: [{ id: 'deepseek-reasoner' }, { id: 'deepseek-chat' }] });
     const service = new TextProviderService({} as never, {} as never, config as never);

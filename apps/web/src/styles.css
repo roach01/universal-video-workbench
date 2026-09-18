@@ -502,7 +502,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .run-diagnostic button:hover { background: rgba(215, 119, 98, .12); }
 .run-all { min-height: 37px; }
 .canvas-workbench { min-height: 0; flex: 1; }
-.workflow-layout { display: grid; height: 100%; min-height: 0; grid-template-columns: 252px minmax(480px, 1fr) 400px; }
+.workflow-layout { --palette-width: 252px; --inspector-width: 400px; display: grid; height: 100%; min-height: 0; grid-template-columns: var(--palette-width) minmax(0, 1fr) var(--inspector-width); }
+.workflow-layout.palette-collapsed { --palette-width: 0px; }
+.workflow-layout.inspector-collapsed { --inspector-width: 0px; }
+.palette-slot { grid-column: 1; grid-row: 1; }
+.flow-stage { grid-column: 2; grid-row: 1; }
+.canvas-side-panel { grid-column: 3; grid-row: 1; }
+.palette-slot[hidden], .canvas-side-panel[hidden] { display: none; }
+.canvas-panel-toggle { flex-shrink: 0; }
 .palette-slot { display: flex; min-width: 0; min-height: 0; }
 .palette-slot > .node-palette { width: 100%; }
 .canvas-side-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: #141817; }
@@ -811,7 +818,9 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-group-title .inline-edit-value { font-size: var(--font-size-label); }
 .flow-group.selected .flow-group-title { grid-template-columns: 18px minmax(0, 1fr) auto auto; }
 .flow-group-title .icon-button { width: 26px; height: 26px; }
-.canvas-topbar { position: absolute; z-index: 7; top: 13px; right: 13px; left: 13px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
+.canvas-topbar { position: absolute; z-index: 7; top: 13px; right: 13px; left: 13px; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; pointer-events: none; }
+.canvas-organize-tools { min-width: 0; flex-wrap: wrap; }
+.canvas-topbar > .tool-group:last-child { flex-shrink: 0; }
 .tool-group { display: inline-flex; align-items: center; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: rgba(23, 27, 26, .92); box-shadow: 0 9px 28px rgba(0, 0, 0, .22); backdrop-filter: blur(12px); pointer-events: auto; }
 .tool-group button { display: inline-flex; min-height: 31px; align-items: center; gap: 6px; padding: 0 9px; border-radius: 6px; background: transparent; color: var(--muted-strong); font-size: var(--font-size-label); }
 .tool-group button:hover { background: var(--fg-soft); color: var(--fg); }
@@ -1190,11 +1199,11 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 1360px) {
-  .workflow-layout { grid-template-columns: 220px minmax(430px, 1fr) 360px; }
+  .workflow-layout { --palette-width: 220px; --inspector-width: 360px; }
 }
 
 @media (max-width: 1260px) {
-  .workflow-layout { grid-template-columns: 220px minmax(430px, 1fr) 330px; }
+  .workflow-layout { --palette-width: 220px; --inspector-width: 330px; }
   .asset-grid { grid-template-columns: repeat(3, minmax(150px, 1fr)); }
   .auth-capabilities { grid-template-columns: 1fr; }
   .auth-capabilities > div { padding: 13px 0; border-top: 1px solid var(--border); }
@@ -1213,8 +1222,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
   .portal-wordmark { justify-content: center; margin-inline: 0; }
   .portal-rail nav a { justify-content: center; padding: 0; }
   .portal-account { grid-template-columns: 1fr; justify-items: center; }
-  .workflow-layout { grid-template-columns: 220px minmax(430px, 1fr); }
-  .canvas-side-panel { display: none; }
+  .workflow-layout { --inspector-width: 0px; }
+  .canvas-side-panel, .canvas-right-toggle { display: none; }
   .canvas-header { min-width: 720px; }
   .canvas-workbench { min-width: 720px; }
   .portal-content { min-width: 0; }

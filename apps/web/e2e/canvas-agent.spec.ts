@@ -50,6 +50,65 @@ async function mockApp(page: Page, options: { disconnected?: boolean; modelFailu
   return { messages, settings: () => settings, modelCalls: () => modelCalls, restoreCatalog: () => { modelFailure = false; } };
 }
 
+test('collapses both panels while retaining the Agent draft, node selection and viewport', async ({ page }) => {
+  await mockApp(page);
+  await page.goto('/projects/project/canvases/canvas');
+  const source = page.locator('.react-flow__node[data-id="source"]');
+  await source.click({ position: { x: 8, y: 8 } });
+  await page.getByRole('tab', { name: '智能体', exact: true }).click();
+  const editor = page.locator('.canvas-agent-composer .tiptap[contenteditable="true"]');
+  await editor.fill('分析音频的节奏，保留这条草稿');
+  const stage = page.locator('.flow-stage');
+  const originalWidth = (await stage.boundingBox())!.width;
+  const viewport = await page.locator('.react-flow__viewport').getAttribute('style');
+  for (const side of ['左', '右']) {
+    await page.getByRole('button', { name: `收起${side}侧面板`, exact: true }).click();
+    await expect(page.getByRole('button', { name: `展开${side}侧面板`, exact: true })).toHaveAttribute('aria-expanded', 'false');
+  }
+  await expect(page.locator('.palette-slot')).toBeHidden();
+  await expect(page.locator('.canvas-side-panel')).toBeHidden();
+  expect((await stage.boundingBox())!.width).toBeGreaterThan(originalWidth + 600);
+  await page.screenshot({ path: '../../artifacts/canvas-focus.png' });
+  for (const side of ['左', '右']) await page.getByRole('button', { name: `展开${side}侧面板`, exact: true }).click();
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveText('分析音频的节奏，保留这条草稿');
+  await expect(source).toHaveClass(/selected/);
+  expect(await page.locator('.react-flow__viewport').getAttribute('style')).toBe(viewport);
+  expect((await stage.boundingBox())!.width).toBe(originalWidth);
+  await page.screenshot({ path: '../../artifacts/canvas-panels-restored.png' });
+  await page.setViewportSize({ width: 1000, height: 800 });
+  for (const side of ['左', '右']) {
+    const button = page.getByRole('button', { name: `收起${side}侧面板`, exact: true });
+    await expect(button).toBeInViewport();
+    await button.click();
+  }
+  await expect(editor).toBeHidden();
+});
+
+test('saves audio input independently from image capability in provider settings', async ({ page }) => {
+  await mockApp(page);
+  let saved: Record<string, any> | undefined;
+  const provider = { id: 'audio-config', name: '声音模型', kind: 'openai-compatible', baseUrl: 'https://audio.example.test/v1', apiKeyHint: '••••test', models: [{ id: 'audio-model', source: 'discovered', supportsVision: false, supportsAudio: false }] };
+  await page.route('**/api/v1/text-provider-configs', route => route.fulfill({ json: [provider] }));
+  await page.route('**/api/v1/text-provider-configs/audio-config', route => {
+    saved = route.request().postDataJSON();
+    provider.models[0]!.supportsAudio = saved!.audioModelIds.includes('audio-model');
+    return route.fulfill({ json: provider });
+  });
+  await page.goto('/settings#text-provider-settings');
+  await page.getByRole('button', { name: '编辑 声音模型', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑 声音模型', exact: true });
+  await dialog.getByRole('checkbox', { name: 'audio-model 支持音频输入', exact: true }).check();
+  await expect(dialog.getByRole('checkbox', { name: 'audio-model 支持图片输入', exact: true })).not.toBeChecked();
+  await expect(dialog.getByRole('button', { name: '保存模型能力', exact: true })).toBeInViewport();
+  await page.screenshot({ path: '../../artifacts/audio-model-settings.png' });
+  await dialog.getByRole('button', { name: '保存模型能力', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(saved).toMatchObject({ audioModelIds: ['audio-model'], visionModelIds: [] });
+  await page.getByRole('button', { name: '编辑 声音模型', exact: true }).click();
+  await expect(dialog.getByRole('checkbox', { name: 'audio-model 支持音频输入', exact: true })).toBeChecked();
+});
+
 test('shows Codex models before login and saves defaults from the shared settings modal', async ({ page }) => {
   const app = await mockApp(page, { disconnected: true });
   await page.goto('/settings#canvas-agent-settings');

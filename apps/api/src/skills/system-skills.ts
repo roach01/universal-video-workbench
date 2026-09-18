@@ -14,7 +14,7 @@ export interface SystemSkillDefinition {
   id: string;
   name: string;
   description: string;
-  capability: 'minimax-h3-prompt' | 'canvas-mv-production';
+  capability: 'minimax-h3-prompt' | 'canvas-mv-production' | 'canvas-ai-drama';
   version: SystemSkillVersion;
 }
 
@@ -57,7 +57,49 @@ export const MV_PRODUCTION_SYSTEM_SKILL: SystemSkillDefinition = {
   version: { id: 'system-skill-mv-production-v1', version: mvSkill.manifest.version, promptTemplate: mvSkill.promptTemplate, resources: mvSkill.resources },
 };
 
-export const SYSTEM_SKILLS = [MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL] as const;
+const aiDramaSkill = parseSkillMarkdown(readFileSync(new URL('../../skills/ai-drama/SKILL.md', import.meta.url), 'utf8'),
+  Object.fromEntries([
+    'references/workbench-integration.md',
+    'references/story-and-shots.md',
+    'references/visual-assets.md',
+    'references/staging-and-continuity.md',
+    'references/camera-and-lighting.md',
+    'references/action-and-worlds.md',
+    'references/shot-prompts.md',
+    'references/generation-and-review.md',
+    'references/evidence.md',
+    'assets/production-pack.md',
+    'assets/prompt-pack.md',
+  ].map(resource => [resource, readFileSync(new URL('../../skills/ai-drama/' + resource, import.meta.url), 'utf8')])),
+);
+export const AI_DRAMA_SYSTEM_SKILL: SystemSkillDefinition = {
+  id: 'system-skill-ai-drama', name: aiDramaSkill.manifest.name, description: aiDramaSkill.manifest.description,
+  capability: 'canvas-ai-drama',
+  version: { id: 'system-skill-ai-drama-v1', version: aiDramaSkill.manifest.version, promptTemplate: aiDramaSkill.promptTemplate, resources: aiDramaSkill.resources },
+};
+
+export const ONEIRIC_SYSTEM_SKILLS: SystemSkillDefinition[] = [
+  'tig-scene-engine', 'cinedance', 'tig-blocking-map', 'tig-acting-task',
+].map((name): SystemSkillDefinition => {
+  const resourcePaths = [
+    'references/original/SKILL.md',
+    ...(name === 'cinedance' ? [
+      'references/original/references/blocking.md',
+      'references/original/references/optics.md',
+      'references/original/references/physics-lighting.md',
+    ] : []),
+  ];
+  const parsed = parseSkillMarkdown(readFileSync(new URL(`../../skills/${name}/SKILL.md`, import.meta.url), 'utf8'),
+    Object.fromEntries(resourcePaths.map(resource => [resource, readFileSync(new URL(`../../skills/${name}/${resource}`, import.meta.url), 'utf8')])),
+  );
+  return {
+    id: `system-skill-${name}`, name: parsed.manifest.name, description: parsed.manifest.description,
+    capability: 'canvas-ai-drama',
+    version: { id: `system-skill-${name}-v1`, version: parsed.manifest.version, promptTemplate: parsed.promptTemplate, resources: parsed.resources },
+  };
+});
+
+export const SYSTEM_SKILLS = [MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL, AI_DRAMA_SYSTEM_SKILL, ...ONEIRIC_SYSTEM_SKILLS] as const;
 
 export function systemSkillVersionById(versionId: string): (SystemSkillVersion & { skill: SystemSkillDefinition }) | undefined {
   const skill = SYSTEM_SKILLS.find((candidate) => candidate.version.id === versionId);

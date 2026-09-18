@@ -2,7 +2,7 @@ import { submissionRunBlockedReason } from './SubmissionReviewAction';
 import { defaultCanvasNodeConfig } from '@uvb/contracts';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode, type RefObject } from 'react';
 import { addEdge, Background, MiniMap, ReactFlow, useEdgesState, useNodesState, useReactFlow, useViewport, type Connection, type OnConnectEnd, type Edge, type NodeTypes } from '@xyflow/react';
-import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, Plus, RotateCcw, Ungroup } from 'lucide-react';
+import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximize2, Minus, MousePointer2, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RotateCcw, Ungroup } from 'lucide-react';
 import isEqual from 'lodash-es/isEqual';
 import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, resolveCanvasNodeNameMode, selectCoverArtifact, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
@@ -244,6 +244,8 @@ export const toCanvasGraph = (nodes: CanvasFlowNode[], edges: Edge[], viewport: 
 
 export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onGraphChange, onUpload, onRenameAsset, onClearAssetImageAnalysis, onRun, onToast, runs = emptyRuns, nodeRuntimes, skills, comfyUiConfigs, autoDlConfig = null, textProviderConfigs, imageProviderConfigs, generationDefaults, onOptimizeVideoPrompt, readOnly = false, authoritativeGraphRevision, paletteHeader, sidePanel, sidePanelOpen, onSidePanelChange, onSelectionChange, graphSnapshotRef }: WorkflowCanvasProps) {
   const panelId = useId();
+  const [paletteCollapsed, setPaletteCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const initialNodes: CanvasFlowNode[] = [
     ...(initialGraph.groups ?? []).map((group) => toGroupNode(group, initialGraph.nodes.filter((node) => node.groupId === group.id).length)),
     ...initialGraph.nodes.map((node) => toWorkflowNode(node, assets)),
@@ -953,8 +955,8 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const openInspectorAssetPicker = useCallback(() => setAssetPickerOpen(true), []);
 
   return (
-    <div className="workflow-layout">
-      <div className="palette-slot"><NodePalette {...(paletteHeader ? { header: paletteHeader } : {})} readOnly={readOnly} onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} folders={assetFolders ?? []} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} /></div>
+    <div className={`workflow-layout${paletteCollapsed ? ' palette-collapsed' : ''}${inspectorCollapsed ? ' inspector-collapsed' : ''}`}>
+      <div className="palette-slot" id={panelId + '-palette'} hidden={paletteCollapsed}><NodePalette {...(paletteHeader ? { header: paletteHeader } : {})} readOnly={readOnly} onAdd={addNodeFromPalette} onAddAsset={addAssetNode} assets={assets} folders={assetFolders ?? []} outlineNodes={outlineNodes} outlineGroups={outlineGroups} selectedId={selectedId} onSelectOutline={selectOutlineNode} /></div>
       <div
         className={`flow-stage ${canvasDropActive ? 'drop-active' : ''}`}
         ref={wrapperRef}
@@ -1005,18 +1007,19 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         </ReactFlow>
         <div className="canvas-topbar">
           <div className="tool-group canvas-organize-tools">
+            <button className="canvas-panel-toggle" aria-label={paletteCollapsed ? '展开左侧面板' : '收起左侧面板'} title={paletteCollapsed ? '展开左侧面板' : '收起左侧面板'} aria-expanded={!paletteCollapsed} aria-controls={panelId + '-palette'} onClick={() => setPaletteCollapsed(value => !value)}>{paletteCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}</button>
             <button onClick={autoLayout} disabled={readOnly || !contentNodes.length} title="自动整理节点"><LayoutTemplate size={14} />自动整理</button>
             <button onClick={groupSelected} disabled={readOnly || groupableSelected.length < 2} title="选择至少两个节点后打组"><Group size={14} />打组</button>
             {selectedGroup && <button onClick={() => ungroup()} disabled={readOnly} title="解散当前分组"><Ungroup size={14} />解组</button>}
             <button onClick={() => fitView({ padding: 0.18, maxZoom: 1.2, duration: 220 })}><Maximize2 size={14} />适应画布</button>
             <button onClick={() => setShortcutsOpen(true)}><Keyboard size={14} />快捷键</button>
           </div>
-          <div className="tool-group"><button aria-label="缩小画布" onClick={() => zoomTo(clamp(zoom - .1, CANVAS_MIN_ZOOM, 2))}><Minus size={14} /></button><span>{Math.round(zoom * 100)}%</span><button aria-label="放大画布" onClick={() => zoomTo(clamp(zoom + .1, CANVAS_MIN_ZOOM, 2))}><Plus size={14} /></button></div>
+          <div className="tool-group"><button aria-label="缩小画布" onClick={() => zoomTo(clamp(zoom - .1, CANVAS_MIN_ZOOM, 2))}><Minus size={14} /></button><span>{Math.round(zoom * 100)}%</span><button aria-label="放大画布" onClick={() => zoomTo(clamp(zoom + .1, CANVAS_MIN_ZOOM, 2))}><Plus size={14} /></button><button className="canvas-panel-toggle canvas-right-toggle" aria-label={inspectorCollapsed ? '展开右侧面板' : '收起右侧面板'} title={inspectorCollapsed ? '展开右侧面板' : '收起右侧面板'} aria-expanded={!inspectorCollapsed} aria-controls={panelId + '-inspector'} onClick={() => setInspectorCollapsed(value => !value)}>{inspectorCollapsed ? <PanelRightOpen size={15} /> : <PanelRightClose size={15} />}</button></div>
         </div>
         <div className="canvas-quick"><button className={!panMode ? 'active' : ''} onClick={() => setPanMode(false)} title="选择工具"><MousePointer2 size={15} /></button><button className={panMode ? 'active' : ''} onClick={() => setPanMode(true)} title="平移工具"><Hand size={15} /></button><button aria-label="放大画布" onClick={() => zoomTo(clamp(zoom + .1, CANVAS_MIN_ZOOM, 2))}><Plus size={15} /></button><button aria-label="缩小画布" onClick={() => zoomTo(clamp(zoom - .1, CANVAS_MIN_ZOOM, 2))}><Minus size={15} /></button><button onClick={() => zoomTo(1)}><RotateCcw size={15} /></button><button onClick={() => fitView({ padding: .18, maxZoom: 1.2, duration: 220 })}><Crosshair size={15} /></button></div>
         {dropUploading && <div className="canvas-upload-status" role="status" aria-live="polite"><LoaderCircle className="spin" size={13} /><span>{dropUploadProgress?.phase === 'verifying' ? '正在校验素材' : '正在导入素材'}</span><strong>{dropUploadProgress?.percent ?? 0}%</strong></div>}
       </div>
-      <aside className="canvas-side-panel">
+      <aside className="canvas-side-panel" id={panelId + '-inspector'} hidden={inspectorCollapsed}>
         {sidePanel && <div className="canvas-side-tabs" role="tablist" aria-label="右侧面板" onKeyDown={event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();

@@ -40,8 +40,8 @@ describe('TextProviderConfigsService', () => {
     expect(result).not.toHaveProperty('apiKeyCiphertext');
     expect(result).not.toHaveProperty('supportsVision');
     expect(result.models).toEqual([
-      { id: 'deepseek-chat', source: 'discovered', supportsVision: false },
-      { id: 'deepseek-reasoner', source: 'discovered', supportsVision: false },
+      { id: 'deepseek-chat', source: 'discovered', supportsVision: false, supportsAudio: false },
+      { id: 'deepseek-reasoner', source: 'discovered', supportsVision: false, supportsAudio: false },
     ]);
   });
 
@@ -58,7 +58,7 @@ describe('TextProviderConfigsService', () => {
     });
 
     expect(prisma.textProviderConfig.create).toHaveBeenCalledWith({ data: expect.objectContaining({ baseUrl: 'https://llm.example.com/v1', discoveredModels: [], manualModels: ['custom-model'], modelsFetchedAt: null }) });
-    expect(result.models).toEqual([{ id: 'custom-model', source: 'manual', supportsVision: true }]);
+    expect(result.models).toEqual([{ id: 'custom-model', source: 'manual', supportsVision: true, supportsAudio: false }]);
   });
 
   it('does not persist a DeepSeek config when model discovery fails', async () => {
@@ -119,6 +119,28 @@ describe('TextProviderConfigsService', () => {
 
     expect(prisma.textProviderConfig.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 'user-2' } }));
     expect(prisma.textProviderConfig.deleteMany).toHaveBeenCalledWith({ where: { id: 'config-1', userId: 'user-2' } });
+  });
+
+  it('stores audio capability per model, preserves it on unrelated edits and removes stale selections', async () => {
+    let current = record({ name: 'Audio', kind: 'openai-compatible', baseUrl: 'https://audio.example.test/v1', discoveredModels: ['audio-model', 'text-model'], manualModels: [], visionModelIds: [], audioModelIds: [] });
+    const prisma = { textProviderConfig: {
+      findFirst: vi.fn(async () => current),
+      update: vi.fn(async ({ data }) => { current = { ...current, ...data }; return current; }),
+    } };
+    const providers = { connection: () => ({ apiKey: 'test-only' }), listModels: vi.fn().mockResolvedValue(['audio-model', 'text-model']) };
+    const service = new TextProviderConfigsService(prisma as never, {} as never, providers as never);
+    const input = { kind: 'openai-compatible' as const, name: 'Audio', baseUrl: 'https://audio.example.test/v1', manualModelIds: [] };
+    const result = await service.update('user-1', 'text-config-1', { ...input, audioModelIds: ['audio-model'] });
+    expect(result.models).toEqual([
+      { id: 'audio-model', source: 'discovered', supportsVision: false, supportsAudio: true },
+      { id: 'text-model', source: 'discovered', supportsVision: false, supportsAudio: false },
+    ]);
+    await service.update('user-1', 'text-config-1', input);
+    expect(current).toMatchObject({ audioModelIds: ['audio-model'] });
+    await expect(service.update('user-1', 'text-config-1', { ...input, audioModelIds: ['missing'] })).rejects.toMatchObject({ code: 'TEXT_PROVIDER_AUDIO_MODEL_UNAVAILABLE' });
+    providers.listModels.mockResolvedValue(['text-model']);
+    expect((await service.refreshModels('user-1', 'text-config-1')).models).toEqual([{ id: 'text-model', source: 'discovered', supportsVision: false, supportsAudio: false }]);
+    expect(current).toMatchObject({ audioModelIds: [] });
   });
 
   it('stores a user-selected media naming model from an owned provider config', async () => {

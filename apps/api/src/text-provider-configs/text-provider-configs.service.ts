@@ -75,7 +75,8 @@ export class TextProviderConfigsService {
     const manualModels = input.kind === 'deepseek' ? [] : uniqueModels(input.manualModelIds);
     const discovery = await this.discover({ kind: input.kind, name, baseUrl, apiKey: input.apiKey }, manualModels);
     const availableModels = uniqueModels([...discovery.models, ...manualModels]);
-    const visionModelIds = this.requireAvailableVisionModels(input.visionModelIds, availableModels);
+    const visionModelIds = this.requireAvailableInputModels(input.visionModelIds, availableModels);
+    const audioModelIds = this.requireAvailableInputModels(input.audioModelIds ?? [], availableModels, 'AUDIO');
     const encrypted = this.credentials.encrypt(input.apiKey);
     try {
       return this.toDto(await this.prisma.textProviderConfig.create({
@@ -91,6 +92,7 @@ export class TextProviderConfigsService {
           discoveredModels: discovery.models as Prisma.InputJsonValue,
           manualModels: manualModels as Prisma.InputJsonValue,
           visionModelIds: visionModelIds as Prisma.InputJsonValue,
+          audioModelIds: audioModelIds as Prisma.InputJsonValue,
           modelsFetchedAt: discovery.fetchedAt,
         },
       }));
@@ -111,7 +113,10 @@ export class TextProviderConfigsService {
     const availableModels = uniqueModels([...discovery.models, ...manualModels]);
     const visionModelIds = input.visionModelIds === undefined
       ? jsonStringArray(current.visionModelIds).filter((modelId) => availableModels.includes(modelId))
-      : this.requireAvailableVisionModels(input.visionModelIds, availableModels);
+      : this.requireAvailableInputModels(input.visionModelIds, availableModels);
+    const audioModelIds = input.audioModelIds === undefined
+      ? jsonStringArray(current.audioModelIds).filter((modelId) => availableModels.includes(modelId))
+      : this.requireAvailableInputModels(input.audioModelIds, availableModels, 'AUDIO');
     const encrypted = input.apiKey ? this.credentials.encrypt(input.apiKey) : null;
     try {
       return this.toDto(await this.prisma.textProviderConfig.update({
@@ -128,6 +133,7 @@ export class TextProviderConfigsService {
           discoveredModels: discovery.models as Prisma.InputJsonValue,
           manualModels: manualModels as Prisma.InputJsonValue,
           visionModelIds: visionModelIds as Prisma.InputJsonValue,
+          audioModelIds: audioModelIds as Prisma.InputJsonValue,
           modelsFetchedAt: discovery.fetchedAt,
         },
       }));
@@ -142,11 +148,13 @@ export class TextProviderConfigsService {
     const models = await this.providers.listModels(this.providers.connection(current));
     const availableModels = uniqueModels([...models, ...jsonStringArray(current.manualModels)]);
     const visionModelIds = jsonStringArray(current.visionModelIds).filter((modelId) => availableModels.includes(modelId));
+    const audioModelIds = jsonStringArray(current.audioModelIds).filter((modelId) => availableModels.includes(modelId));
     return this.toDto(await this.prisma.textProviderConfig.update({
       where: { id: configId },
       data: {
         discoveredModels: models as Prisma.InputJsonValue,
         visionModelIds: visionModelIds as Prisma.InputJsonValue,
+        audioModelIds: audioModelIds as Prisma.InputJsonValue,
         modelsFetchedAt: new Date(),
       },
     }));
@@ -178,13 +186,13 @@ export class TextProviderConfigsService {
     return uniqueModels([...jsonStringArray(config.discoveredModels), ...jsonStringArray(config.manualModels)]);
   }
 
-  private requireAvailableVisionModels(requested: string[], available: string[]): string[] {
+  private requireAvailableInputModels(requested: string[], available: string[], modality: 'VISION' | 'AUDIO' = 'VISION'): string[] {
     const selected = uniqueModels(requested);
     const unavailable = selected.filter((modelId) => !available.includes(modelId));
     if (unavailable.length) {
       throw new DomainError(
-        'TEXT_PROVIDER_VISION_MODEL_UNAVAILABLE',
-        `以下图片输入模型不在当前供应商列表中：${unavailable.join('、')}`,
+        `TEXT_PROVIDER_${modality}_MODEL_UNAVAILABLE`,
+        `以下${modality === 'AUDIO' ? '音频' : '图片'}输入模型不在当前供应商列表中：${unavailable.join('、')}`,
         HttpStatus.UNPROCESSABLE_ENTITY,
       );
     }
@@ -205,6 +213,7 @@ export class TextProviderConfigsService {
     const discovered = jsonStringArray(config.discoveredModels);
     const discoveredSet = new Set(discovered);
     const visionModels = new Set(jsonStringArray(config.visionModelIds));
+    const audioModels = new Set(jsonStringArray(config.audioModelIds));
     return {
       id: config.id,
       name: config.name,
@@ -212,8 +221,8 @@ export class TextProviderConfigsService {
       baseUrl: config.baseUrl,
       apiKeyHint: config.apiKeyHint,
       models: [
-        ...discovered.map((id) => ({ id, source: 'discovered' as const, supportsVision: visionModels.has(id) })),
-        ...jsonStringArray(config.manualModels).filter((id) => !discoveredSet.has(id)).map((id) => ({ id, source: 'manual' as const, supportsVision: visionModels.has(id) })),
+        ...discovered.map((id) => ({ id, source: 'discovered' as const, supportsVision: visionModels.has(id), supportsAudio: audioModels.has(id) })),
+        ...jsonStringArray(config.manualModels).filter((id) => !discoveredSet.has(id)).map((id) => ({ id, source: 'manual' as const, supportsVision: visionModels.has(id), supportsAudio: audioModels.has(id) })),
       ],
       modelsFetchedAt: config.modelsFetchedAt?.toISOString() ?? null,
       createdAt: config.createdAt.toISOString(),

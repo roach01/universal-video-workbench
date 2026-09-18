@@ -84,7 +84,7 @@ describe('ComfyUiSettings', () => {
 
     await waitFor(() => expect(apiJson).toHaveBeenCalledWith('text-provider-configs/text-config-1', {
       method: 'patch',
-      json: { kind: 'deepseek', visionModelIds: ['deepseek-v4-pro'] },
+      json: { kind: 'deepseek', visionModelIds: ['deepseek-v4-pro'], audioModelIds: [] },
     }));
   });
 

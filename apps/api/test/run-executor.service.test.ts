@@ -2,7 +2,7 @@ import { HttpStatus } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { DomainError } from '../src/common/domain-error.js';
 import { ProviderSubmissionUncertainError } from '../src/providers/provider-errors.js';
-import { MINIMAX_H3_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { AI_DRAMA_SYSTEM_SKILL, MINIMAX_H3_SYSTEM_SKILL, ONEIRIC_SYSTEM_SKILLS } from '../src/skills/system-skills.js';
 import { canvasGraphSchema } from '@uvb/contracts';
 import {
   assertAutoDlInlineReferenceLimit,
@@ -500,6 +500,38 @@ describe('RunExecutorService diagnostics', () => {
     expect(prisma.artifact.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ textContent: '{{node:image-node}} <Subject 1> 在篮球场运球。' }),
     }));
+  });
+
+  it.each([AI_DRAMA_SYSTEM_SKILL, ...ONEIRIC_SYSTEM_SKILLS])('runs $name with the actual task, upstream story and bundled resources without H3 output cleanup', async (skill) => {
+    const input = '诊断 <纸条> & 中文对白的作用，只给最小修复。';
+    const story = '她说是来还钥匙，却一直等母亲开口挽留。';
+    const answer = '# 场景诊断\n\n观众判断由冷漠变为强撑。';
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'story', type: 'input.text', name: '故事', position: { x: 0, y: 0 }, config: { text: story } },
+        { id: 'diagnose', type: 'skill.prompt', name: '场景诊断', position: { x: 300, y: 0 }, config: { ...textSelection, skillVersionId: skill.version.id, input } },
+      ],
+      edges: [{ id: 'context', source: 'story', target: 'diagnose', referenceRole: 'context' }],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const prisma = { nodeRun: { update: vi.fn() }, skillVersion: { findFirst: vi.fn() } };
+    const textProviders = { generate: vi.fn().mockResolvedValue(textResult(answer)) };
+    const service = new RunExecutorService(prisma as never, textProviders as never, {} as never, {} as never, { getOrThrow: () => 4 } as never, {} as never);
+
+    const output = await (service as unknown as { executeNode: (...args: unknown[]) => Promise<unknown> }).executeNode(
+      { id: 'run', userId: 'user', projectId: 'project' }, graph.nodes[1], { id: 'diagnose-run' },
+      [{ nodeId: 'story', status: 'SUCCEEDED', output: { kind: 'text', text: story } }], graph, 'worker', async () => undefined,
+    );
+
+    expect(prisma.skillVersion.findFirst).not.toHaveBeenCalled();
+    expect(textProviders.generate).toHaveBeenCalledTimes(1);
+    const prompt = textProviders.generate.mock.calls[0]![0].prompt;
+    expect(prompt).toContain(input);
+    expect(prompt).toContain(story);
+    expect(prompt).not.toContain('{{{input}}}');
+    expect(prompt).not.toContain('{{{upstream}}}');
+    for (const resource of Object.values(skill.version.resources)) expect(prompt).toContain(resource);
+    expect(output).toEqual({ kind: 'text', text: answer, skillVersionId: skill.version.id });
   });
 
   it('runs legacy prompt optimizer snapshots as ordinary text generation', async () => {

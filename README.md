@@ -14,13 +14,23 @@
 - 顶栏或画布右键可一键运行画布；选中分组后，可从组标题、右侧面板、右键菜单或 Ctrl/⌘ Enter 运行组。运行前自动保存，按依赖顺序执行并复用已有结果；运行组包含必要的组外上游，不运行无关节点。
 - 节点输出连线拖到空白处可选择新节点并自动引用来源；右键提供添加、复制、运行、分组等操作，选中文字使用浏览器原生复制。
 
-### Agent 已废弃
+### 画布 Agent 与制作 Skill
 
-2026-09-15 起移除旧 Agent 会话、制片编排、Codex 登录与运行依赖、自动评审和相关界面，等待重新设计。当前通过节点画布手动编辑、生成、选择候选与初审；旧 Agent 锁和制片状态不再阻止手动操作。
+当前画布 Agent 支持 Codex 和 DeepSeek，使用共享工具读取画布、按需获取制作指南、编辑节点与真实素材引用。生成仍由用户在画布中触发。会话和协作机制见 [画布 Agent](docs/adr/0016-canvas-agent-harness.md)。
 
-MV 工作台与项目、场景、分组、节点的制作变量入口已移除。新任务使用节点正文与显式引用，不再自动编译制作上下文。详见 [节点画布决定](docs/adr/0015-node-canvas-only.md)。
+内置 `ai-drama`、`mv-production`、`h3-prompt-writing`，以及 ONEIRIC 的 `tig-scene-engine`、`cinedance`、`tig-blocking-map`、`tig-acting-task`，在 Skill 列表中始终可用。Agent 基础指令只携带简介，再用 `skill_read` 读取本轮需要的正文或单个资源；普通节点编辑不自动加载整套制作方法。
 
-已有项目、素材、生成历史与数据库中的旧 Agent 记录保留。旧表结构和 migration 仅用于数据兼容，不再注册 Agent API 或启动后台会话。详见 [废弃决定](docs/adr/0014-retire-agent-orchestration.md)。
+`ai-drama` 包含故事与序列诊断、人物表演、身份/服装/场景/道具资产、位置图、摄影光照、动作因果、视频提示词、连续性与返工方法，以及两份制作模板。方法已经适配为现有节点和行内引用。可在画布 Agent 中直接提出：
+
+- “用 ai-drama 检查选中的这场戏，按 Tig 方法指出一个最大弱点，给最小修改；先不创建生成节点。”
+- “用 ai-drama 把这个故事做成角色参考、场景和分镜视频草稿，复用已有人物，逐镜核对站位、视线和手中道具。”
+- “用 ai-drama 修正选中的双人对话，写清各自策略、倾听反馈和反打连续性，只修改相关节点。”
+
+普通生文节点也可选择该 Skill，或通过 Skill Prompt 节点运行文字任务；这种方式使用生文服务输出文本，不具备画布 Agent 的操作工具。需要按阶段读取资料并编辑画布时使用 Agent。更早的会话如果没有 `skill_read` 工具，需要新建会话。详见 [AI 剧方法接入](docs/adr/0019-ai-drama-production-skill.md)。
+
+ONEIRIC 的四个源 Skill 可以独立调用，也可由 `ai-drama` 在需要时按制作阶段读取。例如：“用 tig-scene-engine 检查这一场戏”“用 tig-acting-task 写两人的表演任务”“用 tig-blocking-map 为参考帧准备位置图”“用 cinedance 编写这一镜的视频提示词”。[源站流程与工作台用法](docs/guides/oneiric-skills.md) 说明每项的输入、输出和衔接方式；[原包、原文与校验清单](docs/references/oneiric-source-skills/INDEX.md) 保留完整来源。
+
+旧制片角色流水线、MV 工作台和制作变量入口仍已移除；当前使用节点正文与显式引用，保留已有项目、素材和生成历史。旧表结构及 migration 用于数据兼容。参见 [旧编排废弃决定](docs/adr/0014-retire-agent-orchestration.md) 和 [节点画布决定](docs/adr/0015-node-canvas-only.md)。
 
 ## 数据与配置边界
 
@@ -85,6 +95,14 @@ docker compose down
 ```
 
 ## 系统设置
+
+### 画布音频识别
+
+智能体可调用 `canvas_analyze_audio` 读取画布中实际的音频文件，分析对白、歌词、音乐、音效、节奏及情绪。设置 → 生文模型中，连接支持音频理解的 OpenAI 通用服务，获取模型后勾选对应模型的“音频输入”。普通文本模型或仅提供语音转写的接口不适用。然后在画布对话中 `@` 引用音频节点，例如“分析这段音频的音乐、音效、节奏变化和情绪”。升级前的会话若没有新工具，需新建对话。
+
+优先使用已启用音频输入的默认生文模型，否则从已勾选的模型中选择；也可要求 Agent 使用指定供应商和模型。真实音频以 WAV 通过 Chat Completions `input_audio` 发送，协议参见 [Gemini 的兼容接口](https://ai.google.dev/gemini-api/docs/openai#listening_to_audio_input)。单次最多读取 120 秒，长音频分段处理，返回实际覆盖范围；时间戳、BPM 和剪辑点属于模型估计。没有配置音频模型时会明确提示，不用元数据伪装听音结果。源文件上限为 256 MB。
+
+画布工具栏左右两端的面板图标可分别收起、展开左侧素材栏与右侧节点／智能体栏。收起后仍保留选中节点、聊天草稿及画布缩放位置。
 
 ### 默认生成配置
 

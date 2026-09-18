@@ -1,0 +1,4 @@
+# Preserve the source package bytes and SHA-256 values across Git checkouts.
+originals/** -text
+extracted/** -text
+manifest.json -text

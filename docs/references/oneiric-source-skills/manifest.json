@@ -1,0 +1,114 @@
+{
+  "project_url": "https://higgsfield.ai/generate?projectId=85a0f627-285b-4c8a-ac20-bcfd309d54c5&brief=1",
+  "acquired_date_local": "2026-09-17",
+  "timezone": "Asia/Shanghai",
+  "discovery": {
+    "method": "Observed the original project Brief editor network response in the browser; decoded its snapshot and matched each attachment description to its CDN file URL; downloaded those exact URLs.",
+    "snapshot_url": "https://dam-editor-worker.higgsfield.ai/brief/85a0f627-285b-4c8a-ac20-bcfd309d54c5/snapshot",
+    "observed_snapshot_http_status": 200,
+    "observed_snapshot_bytes": 261502
+  },
+  "scope": "The four .skill attachments listed in this ONEIRIC project Brief. This does not assert a complete archive of the website, generation library, or unpublished assets.",
+  "inspection": {
+    "archives": 4,
+    "markdown_files": 7,
+    "all_markdown_bodies_read_by_assistant": true,
+    "source_files_modified": false,
+    "source_skills_installed_or_executed": false
+  },
+  "files": [
+    {
+      "filename": "tig-scene-engine.skill",
+      "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_3CJPreqcNMXMgR5BsQfXBILXuTo/a937b465-0825-4d58-81fb-dd0a86267fdb.skill",
+      "bytes": 6146,
+      "sha256": "e2fd199e2796bf2d8a86b75fde0aca92bfc8af80ee4912392c2adf85992f358b",
+      "zip_crc_passed": true,
+      "entrypoint": "tig-scene-engine/SKILL.md",
+      "description": "场景与序列的五项戏剧引擎",
+      "members": [
+        {
+          "path": "tig-scene-engine/SKILL.md",
+          "bytes": 14035,
+          "sha256": "33364de6c609efffac282c0c02a199642930c4df526d518ea148705cc9fb1daa",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        }
+      ]
+    },
+    {
+      "filename": "CINEDANCE HIGGSFIELD SKILL.skill",
+      "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_3CJPreqcNMXMgR5BsQfXBILXuTo/bac62792-edda-4b0a-82da-c02f56a6ab97.skill",
+      "bytes": 14019,
+      "sha256": "cb72983b6ff0598476a5b2610edea594ab57f09d783d62ab42776a402e18b4f7",
+      "zip_crc_passed": true,
+      "entrypoint": "cinedance/SKILL.md",
+      "description": "CINEDANCE V4；主文件及三份参考",
+      "members": [
+        {
+          "path": "cinedance/references/blocking.md",
+          "bytes": 5606,
+          "sha256": "8771cc7d3e75e76f0fb053b316d42aad30c61b063c138dbc2cc5c7c62ee263bd",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        },
+        {
+          "path": "cinedance/references/physics-lighting.md",
+          "bytes": 4552,
+          "sha256": "a4e472cf6bd439f8c7f2823ca4c89313c5a4b687020b75b4763dcfceee48d237",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        },
+        {
+          "path": "cinedance/references/optics.md",
+          "bytes": 7864,
+          "sha256": "456c7c92f83dd87a4dc57a940ad90b064fca3a0ede206cd4b11ff689ec79ba83",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        },
+        {
+          "path": "cinedance/SKILL.md",
+          "bytes": 13057,
+          "sha256": "b170572cf41987639a695f2bd7d2941c9b48060fa7bfea2844a952f5e9ef74f9",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        }
+      ]
+    },
+    {
+      "filename": "tig-diagram.skill",
+      "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_3CJPreqcNMXMgR5BsQfXBILXuTo/c1d328d6-3db2-4da5-b77b-cd9ad94e2a84.skill",
+      "bytes": 6374,
+      "sha256": "558582f8279772243d774707587fd6ef073c87b9ddc8ca34981833734c97ec9a",
+      "zip_crc_passed": true,
+      "entrypoint": "tig-blocking-map/SKILL.md",
+      "description": "包内名称 tig-blocking-map；正文 v2",
+      "members": [
+        {
+          "path": "tig-blocking-map/SKILL.md",
+          "bytes": 14648,
+          "sha256": "2534e7b8ca0609aa7de9a10483ea97a87a30bf7a099bba1fffb622fda9e288f6",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        }
+      ]
+    },
+    {
+      "filename": "tig-acting-task.skill",
+      "url": "https://d2ol7oe51mr4n9.cloudfront.net/user_3CJPreqcNMXMgR5BsQfXBILXuTo/83b4f3cb-0ec9-41ba-af13-858a40d24ba6.skill",
+      "bytes": 5230,
+      "sha256": "a6ec342b63701b6fc8b6c71c7261c443324597f91aae9f2fb3674b60283884a8",
+      "zip_crc_passed": true,
+      "entrypoint": "tig-acting-task/SKILL.md",
+      "description": "人物表演任务与双人对照",
+      "members": [
+        {
+          "path": "tig-acting-task/SKILL.md",
+          "bytes": 11705,
+          "sha256": "58241e43c847f79e1067e880de22592298a81af6a4ae075c09b3e8049f689eba",
+          "utf8_decodable": true,
+          "extracted_bytes_equal_archive_member": true
+        }
+      ]
+    }
+  ]
+}

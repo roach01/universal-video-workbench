@@ -20,6 +20,7 @@ interface TextProviderForm {
   apiKey: string;
   manualModels: string;
   visionModelIds: string[];
+  audioModelIds: string[];
 }
 
 const emptyForm: TextProviderForm = {
@@ -29,6 +30,7 @@ const emptyForm: TextProviderForm = {
   apiKey: '',
   manualModels: '',
   visionModelIds: [],
+  audioModelIds: [],
 };
 
 const parseManualModels = (value: string) => [...new Set(value.split(/[\n,]/).map((model) => model.trim()).filter(Boolean))];
@@ -58,6 +60,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
       apiKey: '',
       manualModels: editing.models.filter((model) => model.source === 'manual').map((model) => model.id).join('\n'),
       visionModelIds: editing.models.filter((model) => model.supportsVision).map((model) => model.id),
+      audioModelIds: editing.models.filter((model) => model.supportsAudio).map((model) => model.id),
     } : { ...emptyForm, kind: hasDeepSeek ? 'openai-compatible' : 'deepseek' });
   }, [editing, hasDeepSeek]);
 
@@ -72,8 +75,8 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
       const manualModelIds = parseManualModels(form.manualModels);
       if (editing) {
         const input = updateTextProviderConfigInputSchema.parse(form.kind === 'deepseek'
-          ? { kind: 'deepseek', visionModelIds: form.visionModelIds, ...(form.apiKey.trim() ? { apiKey: form.apiKey } : {}) }
-          : { kind: 'openai-compatible', name: form.name, baseUrl: form.baseUrl, manualModelIds, visionModelIds: form.visionModelIds, ...(form.apiKey.trim() ? { apiKey: form.apiKey } : {}) });
+          ? { kind: 'deepseek', visionModelIds: form.visionModelIds, audioModelIds: form.audioModelIds, ...(form.apiKey.trim() ? { apiKey: form.apiKey } : {}) }
+          : { kind: 'openai-compatible', name: form.name, baseUrl: form.baseUrl, manualModelIds, visionModelIds: form.visionModelIds, audioModelIds: form.audioModelIds, ...(form.apiKey.trim() ? { apiKey: form.apiKey } : {}) });
         return apiJson<TextProviderConfigDto>(`text-provider-configs/${editing.id}`, { method: 'patch', json: input });
       }
       const input = createTextProviderConfigInputSchema.parse(form.kind === 'deepseek'
@@ -87,7 +90,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
       await queryClient.invalidateQueries({ queryKey: ['generation-defaults'] });
       if (!editing) {
         setEditing(saved);
-        notify('模型已获取，请逐个确认图片输入能力');
+        notify('模型已获取，请逐个确认图片和音频输入能力');
         return;
       }
       notify('生文配置已更新');
@@ -147,7 +150,7 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
     <div className="comfy-config-list text-provider-list">
       {configList.map((config) => <article className="comfy-config-card text-provider-card" key={config.id}>
         <span className="comfy-server-icon"><Bot size={19} /></span>
-        <div><h3>{config.name}</h3><code title={config.baseUrl}>{config.baseUrl}</code><small>{config.kind === 'deepseek' ? 'DeepSeek 自动对接' : 'OpenAI 通用'} · {config.models.length} 个模型 · {config.models.filter((model) => model.supportsVision).length} 个支持图片输入 · {config.apiKeyHint}</small></div>
+        <div><h3>{config.name}</h3><code title={config.baseUrl}>{config.baseUrl}</code><small>{config.kind === 'deepseek' ? 'DeepSeek 自动对接' : 'OpenAI 通用'} · {config.models.length} 个模型 · {config.models.filter((model) => model.supportsVision).length} 个支持图片输入 · {config.models.filter((model) => model.supportsAudio).length} 个支持音频输入 · {config.apiKeyHint}</small></div>
         <button className="icon-button quiet" aria-label={`刷新 ${config.name} 模型`} title="刷新模型" disabled={refresh.isPending} onClick={() => refresh.mutate(config.id)}><RefreshCw className={refresh.isPending && refresh.variables === config.id ? 'spin' : ''} size={15} /></button>
         <button className="icon-button quiet" aria-label={`编辑 ${config.name}`} onClick={() => setEditing(config)}><Pencil size={15} /></button>
         <button className="icon-button quiet danger" aria-label={`删除 ${config.name}`} onClick={() => setDeleting(config)}><Trash2 size={15} /></button>
@@ -156,14 +159,14 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
       {refresh.error && <div className="form-error"><CircleAlert size={14} />{refresh.error.message}</div>}
     </div>
 
-    {editing !== undefined && <AppModal title={editing ? `编辑 ${editing.name}` : '新增生文模型'} description="先连接供应商获取模型，再按模型分别确认图片输入能力。" className="text-provider-modal" onClose={() => setEditing(undefined)} onSubmit={(event) => { event.preventDefault(); save.mutate(); }}
+    {editing !== undefined && <AppModal title={editing ? `编辑 ${editing.name}` : '新增生文模型'} description="先连接供应商获取模型，再按模型分别确认图片和音频输入能力。" className="text-provider-modal" onClose={() => setEditing(undefined)} onSubmit={(event) => { event.preventDefault(); save.mutate(); }}
       footer={<><button type="button" className="button secondary" onClick={() => setEditing(undefined)}>取消</button><button className="button primary" disabled={save.isPending}>{save.isPending ? editing ? '保存中…' : '连接并获取模型…' : editing ? '保存模型能力' : '保存并获取模型'}</button></>}>
       {!editing && <div className="provider-kind-picker"><button type="button" className={form.kind === 'deepseek' ? 'active' : ''} disabled={hasDeepSeek} onClick={() => setForm((value) => ({ ...value, kind: 'deepseek' }))}><strong>DeepSeek</strong><small>{hasDeepSeek ? '已添加' : '官方自动对接，仅填写 API Key'}</small></button><button type="button" className={form.kind === 'openai-compatible' ? 'active' : ''} onClick={() => setForm((value) => ({ ...value, kind: 'openai-compatible' }))}><strong>OpenAI 通用</strong><small>自定义名称、Base URL 和 API Key</small></button></div>}
       <div className="settings-form-grid">
         {form.kind === 'openai-compatible' && <><label className="field"><span>配置名称</span><input autoFocus={!editing} value={form.name} maxLength={120} placeholder="例如：公司网关" onChange={(event) => setForm((value) => ({ ...value, name: event.target.value }))} /></label><label className="field"><span>Base URL</span><input value={form.baseUrl} placeholder="https://api.openai.com/v1" onChange={(event) => setForm((value) => ({ ...value, baseUrl: event.target.value }))} /></label></>}
         <label className="field"><span>API Key</span><input autoFocus={form.kind === 'deepseek'} type="password" autoComplete="new-password" value={form.apiKey} placeholder={editing ? `留空则继续使用 ${editing.apiKeyHint}` : '输入 API Key'} onChange={(event) => setForm((value) => ({ ...value, apiKey: event.target.value }))} /></label>
         {form.kind === 'openai-compatible' && <label className="field manual-model-field"><span>手动模型 ID <small>自动获取失败时使用，可填写多行</small></span><textarea rows={4} value={form.manualModels} placeholder={'例如：\ngpt-4.1\nmy-video-prompt-model'} onChange={(event) => setForm((value) => ({ ...value, manualModels: event.target.value }))} /></label>}
-        {!editing && <div className="model-capability-pending"><strong>图片输入能力将在获取模型后设置</strong><small>不同模型可以分别勾选，不会套用到整个供应商。</small></div>}
+        {!editing && <div className="model-capability-pending"><strong>图片和音频输入能力将在获取模型后设置</strong><small>不同模型可以分别勾选，不会套用到整个供应商。</small></div>}
         {editing && <section className="model-capability-panel" aria-label="模型图片输入能力">
           <header><div><strong>图片输入能力</strong><small>仅勾选你已确认能够接收图片的模型。</small></div><span>{form.visionModelIds.length} / {editing.models.length}</span></header>
           <div className="model-capability-list">{editing.models.map((model) => {
@@ -173,9 +176,22 @@ export default function TextProviderSettings({ notify }: { notify: (message: str
               visionModelIds: event.target.checked
                 ? [...new Set([...value.visionModelIds, model.id])]
                 : value.visionModelIds.filter((id) => id !== model.id),
-            }))} /><span><strong>{model.id}</strong><small>{model.source === 'manual' ? '手动添加' : '供应商返回'}</small></span><em>{checked ? '支持图片' : '仅文本'}</em></label>;
+            }))} /><span><strong>{model.id}</strong><small>{model.source === 'manual' ? '手动添加' : '供应商返回'}</small></span><em>{checked ? '支持图片' : '未启用图片'}</em></label>;
           })}</div>
           {!editing.models.length && <p>当前供应商没有返回模型，请检查连接或添加手动模型 ID。</p>}
+        </section>}
+        {editing && <section className="model-capability-panel" aria-label="模型音频输入能力">
+          <header><div><strong>音频输入能力</strong><small>供智能体听取对白、音乐和音效。仅勾选支持音频理解的模型；纯文本或仅语音转写模型不适用。优先使用已启用音频的默认生文模型，否则自动选择勾选项。</small></div><span>{form.audioModelIds.length} / {editing.models.length}</span></header>
+          <div className="model-capability-list">{editing.models.map((model) => {
+            const checked = form.audioModelIds.includes(model.id);
+            return <label key={model.id} className={checked ? 'selected' : ''}><input aria-label={`${model.id} 支持音频输入`} type="checkbox" checked={checked} onChange={(event) => setForm((value) => ({
+              ...value,
+              audioModelIds: event.target.checked
+                ? [...new Set([...value.audioModelIds, model.id])]
+                : value.audioModelIds.filter((id) => id !== model.id),
+            }))} /><span><strong>{model.id}</strong><small>{model.source === 'manual' ? '手动添加' : '供应商返回'}</small></span><em>{checked ? '支持音频' : '未启用音频'}</em></label>;
+          })}</div>
+          <p>服务需支持 Chat Completions 的 input_audio 输入。首次启用后，可在画布对话中 @ 音频并要求分析实际内容。</p>
         </section>}
       </div>
       {save.error && <div className="form-error"><CircleAlert size={14} />{save.error.message}</div>}

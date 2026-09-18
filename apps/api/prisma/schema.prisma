@@ -168,6 +168,7 @@ model TextProviderConfig {
   discoveredModels Json
   manualModels     Json
   visionModelIds   Json
+  audioModelIds    Json     @default("[]")
   modelsFetchedAt  DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt

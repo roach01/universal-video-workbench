@@ -1749,9 +1749,10 @@ const textProviderBaseUrlSchema = z.string().trim().url().max(1_000).superRefine
 });
 const manualModelIdsSchema = z.array(textModelIdSchema).max(100).default([]);
 const visionModelIdsSchema = z.array(textModelIdSchema).max(100).default([]);
+const audioModelIdsSchema = z.array(textModelIdSchema).max(100).optional();
 
 export const createTextProviderConfigInputSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema, visionModelIds: visionModelIdsSchema }),
+  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema, visionModelIds: visionModelIdsSchema, audioModelIds: audioModelIdsSchema }),
   z.object({
     kind: z.literal('openai-compatible'),
     name: z.string().trim().min(1).max(120),
@@ -1759,12 +1760,13 @@ export const createTextProviderConfigInputSchema = z.discriminatedUnion('kind', 
     apiKey: apiKeySchema,
     manualModelIds: manualModelIdsSchema,
     visionModelIds: visionModelIdsSchema,
+    audioModelIds: audioModelIdsSchema,
   }),
 ]);
 export type CreateTextProviderConfigInput = z.infer<typeof createTextProviderConfigInputSchema>;
 
 export const updateTextProviderConfigInputSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema.optional(), visionModelIds: visionModelIdsSchema.optional() }),
+  z.object({ kind: z.literal('deepseek'), apiKey: apiKeySchema.optional(), visionModelIds: visionModelIdsSchema.optional(), audioModelIds: audioModelIdsSchema }),
   z.object({
     kind: z.literal('openai-compatible'),
     name: z.string().trim().min(1).max(120),
@@ -1772,6 +1774,7 @@ export const updateTextProviderConfigInputSchema = z.discriminatedUnion('kind', 
     apiKey: apiKeySchema.optional(),
     manualModelIds: manualModelIdsSchema,
     visionModelIds: visionModelIdsSchema.optional(),
+    audioModelIds: audioModelIdsSchema,
   }),
 ]);
 export type UpdateTextProviderConfigInput = z.infer<typeof updateTextProviderConfigInputSchema>;
@@ -1780,6 +1783,7 @@ export const textProviderModelSchema = z.object({
   id: textModelIdSchema,
   source: z.enum(['discovered', 'manual']),
   supportsVision: z.boolean(),
+  supportsAudio: z.boolean().optional(),
 });
 export type TextProviderModelDto = z.infer<typeof textProviderModelSchema>;
 

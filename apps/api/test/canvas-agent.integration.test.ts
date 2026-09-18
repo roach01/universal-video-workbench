@@ -6,7 +6,7 @@ import { CanvasAgentService } from '../src/canvas-agent/canvas-agent.service.js'
 import { CanvasAgentToolsService } from '../src/canvas-agent/canvas-agent-tools.service.js';
 import { MusicLookupService } from '../src/canvas-agent/music-lookup.service.js';
 import { MusicCanvasService } from '../src/canvas-agent/music-canvas.service.js';
-import { MINIMAX_H3_SYSTEM_SKILL, MV_PRODUCTION_SYSTEM_SKILL } from '../src/skills/system-skills.js';
+import { MINIMAX_H3_SYSTEM_SKILL, SYSTEM_SKILLS } from '../src/skills/system-skills.js';
 import { canvasDatabase } from './helpers/canvas-database.js';
 import type { CanvasAgentBrain } from '@uvb/contracts';
 
@@ -82,7 +82,8 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const textProviders = { connection: () => ({ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'not-used' }) };
     const music = new MusicLookupService();
     const musicCanvas = new MusicCanvasService(db.prisma, db.service, music, { search: async () => [] } as never);
-    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never, music, musicCanvas);
+    const audio = { analyze: vi.fn().mockResolvedValue({ analysis: '有稳定鼓点和钢琴声', startMs: 0, endMs: 4000, complete: true }) };
+    const tools = new CanvasAgentToolsService(db.service, db.prisma, {} as never, { get: async () => ({}) } as never, { list: async () => [] } as never, { list: async () => [] } as never, music, musicCanvas, audio as never);
     const makeService = () => {
       const service = new CanvasAgentService(db!.prisma, db!.service, runtime as never, codex as never, textProviders as never, tools);
       services.push(service); return service;
@@ -96,8 +97,28 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
     const session = await agent.create(db.userId, { projectId: db.projectId, canvasId: db.canvasId, brain });
     await agent.message(db.userId, session.id, { text: '基于参考做三个方案', selectedNodeIds: [] });
     const root = (await agent.get(db.userId, session.id)).threads.find(thread => !thread.parentThreadId)!;
-    return { ...db, agent, makeService, harness, codex, brain, music, sessionId: session.id, root };
+    return { ...db, agent, makeService, harness, codex, brain, music, audio, sessionId: session.id, root };
   }
+  it.each(['codex', 'deepseek'] as const)('%s can analyze referenced audio without vision, but cannot read other canvas or user assets', async provider => {
+    const { prisma, userId, projectId, canvasId, service, audio, harness, root, agent, sessionId } = await setup(provider);
+    const source = await prisma.asset.create({ data: { userId, kind: 'AUDIO', status: 'READY', originalName: 'take.wav', mimeType: 'audio/wav', size: 4000n, r2Key: randomUUID() } });
+    const input = { assetId: source.id };
+    expect(await harness.call(root.id, 'canvas_analyze_audio', input)).toMatchObject({ success: false });
+    expect(audio.analyze).not.toHaveBeenCalled();
+    await service.commit(userId, projectId, canvasId, { baseRevision: 0, requestId: randomUUID(), operations: [
+      { type: 'node.create', ref: 'audio', nodeType: 'asset.reference', name: '声音参考', parameters: { assetIds: [source.id] } },
+    ] });
+    const before = await service.getById(userId, projectId, canvasId);
+    const result = await harness.call(root.id, 'canvas_analyze_audio', input);
+    expect(result).toMatchObject({ success: true, contentItems: [expect.objectContaining({ text: expect.stringContaining('钢琴声') })] });
+    expect(audio.analyze).toHaveBeenCalledWith(userId, { assetId: source.id, startMs: 0 });
+    expect(await service.getById(userId, projectId, canvasId)).toEqual(before);
+    expect((await agent.events(userId, sessionId)).filter(event => event.type === 'tool.completed' && event.data.tool === 'canvas_analyze_audio').every(event => !event.data.changeSet)).toBe(true);
+    const stranger = await prisma.user.create({ data: { email: 'audio-stranger@example.test', displayName: 'Other', passwordHash: 'unused' } });
+    await prisma.asset.update({ where: { id: source.id }, data: { userId: stranger.id } });
+    expect(await harness.call(root.id, 'canvas_analyze_audio', input)).toMatchObject({ success: false });
+    expect(audio.analyze).toHaveBeenCalledTimes(1);
+  });
   it.each(['codex', 'deepseek'] as const)('%s reloads the existing thread with current base instructions before continuing', async provider => {
     const { harness, root, agent, userId, sessionId } = await setup(provider);
     const request = vi.spyOn(harness, 'request');
@@ -203,7 +224,7 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
   });
   it.each(['codex', 'deepseek'] as const)('%s uses the same canvas and music tools and native answers, including child writes', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
-    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_apply', 'music_search', 'music_lyrics', 'music_add_to_canvas', 'skill_read']);
+    expect(harness.starts[0]!.dynamicTools.map((tool: { name: string }) => tool.name)).toEqual(['canvas_inspect', 'canvas_capabilities', 'canvas_inspect_asset', 'canvas_analyze_audio', 'canvas_apply', 'music_search', 'music_lyrics', 'music_add_to_canvas', 'skill_read']);
     expect(harness.starts[0]!.config['agents.default_subagent_model']).toBe('test-model');
     expect(harness.starts[0]!.config['features.multi_agent_v2.multi_agent_mode_hint_text']).toContain('允许自主分工');
     expect(await harness.call(root.id, 'canvas_capabilities', { nodeTypes: ['generate.image'] })).toMatchObject({ success: true });
@@ -283,10 +304,9 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
   });
   it.each(['codex', 'deepseek'] as const)('%s discovers skills without loading their bodies and reads only the requested resource in parent and child threads', async provider => {
     const { harness, root, agent, userId, sessionId, service, projectId, canvasId } = await setup(provider);
-    const mv = MV_PRODUCTION_SYSTEM_SKILL;
     const instructions = harness.starts[0]!.baseInstructions as string;
-    expect(instructions).toContain(mv.description);
-    for (const skill of [mv, MINIMAX_H3_SYSTEM_SKILL]) {
+    for (const skill of SYSTEM_SKILLS) {
+      expect(instructions).toContain(skill.description);
       expect(instructions).not.toContain(skill.version.promptTemplate);
       for (const resource of Object.values(skill.version.resources)) expect(instructions).not.toContain(resource);
     }
@@ -296,21 +316,26 @@ describe('canvas Agent lifecycle with durable questions and team state', () => {
       return JSON.parse(result.contentItems[0]!.text);
     };
     const catalog = await read(root.id, 'canvas_capabilities', { nodeTypes: ['input.text'] });
-    expect(catalog.skills).toContainEqual(expect.objectContaining({ name: mv.name, description: mv.description }));
-    expect(JSON.stringify(catalog)).not.toContain(JSON.stringify(mv.version.promptTemplate));
-    const body = await read(root.id, 'skill_read', { name: mv.name });
-    expect(body).toEqual({ name: mv.name, version: mv.version.version, instructions: mv.version.promptTemplate, resources: ['references/visual-anchors.md'] });
-    expect(body).not.toHaveProperty('content');
     const child = harness.spawn(root.id);
-    const resource = await read(child.id, 'skill_read', { name: mv.name, resource: body.resources[0] });
-    expect(resource).toEqual({ name: mv.name, version: mv.version.version, resource: body.resources[0], content: mv.version.resources[body.resources[0]] });
-    expect(resource).not.toHaveProperty('instructions');
-    const h3 = await read(child.id, 'skill_read', { name: MINIMAX_H3_SYSTEM_SKILL.name });
-    expect(h3.resources).toEqual(Object.keys(MINIMAX_H3_SYSTEM_SKILL.version.resources));
-    expect(h3.instructions).toBe(MINIMAX_H3_SYSTEM_SKILL.version.promptTemplate);
+    let reads = 0;
+    for (const skill of SYSTEM_SKILLS) {
+      expect(catalog.skills).toContainEqual(expect.objectContaining({ name: skill.name, description: skill.description }));
+      expect(JSON.stringify(catalog)).not.toContain(JSON.stringify(skill.version.promptTemplate));
+      const body = await read(root.id, 'skill_read', { name: skill.name });
+      reads++;
+      expect(body).toEqual({ name: skill.name, version: skill.version.version, instructions: skill.version.promptTemplate, resources: Object.keys(skill.version.resources) });
+      expect(body).not.toHaveProperty('content');
+      for (const [path, content] of Object.entries(skill.version.resources)) {
+        expect(JSON.stringify(catalog)).not.toContain(JSON.stringify(content));
+        const resource = await read(child.id, 'skill_read', { name: skill.name, resource: path });
+        reads++;
+        expect(resource).toEqual({ name: skill.name, version: skill.version.version, resource: path, content });
+        expect(resource).not.toHaveProperty('instructions');
+      }
+    }
     expect((await service.getById(userId, projectId, canvasId)).revision).toBe(0);
     const completed = (await agent.events(userId, sessionId)).filter(event => event.type === 'tool.completed' && event.data.tool === 'skill_read');
-    expect(completed).toHaveLength(3);
+    expect(completed).toHaveLength(reads);
     expect(completed.every(event => !event.data.changeSet)).toBe(true);
   });
 

@@ -49,6 +49,7 @@ export class TextProviderService {
     configId: string;
     model: string;
     prompt: string;
+    audio?: Buffer;
     systemPrompt?: string;
     timeoutMs?: number;
     onSubmitting?: (provider: TextProviderKind) => Promise<void>;
@@ -58,6 +59,9 @@ export class TextProviderService {
     if (!availableModels.has(input.model)) {
       throw new DomainError('TEXT_PROVIDER_MODEL_UNAVAILABLE', `模型“${input.model}”不在当前生文配置中`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
+    if (input.audio && !stringArray(config.audioModelIds).includes(input.model)) {
+      throw new DomainError('TEXT_PROVIDER_AUDIO_UNSUPPORTED', '该模型未启用音频输入，请在设置的生文模型中确认音频输入能力', HttpStatus.UNPROCESSABLE_ENTITY);
+    }
     const connection = this.connection(config);
     try {
       await input.onSubmitting?.(connection.kind);
@@ -65,7 +69,10 @@ export class TextProviderService {
         model: input.model,
         messages: [
           ...(input.systemPrompt ? [{ role: 'system' as const, content: input.systemPrompt }] : []),
-          { role: 'user', content: input.prompt },
+          { role: 'user', content: input.audio ? [
+            { type: 'text', text: input.prompt },
+            { type: 'input_audio', input_audio: { data: input.audio.toString('base64'), format: 'wav' } },
+          ] : input.prompt },
         ],
       });
       const text = result.choices[0]?.message.content?.trim();
@@ -74,7 +81,7 @@ export class TextProviderService {
     } catch (error) {
       if (error instanceof DomainError) throw error;
       if (error instanceof OpenAI.APIError && typeof error.status === 'number') {
-        throw new DomainError('TEXT_PROVIDER_REQUEST_FAILED', externalHttpFailure(connection.name, '生文请求', error.status, error.error ?? error), HttpStatus.BAD_GATEWAY, { status: error.status });
+        throw new DomainError('TEXT_PROVIDER_REQUEST_FAILED', externalHttpFailure(connection.name, input.audio ? '音频识别' : '生文请求', error.status, error.error ?? error), HttpStatus.BAD_GATEWAY, { status: error.status });
       }
       throw new ProviderSubmissionUncertainError(connection.name, { cause: error });
     }
