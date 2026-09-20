@@ -688,6 +688,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 /* Flow canvas */
 .flow-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+.flow-stage:focus { outline: none; }
 .react-flow { background: var(--bg); }
 .react-flow__attribution { display: none; }
 .react-flow__edge-path { stroke: #53615b; stroke-width: 1.5; }
