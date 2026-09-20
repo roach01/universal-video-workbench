@@ -12,6 +12,21 @@ afterEach(async () => {
 });
 
 describe('ImageProviderConfigsService', () => {
+  it('only exposes Ext for APIMart on create, update and execution of old snapshots', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-image-provider-'));
+    directories.push(directory);
+    const values: Record<string, string> = { SERVER_DATA_DIR: directory, SERVER_RUNTIME: 'local', TEXT_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64') };
+    const serverConfig = new ServerConfigService({ getOrThrow: (key: string) => values[key] } as never);
+    await serverConfig.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
+    const service = new ImageProviderConfigsService(serverConfig);
+    const input = { name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'https://api.apimart.ai/v1', apiKey: 'secret', models: ['gpt-image-2.5-flare', 'old-other-model'], enabled: true };
+    const created = await service.create(input);
+    expect(created.models).toEqual(['gpt-image-2.5-ext']);
+    expect((await service.update(created.id, input)).models).toEqual(['gpt-image-2.5-ext']);
+    expect((await service.list())[0]!.models).toEqual(['gpt-image-2.5-ext']);
+    await expect(service.resolve(created.id, 'gpt-image-2.5-sunburst')).resolves.toMatchObject({ model: 'gpt-image-2.5-ext', imageVersion: 'sunburst' });
+    await expect(service.resolve(created.id, 'old-other-model')).resolves.toMatchObject({ model: 'gpt-image-2.5-ext' });
+  });
   it('creates multiple-model configurations and resolves the selected model', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-image-provider-'));
     directories.push(directory);

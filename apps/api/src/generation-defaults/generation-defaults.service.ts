@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { generationDefaultsSchema, type GenerationDefaults, type UpdateGenerationDefaultsInput } from '@uvb/contracts';
+import { generationDefaultsSchema, normalizeApiMartImageConfig, type GenerationDefaults, type UpdateGenerationDefaultsInput } from '@uvb/contracts';
 import { DomainError } from '../common/domain-error.js';
 import { ImageProviderConfigsService } from '../image-provider-configs/image-provider-configs.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -23,7 +23,7 @@ export class GenerationDefaultsService {
     if (!user) throw new DomainError('USER_NOT_FOUND', '用户不存在', HttpStatus.NOT_FOUND);
     const parsed = generationDefaultsSchema.safeParse(user.generationDefaults);
     if (!parsed.success) return emptyDefaults();
-    const defaults = parsed.data;
+    const defaults = await this.normalizeImageDefault(parsed.data);
     const text = defaults.text && await this.hasTextSelection(userId, defaults.text.textProviderConfigId, defaults.text.textModelId)
       ? defaults.text
       : null;
@@ -37,6 +37,7 @@ export class GenerationDefaultsService {
   }
 
   async update(userId: string, input: UpdateGenerationDefaultsInput): Promise<GenerationDefaults> {
+    input = await this.normalizeImageDefault(input);
     if (input.text && !(await this.hasTextSelection(userId, input.text.textProviderConfigId, input.text.textModelId))) {
       throw new DomainError('DEFAULT_TEXT_MODEL_UNAVAILABLE', '默认生文服务或模型不可用', HttpStatus.UNPROCESSABLE_ENTITY);
     }
@@ -67,6 +68,14 @@ export class GenerationDefaultsService {
   private async hasImageSelection(configId: string, modelId: string): Promise<boolean> {
     const config = (await this.imageProviders.list()).find((item) => item.id === configId && item.enabled);
     return Boolean(config?.models.includes(modelId));
+  }
+
+  private async normalizeImageDefault(input: GenerationDefaults): Promise<GenerationDefaults> {
+    if (!input.image) return input;
+    const config = (await this.imageProviders.list()).find(item => item.id === input.image!.imageProviderConfigId);
+    return config?.protocol === 'apimart-async'
+      ? generationDefaultsSchema.parse({ ...input, image: normalizeApiMartImageConfig(input.image) })
+      : input;
   }
 
   private async hasComfyUiConfig(userId: string, configId: string): Promise<boolean> {

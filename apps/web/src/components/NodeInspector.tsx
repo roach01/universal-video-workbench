@@ -4,7 +4,8 @@ import {
   AUTO_DL_MODEL_CAPABILITIES,
   autoDlModelSchema,
   autoDlVideoDimensions,
-  isApiMartGptImage25,
+  APIMART_IMAGE_MODEL,
+  APIMART_IMAGE_SIZES,
   VIDEO_RESOLUTION_MEGAPIXELS,
   normalizeComfyUiReferenceRole,
   promptOptimizerTargetSchema,
@@ -134,7 +135,8 @@ function ImageModelFields({ configs, providerConfigId, modelId, onChange }: {
   modelId: string | undefined;
   onChange: (providerConfigId: string | undefined, modelId: string | undefined) => void;
 }) {
-  const selectedConfig = configs.find((config) => config.id === providerConfigId);
+  const selectedConfig = providerConfigId ? configs.find((config) => config.id === providerConfigId) : configs.find(config => config.enabled);
+  if (selectedConfig?.protocol === 'apimart-async') modelId = APIMART_IMAGE_MODEL;
   const missingConfig = Boolean(providerConfigId && !selectedConfig);
   const modelAvailable = Boolean(selectedConfig && modelId && selectedConfig.models.includes(modelId));
   return <>
@@ -191,6 +193,10 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   }, [optimizationModelAvailable]);
   if (!node) return <aside className="node-inspector"><div className="panel-title"><strong>节点设置</strong></div><div className="empty-inspector">选择节点后进行配置</div></aside>;
   const isMedia = node.data.kind === 'MEDIA';
+  const imageProvider = node.data.config.imageProviderConfigId
+    ? imageProviderConfigs.find(config => config.id === node.data.config.imageProviderConfigId)
+    : imageProviderConfigs.find(config => config.enabled);
+  const isApiMart = imageProvider?.protocol === 'apimart-async';
   const isAigc = ['generate.text', 'generate.image', 'generate.video', 'skill.prompt'].includes(node.data.nodeType);
   const isRunning = Boolean(node.data.runtime && ['WAITING', 'SUBMITTING', 'RUNNING'].includes(node.data.runtime.status));
   const videoProvider = String(node.data.config.provider ?? 'libtv');
@@ -457,20 +463,9 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         {node.data.nodeType === 'generate.image' && <>
           <ImageModelFields configs={imageProviderConfigs} providerConfigId={typeof node.data.config.imageProviderConfigId === 'string' ? node.data.config.imageProviderConfigId : undefined} modelId={typeof node.data.config.imageModelId === 'string' ? node.data.config.imageModelId : undefined} onChange={(imageProviderConfigId, imageModelId) => updateConfig({ imageProviderConfigId, imageModelId })} />
           <div className="upstream-image-source"><span>参考图片</span>{upstreamImages.length ? upstreamImages.map((item) => <Mention key={item.id} node={item} onHighlight={onHighlight} />) : <small>无参考图片时按文字生成，连接图片后自动作为参考</small>}</div>
-          <div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21'].map((size) => ({ value: size, label: size }))} /></div>
+          <div className="field"><span>画幅</span><AppSelect ariaLabel="画幅" value={String(node.data.config.size ?? '1:1')} onValueChange={(value) => updateConfig({ size: value })} options={(isApiMart ? APIMART_IMAGE_SIZES : ['auto','1:1','3:2','2:3','4:3','3:4','16:9','9:16','21:9','9:21']).map((size) => ({ value: size, label: size }))} /></div>
           <div className="field"><span>分辨率</span><AppSelect ariaLabel="分辨率" value={String(node.data.config.resolution ?? '2k')} onValueChange={(value) => updateConfig({ resolution: value })} options={['1k', '2k', '4k'].map((resolution) => ({ value: resolution, label: resolution }))} /></div>
-          {(() => {
-            const provider = node.data.config.imageProviderConfigId
-              ? imageProviderConfigs.find((config) => config.id === node.data.config.imageProviderConfigId)
-              : imageProviderConfigs.find((config) => config.enabled);
-            const model = String(node.data.config.imageModelId ?? provider?.models[0] ?? '');
-            return provider?.protocol === 'apimart-async' && isApiMartGptImage25(model)
-              ? <div className="field"><span>图片质量</span><AppSelect ariaLabel="图片质量" value={String(node.data.config.quality ?? 'high')} onValueChange={(value) => updateConfig({ quality: value })} options={[
-                { value: 'low', label: '低 · 最省费用' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' },
-                { value: 'xhigh', label: '超高' }, { value: 'max', label: '最高' }, { value: 'auto', label: '自动', description: '按最高档预占余额，实际用量结算' },
-              ]} /></div>
-              : null;
-          })()}
+          {isApiMart && <div className="field"><span>图片版本</span><AppSelect ariaLabel="图片版本" value={String(node.data.config.imageVersion ?? (node.data.config.imageModelId === 'gpt-image-2.5-sunburst' ? 'sunburst' : 'flare'))} onValueChange={(value) => updateConfig({ imageModelId: APIMART_IMAGE_MODEL, imageVersion: value, quality: undefined })} options={[{ value: 'flare', label: 'Flare' }, { value: 'sunburst', label: 'Sunburst' }]} /></div>}
           <div className="field"><span>生成数量</span><AppSelect ariaLabel="图片生成数量" value={mediaGenerationCount} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
         </>}
         {node.data.nodeType === 'skill.prompt' && <><div className="field"><span>Skill 版本</span><AppSelect ariaLabel="Skill 版本" value={String(node.data.config.skillVersionId ?? 'unconfigured')} onValueChange={(value) => updateConfig({ skillVersionId: value })} options={[{ value: 'unconfigured', label: '请选择' }, ...skills.filter(skill => skill.enabled).flatMap(skill => skill.versions.map(version => ({ value: version.id, label: `${skill.name} / ${version.version}` })))]} /></div><TextModelFields configs={textProviderConfigs} providerConfigId={selectedTextProviderConfigId} modelId={selectedTextModelId} onChange={(textProviderConfigId, textModelId) => updateConfig({ textProviderConfigId, textModelId, model: undefined })} /></>}

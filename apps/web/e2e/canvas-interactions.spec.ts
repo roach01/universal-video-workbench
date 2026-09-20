@@ -83,6 +83,22 @@ test('keeps selection, editor focus, text and viewport during an Agent update', 
   expect(errors).toEqual([]);
 });
 
+test('uses the sole APIMart Ext model with version and supported aspect ratios', async ({ page }, testInfo) => {
+  const graph = await openCanvas(page, 'generate.image');
+  await page.route('**/api/v1/image-provider-configs', route => route.fulfill({ json: [{ id: 'apimart', name: 'APIMart', protocol: 'apimart-async', baseUrl: 'https://api.apimart.ai/v1', apiKeyHint: 'test', models: ['gpt-image-2.5-ext'], enabled: true }] }));
+  await page.reload();
+  await page.locator('.react-flow__node[data-id="source"]').click({ position: { x: 8, y: 8 } });
+  await expect(page.getByRole('combobox', { name: '生图模型', exact: true })).toContainText('gpt-image-2.5-ext');
+  await expect(page.getByRole('combobox', { name: '图片质量' })).toHaveCount(0);
+  await page.getByRole('combobox', { name: '图片版本' }).click();
+  await page.getByRole('option', { name: 'Sunburst', exact: true }).click();
+  await page.getByRole('combobox', { name: '画幅', exact: true }).click();
+  await expect(page.getByRole('option', { name: '9:21', exact: true })).toHaveCount(0);
+  await page.getByRole('option', { name: '5:4', exact: true }).click();
+  await expect.poll(() => graph().nodes[0]!.config).toMatchObject({ imageModelId: 'gpt-image-2.5-ext', imageVersion: 'sunburst', size: '5:4' });
+  await page.screenshot({ path: testInfo.outputPath('apimart-node.png') });
+});
+
 async function dragReferenceToBlank(page: Page) {
   const handle = page.locator('.react-flow__node[data-id="source"] .react-flow__handle.source');
   const start = (await handle.boundingBox())!;

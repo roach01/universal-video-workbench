@@ -24,6 +24,25 @@ afterEach(async () => {
 });
 
 describe('ServerConfigService', () => {
+  it('replaces all APIMart model lists on startup while retaining other services and credentials', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-server-config-'));
+    directories.push(directory);
+    const service = new ServerConfigService(environment(directory));
+    await service.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
+    const credential = service.encryptCredential('provider-secret');
+    const providers = ['apimart-async', 'openai-images'].map(protocol => ({ id: protocol, name: protocol, protocol, baseUrl: 'https://provider.test/v1', credential, models: ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2'], enabled: false }));
+    await writeFile(service.configPath, JSON.stringify({ ...service.requireConfig(), imageProviders: providers }));
+    const reloaded = new ServerConfigService(environment(directory));
+    await reloaded.onModuleInit();
+    expect(reloaded.requireConfig().imageProviders[0]).toEqual({ ...providers[0], models: ['gpt-image-2.5-ext'] });
+    expect(reloaded.requireConfig().imageProviders[1]).toEqual(providers[1]);
+    expect(reloaded.decryptCredential(reloaded.requireConfig().imageProviders[0]!.credential!)).toBe('provider-secret');
+    const persisted = await readFile(service.configPath, 'utf8');
+    const again = new ServerConfigService(environment(directory));
+    await again.onModuleInit();
+    expect(await readFile(service.configPath, 'utf8')).toBe(persisted);
+    expect(again.requireConfig()).toEqual(reloaded.requireConfig());
+  });
   it('persists generation concurrency across API and worker reloads and validates its range', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-server-config-'));
     directories.push(directory);

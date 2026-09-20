@@ -10,7 +10,7 @@ import ImageProviderSettings from '../components/ImageProviderSettings';
 afterEach(() => { cleanup(); apiJson.mockReset(); apiVoid.mockReset(); });
 
 describe('ImageProviderSettings', () => {
-  it('creates an APIMart configuration with an explicit model list', async () => {
+  it('only allows GPT Image 2.5 Ext for APIMart', async () => {
     apiJson.mockImplementation((path: string, options?: { method?: string }) => {
       if (path === 'image-provider-configs' && !options) return Promise.resolve([]);
       return Promise.resolve({ id: 'provider-1' });
@@ -19,7 +19,8 @@ describe('ImageProviderSettings', () => {
     render(<QueryClientProvider client={queryClient}><ImageProviderSettings notify={vi.fn()} isAdmin /></QueryClientProvider>);
 
     fireEvent.click(screen.getByRole('button', { name: '新增生图服务' }));
-    expect(screen.getByLabelText('模型列表')).toHaveValue('gpt-image-2.5-flare');
+    expect(screen.getByLabelText('模型列表')).toHaveValue('gpt-image-2.5-ext');
+    expect(screen.getByLabelText('模型列表')).toHaveAttribute('readonly');
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'APIMart 主账号' } });
     fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'sk-apimart-secret' } });
     fireEvent.change(screen.getByLabelText('模型列表'), { target: { value: 'gpt-image-2\nimage-backup' } });
@@ -29,7 +30,7 @@ describe('ImageProviderSettings', () => {
       method: 'post',
       json: {
         name: 'APIMart 主账号', protocol: 'apimart-async', baseUrl: 'https://api.apimart.ai/v1', apiKey: 'sk-apimart-secret',
-        models: ['gpt-image-2', 'image-backup'], enabled: true,
+        models: ['gpt-image-2.5-ext'], enabled: true,
       },
     }));
   });

@@ -21,58 +21,47 @@ afterEach(() => { server.resetHandlers(); submitted = undefined; });
 afterAll(() => server.close());
 
 describe('ApiMartService', () => {
-  it('uploads local 2.5 references before generation and preserves mixed reference order', async () => {
+  it('submits URL and Data URL references directly in their original order', async () => {
     const referenceBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-    let uploaded = false;
-    server.use(http.post('http://provider.test/v1/uploads/images', async ({ request }) => {
-      expect(request.headers.get('authorization')).toBe('Bearer test-key');
-      const file = (await request.formData()).get('file') as File;
-      expect(file.type).toBe('image/png');
-      expect(Buffer.from(await file.arrayBuffer())).toEqual(referenceBytes);
-      expect(submitted).toBeUndefined();
-      uploaded = true;
-      return HttpResponse.json({ url: 'https://upload.apimart.ai/reference.png' });
-    }));
     const service = new ApiMartService({ getOrThrow: () => undefined } as never);
     const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'gpt-image-2.5', models: ['gpt-image-2.5'], enabled: true };
     await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageReferences: ['https://r2.test/reference', `data:image/png;base64,${referenceBytes.toString('base64')}`] }, connection);
-    expect(uploaded).toBe(true);
-    expect(submitted).toMatchObject({ model: 'gpt-image-2.5-flare', quality: 'high', image_urls: ['https://r2.test/reference', 'https://upload.apimart.ai/reference.png'] });
+    expect(submitted).toMatchObject({ model: 'gpt-image-2.5-ext', version: 'flare', image_urls: ['https://r2.test/reference', `data:image/png;base64,${referenceBytes.toString('base64')}`] });
+    expect(submitted).not.toHaveProperty('quality');
   });
 
-  it.each([413, 500])('does not submit a paid generation if reference upload fails with %s', async (status) => {
-    server.use(http.post('http://provider.test/v1/uploads/images', () => HttpResponse.json({ error: { message: 'upload failed' } }, { status })));
+  it('does not submit more than 16 reference images', async () => {
     const service = new ApiMartService({ getOrThrow: () => undefined } as never);
     const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'gpt-image-2.5-flare', models: ['gpt-image-2.5-flare'], enabled: true };
-    await expect(service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageReferences: ['data:image/png;base64,aGVsbG8='] }, connection)).rejects.toMatchObject({ code: 'IMAGE_PROVIDER_REFERENCE_UPLOAD_FAILED' });
+    await expect(service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', imageReferences: Array(17).fill('https://r2.test/reference') }, connection)).rejects.toMatchObject({ code: 'TOO_MANY_REFERENCE_IMAGES' });
     expect(submitted).toBeUndefined();
   });
 
-  it.each(['gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])('submits %s at 2K and high quality by default', async (model) => {
+  it.each(['gpt-image-2.5-ext', 'gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'])('routes %s to Ext at 2K with the correct version', async (model) => {
     const service = new ApiMartService({ getOrThrow: () => undefined } as never);
     const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model, models: [model], enabled: true };
     const node = canvasNodeSchema.parse({ id: 'image', type: 'generate.image', name: '图片', position: { x: 0, y: 0 }, config: { prompt: 'rainy city' } });
     if (node.type !== 'generate.image') throw new Error('Expected image node');
 
     await expect(service.submit({ prompt: node.config.prompt, size: node.config.size, resolution: node.config.resolution, imageReferences: ['https://r2.test/reference'] }, connection)).resolves.toBe('task-1');
-    expect(submitted).toEqual({ model: model === 'gpt-image-2.5' ? 'gpt-image-2.5-flare' : model, prompt: 'rainy city', n: 1, size: '1:1', resolution: '2k', quality: 'high', image_urls: ['https://r2.test/reference'] });
+    expect(submitted).toEqual({ model: 'gpt-image-2.5-ext', version: model === 'gpt-image-2.5-sunburst' ? 'sunburst' : 'flare', prompt: 'rainy city', n: 1, size: '1:1', resolution: '2K', image_urls: ['https://r2.test/reference'] });
   });
 
-  it.each(['low', 'medium', 'xhigh', 'max', 'auto'] as const)('preserves explicit GPT Image 2.5 quality %s and resolution', async (quality) => {
+  it.each(['low', 'medium', 'xhigh', 'max', 'auto'] as const)('drops unsupported legacy quality %s and preserves resolution', async (quality) => {
     const service = new ApiMartService({ getOrThrow: () => undefined } as never);
     const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'gpt-image-2.5', models: ['gpt-image-2.5'], enabled: true };
     await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '4k', quality }, connection);
-    expect(submitted).toEqual({ model: 'gpt-image-2.5-flare', prompt: 'rainy city', n: 1, size: '16:9', resolution: '4k', quality });
+    expect(submitted).toEqual({ model: 'gpt-image-2.5-ext', version: 'flare', prompt: 'rainy city', n: 1, size: '16:9', resolution: '4K' });
   });
 
-  it('submits exactly one gpt-image-2 image with only supported fields', async () => {
+  it('routes older APIMart models to Ext and submits exactly one image per draw', async () => {
     const service = new ApiMartService({ getOrThrow: () => undefined } as never);
     const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'gpt-image-2', models: ['gpt-image-2'], enabled: true };
 
     const taskId = await service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k', quality: 'max', imageReferences: ['https://r2.test/reference'] }, connection);
 
     expect(taskId).toBe('task-1');
-    expect(submitted).toEqual({ model: 'gpt-image-2', prompt: 'rainy city', n: 1, size: '16:9', resolution: '2k', image_urls: ['https://r2.test/reference'] });
+    expect(submitted).toEqual({ model: 'gpt-image-2.5-ext', version: 'flare', prompt: 'rainy city', n: 1, size: '16:9', resolution: '2K', image_urls: ['https://r2.test/reference'] });
   });
 
   it('includes the upstream rejection text and a concrete solution', async () => {
@@ -91,7 +80,7 @@ describe('ApiMartService', () => {
     const service = new ApiMartService({ getOrThrow: () => undefined } as never);
     const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'missing-model', models: ['missing-model'], enabled: true };
     await expect(service.submit({ prompt: 'rainy city', size: '16:9', resolution: '2k' }, connection)).rejects.toMatchObject({
-      code: 'IMAGE_PROVIDER_MODEL_UNAVAILABLE', message: expect.stringContaining('missing-model'),
+      code: 'IMAGE_PROVIDER_MODEL_UNAVAILABLE', message: expect.stringContaining('gpt-image-2.5-ext'),
     });
   });
 
@@ -101,5 +90,19 @@ describe('ApiMartService', () => {
     server.use(http.get(resultUrl, () => HttpResponse.redirect('https://getapib.org/f/image/result.png')));
 
     await expect(service.downloadResult(resultUrl)).resolves.toMatchObject({ mimeType: 'image/png' });
+  });
+
+  it('accepts the versioned 202 task response, selects Sunburst and polls the image result', async () => {
+    server.use(http.post('http://provider.test/v1/images/generations', async ({ request }) => {
+      expect(request.headers.get('X-APIMart-Response-Version')).toBe('2026-07-27');
+      expect(request.headers.get('Idempotency-Key')).toMatch(/^[a-f0-9-]{36}$/);
+      expect(await request.json()).toEqual({ model: 'gpt-image-2.5-ext', version: 'sunburst', prompt: 'rainy city', n: 1, size: 'auto', resolution: '1K' });
+      return HttpResponse.json({ code: 202, data: { id: 'ext-task', object: 'generation.task', status: 'pending', poll_url: '/v1/tasks/ext-task' } }, { status: 202 });
+    }), http.get('http://provider.test/v1/tasks/ext-task', () => HttpResponse.json({ code: 200, data: { status: 'completed', result: { images: [{ url: ['https://result.test/image.png'] }] } } })));
+    const service = new ApiMartService({ getOrThrow: () => 1000 } as never);
+    const connection = { id: 'provider-1', name: 'APIMart', protocol: 'apimart-async' as const, baseUrl: 'http://provider.test/v1', apiKey: 'test-key', model: 'gpt-image-2.5-ext', models: ['gpt-image-2.5-ext'], enabled: true };
+    const task = await service.submit({ prompt: 'rainy city', size: '9:21', resolution: '1k', imageVersion: 'sunburst' }, connection);
+    expect(task).toBe('ext-task');
+    await expect(service.poll(task, undefined, connection)).resolves.toBe('https://result.test/image.png');
   });
 });

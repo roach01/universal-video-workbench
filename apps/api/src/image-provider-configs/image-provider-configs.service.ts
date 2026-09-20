@@ -1,5 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import type { CreateImageProviderConfigInput, UpdateImageProviderConfigInput } from '@uvb/contracts';
+import { APIMART_IMAGE_MODEL, type ApiMartImageVersion, type CreateImageProviderConfigInput, type UpdateImageProviderConfigInput } from '@uvb/contracts';
 import { nanoid } from 'nanoid';
 import { DomainError } from '../common/domain-error.js';
 import { externalHttpFailure, externalNetworkFailure } from '../common/external-request-error.js';
@@ -8,6 +8,7 @@ import { ServerConfigService, type StoredImageProvider } from '../server-config/
 export type ImageProviderConnection = Omit<StoredImageProvider, 'apiKey' | 'credential'> & {
   apiKey: string;
   model: string;
+  imageVersion?: ApiMartImageVersion;
 };
 
 @Injectable()
@@ -29,7 +30,7 @@ export class ImageProviderConfigsService {
       baseUrl: this.normalizeBaseUrl(input.baseUrl),
       credential: this.serverConfig.encryptCredential(input.apiKey),
       apiKeyHint: this.keyHint(input.apiKey),
-      models: this.uniqueModels(input.models),
+      models: input.protocol === 'apimart-async' ? [APIMART_IMAGE_MODEL] : this.uniqueModels(input.models),
       enabled: input.enabled,
     };
     await this.serverConfig.replaceImageProviders([...providers, provider]);
@@ -49,7 +50,7 @@ export class ImageProviderConfigsService {
       credential: input.apiKey ? this.serverConfig.encryptCredential(input.apiKey) : current.credential,
       apiKey: input.apiKey ? undefined : current.apiKey,
       apiKeyHint: input.apiKey ? this.keyHint(input.apiKey) : current.apiKeyHint,
-      models: this.uniqueModels(input.models),
+      models: current.protocol === 'apimart-async' ? [APIMART_IMAGE_MODEL] : this.uniqueModels(input.models),
       enabled: input.enabled,
     };
     const next = [...providers];
@@ -88,6 +89,10 @@ export class ImageProviderConfigsService {
     const providers = (await this.current()).filter((provider) => provider.enabled);
     const selected = configId ? providers.find((provider) => provider.id === configId) : providers[0];
     if (selected) {
+      if (selected.protocol === 'apimart-async') {
+        return { ...selected, models: [APIMART_IMAGE_MODEL], apiKey: selected.credential ? this.serverConfig.decryptCredential(selected.credential) : selected.apiKey!, model: APIMART_IMAGE_MODEL,
+          ...(modelId === 'gpt-image-2.5-sunburst' ? { imageVersion: 'sunburst' as const } : {}) };
+      }
       const model = modelId ?? selected.models[0];
       if (!model || !selected.models.includes(model)) throw new DomainError('IMAGE_PROVIDER_MODEL_UNAVAILABLE', '生图模型不在当前配置的可用列表中', HttpStatus.UNPROCESSABLE_ENTITY);
       return { ...selected, apiKey: selected.credential ? this.serverConfig.decryptCredential(selected.credential) : selected.apiKey!, model };
@@ -124,7 +129,7 @@ export class ImageProviderConfigsService {
       protocol: config.protocol,
       baseUrl: config.baseUrl,
       apiKeyHint: config.apiKeyHint ?? this.keyHint(config.apiKey ?? ''),
-      models: config.models,
+      models: config.protocol === 'apimart-async' ? [APIMART_IMAGE_MODEL] : config.models,
       enabled: config.enabled,
     };
   }

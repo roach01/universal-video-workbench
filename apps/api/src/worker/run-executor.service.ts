@@ -787,7 +787,7 @@ export class RunExecutorService {
       }).join('\n');
       const providerPrompt = [referenceOrder ? `Reference image order (each image is only its assigned identity or scene reference):\n${referenceOrder}` : '', stripCanvasReferenceTokens(content)].filter(Boolean).join('\n\n');
       const generationCount = node.config.generationCount ?? 1;
-      await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, ...(node.config.quality ? { quality: node.config.quality } : {}), generationCount, referenceAssetIds });
+      await this.recordInput(state.id, { prompt: content, ...(providerPrompt !== content ? { providerPrompt } : {}), size: node.config.size, resolution: node.config.resolution, ...(node.config.quality ? { quality: node.config.quality } : {}), ...(node.config.imageVersion ? { imageVersion: node.config.imageVersion } : {}), generationCount, referenceAssetIds });
       const imageReferences = [];
       for (const assetId of referenceAssetIds) imageReferences.push(await this.assets.createProviderReference(run.userId, assetId));
       const providerSelection = {
@@ -809,7 +809,7 @@ export class RunExecutorService {
         let downloaded: { body: Uint8Array; mimeType: string };
         if (!taskId) {
           const submission = await this.imageProviders.submit(
-            { prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...(node.config.quality ? { quality: node.config.quality } : {}), ...providerSelection, ...(imageReferences.length ? { imageReferences } : {}) },
+            { prompt: providerPrompt, size: node.config.size, resolution: node.config.resolution, ...(node.config.quality ? { quality: node.config.quality } : {}), ...(node.config.imageVersion ? { imageVersion: node.config.imageVersion } : {}), ...providerSelection, ...(imageReferences.length ? { imageReferences } : {}) },
             (provider) => this.markSubmitting(run.id, workerId, state.id, provider),
           );
           if (typeof submission !== 'string') downloaded = submission;

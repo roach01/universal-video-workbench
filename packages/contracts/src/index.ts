@@ -14,8 +14,19 @@ export const textModelIdSchema = z.string().trim().min(1).max(255);
 
 export const imageQualitySchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'auto']);
 export type ImageQuality = z.infer<typeof imageQualitySchema>;
-export function isApiMartGptImage25(model: string): boolean {
-  return ['gpt-image-2.5', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'].includes(model);
+export const APIMART_IMAGE_MODEL = 'gpt-image-2.5-ext';
+export const apiMartImageVersionSchema = z.enum(['flare', 'sunburst']);
+export type ApiMartImageVersion = z.infer<typeof apiMartImageVersionSchema>;
+export const APIMART_IMAGE_SIZES = ['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9'] as const;
+
+export function normalizeApiMartImageConfig(config: Record<string, unknown>): Record<string, unknown> {
+  const { quality: _quality, ...rest } = config;
+  return {
+    ...rest,
+    imageModelId: APIMART_IMAGE_MODEL,
+    imageVersion: config.imageVersion === 'sunburst' || (!config.imageVersion && config.imageModelId === 'gpt-image-2.5-sunburst') ? 'sunburst' : 'flare',
+    ...(typeof config.size === 'string' && !(APIMART_IMAGE_SIZES as readonly string[]).includes(config.size) ? { size: 'auto' } : {}),
+  };
 }
 
 export const promptOptimizerTargetSchema = z.enum(['minimax-h3']);
@@ -451,6 +462,7 @@ const currentCanvasNodeSchema = z.discriminatedUnion('type', [
       prompt: z.string().max(20_000),
       imageProviderConfigId: idSchema.optional(),
       imageModelId: textModelIdSchema.optional(),
+      imageVersion: apiMartImageVersionSchema.optional(),
       size: z.enum(['auto', '1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16', '2:1', '1:2', '21:9', '9:21']).default('1:1'),
       resolution: z.enum(['1k', '2k', '4k']).default('2k'),
       quality: imageQualitySchema.optional(),
@@ -1943,6 +1955,7 @@ export const generationDefaultsSchema = z.object({
   image: z.object({
     imageProviderConfigId: idSchema,
     imageModelId: textModelIdSchema,
+    imageVersion: apiMartImageVersionSchema.optional(),
   }).nullable(),
   video: z.discriminatedUnion('provider', [
     z.object({ provider: z.literal('comfyui'), comfyUiConfigId: idSchema }),

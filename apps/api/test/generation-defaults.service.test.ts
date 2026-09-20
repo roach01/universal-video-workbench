@@ -8,6 +8,16 @@ const defaults = {
 };
 
 describe('GenerationDefaultsService', () => {
+  it('normalizes old APIMart defaults on read and write without affecting other selections', async () => {
+    const saved = { text: null, image: { imageProviderConfigId: 'apimart', imageModelId: 'gpt-image-2.5-sunburst' }, video: null };
+    const prisma = { user: { findUnique: vi.fn().mockResolvedValue({ generationDefaults: saved }), update: vi.fn().mockResolvedValue({}) } };
+    const imageProviders = { list: vi.fn().mockResolvedValue([{ id: 'apimart', protocol: 'apimart-async', enabled: true, models: ['gpt-image-2.5-ext'] }]) };
+    const service = new GenerationDefaultsService(prisma as never, imageProviders as never);
+    const expected = { ...saved, image: { ...saved.image, imageModelId: 'gpt-image-2.5-ext', imageVersion: 'sunburst' } };
+    await expect(service.get('user')).resolves.toEqual(expected);
+    await expect(service.update('user', saved)).resolves.toEqual(expected);
+    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: 'user' }, data: { generationDefaults: expected } });
+  });
   it('stores valid user defaults for text, image, and video generation', async () => {
     const prisma = {
       user: { update: vi.fn().mockResolvedValue({}) },

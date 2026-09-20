@@ -58,6 +58,34 @@ const editors = [
   { button: '编辑 验收 ComfyUI', dialog: '编辑 ComfyUI', field: '名称' },
 ];
 
+test('only exposes Ext for APIMart and preserves the default image version', async ({ page }, testInfo) => {
+  const provider = { id: 'apimart', name: 'APIMart', protocol: 'apimart-async', baseUrl: 'https://api.apimart.ai/v1', apiKeyHint: 'test', models: ['gpt-image-2.5-ext'], enabled: true };
+  let defaults = { text: null, image: { imageProviderConfigId: 'apimart', imageModelId: 'gpt-image-2.5-ext', imageVersion: 'sunburst' }, video: null };
+  await page.route('**/api/v1/image-provider-configs', route => route.fulfill({ json: [provider] }));
+  await page.route('**/api/v1/generation-defaults', route => {
+    if (route.request().method() === 'PUT') defaults = route.request().postDataJSON();
+    return route.fulfill({ json: defaults });
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/settings');
+  await expect(page.getByRole('combobox', { name: '默认生图模型' })).toContainText('gpt-image-2.5-ext');
+  await expect(page.getByRole('combobox', { name: '默认图片版本' })).toContainText('Sunburst');
+  await expect(page.getByRole('button', { name: '保存默认项' })).toBeDisabled();
+  await page.getByRole('combobox', { name: '默认图片版本' }).click();
+  await page.getByRole('option', { name: 'Flare', exact: true }).click();
+  await page.getByRole('button', { name: '保存默认项' }).click();
+  await expect.poll(() => defaults.image.imageVersion).toBe('flare');
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: '默认图片版本' })).toContainText('Flare');
+  await page.screenshot({ path: testInfo.outputPath('apimart-defaults.png') });
+  await page.getByRole('button', { name: '新增生图服务', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '新增生图服务', exact: true });
+  await expect(dialog.getByLabel('模型列表')).toHaveValue('gpt-image-2.5-ext');
+  await expect(dialog.getByLabel('模型列表')).not.toBeEditable();
+  await expect(dialog.getByText('添加 2.5 模型')).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('apimart-provider.png') });
+});
+
 test('keeps actions visible while long dialog content scrolls', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 600 });
   await page.goto('/settings');

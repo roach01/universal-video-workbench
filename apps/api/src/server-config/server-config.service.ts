@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { GenerationSettings, ServerDatabaseConfig, ServerSetupState, ServerStorageConfig } from '@uvb/contracts';
-import { generationSettingsSchema, serverDatabaseConfigSchema, serverStorageConfigSchema } from '@uvb/contracts';
+import { APIMART_IMAGE_MODEL, generationSettingsSchema, serverDatabaseConfigSchema, serverStorageConfigSchema } from '@uvb/contracts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Environment } from '../config/environment.js';
@@ -60,6 +60,9 @@ export class ServerConfigService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     await this.load();
+    if (this.config?.imageProviders.some(provider => provider.protocol === 'apimart-async' && (provider.models.length !== 1 || provider.models[0] !== APIMART_IMAGE_MODEL))) {
+      await this.replaceImageProviders(this.config.imageProviders);
+    }
   }
 
   async load(): Promise<void> {
@@ -142,7 +145,7 @@ export class ServerConfigService implements OnModuleInit {
 
   async replaceImageProviders(imageProviders: StoredImageProvider[]): Promise<void> {
     const current = this.requireConfig();
-    await this.persist(storedServerConfigSchema.parse({ ...current, imageProviders }));
+    await this.persist(storedServerConfigSchema.parse({ ...current, imageProviders: imageProviders.map(provider => provider.protocol === 'apimart-async' ? { ...provider, models: [APIMART_IMAGE_MODEL] } : provider) }));
   }
 
   encryptCredential(value: string): StoredEncryptedCredential {

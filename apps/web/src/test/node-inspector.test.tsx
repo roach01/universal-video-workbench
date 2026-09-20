@@ -32,6 +32,16 @@ const textProviderConfig = {
 afterEach(cleanup);
 
 describe('NodeInspector', () => {
+  it('shows the single Ext model and version instead of legacy APIMart quality controls', () => {
+    const image = toWorkflowNode(canvasNodeSchema.parse({ id: 'image', name: '图片', type: 'generate.image', position: { x: 0, y: 0 }, config: { prompt: 'portrait', imageProviderConfigId: 'apimart', imageModelId: 'gpt-image-2.5-sunburst', quality: 'high' } }), []);
+    render(<MemoryRouter><NodeInspector node={image} upstream={[]} assets={[]} onChange={vi.fn()} onRun={vi.fn()}
+      imageProviderConfigs={[{ id: 'apimart', name: 'APIMart', protocol: 'apimart-async', baseUrl: 'https://api.apimart.ai/v1', apiKeyHint: 'test', enabled: true, models: ['gpt-image-2.5-ext'] }]}
+      onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    expect(screen.getByRole('combobox', { name: '生图模型' })).toHaveTextContent('gpt-image-2.5-ext');
+    expect(screen.getByRole('combobox', { name: '图片版本' })).toHaveTextContent('Sunburst');
+    expect(screen.queryByRole('combobox', { name: '图片质量' })).not.toBeInTheDocument();
+    expect(screen.queryByText('当前不可用')).not.toBeInTheDocument();
+  });
   it('blocks ambiguous generation and keeps human submission verification editable outside the Agent read-only fields', () => {
     const video = { ...node, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', durationSeconds: 5 }, runtime: {
       id: 'node-run', runId: 'run', nodeId: node.id, nodeType: 'generate.video', status: 'NEEDS_REVIEW', attempt: 1, provider: 'autodl', providerTaskId: null,

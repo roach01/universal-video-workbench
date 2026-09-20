@@ -23,6 +23,7 @@ interface DefaultSelections {
   textModelId: string;
   imageProviderConfigId: string;
   imageModelId: string;
+  imageVersion?: 'flare' | 'sunburst' | undefined;
   videoProvider: string;
   videoTargetId: string;
 }
@@ -42,6 +43,7 @@ function selectionsFrom(defaults: GenerationDefaults): DefaultSelections {
     textModelId: defaults.text?.textModelId ?? none,
     imageProviderConfigId: defaults.image?.imageProviderConfigId ?? none,
     imageModelId: defaults.image?.imageModelId ?? none,
+    ...(defaults.image?.imageVersion ? { imageVersion: defaults.image.imageVersion } : {}),
     videoProvider: defaults.video?.provider ?? none,
     videoTargetId: defaults.video?.provider === 'comfyui'
       ? defaults.video.comfyUiConfigId
@@ -56,7 +58,7 @@ function inputFrom(selections: DefaultSelections): GenerationDefaults {
       ? { textProviderConfigId: selections.textProviderConfigId, textModelId: selections.textModelId }
       : null,
     image: selections.imageProviderConfigId !== none && selections.imageModelId !== none
-      ? { imageProviderConfigId: selections.imageProviderConfigId, imageModelId: selections.imageModelId }
+      ? { imageProviderConfigId: selections.imageProviderConfigId, imageModelId: selections.imageModelId, ...(selections.imageVersion ? { imageVersion: selections.imageVersion } : {}) }
       : null,
     video: selections.videoProvider === 'comfyui' && selections.videoTargetId !== none
       ? { provider: 'comfyui', comfyUiConfigId: selections.videoTargetId }
@@ -129,9 +131,10 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
         <div className="generation-default-fields">
           <AppSelect ariaLabel="默认生图服务" value={selections.imageProviderConfigId} onValueChange={(value) => {
             const config = imageConfigs.find((item) => item.id === value);
-            setSelections((current) => ({ ...current, imageProviderConfigId: value, imageModelId: config?.models[0] ?? none }));
+            setSelections((current) => ({ ...current, imageProviderConfigId: value, imageModelId: config?.models[0] ?? none, imageVersion: config?.protocol === 'apimart-async' ? 'flare' : undefined }));
           }} options={[{ value: none, label: '不设默认服务' }, ...imageConfigs.map((config) => ({ value: config.id, label: config.name }))]} />
           <AppSelect ariaLabel="默认生图模型" value={selections.imageModelId} disabled={!selectedImageProvider} onValueChange={(value) => setSelections((current) => ({ ...current, imageModelId: value }))} options={[{ value: none, label: '请选择模型' }, ...(selectedImageProvider?.models.map((model) => ({ value: model, label: model })) ?? [])]} />
+          {selectedImageProvider?.protocol === 'apimart-async' && <AppSelect ariaLabel="默认图片版本" value={selections.imageVersion ?? 'flare'} onValueChange={value => setSelections(current => ({ ...current, imageVersion: value as 'flare' | 'sunburst' }))} options={[{ value: 'flare', label: 'Flare' }, { value: 'sunburst', label: 'Sunburst' }]} />}
         </div>
       </div>
       <div className="generation-default-row">
