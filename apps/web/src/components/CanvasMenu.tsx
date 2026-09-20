@@ -25,6 +25,7 @@ export default function CanvasMenu({ x, y, title, items, onClose }: {
     return () => document.removeEventListener('pointerdown', closeOutside);
   }, [onClose]);
   return <div ref={ref} className="context-menu" role="menu" aria-label={title} style={{ left: position.x, top: position.y }}
+    onContextMenu={event => event.preventDefault()}
     onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     onKeyDown={event => {
       event.stopPropagation();

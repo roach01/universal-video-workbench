@@ -19,6 +19,7 @@ import { PromptOptimizationsModule } from './prompt-optimizations/prompt-optimiz
 import { ProjectsModule } from './projects/projects.module.js';
 import { RunsModule } from './runs/runs.module.js';
 import { ServerConfigModule } from './server-config/server-config.module.js';
+import { GenerationSettingsController } from './server-config/generation-settings.controller.js';
 import { SetupModule } from './setup/setup.module.js';
 import { SetupRequiredGuard } from './setup/setup-required.guard.js';
 import { SkillsModule } from './skills/skills.module.js';
@@ -47,7 +48,7 @@ import { CanvasAgentModule } from './canvas-agent/canvas-agent.module.js';
     CapabilitiesModule,
     CanvasAgentModule,
   ],
-  controllers: [HealthController, VideoIntegrationsController],
+  controllers: [HealthController, VideoIntegrationsController, GenerationSettingsController],
   providers: [{ provide: APP_GUARD, useClass: SetupRequiredGuard }],
 })
 export class AppModule implements NestModule {

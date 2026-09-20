@@ -156,6 +156,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .generation-default-fields { display: grid; min-width: 0; grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr); gap: 8px; }
 .generation-default-fields .app-select-trigger { width: 100%; min-height: 38px; }
 .generation-defaults-panel > .form-error { margin-top: 12px; }
+.generation-concurrency-field { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: var(--font-size-caption); }
+.generation-concurrency-field input { width: 84px; height: 36px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); }
+.generation-concurrency-field input:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
   .portal-content { animation: portal-content-enter .16s cubic-bezier(.22, 1, .36, 1) both; }
 }

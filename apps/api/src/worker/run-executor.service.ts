@@ -181,6 +181,10 @@ export class RunExecutorService {
     this.nodeLimit = pLimit(concurrency);
   }
 
+  setConcurrency(concurrency: number): void {
+    this.nodeLimit.concurrency = concurrency;
+  }
+
   async execute(runId: string, workerId: string): Promise<void> {
     const completeRun = await this.prisma.run.findFirst({
       where: { id: runId, status: 'RUNNING', workerId },

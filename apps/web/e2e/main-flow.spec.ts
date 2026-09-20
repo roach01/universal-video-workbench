@@ -480,10 +480,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await flowNode(imageCard).focus();
   await page.keyboard.press('Control+c');
   await expect(page.getByText('已复制 1 个节点', { exact: true })).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new ClipboardEvent('paste', {
-    bubbles: true,
-    clipboardData: new DataTransfer(),
-  })));
+  await page.keyboard.press('Control+v');
   await expect(page.getByText('已粘贴 1 个节点', { exact: true })).toBeVisible();
   let duplicateImageNodeId = '';
   await expect.poll(() => {

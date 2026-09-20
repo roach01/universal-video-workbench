@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { AUTODL_RESULT_GRACE_MS, AutoDlService } from '../providers/autodl.service.js';
 import { readUpstreamRunDependencies, type UpstreamRunDependency } from '../runs/run-dependencies.js';
 import { RunExecutorService } from './run-executor.service.js';
+import { ServerConfigService } from '../server-config/server-config.service.js';
 
 const scanInterval = Number(process.env.WORKER_SCAN_INTERVAL_MS || 1_000);
 const staleScanInterval = Math.max(Number(process.env.WORKER_HEARTBEAT_MS || 10_000), 5_000);
@@ -43,6 +44,7 @@ export class RunWorkerService implements OnApplicationBootstrap {
     private readonly config: ConfigService<Environment, true>,
     @Optional() private readonly autoDlConfig?: AutoDlConfigService,
     @Optional() private readonly autoDl?: AutoDlService,
+    @Optional() private readonly serverConfig?: ServerConfigService,
   ) {
     this.limit = pLimit(config.getOrThrow('WORKER_CONCURRENCY'));
   }
@@ -198,11 +200,16 @@ export class RunWorkerService implements OnApplicationBootstrap {
 
   async scan(): Promise<void> {
     if (this.scanning) return;
-    if (!(await this.prisma.refresh())) return;
-    const available = this.limit.concurrency - this.limit.activeCount - this.limit.pendingCount;
-    if (available <= 0) return;
     this.scanning = true;
     try {
+      if (!(await this.prisma.refresh())) return;
+      if (this.serverConfig) {
+        const { concurrency } = this.serverConfig.getGenerationSettings();
+        this.limit.concurrency = concurrency;
+        this.executor.setConcurrency(concurrency);
+      }
+      const available = this.limit.concurrency - this.limit.activeCount - this.limit.pendingCount;
+      if (available <= 0) return;
       const queued = await this.prisma.run.findMany({
         where: { status: 'QUEUED', user: { queuePausedAt: null } },
         select: { id: true, batchId: true, attempt: true, inputSnapshot: true, stopScheduling: true },

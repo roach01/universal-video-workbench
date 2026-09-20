@@ -3,6 +3,7 @@ import { applyCanvasChanges, canvasGraphSchema, diffCanvasGraphs, type CanvasNod
 
 async function openCanvas(page: Page, type: CanvasNode['type'] = 'input.text') {
   const changes: CanvasChangeSet[] = [];
+  const media: Array<{ id: string; kind: string; originalName: string; mimeType: string; size: string; sourceType: string; folderId: null; accessUrl: string }> = [];
   const now = new Date().toISOString();
   const config = {
     'input.text': { text: '复制这段正文，不复制节点。' },
@@ -38,11 +39,20 @@ async function openCanvas(page: Page, type: CanvasNode['type'] = 'input.text') {
       if (route.request().method() === 'PUT') { const body = route.request().postDataJSON(); canvas = { ...canvas, graph: body.graph, revision: body.revision + 1 }; }
       return route.fulfill({ json: canvas });
     }
-    if (path === 'assets') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 100 } });
+    if (path === 'assets') return route.fulfill({ json: { items: media, total: media.length, page: 1, pageSize: 100 } });
+    if (path === 'assets/upload-intents') {
+      const input = route.request().postDataJSON();
+      const asset = { id: `media-${media.length + 1}`, kind: input.kind, originalName: input.fileName, mimeType: input.mimeType, size: String(input.size), sourceType: 'UPLOAD', folderId: null,
+        accessUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' };
+      media.push(asset);
+      return route.fulfill({ json: { asset, uploadUrl: `http://127.0.0.1:55100/clipboard-upload/${asset.id}`, requiredHeaders: {} } });
+    }
+    if (/^assets\/[^/]+\/complete$/.test(path)) return route.fulfill({ json: media.find(asset => path.includes(asset.id)) });
     if (path === 'generation-defaults') return route.fulfill({ json: { text: null, image: null, video: null } });
     if (path === 'autodl-config') return route.fulfill({ json: null });
     return route.fulfill({ json: [] });
   });
+  await page.route('**/clipboard-upload/**', route => route.fulfill({ status: 200, body: '' }));
   await page.goto('/projects/project/canvases/canvas');
   await expect(page.locator('.react-flow__node[data-id="source"]')).toBeVisible();
   return Object.assign(() => canvas.graph, { remoteMove: () => {
@@ -145,6 +155,156 @@ test('copies selected text natively while preserving node copy and paste', async
   expect(graph().nodes).toHaveLength(2);
 });
 
+test('uses the latest system clipboard for nodes, images and native input paste, including after reload', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const graph = await openCanvas(page);
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  });
+  const source = page.locator('.react-flow__node[data-id="source"]');
+  await source.click({ position: { x: 8, y: 8 } });
+  await page.keyboard.press('Control+c');
+  const serialized = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(serialized)).toMatchObject({ format: 'uvb.canvas-selection', version: 1 });
+  await page.reload();
+  await source.click({ position: { x: 8, y: 8 } });
+  await page.keyboard.press('Control+v');
+  await expect.poll(() => graph().nodes.length).toBe(2);
+  expect(graph().nodes.every(node => node.type === 'input.text')).toBe(true);
+
+  await page.evaluate(() => navigator.clipboard.writeText('系统原始内容'));
+  const name = page.getByRole('textbox', { name: '节点名称', exact: true });
+  await name.fill('');
+  await page.keyboard.press('Control+v');
+  await expect(name).toHaveValue('系统原始内容');
+  await expect.poll(() => graph().nodes.filter(node => node.name === '系统原始内容').length).toBe(1);
+  const editor = page.locator('.node-inspector [contenteditable="true"]');
+  await editor.click();
+  await page.keyboard.press('Control+a');
+  await page.keyboard.press('Control+v');
+  await expect(editor).toHaveText('系统原始内容');
+  expect(graph().nodes).toHaveLength(2);
+
+  await page.getByRole('button', { name: '素材', exact: true }).focus();
+  await page.keyboard.press('Control+v');
+  expect(await page.locator('.react-flow__node').count()).toBe(2);
+  await source.click({ position: { x: 8, y: 8 } });
+  await page.keyboard.press('Control+v');
+  await expect(page.locator('.react-flow__node')).toHaveCount(2);
+
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  });
+  const pane = (await page.locator('.react-flow__pane').boundingBox())!;
+  await page.mouse.move(pane.x + pane.width - 40, pane.y + pane.height - 180);
+  await page.keyboard.press('Control+v');
+  await expect.poll(() => graph().nodes.length).toBe(3);
+  expect(graph().nodes.at(-1)).toMatchObject({ type: 'asset.reference', config: { assetIds: ['media-1'] } });
+  await source.click({ position: { x: 8, y: 8 } });
+  await page.keyboard.press('Control+c');
+  await page.keyboard.press('Control+v');
+  await expect.poll(() => graph().nodes.length).toBe(4);
+  expect(graph().nodes.at(-1)?.type).toBe('input.text');
+});
+
+for (const [name, type] of [['音乐.mp3', 'audio/mpeg'], ['视频.mp4', 'video/mp4']] as const) {
+  test(`pastes ${name} files after copying nodes`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const graph = await openCanvas(page);
+    await page.locator('.react-flow__node[data-id="source"]').click({ position: { x: 8, y: 8 } });
+    await page.keyboard.press('Control+c');
+    await page.locator('.flow-stage').evaluate((element, file) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File(['media'], file.name, { type: file.type }));
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }, { name, type });
+    await expect.poll(() => graph().nodes.length).toBe(2);
+    expect(graph().nodes.at(-1)).toMatchObject({ name, type: 'asset.reference', config: { assetIds: ['media-1'] } });
+  });
+}
+
+test('reads current clipboard data for context-menu copy and paste', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const graph = await openCanvas(page);
+  await page.locator('.react-flow__node[data-id="source"]').click({ button: 'right', position: { x: 8, y: 8 } });
+  await page.getByRole('menuitem', { name: /^复制节点/ }).click();
+  await expect(page.getByText('已复制 1 个节点', { exact: true })).toBeVisible();
+  const serialized = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(serialized)).toMatchObject({ format: 'uvb.canvas-selection', version: 1 });
+  await page.evaluate(() => navigator.clipboard.writeText('普通文本'));
+  let pasteIndex = 0;
+  const paste = async () => {
+    await page.locator('.react-flow__pane').click({ button: 'right', position: { x: 10, y: 60 + 190 * pasteIndex++ } });
+    await page.getByRole('menuitem', { name: /^粘贴/ }).click();
+  };
+  await paste();
+  await expect(page.getByText('剪贴板里没有可粘贴的节点或媒体')).toBeVisible();
+  expect(graph().nodes).toHaveLength(1);
+  await page.evaluate(text => navigator.clipboard.writeText(text), serialized);
+  await paste();
+  await expect.poll(() => graph().nodes.length).toBe(2);
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  });
+  await paste();
+  await expect.poll(() => graph().nodes.length).toBe(3);
+  expect(graph().nodes.at(-1)?.type).toBe('asset.reference');
+});
+
+test('copies nodes from the context menu without the async Clipboard API and reports write failures', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const graph = await openCanvas(page);
+  const copy = async () => {
+    await page.locator('.react-flow__node[data-id="source"]').click({ button: 'right', position: { x: 8, y: 8 } });
+    await page.getByRole('menuitem', { name: /^复制节点/ }).click();
+  };
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }));
+  await copy();
+  await expect(page.getByText('已复制 1 个节点', { exact: true })).toBeVisible();
+  await page.evaluate(() => Reflect.deleteProperty(navigator, 'clipboard'));
+  expect(JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))).toMatchObject({ format: 'uvb.canvas-selection', version: 1 });
+  await page.keyboard.press('Control+v');
+  await expect.poll(() => graph().nodes.length).toBe(2);
+  await page.evaluate(async () => {
+    await navigator.clipboard.writeText('保留的系统内容');
+    navigator.clipboard.writeText = async () => { throw new Error('Permission denied'); };
+  });
+  await copy();
+  await expect(page.getByText('无法写入系统剪贴板，请选中节点后按 Ctrl/⌘ C 重试')).toBeVisible();
+  await expect(page.getByText('已复制 1 个节点', { exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('保留的系统内容');
+});
+
+test('suppresses browser context menus on the pane, selected text, controls and the canvas menu', async ({ page }) => {
+  await openCanvas(page);
+  const prevented = (locator: ReturnType<Page['locator']>) => locator.evaluate(element => {
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 650, clientY: 400 });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(await prevented(page.locator('.react-flow__pane'))).toBe(true);
+  await page.keyboard.press('Escape');
+  const text = page.locator('.flow-text-input-preview p');
+  await text.evaluate(element => {
+    const range = document.createRange(); range.selectNodeContents(element);
+    window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+  });
+  expect(await prevented(text)).toBe(true);
+  expect(await prevented(page.getByRole('menu'))).toBe(true);
+  await page.keyboard.press('Escape');
+  for (const control of await page.locator('.flow-stage').getByRole('button', { name: '缩小画布' }).all()) expect(await prevented(control)).toBe(true);
+  expect(await prevented(page.getByRole('textbox', { name: '节点名称', exact: true }))).toBe(false);
+});
+
 test('cancels reference creation and offers keyboard-accessible actions near the window edge', async ({ page }) => {
   const graph = await openCanvas(page);
   await dragReferenceToBlank(page);
@@ -156,7 +316,7 @@ test('cancels reference creation and offers keyboard-accessible actions near the
   await page.mouse.click(pane.x + pane.width - 5, pane.y + pane.height - 160, { button: 'right' });
   const menu = page.getByRole('menu', { name: '画布操作' });
   await expect(menu.getByRole('menuitem', { name: '添加视频生成' })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: '粘贴节点' })).toBeDisabled();
+  await expect(menu.getByRole('menuitem', { name: /^粘贴/ })).toBeEnabled();
   const box = (await menu.boundingBox())!;
   expect(box.y + box.height).toBeLessThanOrEqual(900);
   expect(box.x + box.width).toBeLessThanOrEqual(1440);

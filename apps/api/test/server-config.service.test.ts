@@ -7,12 +7,14 @@ import { ServerConfigService } from '../src/server-config/server-config.service.
 const directories: string[] = [];
 
 function environment(dataDirectory: string) {
-  const values: Record<string, string | boolean> = {
+  const values: Record<string, string | boolean | number> = {
     SERVER_DATA_DIR: dataDirectory,
     SERVER_RUNTIME: 'local',
     TEXT_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
     AGENT_PRODUCTION_PLAN_V1: 'shadow',
     AGENT_PRODUCTION_MEDIA_QC: false,
+    WORKER_CONCURRENCY: 8,
+    WORKER_NODE_CONCURRENCY: 8,
   };
   return { getOrThrow: (key: string) => values[key] } as never;
 }
@@ -22,6 +24,22 @@ afterEach(async () => {
 });
 
 describe('ServerConfigService', () => {
+  it('persists generation concurrency across API and worker reloads and validates its range', async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-server-config-'));
+    directories.push(directory);
+    const service = new ServerConfigService(environment(directory));
+    await service.saveInitial({ kind: 'sqlite' }, { kind: 'local' });
+    expect(service.getGenerationSettings()).toEqual({ concurrency: 8 });
+    const workerConfig = new ServerConfigService(environment(directory));
+    await workerConfig.load();
+    await service.updateGenerationSettings({ concurrency: 3 });
+    await workerConfig.load();
+    expect(workerConfig.getGenerationSettings()).toEqual({ concurrency: 3 });
+    expect(workerConfig.requireConfig()).toMatchObject({ database: { kind: 'sqlite' }, storage: { kind: 'local' } });
+    for (const concurrency of [0, -1, 1.5, 65]) await expect(service.updateGenerationSettings({ concurrency })).rejects.toThrow();
+    expect(service.getGenerationSettings()).toEqual({ concurrency: 3 });
+  });
+
   it('persists first-run configuration and encrypts provider credentials at rest', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'uvb-server-config-'));
     directories.push(directory);

@@ -17,7 +17,6 @@ import {
   type AutoDlConfigDto,
   type ImageProviderConfigDto,
   type OptimizeVideoPromptInput,
-  type OptimizeVideoPromptResult,
   type PromptReferenceRole,
   type RichTextContent,
   type TextProviderConfigDto,
@@ -62,6 +61,13 @@ function Mention({ node, onHighlight }: { node: WorkflowNode; onHighlight: (id: 
   return <NodeReferenceButton name={node.data.name} source={referencePreviewForNode(node)} side="left" className="mention" onClick={() => onHighlight(node.id)} />;
 }
 
+export interface PromptOptimizationState {
+  pending: boolean;
+  error: string;
+  undo: RichTextContent | null;
+  editorRevision: number;
+}
+
 interface NodeInspectorProps {
   readOnly?: boolean;
   node: WorkflowNode | null;
@@ -86,7 +92,9 @@ interface NodeInspectorProps {
   imageProviderConfigs?: ImageProviderConfigDto[];
   referenceRoles?: Record<string, PromptReferenceRole>;
   onChangeReferenceRole?: (sourceNodeId: string, role: PromptReferenceRole) => void;
-  onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<OptimizeVideoPromptResult>;
+  promptOptimizationState?: PromptOptimizationState;
+  onOptimizeVideoPrompt?: (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => Promise<void>;
+  onUndoPromptOptimization?: () => void;
 }
 
 function TextModelFields({ configs, providerConfigId, modelId, onChange, prefix = '' }: {
@@ -162,26 +170,20 @@ function AssetReferenceCard({ asset, onRename }: { asset: MediaAsset; onRename: 
   return <div className="inspector-asset"><MediaPreview asset={asset} compact showLoading expandable={asset.kind === 'image'} /><div>{editing ? <form onSubmit={(event) => { event.preventDefault(); void save(); }} onKeyDown={(event) => { if (event.key === 'Escape') { setName(asset.name); setEditing(false); } }}><input aria-label={`重命名 ${asset.name}`} autoFocus value={name} onChange={(event) => setName(event.target.value)} /><button className="confirm" aria-label="保存名称" disabled={saving}>{saving ? <LoaderCircle className="spin" size={13} /> : <Check size={13} />}</button><button type="button" aria-label="取消重命名" onClick={() => { setName(asset.name); setEditing(false); }}><X size={13} /></button></form> : <button className="inspector-asset-name" onClick={() => setEditing(true)} title="重命名素材"><code>{asset.name}</code><Pencil size={12} /></button>}<span>{asset.meta}</span></div></div>;
 }
 
-function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, onOptimizeVideoPrompt }: NodeInspectorProps) {
+function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], replacementCandidates = [], assets, onChange, onRun, onDuplicate, onRemoveFromGroup, onDelete, onChooseAssets, onHighlight, onReplaceReference, onRenameAsset, onClearAssetImageAnalysis, skills = [], comfyUiConfigs = [], autoDlConfig = null, textProviderConfigs = [], imageProviderConfigs = [], referenceRoles = {}, onChangeReferenceRole, promptOptimizationState, onOptimizeVideoPrompt, onUndoPromptOptimization }: NodeInspectorProps) {
   const promptOptimization = (node?.data.config.promptOptimization && typeof node.data.config.promptOptimization === 'object'
     ? node.data.config.promptOptimization
     : { targetModel: 'minimax-h3' }) as { targetModel?: string; textProviderConfigId?: string; textModelId?: string };
   const optimizationProvider = textProviderConfigs.find((config) => config.id === promptOptimization.textProviderConfigId);
   const optimizationModelAvailable = Boolean(optimizationProvider && promptOptimization.textModelId && optimizationProvider.models.some((model) => model.id === promptOptimization.textModelId));
-  const [optimizingPrompt, setOptimizingPrompt] = useState(false);
-  const [optimizationError, setOptimizationError] = useState('');
-  const [optimizationUndo, setOptimizationUndo] = useState<RichTextContent | null>(null);
-  const [optimizedPrompt, setOptimizedPrompt] = useState(false);
+  const optimizingPrompt = promptOptimizationState?.pending ?? false;
+  const optimizationError = promptOptimizationState?.error;
+  const optimizationUndo = promptOptimizationState?.undo;
   const [optimizationSettingsOverride, setOptimizationSettingsOverride] = useState<boolean | null>(null);
-  const [editorRevision, setEditorRevision] = useState(0);
+  const editorRevision = promptOptimizationState?.editorRevision ?? 0;
   const [clearingImageAnalysis, setClearingImageAnalysis] = useState(false);
   useEffect(() => {
-    setOptimizingPrompt(false);
-    setOptimizationError('');
-    setOptimizationUndo(null);
-    setOptimizedPrompt(false);
     setOptimizationSettingsOverride(null);
-    setEditorRevision(0);
     setClearingImageAnalysis(false);
   }, [node?.id]);
   useEffect(() => {
@@ -270,11 +272,6 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     : node.data.nodeType === 'skill.prompt' ? String(node.data.config.input ?? '')
       : ['generate.text', 'generate.image', 'generate.video'].includes(node.data.nodeType) ? String(node.data.config.prompt ?? '') : '';
   const updateContent = (content: RichTextContent) => {
-    if (optimizationUndo || optimizedPrompt) {
-      setOptimizationUndo(null);
-      setOptimizedPrompt(false);
-    }
-    setOptimizationError('');
     const legacy = node.data.nodeType === 'input.text' ? { text: content.template }
       : node.data.nodeType === 'skill.prompt' ? { input: content.template }
         : ['generate.text', 'generate.image', 'generate.video'].includes(node.data.nodeType) ? { prompt: content.template } : {};
@@ -340,32 +337,15 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     }
     return [item.id, tags] as const;
   }));
-  const applyEditorContent = (content: RichTextContent) => {
-    updateConfig({ content, prompt: content.template });
-    setEditorRevision((revision) => revision + 1);
-  };
   const optimizeCurrentVideoPrompt = async () => {
     if (!onOptimizeVideoPrompt || node.data.nodeType !== 'generate.video' || !promptOptimization.textProviderConfigId || !promptOptimization.textModelId) return;
-    setOptimizationUndo(null);
-    setOptimizedPrompt(false);
-    setOptimizingPrompt(true);
-    setOptimizationError('');
-    try {
-      const result = await onOptimizeVideoPrompt({
-        nodeId: node.id,
-        content: currentEditorContent,
-        targetModel: optimizationTarget,
-        textProviderConfigId: promptOptimization.textProviderConfigId,
-        textModelId: promptOptimization.textModelId,
-      });
-      setOptimizationUndo(currentEditorContent);
-      applyEditorContent(richTextContentFromTemplate(result.text, [...upstream, ...replacementCandidates]));
-      setOptimizedPrompt(true);
-    } catch (error) {
-      setOptimizationError(error instanceof Error ? error.message : '提示词优化失败');
-    } finally {
-      setOptimizingPrompt(false);
-    }
+    await onOptimizeVideoPrompt({
+      nodeId: node.id,
+      content: currentEditorContent,
+      targetModel: optimizationTarget,
+      textProviderConfigId: promptOptimization.textProviderConfigId,
+      textModelId: promptOptimization.textModelId,
+    });
   };
   const referencedMediaCounts = referencedInputs.reduce((counts, item) => {
     const outputKind = item.data.previewAsset?.kind ?? item.data.output?.kind
@@ -459,7 +439,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           <header className="video-prompt-optimizer-header"><span>提示词优化</span><small>仅改写提示词，不改变视频模型</small></header>
           <div className="video-prompt-optimizer-actions">
             <button type="button" className="button secondary optimize-prompt-button" disabled={optimizingPrompt || !currentEditorContent.template.trim() || !optimizationModelAvailable || !onOptimizeVideoPrompt} onClick={() => void optimizeCurrentVideoPrompt()}>{optimizingPrompt ? <LoaderCircle className="spin" size={14} /> : <Sparkles size={14} />}{optimizingPrompt ? '优化中…' : '优化提示词'}</button>
-            {optimizedPrompt && optimizationUndo && <span className="optimization-success"><Check size={12} />已优化<button type="button" onClick={() => { applyEditorContent(optimizationUndo); setOptimizationUndo(null); setOptimizedPrompt(false); }}><Undo2 size={12} />撤销</button></span>}
+            {optimizationUndo && <span className="optimization-success"><Check size={12} />已优化<button type="button" onClick={onUndoPromptOptimization}><Undo2 size={12} />撤销</button></span>}
           </div>
           {optimizationError && <div className="form-error compact"><CircleAlert size={13} />{optimizationError}</div>}
           <button type="button" className="video-prompt-settings-toggle" aria-label={optimizationSettingsOpen ? '收起优化设置' : '展开优化设置'} aria-expanded={optimizationSettingsOpen} onClick={() => setOptimizationSettingsOverride(!optimizationSettingsOpen)}>
@@ -571,7 +551,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
         </details>
       </div>
       </div>
-      <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />复制节点</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
+      <div className={`inspector-actions ${node.parentId ? 'has-group-action' : ''}`}>{node.parentId && <button className="button secondary" disabled={readOnly} onClick={onRemoveFromGroup}><Ungroup size={14} />移出分组</button>}<button className="button secondary" disabled={readOnly} onClick={onDuplicate}><Copy size={14} />创建副本</button><button className="button secondary" disabled={readOnly} onClick={onDelete}><Trash2 size={14} />删除节点</button></div>
     </aside>
   );
 }

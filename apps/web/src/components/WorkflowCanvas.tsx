@@ -6,7 +6,8 @@ import { Crosshair, Group, Hand, Keyboard, LayoutTemplate, LoaderCircle, Maximiz
 import isEqual from 'lodash-es/isEqual';
 import { AUTO_DL_DEFAULT_MODEL, canvasGraphSchema, normalizeComfyUiOmniReferencePrompt, normalizeComfyUiReferenceRole, resolveCanvasNodeNameMode, selectCoverArtifact, type AssetFolderDto, type AutoDlConfigDto, type CanvasGraph, type CanvasGroup, type CanvasNode, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type PromptReferenceRole, type RunDetailDto, type TextProviderConfigDto } from '@uvb/contracts';
 import { assetKindForFile, type MediaUploadProgress, type MediaUploadProgressHandler } from '../lib/assets';
-import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime, type CanvasClipboard } from '../lib/canvas-duplicate';
+import { copyCanvasSelection, pasteCanvasSelection, resultSnapshotFromRuntime } from '../lib/canvas-duplicate';
+import { parseCanvasClipboard, readClipboardContents, serializeCanvasClipboard, writeClipboardText, type CanvasClipboardPayload } from '../lib/canvas-clipboard';
 import { connectReferenceEdge, removeCanvasEdges } from '../lib/canvas-edges';
 import { canvasNodeSize, generatedNodeSize, groupDimensions, layoutCanvasNodes } from '../lib/canvas-layout';
 import { decorateCanvasNodes, runtimeByNodeFromRuns, runtimeFromResultSnapshot, type CanvasRenderCache } from '../lib/canvas-render';
@@ -16,7 +17,7 @@ import CanvasMenu, { type CanvasMenuItem } from './CanvasMenu';
 import { richTextContentFromTemplate } from './RichTextEditor';
 import AssetPicker from './AssetPicker';
 import GroupInspector from './GroupInspector';
-import NodeInspector from './NodeInspector';
+import NodeInspector, { type PromptOptimizationState } from './NodeInspector';
 import NodePalette, { ASSET_DRAG_TYPE, NODE_DRAG_TYPE } from './NodePalette';
 import WorkbenchNode from './WorkbenchNode';
 import WorkflowGroupNodeView from './WorkflowGroupNode';
@@ -31,6 +32,7 @@ const emptyTextProviderConfigs: TextProviderConfigDto[] = [];
 const emptyImageProviderConfigs: ImageProviderConfigDto[] = [];
 const emptyRuns: RunDetailDto[] = [];
 const CANVAS_MIN_ZOOM = 0.05;
+const editableTarget = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('input,textarea,select,[role="combobox"],[contenteditable]:not([contenteditable="false"])'));
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const generatedNodeTitleFromArtifact = (name: string, multiple: boolean) => {
   const withoutExtension = name.replace(/\.[^.]+$/, '');
@@ -108,22 +110,26 @@ const visuals: Record<CanvasNode['type'], { kind: string; glyph: string; output:
 
 const defaultConfig = defaultCanvasNodeConfig;
 
-export function mediaFilesFromClipboard(data: DataTransfer | null): File[] {
+export function mediaFilesFromClipboard(data: { files: ArrayLike<File>; items?: ArrayLike<DataTransferItem> } | null): File[] {
   if (!data) return [];
-  const itemFiles = Array.from(data.items ?? []).flatMap((item) => {
+  const files = Array.from(data.files ?? []);
+  // Both lists describe the same files; getAsFile() can give them different timestamps.
+  const clipboardFiles = files.length ? files : Array.from(data.items ?? []).flatMap((item) => {
     if (item.kind !== 'file') return [];
     const file = item.getAsFile();
     return file ? [file] : [];
   });
-  const seen = new Set<string>();
-  return [...Array.from(data.files ?? []), ...itemFiles]
-    .filter((file) => assetKindForFile(file))
-    .filter((file) => {
-      const key = `${file.name}\u0000${file.type}\u0000${file.size}\u0000${file.lastModified}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
+  const mimeTypes: Record<string, string> = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif',
+    mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', ogg: 'audio/ogg', opus: 'audio/ogg',
+    mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', avi: 'video/x-msvideo', m4v: 'video/mp4',
+  };
+  return clipboardFiles
+    .map(file => {
+      const type = mimeTypes[file.name.split('.').at(-1)?.toLowerCase() ?? ''];
+      return type && (!file.type || file.type === 'application/octet-stream') ? new File([file], file.name, { type, lastModified: file.lastModified }) : file;
     })
+    .filter((file) => assetKindForFile(file))
     .map((file, index) => {
       if (file.name.trim()) return file;
       const subtype = file.type.split('/')[1]?.split('+')[0] || 'bin';
@@ -271,11 +277,12 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const [dropUploading, setDropUploading] = useState(false);
   const [dropUploadProgress, setDropUploadProgress] = useState<MediaUploadProgress | null>(null);
   const [pendingRun, setPendingRun] = useState<{ mode: 'NODE' | 'THROUGH'; nodeId: string; nodeName: string } | null>(null);
+  const [promptOptimizations, setPromptOptimizations] = useState<Record<string, PromptOptimizationState>>({});
+  const optimizingNodeIdsRef = useRef(new Set<string>());
   const wrapperRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef(0);
   const addSequenceRef = useRef(0);
   const groupSequenceRef = useRef((initialGraph.groups ?? []).length + 1);
-  const clipboardRef = useRef<CanvasClipboard | null>(null);
   const lastCanvasPointerRef = useRef<{ x: number; y: number } | null>(null);
   const pasteSequenceRef = useRef(1);
   const mentionNamesRef = useRef<Record<string, string>>({});
@@ -535,6 +542,12 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   const updateSelected = useCallback((patch: Partial<WorkflowNodeData>) => {
     const id = selectedIdRef.current;
     if (!id) return;
+    const current = contentNodesRef.current.find((node) => node.id === id);
+    if (patch.config && current && (patch.config.prompt !== current.data.config.prompt || !isEqual(patch.config.content, current.data.config.content))) {
+      setPromptOptimizations((states) => states[id]?.undo || states[id]?.error
+        ? { ...states, [id]: { ...states[id]!, undo: null, error: '' } }
+        : states);
+    }
     setNodes((items) => items.map((node) => {
       if (!isWorkflowNode(node) || node.id !== id) return node;
       const patchedData = { ...node.data, ...patch, ...('name' in patch ? { nameMode: 'manual' as const } : {}) };
@@ -545,6 +558,40 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       return { ...node, data, ...(mediaSize ? { width: mediaSize.width, height: mediaSize.height } : {}) };
     }));
   }, [setNodes]);
+  const optimizeVideoPrompt = useCallback(async (input: Omit<OptimizeVideoPromptInput, 'projectId' | 'canvasRevision'>) => {
+    const id = input.nodeId;
+    if (!onOptimizeVideoPrompt || optimizingNodeIdsRef.current.has(id)) return;
+    optimizingNodeIdsRef.current.add(id);
+    setPromptOptimizations((states) => ({ ...states, [id]: { pending: true, error: '', undo: null, editorRevision: states[id]?.editorRevision ?? 0 } }));
+    try {
+      const result = await onOptimizeVideoPrompt(input);
+      const currentNode = contentNodesRef.current.find((node) => node.id === id);
+      if (!currentNode) return;
+      const currentContent = currentNode.data.config.content as { template?: string } | undefined;
+      if ((currentContent?.template ?? currentNode.data.config.prompt ?? '') !== input.content.template) {
+        throw new Error('优化期间提示词已修改，已保留当前内容，请重新优化');
+      }
+      const content = richTextContentFromTemplate(result.text, contentNodesRef.current);
+      setNodes((items) => items.map((node) => node.id === id && isWorkflowNode(node)
+        ? { ...node, data: { ...node.data, config: normalizeComfyUiVideoConfig({ ...node.data.config, content, prompt: content.template }) } }
+        : node));
+      setPromptOptimizations((states) => ({ ...states, [id]: { pending: false, error: '', undo: input.content, editorRevision: (states[id]?.editorRevision ?? 0) + 1 } }));
+    } catch (error) {
+      setPromptOptimizations((states) => ({ ...states, [id]: { pending: false, error: error instanceof Error ? error.message : '提示词优化失败', undo: null, editorRevision: states[id]?.editorRevision ?? 0 } }));
+    } finally {
+      optimizingNodeIdsRef.current.delete(id);
+    }
+  }, [onOptimizeVideoPrompt, setNodes]);
+  const undoPromptOptimization = () => {
+    if (!selectedId) return;
+    const state = promptOptimizations[selectedId];
+    if (!state?.undo) return;
+    const content = state.undo;
+    setNodes((items) => items.map((node) => node.id === selectedId && isWorkflowNode(node)
+      ? { ...node, data: { ...node.data, config: normalizeComfyUiVideoConfig({ ...node.data.config, content, prompt: content.template }) } }
+      : node));
+    setPromptOptimizations((states) => ({ ...states, [selectedId]: { ...state, undo: null, editorRevision: state.editorRevision + 1 } }));
+  };
   const updateSelectedReferenceRole = useCallback((sourceNodeId: string, role: PromptReferenceRole) => {
     const targetNodeId = selectedIdRef.current;
     if (!targetNodeId) return;
@@ -568,21 +615,43 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     setEdges((items) => [...items, ...duplicate.edges]);
     setSelectedId(id);
     setSelectedIds([id]);
-    onToast('节点已复制');
+    onToast('已创建节点副本');
   }, [edges, nodes, onToast, selectedNode, setEdges, setNodes]);
-  const copySelection = useCallback((ids = selectedIds.length ? selectedIds : selectedId ? [selectedId] : []) => {
+  const selectionClipboard = useCallback((ids = selectedIds.length ? selectedIds : selectedId ? [selectedId] : []) => {
     const clipboard = copyCanvasSelection(nodes, edges, ids, runtimeByNode);
-    if (!clipboard.nodes.length) return;
-    clipboardRef.current = clipboard;
-    pasteSequenceRef.current = 1;
-    onToast(`已复制 ${clipboard.nodes.length} 个节点`);
-  }, [edges, nodes, onToast, runtimeByNode, selectedId, selectedIds]);
-  const pasteSelection = useCallback((position?: { x: number; y: number }) => {
-    const clipboard = clipboardRef.current;
-    if (!clipboard?.nodes.length) return;
+    if (!clipboard.nodes.length) return null;
+    const copiedIds = clipboard.nodes.map(node => node.id);
+    const parents = nodes.filter(node => isWorkflowGroup(node) && !copiedIds.includes(node.id) && clipboard.nodes.some(child => child.parentId === node.id));
+    const graph = toCanvasGraph([...parents, ...clipboard.nodes], clipboard.edges, { x: 0, y: 0, zoom: 1 });
+    return { text: serializeCanvasClipboard(graph, copiedIds), count: clipboard.nodes.length };
+  }, [edges, nodes, runtimeByNode, selectedId, selectedIds]);
+  const copySelection = useCallback(async (ids?: string[]) => {
+    try {
+      const clipboard = selectionClipboard(ids);
+      if (!clipboard) return;
+      await writeClipboardText(clipboard.text);
+      pasteSequenceRef.current = 1;
+      onToast(`已复制 ${clipboard.count} 个节点`);
+    } catch {
+      onToast('无法写入系统剪贴板，请选中节点后按 Ctrl/⌘ C 重试');
+    }
+  }, [onToast, selectionClipboard]);
+  const pasteSelection = useCallback((payload: CanvasClipboardPayload, position?: { x: number; y: number }) => {
+    const { graph, selectedIds: copiedIds } = payload;
+    const groups = (graph.groups ?? []).filter(group => copiedIds.includes(group.id));
+    const copiedNodes: CanvasFlowNode[] = [
+      ...groups.map(group => toGroupNode(group, graph.nodes.filter(node => node.groupId === group.id && copiedIds.includes(node.id)).length)),
+      ...graph.nodes.filter(node => copiedIds.includes(node.id)).map(node => {
+        const copy = toWorkflowNode(node, assets);
+        if (!copy.parentId || copiedIds.includes(copy.parentId) || nodes.some(parent => isWorkflowGroup(parent) && parent.id === copy.parentId)) return copy;
+        const parent = graph.groups?.find(group => group.id === copy.parentId);
+        const { parentId: _parent, extent: _extent, expandParent: _expand, ...root } = copy;
+        return { ...root, position: { x: copy.position.x + (parent?.position.x ?? 0), y: copy.position.y + (parent?.position.y ?? 0) } };
+      }),
+    ];
     let sequence = 0;
     const pasted = pasteCanvasSelection(
-      clipboard,
+      { nodes: copiedNodes, edges: graph.edges.map(({ referenceRole, ...edge }) => ({ ...edge, ...(referenceRole ? { data: { referenceRole } } : {}) })) },
       () => `p-${Date.now()}-${sequence++}-${Math.random().toString(36).slice(2, 6)}`,
       Math.min(pasteSequenceRef.current++, 8) * 32,
     );
@@ -593,12 +662,13 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       for (const node of roots) node.position = { x: node.position.x + dx, y: node.position.y + dy };
     }
     const pastedIds = pasted.nodes.map((node) => node.id);
+    const availableIds = new Set([...nodes.map(node => node.id), ...pastedIds]);
     setNodes((items) => [...items.map((item) => ({ ...item, selected: false })), ...pasted.nodes]);
-    setEdges((items) => [...items, ...pasted.edges]);
+    setEdges((items) => [...items, ...pasted.edges.filter(edge => availableIds.has(edge.source) && availableIds.has(edge.target))]);
     setSelectedIds(pastedIds);
     setSelectedId(pastedIds.at(-1) ?? null);
     onToast(`已粘贴 ${pasted.nodes.length} 个节点`);
-  }, [onToast, setEdges, setNodes]);
+  }, [assets, nodes, onToast, setEdges, setNodes]);
   const deleteEdges = useCallback((ids: string[] = selectedEdgeIds) => {
     if (!ids.length) return;
     setEdges((items) => removeCanvasEdges(items, ids));
@@ -785,41 +855,69 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     setSelectedId((current) => current === nextSelectedId ? current : nextSelectedId);
   }, []);
 
+  const pasteContents = useCallback((text: string, files: File[], position?: { x: number; y: number }) => {
+    if (readOnly) return false;
+    if (files.length) {
+      const element = wrapperRef.current;
+      if (!element) return false;
+      const rect = element.getBoundingClientRect();
+      const pointer = lastCanvasPointerRef.current;
+      const screenPoint = pointer && pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom
+        ? pointer
+        : { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.4 };
+      pasteSequenceRef.current = 1;
+      void uploadAndPlaceAssets(files, position ?? screenToFlowPosition(screenPoint));
+      return true;
+    }
+    const payload = parseCanvasClipboard(text);
+    if (!payload) return false;
+    pasteSelection(payload, position);
+    return true;
+  }, [pasteSelection, readOnly, screenToFlowPosition, uploadAndPlaceAssets]);
+  const pasteSystemClipboard = useCallback(async (position?: { x: number; y: number }) => {
+    try {
+      const contents = await readClipboardContents();
+      if (!pasteContents(contents.text, mediaFilesFromClipboard(contents), position)) onToast('剪贴板里没有可粘贴的节点或媒体');
+    } catch {
+      onToast('无法读取系统剪贴板，请聚焦画布后按 Ctrl/⌘ V 粘贴');
+    }
+  }, [onToast, pasteContents]);
+
   useEffect(() => {
-    const paste = (event: ClipboardEvent) => {
-      if (readOnly || (event.target instanceof Element && event.target.closest('input,textarea,select,[role="combobox"],[contenteditable="true"]'))) return;
-      const files = mediaFilesFromClipboard(event.clipboardData);
-      if (files.length) {
+    const copy = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || readOnly || !event.clipboardData || !wrapperRef.current?.contains(document.activeElement)
+        || editableTarget(event.target) || editableTarget(document.activeElement) || window.getSelection()?.toString()) return;
+      try {
+        const clipboard = selectionClipboard();
+        if (!clipboard) return;
+        event.clipboardData.setData('text/plain', clipboard.text);
         event.preventDefault();
-        const element = wrapperRef.current;
-        if (!element) return;
-        const rect = element.getBoundingClientRect();
-        const pointer = lastCanvasPointerRef.current;
-        const screenPoint = pointer && pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom
-          ? pointer
-          : { x: rect.left + rect.width * 0.5, y: rect.top + rect.height * 0.4 };
-        void uploadAndPlaceAssets(files, screenToFlowPosition(screenPoint));
-        return;
-      }
-      if (clipboardRef.current?.nodes.length) {
-        event.preventDefault();
-        pasteSelection();
+        pasteSequenceRef.current = 1;
+        onToast(`已复制 ${clipboard.count} 个节点`);
+      } catch {
+        onToast('无法复制节点，请重试');
       }
     };
+    const paste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || readOnly || !wrapperRef.current?.contains(document.activeElement) || editableTarget(event.target) || editableTarget(document.activeElement)) return;
+      const files = mediaFilesFromClipboard(event.clipboardData);
+      if (pasteContents(files.length ? '' : event.clipboardData?.getData('text/plain') ?? '', files)) event.preventDefault();
+    };
+    window.addEventListener('copy', copy);
     window.addEventListener('paste', paste);
-    return () => window.removeEventListener('paste', paste);
-  }, [pasteSelection, readOnly, screenToFlowPosition, uploadAndPlaceAssets]);
+    return () => {
+      window.removeEventListener('copy', copy);
+      window.removeEventListener('paste', paste);
+    };
+  }, [onToast, pasteContents, readOnly, selectionClipboard]);
 
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       const command = event.metaKey || event.ctrlKey;
-      const editing = event.target instanceof Element && event.target.closest('input,textarea,select,[role="combobox"],[contenteditable="true"]');
+      const editing = editableTarget(event.target) || editableTarget(document.activeElement);
       const selectedText = Boolean(window.getSelection()?.toString());
-      if (command && ['c', 'x'].includes(event.key.toLowerCase()) && (editing || selectedText)) {
-        clipboardRef.current = null;
-        return;
-      }
-      if (editing || selectedText) return;
+      if (event.defaultPrevented || editing || selectedText || !wrapperRef.current?.contains(document.activeElement)) return;
+      if (command && ['c', 'x', 'v'].includes(event.key.toLowerCase())) return;
       if (readOnly) {
         if (command && ['+', '='].includes(event.key)) { event.preventDefault(); zoomTo(clamp(zoom + 0.1, CANVAS_MIN_ZOOM, 2)); }
         else if (command && event.key === '-') { event.preventDefault(); zoomTo(clamp(zoom - 0.1, CANVAS_MIN_ZOOM, 2)); }
@@ -830,7 +928,6 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         return;
       }
       if (command && event.key === 'Enter') { event.preventDefault(); runSelected(event.shiftKey); }
-      else if (command && event.key.toLowerCase() === 'c' && (selectedIds.length || selectedId)) { event.preventDefault(); copySelection(); }
       else if (command && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateNode(); }
       else if (command && event.key.toLowerCase() === 'g' && event.shiftKey) { event.preventDefault(); ungroup(); }
       else if (command && event.key.toLowerCase() === 'g') { event.preventDefault(); groupSelected(); }
@@ -849,7 +946,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [copySelection, deleteEdges, deleteNode, duplicateNode, fitView, groupSelected, readOnly, runSelected, selectedEdgeIds.length, selectedGroup, selectedId, selectedIds.length, ungroup, zoom, zoomTo]);
+  }, [deleteEdges, deleteNode, duplicateNode, fitView, groupSelected, readOnly, runSelected, selectedEdgeIds.length, selectedGroup, ungroup, zoom, zoomTo]);
 
   const onConnect = useCallback((connection: Connection) => {
     if (!readOnly) setEdges((items) => addEdge({ ...connection, animated: false }, items));
@@ -873,7 +970,6 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     onToast(previous ? `已替换为“${chosen.name}”` : `已选择“${chosen.name}”`);
   };
   const openContext = (event: Pick<MouseEvent, 'preventDefault' | 'clientX' | 'clientY'>, node: CanvasFlowNode | null = null, edge: Edge | null = null) => {
-    if (window.getSelection()?.toString()) return;
     event.preventDefault();
     if (readOnly) return;
     if (edge) {
@@ -894,7 +990,10 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   };
   const contextNode = nodes.find(node => node.id === context?.nodeId);
   const contextEdge = edges.find(edge => edge.id === context?.edgeId);
-  const closeContext = useCallback(() => setContext(null), []);
+  const closeContext = useCallback(() => {
+    setContext(null);
+    wrapperRef.current?.focus({ preventScroll: true });
+  }, []);
   const menuAction = (action: () => void) => () => { action(); closeContext(); };
   const addMenuItems: CanvasMenuItem[] = [
     ...paletteItems,
@@ -905,7 +1004,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
   }));
   const selectionMenuItems: CanvasMenuItem[] = [
     { label: '运行画布', disabled: !contentNodes.some(node => !node.data.disabled), separator: true, onSelect: menuAction(() => onRunRef.current('ALL')) },
-    { label: '粘贴节点', shortcut: 'Ctrl/⌘ V', disabled: !clipboardRef.current?.nodes.length, separator: true, onSelect: menuAction(() => pasteSelection(context?.position)) },
+    { label: '粘贴', shortcut: 'Ctrl/⌘ V', separator: true, onSelect: menuAction(() => void pasteSystemClipboard(context?.position)) },
     { label: '全选节点', disabled: !nodes.length, onSelect: menuAction(() => {
       setNodes(items => items.map(item => ({ ...item, selected: true })));
       setSelectedIds(nodes.map(node => node.id));
@@ -923,7 +1022,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       const input = document.querySelector<HTMLInputElement>('.node-inspector input[aria-label="节点名称"]');
       input?.focus(); input?.select();
     })) },
-    { label: '复制节点', shortcut: 'Ctrl/⌘ C', onSelect: menuAction(() => copySelection()) },
+    { label: '复制节点', shortcut: 'Ctrl/⌘ C', onSelect: menuAction(() => void copySelection()) },
     { label: '创建副本', shortcut: 'Ctrl/⌘ D', onSelect: menuAction(() => duplicateNode(contextNode)) },
     ...(contextNode.parentId ? [{ label: '移出分组', onSelect: menuAction(() => removeFromGroup(contextNode.id)) }] : []),
     { label: '删除节点', shortcut: 'Delete', onSelect: menuAction(() => deleteNode(contextNode.id)) },
@@ -933,7 +1032,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
     : contextEdge ? [{ label: '删除连线', shortcut: 'Delete', onSelect: menuAction(() => deleteEdges([contextEdge.id])) }]
       : contextNode && isWorkflowGroup(contextNode) ? [
         { label: '运行组', shortcut: 'Ctrl/⌘ ↵', disabled: !contextNode.data.childCount, onSelect: menuAction(() => runGroup(contextNode.id)) },
-        { label: '复制分组', onSelect: menuAction(() => copySelection([contextNode.id])) },
+        { label: '复制分组', onSelect: menuAction(() => void copySelection([contextNode.id])) },
         { label: '解组', shortcut: '⇧ Ctrl/⌘ G', onSelect: menuAction(() => ungroup(contextNode.id)) },
       ] : contextNode ? nodeMenuItems : [...addMenuItems, ...selectionMenuItems];
   const duplicateNodeRef = useRef(duplicateNode);
@@ -960,6 +1059,10 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
       <div
         className={`flow-stage ${canvasDropActive ? 'drop-active' : ''}`}
         ref={wrapperRef}
+        tabIndex={0}
+        aria-label="工作流画布"
+        onPointerDownCapture={(event) => { if (!editableTarget(event.target)) wrapperRef.current?.focus({ preventScroll: true }); }}
+        onContextMenuCapture={(event) => { if (!editableTarget(event.target)) event.preventDefault(); }}
         onPointerMove={(event) => { lastCanvasPointerRef.current = { x: event.clientX, y: event.clientY }; }}
         onDragEnter={(event) => { if (readOnly) return; event.preventDefault(); dragDepthRef.current += 1; setCanvasDropActive(true); }}
         onDragOver={(event) => { if (readOnly) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; }}
@@ -1033,7 +1136,7 @@ export default function WorkflowCanvas({ assets, assetFolders, initialGraph, onG
         {sidePanel && <div className="canvas-agent-tab-content" role="tabpanel" id={panelId + '-agent'} aria-labelledby={panelId + '-agent-tab'} hidden={!sidePanelOpen}>{sidePanel(contentNodes)}</div>}
         <div className="canvas-side-content" role={sidePanel ? 'tabpanel' : undefined} id={panelId + '-nodes'} aria-labelledby={sidePanel ? panelId + '-nodes-tab' : undefined} hidden={sidePanelOpen}>{selectedGroup
           ? <GroupInspector group={selectedGroup} readOnly={readOnly} onRun={() => runGroup(selectedGroup.id)} onUngroup={() => ungroup(selectedGroup.id)} />
-          : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt } : {})} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
+          : <NodeInspector readOnly={readOnly} node={selectedRuntimeNode} upstream={upstream} directUpstream={directUpstream} replacementCandidates={replacementCandidates} assets={assets} skills={skills ?? emptySkills} comfyUiConfigs={comfyUiConfigs ?? emptyComfyUiConfigs} autoDlConfig={autoDlConfig} textProviderConfigs={textProviderConfigs ?? emptyTextProviderConfigs} imageProviderConfigs={imageProviderConfigs ?? emptyImageProviderConfigs} referenceRoles={selectedReferenceRoles} onChangeReferenceRole={updateSelectedReferenceRole} onChange={updateSelected} onRun={runInspectorNode} {...(onOptimizeVideoPrompt ? { onOptimizeVideoPrompt: optimizeVideoPrompt } : {})} {...(selectedId && promptOptimizations[selectedId] ? { promptOptimizationState: promptOptimizations[selectedId] } : {})} onUndoPromptOptimization={undoPromptOptimization} onDuplicate={duplicateInspectorNode} onRemoveFromGroup={removeInspectorNodeFromGroup} onDelete={deleteInspectorNode} onChooseAssets={openInspectorAssetPicker} onHighlight={highlightReference} onReplaceReference={replaceReference} onRenameAsset={onRenameAsset} {...(onClearAssetImageAnalysis ? { onClearAssetImageAnalysis } : {})} />}</div>
       </aside>
       {!readOnly && context && <CanvasMenu x={context.x} y={context.y} title={menuTitle} items={menuItems} onClose={closeContext} />}
       {pendingRun && <AppModal title={`重新运行“${pendingRun.nodeName}”？`} className="confirm-dialog" onClose={() => setPendingRun(null)} footer={<><button className="button secondary" onClick={() => setPendingRun(null)}>取消</button><button className="button primary" onClick={() => { const request = pendingRun; setPendingRun(null); requestNodeRun(request.mode, request.nodeId, true); }}>覆盖并运行</button></>}><p>该节点当前已有产物。继续后，画布中展示的当前结果会被新结果替换；历史运行记录和素材库文件仍会保留。</p></AppModal>}

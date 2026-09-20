@@ -534,6 +534,25 @@ describe('RunExecutorService diagnostics', () => {
     expect(output).toEqual({ kind: 'text', text: answer, skillVersionId: skill.version.id });
   });
 
+  it('changes the shared node concurrency without interrupting active work', async () => {
+    const service = new RunExecutorService({} as never, {} as never, {} as never, {} as never, { getOrThrow: () => 8 } as never, {} as never);
+    const limiter = (service as unknown as { nodeLimit: (work: () => Promise<void>) => Promise<void> }).nodeLimit;
+    let started = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    service.setConcurrency(1);
+    const jobs = Array.from({ length: 4 }, () => limiter(async () => { started++; await barrier; }));
+    try {
+      await vi.waitFor(() => expect(started).toBe(1));
+      service.setConcurrency(3);
+      await vi.waitFor(() => expect(started).toBe(3));
+      service.setConcurrency(1);
+      await Promise.resolve();
+      expect(started).toBe(3);
+    } finally { release(); await Promise.all(jobs); }
+    expect(started).toBe(4);
+  });
+
   it('runs legacy prompt optimizer snapshots as ordinary text generation', async () => {
     const graph = {
       nodes: [

@@ -10,6 +10,7 @@ test.beforeEach(async ({ page }) => {
     'auth/refresh': { accessToken: 'test-token', user },
     'auth/me': user,
     'generation-defaults': { text: null, image: null, video: null },
+    'system-settings/generation': { concurrency: 8 },
     'text-provider-configs/media-naming-preference': { textProviderConfigId: null, textModelId: null },
     'text-provider-configs': [{
       id: 'text', name: 'DeepSeek', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: 'test-***',
@@ -30,8 +31,23 @@ test.beforeEach(async ({ page }) => {
   };
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1/', '');
+    if (path === 'system-settings/generation' && route.request().method() === 'PUT') responses[path] = route.request().postDataJSON();
     return route.fulfill({ json: path in responses ? responses[path] : [] });
   });
+});
+
+test('saves generation concurrency in system settings and retains it after reload', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/settings');
+  const input = page.getByRole('spinbutton', { name: '生成任务并发数' });
+  await expect(input).toHaveValue('8');
+  await input.fill('3');
+  await page.getByRole('button', { name: '保存并发设置' }).click();
+  await expect(page.getByText('生成任务并发数已保存')).toBeVisible();
+  await page.reload();
+  await expect(input).toHaveValue('3');
+  await input.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('generation-settings.png') });
 });
 
 const editors = [

@@ -2,6 +2,36 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunWorkerService } from '../src/worker/run-worker.service.js';
 
 describe('RunWorkerService', () => {
+  it('applies changed concurrency while busy without cancelling active runs', async () => {
+    const queued = Array.from({ length: 5 }, (_, index) => ({ id: `run-${index}`, batchId: null, attempt: 1, inputSnapshot: {} }));
+    const releases: Array<() => void> = [];
+    const execute = vi.fn(() => new Promise<void>(resolve => releases.push(resolve)));
+    const setConcurrency = vi.fn();
+    let concurrency = 2;
+    const prisma = { refresh: vi.fn().mockResolvedValue(true), run: {
+      findMany: vi.fn(async () => [...queued]),
+      updateMany: vi.fn(async ({ where }: { where: { id: string } }) => { queued.splice(queued.findIndex(run => run.id === where.id), 1); return { count: 1 }; }),
+    } };
+    const worker = new RunWorkerService(prisma as never, { execute, setConcurrency } as never, { getOrThrow: () => 8 } as never, undefined, undefined, { getGenerationSettings: () => ({ concurrency }) } as never);
+    try {
+      await worker.scan();
+      expect(execute).toHaveBeenCalledTimes(2);
+      concurrency = 4;
+      await worker.scan();
+      expect(execute).toHaveBeenCalledTimes(4);
+      expect(setConcurrency).toHaveBeenLastCalledWith(4);
+      concurrency = 1;
+      await worker.scan();
+      expect(execute).toHaveBeenCalledTimes(4);
+      expect(setConcurrency).toHaveBeenLastCalledWith(1);
+      expect(queued).toHaveLength(1);
+    } finally { releases.forEach(release => release()); await worker.waitForIdle(); }
+    await worker.scan();
+    expect(execute).toHaveBeenCalledTimes(5);
+    releases.at(-1)!();
+    await worker.waitForIdle();
+  });
+
   it('runs eight independent jobs before claiming a ninth', async () => {
     const queued = Array.from({ length: 9 }, (_, index) => ({ id: `run-${index}`, batchId: null, attempt: 1, inputSnapshot: {} }));
     let release!: () => void;

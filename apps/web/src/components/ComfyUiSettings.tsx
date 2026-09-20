@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { apiJson, apiVoid } from '../lib/api';
 import ImageProviderSettings from './ImageProviderSettings';
 import GenerationDefaultsSettings from './GenerationDefaultsSettings';
+import GenerationConcurrencySettings from './GenerationConcurrencySettings';
 import TextProviderSettings from './TextProviderSettings';
 import AutoDlSettings from './AutoDlSettings';
 import VideoIntegrationSettings from './VideoIntegrationSettings';
@@ -98,6 +99,7 @@ export default function ComfyUiSettings({ notify, isAdmin = false }: { notify: (
       <header className="portal-heading compact"><h1>系统设置</h1></header>
       <CanvasAgentSettings notify={notify} />
       <GenerationDefaultsSettings notify={notify} />
+      <GenerationConcurrencySettings notify={notify} isAdmin={isAdmin} />
       <TextProviderSettings notify={notify} />
       <ImageProviderSettings notify={notify} isAdmin={isAdmin} />
       <AutoDlSettings notify={notify} />

@@ -536,7 +536,7 @@ describe('NodeInspector', () => {
     expect(runButton.parentElement).toHaveAttribute('title', '节点正在运行');
   });
 
-  it('optimizes a video prompt inline, keeps the compact role row, and supports one-step undo', async () => {
+  it('requests inline optimization, keeps the compact role row, and renders the node undo action', async () => {
     const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
     const videoNode = {
       ...node,
@@ -562,7 +562,8 @@ describe('NodeInspector', () => {
       data: { ...reference.data, name: '未被视频引用' },
     } as unknown as WorkflowNode;
     const onChange = vi.fn();
-    const onOptimizeVideoPrompt = vi.fn().mockResolvedValue({ text: '{{node:image-node}} <Subject 1> runs.', providerText: '<Subject 1> runs.' });
+    const onOptimizeVideoPrompt = vi.fn().mockResolvedValue(undefined);
+    const onUndoPromptOptimization = vi.fn();
     const { container } = render(<NodeInspector
       node={videoNode}
       upstream={[reference, unusedAncestor]}
@@ -571,6 +572,8 @@ describe('NodeInspector', () => {
       comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z' }]}
       textProviderConfigs={[textProviderConfig]}
       onOptimizeVideoPrompt={onOptimizeVideoPrompt}
+      promptOptimizationState={{ pending: false, error: '', undo: { html: '<p>让人物奔跑</p>', template: '让人物奔跑', mentions: [] }, editorRevision: 1 }}
+      onUndoPromptOptimization={onUndoPromptOptimization}
       onChangeReferenceRole={vi.fn()}
       onChange={onChange}
       onRun={vi.fn()}
@@ -609,13 +612,13 @@ describe('NodeInspector', () => {
     fireEvent.click(within(container).getByRole('button', { name: '优化提示词' }));
     await waitFor(() => expect(onOptimizeVideoPrompt).toHaveBeenCalledWith(expect.objectContaining({ nodeId: 'node-1', targetModel: 'minimax-h3', textProviderConfigId: 'text-config-1', textModelId: 'deepseek-v4-flash' })));
     expect(await screen.findByText('已优化')).toBeInTheDocument();
-    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ config: expect.objectContaining({ prompt: '{{node:image-node}} <Subject 1> runs.' }) }));
+    expect(onChange).not.toHaveBeenCalled();
 
     fireEvent.click(within(container.querySelector('.optimization-success') as HTMLElement).getByRole('button', { name: '撤销' }));
-    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ config: expect.objectContaining({ prompt: '让人物奔跑' }) }));
+    expect(onUndoPromptOptimization).toHaveBeenCalledOnce();
   });
 
-  it('keeps the original video prompt when inline optimization fails', async () => {
+  it('renders the node optimization error without changing its prompt', async () => {
     const workflow = { '1': { class_type: 'SaveVideo', inputs: {} } };
     const videoNode = {
       ...node,
@@ -640,7 +643,8 @@ describe('NodeInspector', () => {
       assets={[]}
       comfyUiConfigs={[{ id: 'cfg-1', name: '工作站', serverUrl: 'http://127.0.0.1:8189', workflow, template: compileComfyUiWorkflowTemplate(workflow), createdAt: '2026-08-27T00:00:00Z', updatedAt: '2026-08-27T00:00:00Z' }]}
       textProviderConfigs={[textProviderConfig]}
-      onOptimizeVideoPrompt={vi.fn().mockRejectedValue(new Error('优化服务暂不可用'))}
+      onOptimizeVideoPrompt={vi.fn().mockResolvedValue(undefined)}
+      promptOptimizationState={{ pending: false, error: '优化服务暂不可用', undo: null, editorRevision: 0 }}
       onChange={onChange}
       onRun={vi.fn()}
       onDuplicate={vi.fn()}

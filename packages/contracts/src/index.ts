@@ -1930,6 +1930,11 @@ export const autoDlConfigSchema = z.object({
 });
 export type AutoDlConfigDto = z.infer<typeof autoDlConfigSchema>;
 
+export const generationSettingsSchema = z.object({
+  concurrency: z.number().int().min(1).max(64),
+});
+export type GenerationSettings = z.infer<typeof generationSettingsSchema>;
+
 export const generationDefaultsSchema = z.object({
   text: z.object({
     textProviderConfigId: idSchema,

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { canvasGraphSchema, runDetailSchema } from '@uvb/contracts';
 import { MemoryRouter } from 'react-router-dom';
@@ -18,6 +18,7 @@ describe('WorkflowCanvas node reference context', () => {
     </div></ReactFlowProvider></MemoryRouter>);
     const card = container.querySelector('.react-flow__node[data-id="planned"]')!;
     fireEvent.click(card);
+    container.querySelector<HTMLElement>('.flow-stage')!.focus();
     await waitFor(() => expect(card).toHaveClass('selected'));
     fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
     expect(onRun).toHaveBeenCalledWith('NODE', 'planned');
@@ -36,6 +37,19 @@ describe('WorkflowCanvas node reference context', () => {
     expect(files[0]?.name).toMatch(/^粘贴素材-\d+-1\.png$/);
   });
 
+  it('imports clipboard files once when the browser exposes them through both files and items', () => {
+    const file = new File(['image'], 'image.png', { type: 'image/png', lastModified: 1 });
+    const itemFile = new File(['image'], 'image.png', { type: 'image/png', lastModified: 2 });
+    expect(mediaFilesFromClipboard({ files: [file], items: [{ kind: 'file', getAsFile: () => itemFile } as DataTransferItem] })).toEqual([file]);
+    expect(mediaFilesFromClipboard({ files: [], items: [{ kind: 'file', getAsFile: () => itemFile } as DataTransferItem] })).toEqual([itemFile]);
+  });
+
+  it.each([['音乐.MP3', '', 'audio/mpeg'], ['视频.mp4', 'application/octet-stream', 'video/mp4']])('recognizes copied %s files without a specific MIME type', (name, type, expectedType) => {
+    const files = mediaFilesFromClipboard({ files: [new File(['media'], name!, { type })] });
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ name, type: expectedType, size: 5 });
+  });
+
   it('uploads pasted media and places it on the canvas as an asset node', async () => {
     const onGraphChange = vi.fn();
     const pasted = new File(['image-bytes'], 'clipboard.png', { type: 'image/png' });
@@ -43,7 +57,7 @@ describe('WorkflowCanvas node reference context', () => {
       id: 'asset-pasted', kind: 'image' as const, name: 'clipboard.png', sourceType: 'UPLOAD' as const, folderId: null,
       meta: 'image/png / 11 B', mimeType: 'image/png', size: '11', url: 'blob:pasted',
     }]);
-    render(
+    const { container } = render(
       <MemoryRouter>
         <ReactFlowProvider>
           <div style={{ width: 1200, height: 800 }}>
@@ -61,12 +75,159 @@ describe('WorkflowCanvas node reference context', () => {
       </MemoryRouter>,
     );
 
+    container.querySelector<HTMLElement>('.flow-stage')!.focus();
     fireEvent.paste(window, { clipboardData: { files: [pasted], items: [] } });
 
     await waitFor(() => expect(onUpload).toHaveBeenCalledWith([pasted], expect.any(Function)));
     await waitFor(() => expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toEqual([
       expect.objectContaining({ name: 'clipboard.png', type: 'asset.reference', config: { assetIds: ['asset-pasted'] } }),
     ]));
+  });
+
+  it.each([
+    ['picture.png', 'image/png', 'image'],
+    ['music.mp3', 'audio/mpeg', 'audio'],
+    ['movie.mp4', 'video/mp4', 'video'],
+  ] as const)('uses the current system clipboard when nodes are replaced by %s', async (name, mimeType, kind) => {
+    const onGraphChange = vi.fn();
+    const onUpload = vi.fn(async () => [{ id: 'pasted-media', kind, name, sourceType: 'UPLOAD' as const, folderId: null, meta: mimeType, mimeType, size: '5' }]);
+    const { container } = render(<MemoryRouter><ReactFlowProvider>
+      <WorkflowCanvas assets={[]} initialGraph={canvasGraphSchema.parse({ nodes: [{ id: 'source', name: '原节点', type: 'input.text', position: { x: 0, y: 0 }, config: { text: '正文' } }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })}
+        onGraphChange={onGraphChange} onRun={vi.fn()} onToast={vi.fn()} onUpload={onUpload} onRenameAsset={vi.fn(async () => undefined)} />
+    </ReactFlowProvider></MemoryRouter>);
+    fireEvent.click(container.querySelector('.react-flow__node[data-id="source"]')!);
+    const stage = container.querySelector<HTMLElement>('.flow-stage')!;
+    stage.focus();
+    const strings = new Map<string, string>();
+    const nodeClipboard = { files: [], items: [], setData: (type: string, value: string) => strings.set(type, value), getData: (type: string) => strings.get(type) ?? '' };
+    expect(fireEvent.copy(stage, { clipboardData: nodeClipboard })).toBe(false);
+    expect(JSON.parse(strings.get('text/plain')!)).toMatchObject({ format: 'uvb.canvas-selection', version: 1 });
+    expect(fireEvent.paste(stage, { clipboardData: nodeClipboard })).toBe(false);
+    await waitFor(() => expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toHaveLength(2));
+    expect(onUpload).not.toHaveBeenCalled();
+
+    const mediaFile = new File(['media'], name, { type: mimeType });
+    const mediaClipboard = { files: [mediaFile], items: [], getData: () => '' };
+    const nameInput = screen.getByRole('textbox', { name: '节点名称' });
+    nameInput.focus();
+    expect(fireEvent.paste(nameInput, { clipboardData: nodeClipboard })).toBe(true);
+    expect(fireEvent.paste(nameInput, { clipboardData: mediaClipboard })).toBe(true);
+    expect(fireEvent.copy(nameInput, { clipboardData: nodeClipboard })).toBe(true);
+    const editor = container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+    editor.focus();
+    expect(fireEvent.paste(editor, { clipboardData: mediaClipboard })).toBe(true);
+    screen.getByRole('button', { name: /文字生成/ }).focus();
+    expect(fireEvent.paste(window, { clipboardData: mediaClipboard })).toBe(true);
+    expect(onUpload).not.toHaveBeenCalled();
+
+    stage.focus();
+    expect(fireEvent.keyDown(stage, { key: 'v', ctrlKey: true })).toBe(true);
+    fireEvent.paste(stage, { clipboardData: mediaClipboard });
+    await waitFor(() => expect(onUpload).toHaveBeenCalledWith([mediaFile], expect.any(Function)));
+    await waitFor(() => expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toHaveLength(3));
+    expect(onGraphChange.mock.calls.at(-1)?.[0].nodes.at(-1)).toMatchObject({ type: 'asset.reference', name });
+
+    const plainClipboard = { files: [], items: [], getData: () => '普通文本，不是节点' };
+    expect(fireEvent.paste(stage, { clipboardData: plainClipboard })).toBe(true);
+    expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toHaveLength(3);
+    fireEvent.click(container.querySelector('.react-flow__node[data-id="source"]')!);
+    stage.focus();
+    fireEvent.copy(stage, { clipboardData: nodeClipboard });
+    fireEvent.paste(stage, { clipboardData: nodeClipboard });
+    await waitFor(() => expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toHaveLength(4));
+    expect(onGraphChange.mock.calls.at(-1)?.[0].nodes.at(-1)).toMatchObject({ type: 'input.text', config: { text: '正文' } });
+  });
+
+  it.each(['group', 'image'])('pastes copied %s data on another canvas while preserving results and valid relationships', async selectedId => {
+    const snapshot = { output: { assetIds: ['generated-image'] }, artifacts: [], capturedAt: '2026-09-20T00:00:00.000Z' };
+    const graph = canvasGraphSchema.parse({
+      nodes: [
+        { id: 'text', name: '文本', type: 'input.text', position: { x: 20, y: 30 }, groupId: 'group', config: { text: '画面描述' } },
+        { id: 'image', name: '图片', type: 'generate.image', position: { x: 300, y: 30 }, groupId: 'group', config: { prompt: '{{node:text}}' }, resultSnapshot: snapshot, coverAssetId: 'generated-image' },
+      ],
+      groups: [{ id: 'group', name: '分组', position: { x: 100, y: 200 }, width: 600, height: 400 }],
+      edges: [{ id: 'reference', source: 'text', target: 'image', referenceRole: 'subject' }], viewport: { x: 0, y: 0, zoom: 1 },
+    });
+    const props = { assets: [], onRun: vi.fn(), onToast: vi.fn(), onUpload: vi.fn(async () => []), onRenameAsset: vi.fn(async () => undefined) };
+    const source = render(<MemoryRouter><ReactFlowProvider><WorkflowCanvas {...props} initialGraph={graph} onGraphChange={vi.fn()} /></ReactFlowProvider></MemoryRouter>);
+    fireEvent.click(source.container.querySelector(`.react-flow__node[data-id="${selectedId}"]`)!);
+    source.container.querySelector<HTMLElement>('.flow-stage')!.focus();
+    let text = '';
+    fireEvent.copy(window, { clipboardData: { setData: (_type: string, value: string) => { text = value; } } });
+    expect(JSON.parse(text)).toMatchObject({ format: 'uvb.canvas-selection' });
+    source.unmount();
+
+    const onGraphChange = vi.fn();
+    const target = render(<MemoryRouter><ReactFlowProvider><WorkflowCanvas {...props} initialGraph={canvasGraphSchema.parse({ nodes: [], edges: [], viewport: graph.viewport })} onGraphChange={onGraphChange} /></ReactFlowProvider></MemoryRouter>);
+    target.container.querySelector<HTMLElement>('.flow-stage')!.focus();
+    fireEvent.paste(window, { clipboardData: { files: [], items: [], getData: () => text } });
+    await waitFor(() => expect(onGraphChange.mock.calls.at(-1)?.[0].nodes).toHaveLength(selectedId === 'group' ? 2 : 1));
+    const pasted = canvasGraphSchema.parse(onGraphChange.mock.calls.at(-1)![0]);
+    const image = pasted.nodes.find(node => node.type === 'generate.image')!;
+    expect(image.id).not.toBe('image');
+    expect(image.resultSnapshot).toEqual(snapshot);
+    expect(image.coverAssetId).toBe('generated-image');
+    if (selectedId === 'group') {
+      const copiedText = pasted.nodes.find(node => node.type === 'input.text')!;
+      expect(pasted.groups).toHaveLength(1);
+      expect(image.groupId).toBe(pasted.groups![0]!.id);
+      expect(copiedText.groupId).toBe(image.groupId);
+      expect(image.config.prompt).toBe(`{{node:${copiedText.id}}}`);
+      expect(pasted.edges).toEqual([expect.objectContaining({ source: copiedText.id, target: image.id, referenceRole: 'subject' })]);
+    } else {
+      expect(image.groupId).toBeUndefined();
+      expect(image.position).toEqual({ x: 432, y: 262 });
+      expect(pasted.edges).toEqual([]);
+      expect(pasted.groups).toEqual([]);
+    }
+  });
+
+  it('keeps concurrent prompt results, loading, errors and undo attached to their original nodes', async () => {
+    const requests = new Map<string, { resolve: (result: { text: string; providerText: string }) => void; reject: (error: Error) => void }>();
+    const optimize = vi.fn(({ nodeId }: { nodeId: string }) => new Promise<{ text: string; providerText: string }>((resolve, reject) => requests.set(nodeId, { resolve, reject })));
+    const onGraphChange = vi.fn();
+    const { container } = render(<MemoryRouter><ReactFlowProvider>
+      <WorkflowCanvas assets={[]} initialGraph={canvasGraphSchema.parse({ nodes: ['A', 'B', 'C'].map((id, index) => ({ id, name: id, type: 'generate.video', position: { x: index * 260, y: 0 }, config: { provider: 'autodl', prompt: `${id} 原文`, promptOptimization: { targetModel: 'minimax-h3', textProviderConfigId: 'text', textModelId: 'model' } } })), groups: [{ id: 'group', name: '分组', position: { x: 0, y: 350 }, width: 400, height: 300 }], edges: [], viewport: { x: 0, y: 0, zoom: 1 } })}
+        textProviderConfigs={[{ id: 'text', name: '生文', kind: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKeyHint: 'test', models: [{ id: 'model', source: 'manual', supportsVision: false }], modelsFetchedAt: null, createdAt: '', updatedAt: '' }]}
+        onOptimizeVideoPrompt={optimize} onGraphChange={onGraphChange} onRun={vi.fn()} onToast={vi.fn()} onUpload={vi.fn(async () => [])} onRenameAsset={vi.fn(async () => undefined)} />
+    </ReactFlowProvider></MemoryRouter>);
+    const select = (id: string) => fireEvent.click(container.querySelector(`.react-flow__node[data-id="${id}"]`)!);
+    for (const id of ['A', 'B', 'C']) {
+      select(id);
+      fireEvent.click(screen.getByRole('button', { name: '优化提示词' }));
+    }
+    expect(optimize).toHaveBeenCalledTimes(3);
+    select('group');
+    select('B');
+    expect(screen.getByRole('button', { name: '优化中…' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '优化中…' }));
+    expect(optimize).toHaveBeenCalledTimes(3);
+    fireEvent.change(screen.getByRole('slider', { name: '视频时长' }), { target: { value: '9' } });
+    select('C');
+    await act(async () => requests.get('B')!.resolve({ text: 'B 优化结果', providerText: 'B 优化结果' }));
+    const graph = () => onGraphChange.mock.calls.at(-1)![0];
+    await waitFor(() => expect(graph().nodes.find((node: { id: string }) => node.id === 'B').config).toMatchObject({ prompt: 'B 优化结果', durationSeconds: 9 }));
+    expect(graph().nodes.find((node: { id: string }) => node.id === 'C').config.prompt).toBe('C 原文');
+    expect(screen.getByRole('button', { name: '优化中…' })).toBeDisabled();
+    expect(screen.queryByText('已优化')).not.toBeInTheDocument();
+    await act(async () => requests.get('C')!.reject(new Error('C 优化失败')));
+    expect(screen.getByText('C 优化失败')).toBeInTheDocument();
+    await act(async () => requests.get('A')!.resolve({ text: 'A 优化结果', providerText: 'A 优化结果' }));
+    expect(screen.queryByText('已优化')).not.toBeInTheDocument();
+    select('A');
+    expect(screen.getByText('已优化')).toBeInTheDocument();
+    expect(screen.queryByText('C 优化失败')).not.toBeInTheDocument();
+    fireEvent.click(within(container.querySelector<HTMLElement>('.optimization-success')!).getByRole('button', { name: '撤销' }));
+    await waitFor(() => expect(graph().nodes.find((node: { id: string }) => node.id === 'A').config.prompt).toBe('A 原文'));
+    expect(graph().nodes.find((node: { id: string }) => node.id === 'B').config.prompt).toBe('B 优化结果');
+    select('B');
+    expect(screen.getByText('已优化')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '优化提示词' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除节点' }));
+    select('A');
+    await act(async () => requests.get('B')!.resolve({ text: '已删除节点的结果', providerText: '已删除节点的结果' }));
+    await waitFor(() => expect(graph().nodes.map((node: { id: string }) => node.id)).toEqual(['A', 'C']));
+    expect(graph().nodes[0].config.prompt).toBe('A 原文');
   });
 
   it('applies the user generation defaults to newly added nodes', async () => {

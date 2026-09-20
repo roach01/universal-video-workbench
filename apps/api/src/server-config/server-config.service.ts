@@ -3,8 +3,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { ServerDatabaseConfig, ServerSetupState, ServerStorageConfig } from '@uvb/contracts';
-import { serverDatabaseConfigSchema, serverStorageConfigSchema } from '@uvb/contracts';
+import type { GenerationSettings, ServerDatabaseConfig, ServerSetupState, ServerStorageConfig } from '@uvb/contracts';
+import { generationSettingsSchema, serverDatabaseConfigSchema, serverStorageConfigSchema } from '@uvb/contracts';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import type { Environment } from '../config/environment.js';
@@ -33,6 +33,7 @@ const storedServerConfigSchema = z.object({
   database: serverDatabaseConfigSchema,
   storage: serverStorageConfigSchema,
   imageProviders: z.array(storedImageProviderSchema).default([]),
+  generationSettings: generationSettingsSchema.optional(),
 });
 
 export type StoredServerConfig = z.infer<typeof storedServerConfigSchema>;
@@ -190,5 +191,18 @@ export class ServerConfigService implements OnModuleInit {
     const decoded = Buffer.from(this.environment.getOrThrow('TEXT_PROVIDER_ENCRYPTION_KEY'), 'base64');
     if (decoded.length !== 32) throw new Error('TEXT_PROVIDER_ENCRYPTION_KEY 必须是 32 字节 Base64 字符串');
     return decoded;
+  }
+
+  getGenerationSettings(): GenerationSettings {
+    return this.config?.generationSettings ?? {
+      concurrency: Math.min(this.environment.getOrThrow('WORKER_CONCURRENCY'), this.environment.getOrThrow('WORKER_NODE_CONCURRENCY')),
+    };
+  }
+
+  async updateGenerationSettings(input: GenerationSettings): Promise<GenerationSettings> {
+    const generationSettings = generationSettingsSchema.parse(input);
+    await this.load();
+    await this.persist(storedServerConfigSchema.parse({ ...this.requireConfig(), generationSettings }));
+    return generationSettings;
   }
 }
