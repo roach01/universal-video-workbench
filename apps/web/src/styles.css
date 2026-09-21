@@ -773,8 +773,10 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-card.runtime-failed, .flow-card.runtime-blocked, .flow-card.runtime-needs_review { border-color: rgba(215, 119, 98, .7); }
 .flow-card.node-generate-image.runtime-succeeded, .flow-card.node-generate-video.runtime-succeeded { width: 100%; }
 .flow-card.media-only-result { min-height: 0; background: #0c0f0e; }
-.flow-card.media-only-result .flow-media-node-title { position: absolute; z-index: 7; top: 8px; right: 42px; left: 8px; min-height: 26px; padding: 0 3px 0 8px; border: 1px solid rgba(235, 242, 238, .18); border-radius: 6px; background: rgba(9, 12, 11, .82); backdrop-filter: blur(8px); }
-.flow-card.media-only-result .flow-media-node-title .inline-edit-value { color: #dfe8e3; }
+.flow-card.media-only-result .flow-media-node-title { position: absolute; z-index: 7; top: 5px; right: 5px; left: 5px; min-height: 0; padding: 0 3px 0 8px; border: 0; border-radius: 6px; background: transparent; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .72)); }
+.flow-card.media-only-result .flow-media-node-title .inline-edit-value { color: #e7eeea; }
+.flow-card.media-only-result .flow-media-node-title .inline-edit-trigger { color: #b9c5bf; }
+.flow-card.media-only-result .flow-media-node-title .flow-media-count { height: 22px; min-width: 24px; padding: 0 5px; background: rgba(9, 12, 11, .72); border-color: rgba(235, 242, 238, .14); }
 .flow-card.media-only-result .flow-node-runtime, .flow-card.media-only-result .flow-node-output-media { width: 100%; height: 100%; min-height: 0; }
 .flow-card.media-only-result .flow-node-output-media { position: relative; border: 0; }
 .flow-card.media-only-result .flow-node-output-media > .image-lightbox-preview,
@@ -792,7 +794,12 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-generated-placeholder small svg { margin-right: 5px; vertical-align: -2px; }
 .flow-generated-placeholder.with-submission-action { padding: 40px 12px 12px; gap: 6px; }
 .flow-node-submission-action { position: absolute; z-index: 7; bottom: 8px; left: 8px; right: 8px; display: flex; justify-content: center; }
-.flow-media-actions { position: absolute; z-index: 7; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 6px; }
+/* 状态浮层压在标题栏下方，避免遮挡标题栏里的名称与运行按钮，也避开右下角的“查看大图”。 */
+.flow-media-actions { position: absolute; z-index: 7; top: 33px; right: 8px; display: inline-flex; align-items: center; gap: 6px; }
+.flow-media-status { display: inline-flex; height: 26px; align-items: center; padding: 0 8px; border: 1px solid rgba(235, 242, 238, .18); border-radius: 6px; background: rgba(9, 12, 11, .82); color: #dfe8e3; font-size: var(--font-size-caption); backdrop-filter: blur(8px); }
+.flow-node-status.media-status { background: rgba(9, 12, 11, .72); color: #dfe8e3; box-shadow: inset 0 0 0 1px rgba(235, 242, 238, .16); }
+.flow-node-status.media-status.running, .flow-node-status.media-status.submitting { background: rgba(9, 25, 18, .8); color: #a9e8cb; box-shadow: inset 0 0 0 1px rgba(101, 214, 165, .3); }
+.flow-node-status.media-status.failed, .flow-node-status.media-status.blocked, .flow-node-status.media-status.needs_review { background: rgba(22, 14, 12, .8); color: #f0b5a7; box-shadow: inset 0 0 0 1px rgba(215, 119, 98, .35); }
 .flow-media-partial { display: inline-flex; height: 26px; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid rgba(215, 119, 98, .55); border-radius: 6px; background: rgba(22, 14, 12, .84); color: #f0b5a7; font-size: var(--font-size-caption); backdrop-filter: blur(8px); }
 .flow-media-progress { display: inline-flex; height: 26px; align-items: center; padding: 0 7px; border: 1px solid rgba(101, 214, 165, .38); border-radius: 6px; background: rgba(8, 25, 18, .84); color: #a9e8cb; font: 650 var(--font-size-caption) 'Geist Mono Variable', monospace; backdrop-filter: blur(8px); }
 .flow-media-count { display: inline-flex; min-width: 28px; height: 26px; align-items: center; justify-content: center; padding: 0 7px; border: 1px solid rgba(235, 242, 238, .18); border-radius: 6px; background: rgba(9, 12, 11, .82); color: #e3eae6; font: 650 var(--font-size-caption) 'Geist Mono Variable', monospace; backdrop-filter: blur(8px); }
@@ -800,7 +807,7 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .flow-node-runtime { min-width: 0; min-height: 0; flex: 1; }
 .flow-node-prompt { display: -webkit-box; margin: 0; overflow: hidden; color: var(--muted-strong); font-size: var(--node-copy-size); line-height: var(--node-copy-leading); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .flow-node-image-result, .flow-node-video-result { display: flex; flex-direction: column; }
-.flow-node-output-media { display: grid; min-height: 100px; flex: 1; overflow: hidden; place-items: center; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: #0c0f0e; color: var(--muted); font-size: var(--font-size-caption); }
+.flow-node-output-media { display: grid; min-height: 100px; flex: 1; overflow: hidden; place-items: center; border-bottom: 1px solid var(--border); background: #0c0f0e; color: var(--muted); font-size: var(--font-size-caption); }
 .flow-node-image-result > .flow-node-output-media { min-height: 0; }
 .flow-node-output-media img { width: 100%; height: 100%; object-fit: contain; }
 .flow-node-failure { padding: 9px 10px 10px; background: var(--danger-soft); }
@@ -840,6 +847,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 
 /* Inspector */
 .node-inspector > .panel-title { flex: 0 0 auto; gap: 12px; }
+.inspector-title-actions { display: inline-flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 6px; }
+.inspector-download-button { width: 34px; height: 34px; border-radius: 8px; }
 .inspector-scroll { min-width: 0; min-height: 0; flex: 1 1 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .inspector-scroll:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .inspector-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -1105,6 +1114,8 @@ button.node-reference-token:focus-visible { outline: 0; box-shadow: 0 0 0 2px va
 .context-menu button:hover, .context-menu button:focus-visible { background: var(--fg-soft); outline: none; }
 .context-menu button:disabled { color: var(--muted); opacity: .5; cursor: default; }
 .flow-card p.nodrag, .flow-card pre.nodrag { user-select: text; cursor: text; }
+/* 节点正文不再标记 nodrag（否则整块文字区拖不动节点），可选中文本的样式单独声明。 */
+.flow-text-input-preview p, .flow-node-preview p, .flow-node-text-result p, .flow-node-prompt, .flow-media-node-title .inline-edit-value { cursor: text; -webkit-user-select: text; user-select: text; }
 .context-menu kbd { color: var(--muted); font-size: var(--font-size-caption); }
 .context-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
 .modal-backdrop { position: fixed; z-index: 90; inset: 0; display: grid; place-items: center; overflow: hidden; overscroll-behavior: none; padding: 24px; background: rgba(5, 7, 6, .72); backdrop-filter: blur(8px); }

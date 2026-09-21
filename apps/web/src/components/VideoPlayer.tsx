@@ -1,7 +1,7 @@
 import { MediaPlayer, MediaProvider, type VideoMimeType } from '@vidstack/react';
 import { DefaultVideoLayout, defaultLayoutIcons } from '@vidstack/react/player/layouts/default';
 import { RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { refreshAssetAccessUrl } from '../lib/asset-url';
 
 interface VideoPlayerProps {
@@ -100,7 +100,7 @@ export default function VideoPlayer({ src, title, compact = false, hoverPreview 
     try { previewRef.current.currentTime = 0; } catch { /* metadata may not be available yet */ }
   };
   return (
-    <div className="video-player-shell nodrag nopan" data-compact={compact || undefined} data-hover-preview={hoverPreview || undefined} data-fit="contain" data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerEnter={playPreview} onPointerLeave={resetPreview} onPointerDown={(event) => event.stopPropagation()}>
+    <div className={`video-player-shell nopan ${hoverPreview ? '' : 'nodrag'}`} data-compact={compact || undefined} data-hover-preview={hoverPreview || undefined} data-fit="contain" data-resource-key={resourceKey} data-source={displaySource} data-load-state={loadState} onPointerEnter={playPreview} onPointerLeave={resetPreview} {...(hoverPreview ? {} : { onPointerDown: (event: ReactPointerEvent) => event.stopPropagation() })}>
       {hoverPreview ? <video
         key={`${displaySource}:${reloadVersion}`}
         ref={previewRef}

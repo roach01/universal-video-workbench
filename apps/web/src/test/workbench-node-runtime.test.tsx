@@ -61,7 +61,7 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.getByText(new RegExp(expected))).toBeVisible();
     expect(screen.queryByText('生成失败')).not.toBeInTheDocument();
   });
-  it.each(['IMAGE', 'VIDEO'])('shows %s overlays only while selected and keeps the same media element', kind => {
+  it.each(['IMAGE', 'VIDEO'])('keeps %s results draggable with a persistent header and selection-only overlays', kind => {
     const data = { name: '镜头预览', kind, nodeType: kind === 'IMAGE' ? 'generate.image' : 'generate.video',
       config: { provider: 'autodl', generationCount: 2 }, summary: '', onRun: vi.fn(),
       runtime: { status: 'SUCCEEDED', artifacts: [
@@ -74,20 +74,22 @@ describe('WorkbenchNode runtime result', () => {
     const media = view.container.querySelector(kind === 'IMAGE' ? 'img' : 'video');
     expect(media).toBeInTheDocument();
     fireEvent.mouseEnter(view.container.querySelector('.flow-card')!);
-    expect(screen.queryByText('镜头预览')).not.toBeInTheDocument();
-    expect(screen.queryByText('已生成')).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('2 个生成结果')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '运行到此节点' })).not.toBeInTheDocument();
-    view.rerender(<ReactFlowProvider><WorkbenchNode {...props} selected /></ReactFlowProvider>);
     expect(screen.getByRole('button', { name: '镜头预览' })).toBeVisible();
     expect(screen.getByText('已生成')).toBeVisible();
+    expect(screen.queryByLabelText('2 个生成结果')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '运行' })).toBeVisible();
+    view.rerender(<ReactFlowProvider><WorkbenchNode {...props} selected /></ReactFlowProvider>);
+    expect(screen.getByRole('button', { name: '镜头预览' })).toBeVisible();
+    expect(screen.getAllByText('已生成')).toHaveLength(1);
     expect(screen.getByLabelText('2 个生成结果')).toBeVisible();
-    expect(screen.getByRole('button', { name: '运行到此节点' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '运行' })).toBeVisible();
     expect(view.container.querySelector(kind === 'IMAGE' ? 'img' : 'video')).toBe(media);
     view.rerender(<ReactFlowProvider><WorkbenchNode {...props} selected={false} /></ReactFlowProvider>);
     fireEvent.mouseEnter(view.container.querySelector('.flow-card')!);
-    expect(view.container.querySelector('.flow-media-node-title')).not.toBeInTheDocument();
+    expect(view.container.querySelector('.flow-media-node-title')).toBeInTheDocument();
     expect(view.container.querySelector('.flow-media-actions')).not.toBeInTheDocument();
+    expect(screen.getByText('已生成')).toBeVisible();
+    expect(screen.getByRole('button', { name: '镜头预览' })).toBeVisible();
     expect(view.container.querySelector(kind === 'IMAGE' ? 'img' : 'video')).toBe(media);
   });
   it('shows missing master audio explicitly instead of a completed text result', () => {
@@ -331,9 +333,9 @@ describe('WorkbenchNode runtime result', () => {
       config: { prompt: '扩写镜头描述' }, summary: 'generate.text', onRun: vi.fn(),
     });
 
-    expect(screen.getByText('待选择生文模型')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '运行到此节点' })).toBeDisabled();
     expect(screen.queryByText('DeepSeek')).not.toBeInTheDocument();
+    expect(screen.queryByText('待选择生文模型')).not.toBeInTheDocument();
   });
 
   it('does not show the quick run control on source nodes', () => {
@@ -367,6 +369,39 @@ describe('WorkbenchNode runtime result', () => {
     expect(screen.queryByText('@人物参考')).not.toBeInTheDocument();
     expect(screen.queryByText('西装定妆照')).not.toBeInTheDocument();
     expect(screen.queryByText(/private-id/)).not.toBeInTheDocument();
+  });
+
+  it('shows only the preview body on a configurable node without a right-hand meta line', () => {
+    const { container } = renderNode({
+      name: '文案生成', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+      config: { prompt: '扩写镜头描述', textModelId: 'deepseek-v4-flash' }, summary: 'generate.text', onRun: vi.fn(),
+    });
+
+    expect(screen.getByText('扩写镜头描述')).toBeVisible();
+    expect(container.querySelector('.flow-node-preview small')).not.toBeInTheDocument();
+    expect(screen.queryByText('deepseek-v4-flash')).not.toBeInTheDocument();
+  });
+
+  it('keeps the node body draggable instead of marking preview text as a no-drag zone', () => {
+    const { container } = renderNode({
+      name: '文案生成', kind: 'TEXT API', glyph: 'LLM', nodeType: 'generate.text',
+      config: { prompt: '扩写镜头描述' }, summary: 'generate.text', onRun: vi.fn(),
+    }, true);
+
+    expect(container.querySelector('.flow-node-preview p')).not.toHaveClass('nodrag');
+    expect(container.querySelector('.flow-node-preview p')).not.toHaveClass('nopan');
+    expect(screen.queryByRole('button', { name: '运行到此节点' })).not.toBeInTheDocument();
+  });
+
+  it.each(['hoverPreview', 'interactive'] as const)('keeps the %s video surface draggable or interactive as needed', mode => {
+    const { container } = render(mode === 'hoverPreview'
+      ? <VideoPlayer src="https://r2.example/result.mp4" resourceKey="asset-1" title="成片" compact hoverPreview />
+      : <VideoPlayer src="https://r2.example/result.mp4" resourceKey="asset-1" title="成片" />);
+    const shell = container.querySelector('.video-player-shell')!;
+
+    expect(shell).toHaveClass('nopan');
+    if (mode === 'hoverPreview') expect(shell).not.toHaveClass('nodrag');
+    else expect(shell).toHaveClass('nodrag');
   });
 
   it('shows a dependency-bound media node as waiting without exposing a failure', () => {

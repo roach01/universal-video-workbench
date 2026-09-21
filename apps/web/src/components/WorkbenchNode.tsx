@@ -46,28 +46,24 @@ export const promptPreview = (value: unknown, mentionNames: Record<string, strin
   (nodeId) => `@${mentionNames[nodeId] ?? '已删除节点'}`,
 );
 
-function nodePreview(data: WorkflowNode['data']): { body: string; meta?: string } {
+function nodePreview(data: WorkflowNode['data']): string {
   const content = data.config.content as { template?: unknown } | undefined;
   const authored = promptPreview(content?.template, data.mentionNames ?? {});
   switch (data.nodeType) {
     case 'input.text':
-      return { body: authored || plainText(data.config.text) || '输入文本内容' };
+      return authored || plainText(data.config.text) || '输入文本内容';
     case 'generate.text':
-      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词', meta: plainText(data.config.textModelId) || plainText(data.config.model) || '待选择生文模型' };
+      return authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写生成提示词';
     case 'generate.image':
-      return { body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写图片提示词', meta: `${plainText(data.config.size) || '1:1'} / ${plainText(data.config.resolution) || '1k'}` };
+      return authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || '填写图片提示词';
     case 'skill.prompt':
-      return { body: authored || plainText(data.config.input) || '填写 Skill 输入', meta: data.config.skillVersionId === 'unconfigured' ? '尚未选择 Skill' : '声明式 Skill' };
+      return authored || plainText(data.config.input) || '填写 Skill 输入';
     case 'output':
-      return { body: data.output?.file || '等待上游输出' };
+      return data.output?.file || '等待上游输出';
     case 'generate.video':
-      const providerLabel = videoProviderLabel(data.config);
-      return {
-        body: authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || `配置 ${providerLabel} 视频模型`,
-        meta: `${videoResolutionLabel(data.config)} / ${videoDurationLabel(data.config)} · ${providerLabel}`,
-      };
+      return authored || promptPreview(data.config.prompt, data.mentionNames ?? {}) || `配置 ${videoProviderLabel(data.config)} 视频模型`;
     default:
-      return { body: data.summary };
+      return data.summary;
   }
 }
 
@@ -86,7 +82,7 @@ function PromptText({ data, value, template = authoredTemplate(data), className 
     template={template}
     mentionNames={data.mentionNames}
     mentionSources={data.mentionSources}
-    className={`nodrag nopan ${className}`}
+    className={className}
     showFullTextTooltip
   />;
 }
@@ -122,7 +118,7 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
   const abandonControl = selected && canAbandon ? <AbandonSubmissionAction runtime={runtime} /> : null;
   const waitingForVideo = runtime?.status === 'RUNNING' && runtime.provider === 'autodl' && Boolean(runtimeValue(runtime.output, 'providerCompletedAt'));
   const runtimeLabel = abandoned ? '已放弃' : waitingForVideo ? '等待视频返回' : missingMasterAudio ? '待导入' : runtime?.status === 'SUCCEEDED' && runtime.provider === 'cache' ? '已复用' : runtime ? runtimeLabels[runtime.status] : data.status;
-  const prompt = preview.body;
+  const prompt = preview;
   const generatedMediaNode = data.nodeType === 'generate.image' || data.nodeType === 'generate.video' || extractedFrame;
   const mediaArtifacts = runtime?.artifacts.filter((artifact) => artifact.kind === (data.nodeType === 'generate.video' ? 'VIDEO' : 'IMAGE')) ?? [];
   const coverArtifact = selectCoverArtifact(mediaArtifacts, data.coverAssetId);
@@ -172,10 +168,20 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
     : data.nodeType === 'generate.video'
     ? `${videoResolutionLabel(data.config)} · ${videoDurationLabel(data.config)} · ${generationCount} 抽`
     : `${plainText(data.config.size) || '1:1'} · ${plainText(data.config.resolution) || '1k'} · ${generationCount} 抽`;
-  const runControl = runnable && <AppTooltip content={(submissionBlocked || (data.runLocked ? '只读模式下只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : '运行到此节点'))}><button
+  const hasMediaResult = mediaArtifacts.length > 0;
+  const mediaFailed = Boolean(failed) || runtime?.status === 'NEEDS_REVIEW';
+  // 图片与视频节点把运行入口常驻在标题栏，文字类节点保持“选中后才出现”的轻量处理。
+  const showRunControl = runnable && (generatedMediaNode || !selected);
+  const titleStatusLabel = generatedMediaNode
+    ? (mediaFailed ? '生成未完成' : running ? runtimeLabel ?? '运行中' : hasMediaResult ? '已生成' : '')
+    : mediaOnlyResult ? '' : runtimeLabel && runtimeLabel !== '就绪' ? runtimeLabel : '';
+  const titleStatusClass = missingMasterAudio ? '' : runtime?.status.toLowerCase() ?? 'ready';
+  const showTitleActions = Boolean(titleStatusLabel) || showRunControl;
+  const runLabel = generatedMediaNode && hasMediaResult && !running && !mediaFailed ? '运行' : '运行到此节点';
+  const runControl = runnable && <AppTooltip content={(submissionBlocked || (data.runLocked ? '只读模式下只能运行图片或视频节点' : data.disabled ? '节点已停用' : running ? '节点正在运行' : textProviderUnavailable ? '请先选择生文服务和模型' : videoUnavailable ? videoUnavailableMessage : runLabel))}><button
     type="button"
     className={`flow-node-run nodrag nopan ${generatedMediaNode ? 'media-run-control' : ''}`}
-    aria-label="运行到此节点"
+    aria-label={runLabel}
     disabled={Boolean(submissionBlocked) || Boolean(data.runLocked) || Boolean(data.disabled) || running || videoUnavailable || textProviderUnavailable}
     onPointerDown={(event) => event.stopPropagation()}
     onClick={(event) => { event.stopPropagation(); data.onRun?.(id); }}
@@ -192,11 +198,11 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       />
       {!sourceOnly && <Handle type="target" position={Position.Left} />}
       <article style={nodeTextStyle} data-status={runtime?.status.toLowerCase()} className={`flow-card node-${data.nodeType.replace('.', '-')} ${mediaClass} ${runtime ? `runtime-${runtime.status.toLowerCase()}` : ''} ${mediaOnlyResult ? 'media-only-result generated-media-node' : ''} ${selected ? 'selected' : ''} ${data.highlighted ? 'reference-highlight' : ''} ${data.disabled ? 'disabled' : ''}`}>
-      {!isTextInput && (!mediaOnlyResult || selected) && <header className={`flow-node-title ${mediaOnlyResult ? 'flow-media-node-title' : ''}`}>
+      {!isTextInput && (!mediaOnlyResult || selected || hasMediaResult) && <header className={`flow-node-title ${mediaOnlyResult ? 'flow-media-node-title' : ''}`}>
         <InlineEdit value={data.name} label="节点名称" disabled={Boolean(data.interactionLocked)} onCommit={(name) => data.onRename?.(id, name)} />
-        {!mediaOnlyResult && ((runtimeLabel && runtimeLabel !== '就绪') || runnable) && <div className="flow-node-title-actions">
-          {runtimeLabel && runtimeLabel !== '就绪' && <span className={`flow-node-status ${missingMasterAudio ? '' : runtime?.status.toLowerCase() ?? ''}`}>{runtimeLabel}</span>}
-          {runControl}
+        {showTitleActions && <div className="flow-node-title-actions">
+          {titleStatusLabel && <span className={`flow-node-status media-status ${titleStatusClass}`}>{titleStatusLabel}</span>}
+          {showRunControl && runControl}
         </div>}
       </header>}
       {isTextInput ? (
@@ -239,16 +245,14 @@ function WorkbenchNode({ id, data, selected, height }: NodeProps<WorkflowNode>) 
       ) : (
         <div className="flow-node-preview">
           <PromptText data={data} value={prompt} />
-          {preview.meta && <small>{preview.meta}</small>}
         </div>
       )}
         {abandonControl && (mediaArtifacts.length > 0 || !generatedMediaNode) && <div className="flow-node-submission-action">{abandonControl}</div>}
-        {generatedMediaNode && selected && <div className="flow-media-actions">
-          <span className="flow-media-status">{abandoned ? '已放弃' : running ? runtimeLabel : failed ? '生成未完成' : mediaArtifacts.length ? '已生成' : '待生成'}</span>
+        {generatedMediaNode && selected && (abandoned || (failed && mediaArtifacts.length > 0) || (running && requestedDraws > 1) || mediaArtifacts.length > 1) && <div className="flow-media-actions">
+          {abandoned && <span className="flow-media-status">已放弃</span>}
           {failed && mediaArtifacts.length > 0 && <span className="flow-media-partial" role="alert" title={runtime.errorMessage || '后续生成失败'}><CircleAlert size={12} />已完成 {mediaProgressLabel}</span>}
           {running && requestedDraws > 1 && <span className="flow-media-progress" aria-label={`生成进度 ${mediaProgressLabel}`}>{mediaProgressLabel}</span>}
           {mediaArtifacts.length > 1 && <span className="flow-media-count" aria-label={`${mediaArtifacts.length} 个生成结果`}>×{mediaArtifacts.length}</span>}
-          {runControl}
         </div>}
       </article>
       <Handle type="source" position={Position.Right} />

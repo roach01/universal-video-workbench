@@ -835,7 +835,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Lightbox' })).toHaveCount(0);
   const downloadRequest = page.waitForRequest((request) => request.url().includes('/api/v1/assets/generated-1/download-url'));
-  await inspector.getByRole('button', { name: '下载' }).click();
+  await inspector.getByRole('button', { name: '下载当前产物（1 个文件）' }).click();
   await downloadRequest;
   const inspectorMention = page.locator('.node-inspector .rich-mention').first();
   await expect(inspectorMention).toHaveCSS('white-space', 'nowrap');
@@ -849,7 +849,7 @@ test('registers, uses history routes, organizes assets and drags nodes and files
   await expect(referenceTooltip).toBeHidden();
 
   const runCountBeforeRerun = runs.length;
-  await inspector.getByRole('button', { name: '运行此节点' }).click();
+  await inspector.getByRole('button', { name: '运行', exact: true }).click();
   const rerunDialog = page.getByRole('dialog', { name: /重新运行/ });
   await expect(rerunDialog).toBeVisible();
   await expect(rerunDialog).toContainText('当前结果会被新结果替换');

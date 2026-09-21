@@ -30,6 +30,7 @@ import { Link } from 'react-router-dom';
 import { referenceNamesForRun } from '../lib/node-references';
 import type { MediaAsset, SkillOption, WorkflowNode, WorkflowNodeData } from '../types';
 import ArtifactPreviewList from './ArtifactPreviewList';
+import NodeArtifactDownloadAction from './NodeArtifactDownloadAction';
 import SubmissionReviewAction, { submissionRunBlockedReason } from './SubmissionReviewAction';
 import MediaPreview from './MediaPreview';
 import NodeReferenceText from './NodeReferenceText';
@@ -223,7 +224,8 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && !hasSelectedComfyUiConfig ? '请选择 ComfyUI 配置'
           : node.data.nodeType === 'generate.video' && videoProvider === 'comfyui' && comfyUiMode === 'replay' && !replaySourceAssetId ? '请先从抽卡产物中选择一条视频'
           : '';
-  const runButtonLabel = isRunning ? '运行中' : '运行此节点';
+  const hasArtifacts = Boolean(node.data.runtime?.artifacts.length);
+  const runButtonLabel = isRunning ? '运行中' : hasArtifacts ? '运行' : '运行此节点';
   const parsedVideoAspectRatio = videoAspectRatioSchema.safeParse(node.data.config.aspectRatio);
   const videoAspectRatio = parsedVideoAspectRatio.success ? parsedVideoAspectRatio.data : '16:9';
   const parsedVideoResolution = videoResolutionSchema.safeParse(node.data.config.resolution);
@@ -408,9 +410,12 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     <aside className="node-inspector" data-od-id="node-inspector">
       <div className="panel-title">
         <strong>节点设置</strong>
-        {isAigc && <span className="inspector-run-action" title={runDisabledReason || undefined}>
-          <button className="button primary inspector-run-button" aria-label={runDisabledReason && !isRunning ? `${runButtonLabel}：${runDisabledReason}` : runButtonLabel} onClick={onRun} disabled={Boolean(runDisabledReason)}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{runButtonLabel}</button>
-        </span>}
+        <div className="inspector-title-actions">
+          {hasArtifacts && <NodeArtifactDownloadAction artifacts={node.data.runtime!.artifacts} />}
+          {isAigc && <span className="inspector-run-action" title={runDisabledReason || undefined}>
+            <button className="button primary inspector-run-button" aria-label={runDisabledReason && !isRunning ? `${runButtonLabel}：${runDisabledReason}` : runButtonLabel} onClick={onRun} disabled={Boolean(runDisabledReason)}>{isRunning ? <LoaderCircle className="spin" size={14} /> : <Play size={14} fill="currentColor" />}{runButtonLabel}</button>
+          </span>}
+        </div>
       </div>
       <div className="inspector-scroll" role="region" aria-label="节点设置滚动区" tabIndex={0}>
       <fieldset className="inspector-fields" disabled={readOnly} aria-label={readOnly ? '节点只读设置' : undefined}>

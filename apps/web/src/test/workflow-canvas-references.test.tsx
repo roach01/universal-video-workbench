@@ -564,7 +564,9 @@ describe('WorkflowCanvas node reference context', () => {
     );
 
     fireEvent.click(container.querySelector('.react-flow__node')!);
-    fireEvent.click(await within(container).findByRole('button', { name: '运行此节点' }));
+    // 画布卡片上的同名按钮走“运行到此”，这里点右侧面板的单节点运行按钮。
+    await waitFor(() => expect(container.querySelector('.inspector-run-button')).not.toBeNull());
+    fireEvent.click(container.querySelector('.inspector-run-button')!);
     const dialog = await screen.findByRole('dialog', { name: '重新运行“分镜图”？' });
     expect(dialog).toBeVisible();
 

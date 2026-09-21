@@ -67,11 +67,14 @@ for (const count of [1, 4]) {
     const card = page.locator('.react-flow__node[data-id="image"]');
     await expect(card.locator('.progressive-image')).toHaveAttribute('data-state', 'loaded');
     await card.hover();
-    await expect(card.locator('.flow-media-node-title, .flow-media-actions')).toHaveCount(0);
+    // 节点名称始终作为拖拽把手保留，选择后才出现状态浮层。
+    await expect(card.locator('.flow-media-node-title')).toBeVisible();
+    await expect(card.locator('.flow-media-actions')).toHaveCount(0);
     await card.screenshot({ path: testInfo.outputPath('hover-preview.png') });
     await card.click({ position: { x: 8, y: 8 } });
     await expect(card.getByRole('button', { name: '生图结果', exact: true })).toBeVisible();
-    await expect(card.locator('.flow-media-actions')).toBeVisible();
+    // 运行入口与生成状态常驻节点标题栏；只有多结果、进度或失败时才额外出现浮层。
+    await expect(card.getByRole('button', { name: '运行到此节点', exact: true })).toBeVisible();
     const inspector = page.locator('.node-inspector');
     await expect(inspector.getByText('采纳候选（下游只使用这一份）')).toHaveCount(0);
     await expect(inspector.getByRole('button', { name: '初审通过' })).toHaveCount(0);
@@ -108,8 +111,7 @@ for (const count of [1, 4]) {
       await page.reload();
       await expect(card.getByRole('img', { name: '结果2.png' })).toBeVisible();
       await card.hover();
-      await expect(card.getByLabel('4 个生成结果')).toHaveCount(0);
-      await card.click({ position: { x: 8, y: 8 } });
+      await expect(card.getByLabel('4 个生成结果')).toHaveCount(0);      await card.click({ position: { x: 8, y: 8 } });
       await expect(card.getByLabel('4 个生成结果')).toBeVisible();
     }
   });
