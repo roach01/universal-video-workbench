@@ -36,6 +36,36 @@ export class PromptOptimizationsService {
     private readonly textProviders: TextProviderService,
   ) {}
 
+  /** 只有编辑器里真正 @ 过的上游节点才会进入正文；其余上游文本作为只读参考附在后面。 */
+  private static composePrompt(prompt: string, upstreamReference: string): string {
+    if (!upstreamReference) return prompt;
+    return [
+      prompt,
+      '',
+      upstreamReference,
+      '',
+      '## 本次任务',
+      '- 只编译上面这段节点需求所属的镜头，参考资料只用于理解上下文，不是要复述的内容。',
+      '- 参考资料中属于其它镜头或其它节点的段落必须忽略：不要把它们写成关键帧、动作节拍、结尾或第二个镜头。',
+      '- 只有节点需求自身出现的动作、人物、场景和台词才能进入最终提示词；不要为填满时长发明参考资料之外的动作。',
+    ].join('\n');
+  }
+
+  /** 上游文本统一收进只读参考资料；已内联的节点只提示一次，不再重复正文。 */
+  private static upstreamReferenceBlock(
+    entries: Array<{ name: string; text: string }>,
+    inlinedNodeNames: string[],
+  ): string {
+    if (!entries.length) return '';
+    return [
+      '## 画布上游参考资料（只读上下文，不是本次要改写的正文）',
+      ...entries.map((entry) => `- ${entry.name}：${entry.text}`),
+      ...(inlinedNodeNames.length
+        ? [`- 正文中的 ${inlinedNodeNames.map((name) => `@${name}`).join('、')} 已在对应位置内联，不要重复引用。`]
+        : []),
+    ].join('\n');
+  }
+
   async optimize(input: {
     userId: string;
     textProviderConfigId: string;
@@ -45,6 +75,7 @@ export class PromptOptimizationsService {
     references: PromptReferenceManifestItem[];
     constraints?: PromptOptimizerVideoConstraints;
     referenceMode?: PromptReferenceMode;
+    upstreamReference?: string;
     onSubmitting?: (provider: TextProviderKind) => Promise<void>;
   }) {
     const systemPrompt = buildMinimaxH3SystemPrompt(input.references, input.constraints, input.referenceMode ? { referenceMode: input.referenceMode } : {});
@@ -52,7 +83,7 @@ export class PromptOptimizationsService {
       userId: input.userId,
       configId: input.textProviderConfigId,
       model: input.textModelId,
-      prompt: input.prompt,
+      prompt: PromptOptimizationsService.composePrompt(input.prompt, input.upstreamReference ?? ''),
       systemPrompt,
       ...(input.onSubmitting ? { onSubmitting: input.onSubmitting } : {}),
     });
@@ -134,21 +165,31 @@ export class PromptOptimizationsService {
       };
     });
     const references = buildPromptReferenceManifest(graph, target.id, sources);
-    const upstreamText = ancestors.map((node) => {
-      const generated = textFromOutput(latestOutput.get(node.id) ?? null);
-      if (generated) return generated;
-      if (node.type === 'input.text') return node.config.content?.template ?? node.config.text;
-      return '';
-    }).filter(Boolean).join('\n\n');
-    const prompt = upstreamText ? `${input.content.template}\n\n上游输入：\n${upstreamText}` : input.content.template;
+    // 运行链路只把 {{node:id}} 处的内容内联进正文；被 @ 过的上游不再重复注入。
+    // 未被 @ 的上游文本按节点分条附上并声明只读，避免多分镜项目里整段剧本被拼成
+    // 一段连续正文后，模型把别的镜头写成当前镜头的动作/结尾。
+    const referencedNodeIds = new Set([...input.content.template.matchAll(/\{\{node:([^{}]+)\}\}/g)].map((match) => match[1]!));
+    const upstreamEntries = ancestors.flatMap((node) => {
+      const state = graph.nodes.find((candidate) => candidate.id === node.id);
+      if (!state) return [];
+      const authored = state.type === 'input.text'
+        ? (state.config.content?.template ?? state.config.text)
+        : textFromOutput(latestOutput.get(node.id) ?? null);
+      return authored ? [{ name: state.name, text: authored }] : [];
+    });
+    const inlinedNodeNames = ancestors
+      .filter((node) => referencedNodeIds.has(node.id))
+      .map((node) => graph.nodes.find((candidate) => candidate.id === node.id)?.name ?? node.id);
+    const upstreamReference = PromptOptimizationsService.upstreamReferenceBlock(upstreamEntries, inlinedNodeNames);
     const dimensions = videoDimensions(target.config.aspectRatio, target.config.resolution);
     const result = await this.optimize({
       userId,
       textProviderConfigId: input.textProviderConfigId,
       textModelId: input.textModelId,
       targetModel: input.targetModel,
-      prompt,
+      prompt: input.content.template,
       references,
+      upstreamReference,
       constraints: {
         durationSeconds: target.config.durationSeconds,
         aspectRatio: target.config.aspectRatio,
