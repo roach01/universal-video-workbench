@@ -14,6 +14,10 @@ test-results/
 artifacts/
 data/
 .host-cli/
+.libtv/
+.libv-*.json
+.libtv-*.json
+.apimart-key.txt
 apps/api/generated/
 apps/api/src/codex/generated/
 apps/api/prisma/providers/*/schema.prisma

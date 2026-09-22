@@ -72,6 +72,18 @@ describe('NodeInspector', () => {
     fireEvent.click(button);
     expect(onRun).toHaveBeenCalledOnce();
   });
+  it('offers the text-to-video workflow its own resolution tiers and no reference media', () => {
+    const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { prompt: '雨夜霓虹街头', provider: 'autodl', autoDlModel: 'minimax_h3_z0901', durationSeconds: 6 } } } as unknown as WorkflowNode;
+    render(<MemoryRouter><NodeInspector node={video} upstream={[]} assets={[]}
+      autoDlConfig={{ id: 'autodl', enabled: true, apiTokenHint: 'configured', models: ['minimax_h3_z0901'], createdAt: '', updatedAt: '' }}
+      onChange={vi.fn()} onRun={vi.fn()} onDuplicate={vi.fn()} onRemoveFromGroup={vi.fn()} onDelete={vi.fn()} onChooseAssets={vi.fn()} onHighlight={vi.fn()} onRenameAsset={vi.fn(async () => undefined)} /></MemoryRouter>);
+    expect(screen.getByRole('combobox', { name: 'AutoDL 模型' })).toHaveTextContent('H3 文生视频（高质量创意直出）');
+    expect(screen.getByRole('combobox', { name: '视频画幅' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: '视频分辨率' })).toBeEnabled();
+    expect(screen.getByText('图片 0 / 0')).toBeVisible();
+    expect(screen.getByRole('button', { name: /^运行此节点/ })).toBeEnabled();
+  });
+
   it('counts a deferred video frame as an image and gives it the provider Picture slot before generation', () => {
     const video = { ...node, parentId: undefined, data: { ...node.data, nodeType: 'generate.video', config: { provider: 'autodl', autoDlModel: 'minimax_h3_image_audio_to_video_v2_15s', durationSeconds: 7, resolution: '768p', aspectRatio: '16:9', mv: { takeId: 'S06', mode: 'performance' } }, output: { kind: 'video' } } } as unknown as WorkflowNode;
     const scene = { ...node, id: 'scene', data: { ...node.data, name: '未来工作室', nodeType: 'generate.image', config: {}, output: undefined } } as unknown as WorkflowNode;

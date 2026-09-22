@@ -17,6 +17,7 @@ describe('AutoDlConfigService', () => {
 
     expect(credentials.encrypt).toHaveBeenCalledWith('token-1234');
     expect(result.models).toEqual([
+      'minimax_h3_z0901',
       'minimax_h3_image_audio_to_video_v2_15s',
       'minimax_h3_lightx2v_v5_15s',
       'minimax_h3_lightx2v_v5',

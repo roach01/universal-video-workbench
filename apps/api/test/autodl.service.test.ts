@@ -88,6 +88,31 @@ describe('AutoDlService', () => {
     }));
   });
 
+  it('submits the text-to-video workflow with its own size-labelled resolution', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'Success', data: { task_id: 'text-task' } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(new AutoDlService(config() as never).submit('token-1', {
+      model: 'minimax_h3_z0901', prompt: '机械狗穿过斑马线', durationSeconds: 5, resolution: '768p竖(768*1344)', imageUrls: [], audioUrls: [],
+    })).resolves.toBe('text-task');
+
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('minimax_h3_z0901'), expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ prompt: '机械狗穿过斑马线', duration: 5, resolution: '768p竖(768*1344)' }),
+    }));
+  });
+
+  it('omits resolution when the node carries none', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'Success', data: { task_id: 'text-task' } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+
+    await new AutoDlService(config() as never).submit('token-1', {
+      model: 'minimax_h3_z0901', prompt: '机械狗穿过斑马线', durationSeconds: 5, resolution: undefined, imageUrls: [], audioUrls: [],
+    });
+
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).toEqual({ prompt: '机械狗穿过斑马线', duration: 5 });
+  });
+
   it.each(['http://127.0.0.1/video.mp4', 'http://192.168.1.20/video.mp4', 'https://cdn.example.test/video.mp4'])('polls queued tasks until a result at %s is ready', async (resultUrl) => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'Success', data: { status: 'QUEUED', results: [] } }), { status: 200 }))

@@ -145,7 +145,7 @@ export default function GenerationDefaultsSettings({ notify }: { notify: (messag
           <AppSelect ariaLabel={selections.videoProvider === 'comfyui' ? '默认 ComfyUI 配置' : '默认视频模型'} value={selections.videoTargetId} disabled={selections.videoProvider === none} onValueChange={(value) => setSelections((current) => ({ ...current, videoTargetId: value }))} options={selections.videoProvider === 'comfyui'
             ? [{ value: none, label: '请选择工作流' }, ...videoConfigs.map((config) => ({ value: config.id, label: config.name, description: config.serverUrl }))]
             : selections.videoProvider === 'autodl'
-              ? Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))
+              ? Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.maxImages ? `${capability.maxImages} 图` : '纯文生'} · ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))
             : selections.videoProvider === 'libtv'
               ? (libtvModels.data?.map(m => ({ value: m.id, label: m.name })) || [{ value: 'star-video2.5', label: 'Seedance 2.5' }])
               : selections.videoProvider === 'wan' ? [{ value: 'wan3.0', label: 'Wan 3.0' }] : selections.videoProvider === 'scail' ? [{ value: 'scail', label: 'Scail' }]

@@ -21,7 +21,9 @@ export interface AutoDlVideoInput {
   model: AutoDlModel;
   prompt: string;
   durationSeconds: number;
-  resolution: string;
+  // Workflows that pin their own output size reject any resolution value and
+  // receive no `resolution` field at all.
+  resolution?: string | undefined;
   imageUrls: string[];
   audioUrls: string[];
 }
@@ -70,7 +72,7 @@ export class AutoDlService {
     const payload: Record<string, unknown> = {
       prompt: input.prompt,
       duration: input.durationSeconds,
-      resolution: input.resolution,
+      ...(input.resolution ? { resolution: input.resolution } : {}),
     };
     input.imageUrls.forEach((url, index) => { payload[`ref_image_${index}`] = url; });
     input.audioUrls.forEach((url, index) => { payload[`ref_audio_${index}`] = url; });

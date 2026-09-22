@@ -3,6 +3,7 @@ import {
   AUTO_DL_DEFAULT_MODEL,
   AUTO_DL_MODEL_CAPABILITIES,
   autoDlModelSchema,
+  autoDlResolutionLabel,
   autoDlVideoDimensions,
   APIMART_IMAGE_MODEL,
   APIMART_IMAGE_SIZES,
@@ -237,15 +238,18 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
   const mediaGenerationCount = String(Math.min(10, Math.max(1, Number(node.data.config.generationCount) || 1)));
   const videoGenerationCount = comfyUiMode === 'replay' ? '1' : mediaGenerationCount;
   const autoDlDimensionAspect = ['16:9', '9:16', '1:1'].includes(videoAspectRatio) ? videoAspectRatio as '16:9' | '9:16' | '1:1' : '16:9';
+  const autoDlOutputAspect = autoDlCapability.aspectRatios.includes(autoDlDimensionAspect) ? autoDlDimensionAspect : autoDlCapability.aspectRatios[0] ?? '16:9';
   const currentVideoDimensions = videoProvider === 'autodl' && videoResolution !== '720p'
-    ? autoDlVideoDimensions(autoDlDimensionAspect, videoResolution)
+    ? autoDlVideoDimensions(autoDlOutputAspect, videoResolution)
     : videoDimensions(videoAspectRatio, videoResolution);
   const allowedVideoResolutions = videoProvider === 'autodl'
     ? autoDlCapability.resolutions
-    : (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).filter((resolution) => resolution !== '768p');
+    : (Object.keys(VIDEO_RESOLUTION_MEGAPIXELS) as VideoResolution[]).filter((resolution) => resolution !== '768p' && resolution !== '1440p');
   const videoResolutionOptions = allowedVideoResolutions.map((resolution) => {
-    const dimensions = videoProvider === 'autodl' ? autoDlVideoDimensions(autoDlDimensionAspect, resolution) : videoDimensions(videoAspectRatio, resolution);
-    return { value: resolution, label: `${dimensions.width} × ${dimensions.height}`, description: `${resolution} · ${VIDEO_RESOLUTION_MEGAPIXELS[resolution]} MP` };
+    const dimensions = videoProvider === 'autodl' ? autoDlVideoDimensions(autoDlOutputAspect, resolution) : videoDimensions(videoAspectRatio, resolution);
+    // AutoDL declares its own label per resolution; show it so the submitted value is visible.
+    const providerLabel = videoProvider === 'autodl' ? `${autoDlResolutionLabel(autoDlOutputAspect, resolution)} · ${VIDEO_RESOLUTION_MEGAPIXELS[resolution]} MP` : `${resolution} · ${VIDEO_RESOLUTION_MEGAPIXELS[resolution]} MP`;
+    return { value: resolution, label: `${dimensions.width} × ${dimensions.height}`, description: providerLabel };
   });
   const selectedAssets = (node.data.assets || []).slice(0, 1).map(id => assets.find(asset => asset.id === id)).filter((asset): asset is MediaAsset => Boolean(asset));
   const selectedAsset = selectedAssets[0];
@@ -393,11 +397,11 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
     }).find(Boolean) ?? ''
     : '';
   const autoDlInputViolation = node.data.nodeType === 'generate.video' && videoProvider === 'autodl'
-    ? referencedMediaCounts.video > 0 ? 'AutoDL 这三个模型不支持视频参考输入'
+    ? referencedMediaCounts.video > 0 ? 'AutoDL 工作流不支持视频参考输入'
       : referencedMediaCounts.image > autoDlCapability.maxImages ? `图片引用 ${referencedMediaCounts.image} 个，当前模型最多支持 ${autoDlCapability.maxImages} 个`
         : autoDlCapability.imageRequired && referencedMediaCounts.image === 0 ? '当前 AutoDL 模型至少需要 1 张参考图'
           : referencedMediaCounts.audio > autoDlCapability.maxAudio ? autoDlCapability.maxAudio ? `音频引用 ${referencedMediaCounts.audio} 个，当前模型最多支持 ${autoDlCapability.maxAudio} 个` : '当前 AutoDL 模型不支持参考音频'
-            : !autoDlCapability.resolutions.includes(videoResolution as '480p' | '768p' | '1080p') ? `当前 AutoDL 模型不支持 ${videoResolution}`
+            : !autoDlCapability.resolutions.includes(videoResolution as '480p' | '768p' | '1080p' | '1440p') ? `当前 AutoDL 模型不支持 ${videoResolution}`
               : !autoDlCapability.aspectRatios.includes(videoAspectRatio as '16:9' | '9:16' | '1:1') ? `当前 AutoDL 模型不支持 ${videoAspectRatio} 画幅`
                 : videoDurationSeconds > autoDlCapability.maxDurationSeconds ? `当前 AutoDL 模型最长支持 ${autoDlCapability.maxDurationSeconds} 秒`
                   : ''
@@ -488,7 +492,7 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
           </div>}
           <header className="video-settings-section-header"><span>生成参数</span><small>控制实际视频生成</small></header>
           {!['wan', 'libtv', 'scail'].includes(videoProvider) && <div className="video-parameter-grid">
-            <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={videoAspectRatio} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoProvider === 'autodl' ? videoAspectRatioOptions.filter((option) => autoDlCapability.aspectRatios.includes(option.value as '16:9' | '9:16' | '1:1')) : videoAspectRatioOptions} /></div>
+            <div className="field"><span>画幅</span><AppSelect ariaLabel="视频画幅" value={autoDlOutputAspect} onValueChange={(value) => updateConfig({ aspectRatio: value })} options={videoProvider === 'autodl' ? videoAspectRatioOptions.filter((option) => autoDlCapability.aspectRatios.includes(option.value as '16:9' | '9:16' | '1:1')) : videoAspectRatioOptions} /></div>
             <div className="field"><span>具体分辨率</span><AppSelect ariaLabel="视频分辨率" value={videoResolution} disabled={videoProvider === 'comfyui'} onValueChange={(value) => updateConfig({ resolution: value })} options={videoResolutionOptions} /></div>
             <div className="field"><span>生成数量</span><AppSelect ariaLabel="视频生成数量" value={videoGenerationCount} disabled={videoProvider === 'comfyui' && comfyUiMode === 'replay'} onValueChange={(value) => updateConfig({ generationCount: Number(value) })} options={mediaGenerationCountOptions} /></div>
           </div>}
@@ -512,13 +516,14 @@ function NodeInspector({ readOnly = false, node, upstream, directUpstream = [], 
             <div className="field"><span>AutoDL 模型</span><AppSelect ariaLabel="AutoDL 模型" value={autoDlModel} onValueChange={(value) => {
               const nextModel = autoDlModelSchema.parse(value);
               const next = AUTO_DL_MODEL_CAPABILITIES[nextModel];
+              const nextAspect = next.aspectRatios.includes(videoAspectRatio as '16:9' | '9:16' | '1:1') ? videoAspectRatio : next.aspectRatios[0] ?? '16:9';
               updateConfig({
                 autoDlModel: nextModel,
-                resolution: next.resolutions.includes(videoResolution as '480p' | '768p' | '1080p') ? videoResolution : '768p',
-                aspectRatio: next.aspectRatios.includes(videoAspectRatio as '16:9' | '9:16' | '1:1') ? videoAspectRatio : '16:9',
+                resolution: next.resolutions.includes(videoResolution as '480p' | '768p' | '1080p' | '1440p') ? videoResolution : '768p',
+                aspectRatio: nextAspect,
                 durationSeconds: Math.min(Math.max(videoDurationSeconds, next.minDurationSeconds), next.maxDurationSeconds),
               });
-            }} options={Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.maxImages} 图${capability.maxAudio ? ` + ${capability.maxAudio} 音频` : ''} · ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))} /></div>
+            }} options={Object.entries(AUTO_DL_MODEL_CAPABILITIES).map(([value, capability]) => ({ value, label: capability.label, description: `${capability.maxImages ? `${capability.maxImages} 图` : '纯文生'}${capability.maxAudio ? ` + ${capability.maxAudio} 音频` : ''} · ${capability.minDurationSeconds}–${capability.maxDurationSeconds} 秒` }))} /></div>
             <div className="comfy-input-capacity"><span>本次引用</span><small className={referencedMediaCounts.image > autoDlCapability.maxImages || (autoDlCapability.imageRequired && !referencedMediaCounts.image) ? 'over-limit' : ''}>图片 {referencedMediaCounts.image} / {autoDlCapability.maxImages}</small><small className={referencedMediaCounts.audio > autoDlCapability.maxAudio ? 'over-limit' : ''}>音频 {referencedMediaCounts.audio} / {autoDlCapability.maxAudio}</small></div>
             {autoDlInputViolation && <div className="provider-note error" role="alert"><CircleAlert size={13} />无法运行：{autoDlInputViolation}</div>}
             <div className={`provider-note${autoDlEnabled ? '' : ' muted'}`}>{autoDlEnabled ? `使用已保存 Token ${autoDlConfig?.apiTokenHint}；参考素材会通过对象存储临时 HTTPS 地址提交。` : <>尚未配置可用 Token，<Link to="/settings">前往系统设置</Link>。</>}</div>
