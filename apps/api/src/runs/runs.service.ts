@@ -28,6 +28,7 @@ import {
   type ComfyUiWorkflowTemplate,
   type CreateRunInput,
   type ConfirmSubmissionNotCreatedInput,
+  type AutoDlModelCapability,
 } from '@uvb/contracts';
 import { uniq } from 'lodash-es';
 import { extension as extensionForMime } from 'mime-types';
@@ -36,7 +37,7 @@ import { AssetsService } from '../assets/assets.service.js';
 import { DomainError } from '../common/domain-error.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { selectGroupGraph, selectNodeIds, selectVideoInputNodeIds } from './run-selection.js';
-import { isManagedH3Node, preflightH3CanvasNode } from '../mv/h3-preflight.js';
+import { isManagedH3Node, preflightH3CanvasNode, type H3PreflightIssue } from '../mv/h3-preflight.js';
 
 function outputAssetIds(output: unknown): string[] {
   if (!output || typeof output !== 'object' || Array.isArray(output)) return [];
@@ -345,14 +346,29 @@ export class RunsService {
       baseUrl: config.baseUrl,
     }]));
     const selectedVideoNodes = parsed.data.nodes.filter((node): node is Extract<CanvasNode, { type: 'generate.video' }> => scheduledIds.has(node.id) && node.type === 'generate.video');
+    const acknowledgedH3Warnings: Array<{ nodeId: string; code: string; message: string }> = [];
+    const pendingH3Warnings: Array<H3PreflightIssue & { nodeId: string; nodeName: string }> = [];
     for (const node of selectedVideoNodes.filter(isManagedH3Node)) {
       const result = preflightH3CanvasNode(executionGraph, node.id);
-      if (result.errors.length) throw new DomainError(result.errors[0]!.code, `镜头“${node.name}”：${result.errors.map(issue => issue.message).join('；')}`, HttpStatus.UNPROCESSABLE_ENTITY, { nodeId: node.id, issues: result.errors });
+      for (const issue of result.warnings) pendingH3Warnings.push({ ...issue, nodeId: node.id, nodeName: node.name });
       const target = executionGraph.nodes.find(item => item.id === node.id);
       if (target?.type === 'generate.video') {
         target.config.prompt = result.compiledPrompt;
         if (target.config.content) target.config.content = { ...target.config.content, template: result.compiledPrompt, html: '' };
       }
+    }
+    // H3 prompt, reference and timing checks only advise. They are listed once for
+    // the operator's confirmation and then frozen into the run.
+    if (pendingH3Warnings.length) {
+      if (!input.acknowledgeH3Warnings) {
+        throw new DomainError(
+          'H3_PREFLIGHT_WARNING_CONFIRMATION_REQUIRED',
+          `${pendingH3Warnings.map(issue => `镜头“${issue.nodeName}”：${issue.message}`).join('；')}（确认后可继续生成）`,
+          HttpStatus.CONFLICT,
+          { warnings: pendingH3Warnings },
+        );
+      }
+      acknowledgedH3Warnings.push(...pendingH3Warnings.map(issue => ({ nodeId: issue.nodeId, code: issue.code, message: issue.message })));
     }
     const unconfiguredComfyNode = selectedVideoNodes.find((node) => node.config.provider === 'comfyui' && (!node.config.comfyUiConfigId || node.config.comfyUiConfigId === 'unconfigured'));
     if (unconfiguredComfyNode) {
@@ -367,7 +383,7 @@ export class RunsService {
     }
     for (const autoDlNode of autoDlNodes) {
       const capability = AUTO_DL_MODEL_CAPABILITIES[autoDlNode.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL];
-      if (!capability.resolutions.includes(autoDlNode.config.resolution as '480p' | '768p' | '1080p')) {
+      if (!capability.resolutions.includes(autoDlNode.config.resolution as AutoDlModelCapability['resolutions'][number])) {
         throw new DomainError('AUTODL_RESOLUTION_UNSUPPORTED', `节点“${autoDlNode.name}”所选模型不支持 ${autoDlNode.config.resolution}`, HttpStatus.UNPROCESSABLE_ENTITY);
       }
       if (!capability.aspectRatios.includes(autoDlNode.config.aspectRatio as '16:9' | '9:16' | '1:1')) {
@@ -484,6 +500,7 @@ export class RunsService {
             variables: input.variables ?? {},
             comfyUiConfigs: comfyUiConfigSnapshots,
             comfyUiReplaySeeds,
+            ...(acknowledgedH3Warnings.length ? { acknowledgedH3Warnings } : {}),
             ...(upstreamRunDependencies.length ? { upstreamRunDependencies } : {}),
             ...(autoDlConfig ? { autoDlConfig: { id: autoDlConfig.id, apiTokenHint: autoDlConfig.apiTokenHint } } : {}),
             textProviderConfigs: textProviderConfigSnapshots,

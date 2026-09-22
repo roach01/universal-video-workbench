@@ -861,14 +861,17 @@ describe('RunExecutorService diagnostics', () => {
   });
 
   it.each([
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false },
-    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false },
-    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false, duplicateSubject: false, multiState: false },
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true, duplicateSubject: false, multiState: false },
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: true, multiState: false },
-    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: true },
-  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates, duplicate: $duplicateSubject, states: $multiState)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates, duplicateSubject, multiState }) => {
-    const authoredPrompt = [
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false, freeformPrompt: false },
+    { cancelBeforeSubmit: true, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false, freeformPrompt: false },
+    { cancelBeforeSubmit: false, sharedReference: true, multipleCandidates: false, duplicateSubject: false, multiState: false, freeformPrompt: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: true, duplicateSubject: false, multiState: false, freeformPrompt: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: true, multiState: false, freeformPrompt: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: true, freeformPrompt: false },
+    { cancelBeforeSubmit: false, sharedReference: false, multipleCandidates: false, duplicateSubject: false, multiState: false, freeformPrompt: true },
+  ])('prepares AutoDL references and respects cancellation ($cancelBeforeSubmit, shared: $sharedReference, multiple: $multipleCandidates, duplicate: $duplicateSubject, states: $multiState, freeform: $freeformPrompt)', async ({ cancelBeforeSubmit, sharedReference, multipleCandidates, duplicateSubject, multiState, freeformPrompt }) => {
+    const authoredPrompt = freeformPrompt
+      ? '{{node:reference}} 成年女主 walks toward the camera in one continuous shot.'
+      : [
       'subject_definitions:',
       multiState ? '<Subject 9> is the fixed character, derived from <Picture 9>{{node:reference}} for identity and <Picture 10>{{node:costume}} for costume.'
         : '{{node:reference}} <Subject 9> is the fixed character, derived from <Picture 9>.',
@@ -902,7 +905,7 @@ describe('RunExecutorService diagnostics', () => {
           config: {
             provider: 'autodl', autoDlModel: 'minimax_h3_lightx2v_v5_15s', prompt: authoredPrompt,
             durationSeconds: 12, aspectRatio: '16:9', resolution: '768p', generationCount: 1,
-            ...(sharedReference || multiState ? { promptOptimization: { targetModel: 'minimax-h3' } } : {}),
+            ...(sharedReference || multiState || freeformPrompt ? { promptOptimization: { targetModel: 'minimax-h3' } } : {}),
             ...(multipleCandidates ? { mv: { takeId: 'take', mode: 'story' }, promptOptimization: { targetModel: 'minimax-h3' } } : {}),
           },
         },
@@ -970,10 +973,23 @@ describe('RunExecutorService diagnostics', () => {
     );
 
     await service.execute('run-autodl', 'worker-1');
+    if (freeformPrompt) {
+      // H3 warnings are advisory for the worker too: it records them and submits,
+      // whether or not the operator confirmed them at run creation.
+      expect(autoDl.submit).toHaveBeenCalledWith('token-1', expect.objectContaining({
+        model: 'minimax_h3_lightx2v_v5_15s', durationSeconds: 12, resolution: '768p横',
+        imageUrls: [localImageReference], audioUrls: [],
+        prompt: expect.stringContaining('成年女主 walks toward the camera in one continuous shot.'),
+      }));
+      expect(prisma.nodeRun.update).not.toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: 'FAILED' }),
+      }));
+      return;
+    }
     if (duplicateSubject) {
-      expect(autoDl.submit).not.toHaveBeenCalled();
-      expect(prisma.nodeRun.update).toHaveBeenCalledWith(expect.objectContaining({
-        where: { id: 'video-run' }, data: expect.objectContaining({ status: 'FAILED', errorCategory: 'H3_PROMPT_AUDIT_FAILED', errorMessage: expect.stringContaining('重复定义') }),
+      expect(autoDl.submit.mock.calls[0]?.[1].prompt).toContain('<Subject 9> is the room surrounding the character.');
+      expect(prisma.nodeRun.update).not.toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ status: 'FAILED' }),
       }));
       return;
     }

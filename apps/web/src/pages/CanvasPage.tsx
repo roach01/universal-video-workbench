@@ -1,6 +1,6 @@
 import { useQueries, useQuery, useQueryClient, type Query } from '@tanstack/react-query';
 import { ReactFlowProvider } from '@xyflow/react';
-import { autoDlConfigSchema, canvasGraphSchema, type AssetFolderDto, type CanvasDto, type CanvasGraph, type CanvasSummaryDto, type ComfyUiConfigDto, type GenerationDefaults, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
+import { autoDlConfigSchema, canvasGraphSchema, h3PreflightWarningsSchema, type AssetFolderDto, type CanvasDto, type CanvasGraph, type CanvasSummaryDto, type ComfyUiConfigDto, type GenerationDefaults, type H3PreflightWarning, type ImageProviderConfigDto, type NodeRuntimeDto, type OptimizeVideoPromptInput, type OptimizeVideoPromptResult, type ProjectDto, type RunDetailDto, type RunDto, type SkillDto, type TextProviderConfigDto } from '@uvb/contracts';
 import dayjs from 'dayjs';
 import debounce from 'lodash-es/debounce';
 import isEqual from 'lodash-es/isEqual';
@@ -42,6 +42,7 @@ export default function CanvasPage() {
   const [agentSelection, setAgentSelection] = useState<string[]>([]);
   const [canvasConflict, setCanvasConflict] = useState<{ remote: CanvasDto; changes: CanvasChange[]; conflicts: CanvasChange[] } | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
+  const [pendingRunWarnings, setPendingRunWarnings] = useState<{ mode: 'NODE' | 'THROUGH' | 'ALL' | 'GROUP'; targetId?: string | undefined; warnings: H3PreflightWarning[] } | null>(null);
   const conflictRef = useRef(canvasConflict);
   conflictRef.current = canvasConflict;
   const saveQueue = useRef<Promise<boolean>>(Promise.resolve(true));
@@ -331,7 +332,7 @@ export default function CanvasPage() {
     }
   }, [notify, queryClient]);
 
-  const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL' | 'GROUP', targetId?: string) => {
+  const createRun = useCallback(async (mode: 'NODE' | 'THROUGH' | 'ALL' | 'GROUP', targetId?: string, acknowledgeWarnings = false) => {
     if (!projectId || !canvasId) return;
     const creationKey = `${canvasId}:${mode}:${targetId ?? 'canvas'}`;
     if (creatingRunKeysRef.current.has(creationKey)) {
@@ -344,10 +345,18 @@ export default function CanvasPage() {
         notify('画布保存失败，未创建运行');
         return;
       }
-      await apiJson<RunDto>('runs', { method: 'post', json: { projectId, canvasId, mode, ...(targetId ? mode === 'GROUP' ? { targetGroupId: targetId } : { targetNodeId: targetId } : {}) } });
+      await apiJson<RunDto>('runs', { method: 'post', json: { projectId, canvasId, mode, ...(targetId ? mode === 'GROUP' ? { targetGroupId: targetId } : { targetNodeId: targetId } : {}), ...(acknowledgeWarnings ? { acknowledgeH3Warnings: true } : {}) } });
       await Promise.all([runs.refetch(), nodeRuntimes.refetch()]);
       notify(mode === 'ALL' ? '整张画布已进入运行队列' : mode === 'GROUP' ? '分组已进入运行队列' : '节点已进入运行队列');
     } catch (error) {
+      // Prompt and binding hints are confirmable warnings: ask once, then submit.
+      const warnings = !acknowledgeWarnings && error instanceof ApiClientError && error.error.code === 'H3_PREFLIGHT_WARNING_CONFIRMATION_REQUIRED'
+        ? h3PreflightWarningsSchema.safeParse((error.error.details as { warnings?: unknown } | undefined)?.warnings)
+        : null;
+      if (warnings?.success && warnings.data.length) {
+        setPendingRunWarnings({ mode, targetId, warnings: warnings.data });
+        return;
+      }
       notify(error instanceof Error ? error.message : '运行创建失败');
     } finally {
       creatingRunKeysRef.current.delete(creationKey);
@@ -567,6 +576,9 @@ export default function CanvasPage() {
       </div>
       {canvasConflict && conflictOpen && <AppModal title="画布修改发生冲突" description="本地草稿已保留。可先复制需要的内容，再选择保留本地修改或采用最新画布。" onClose={() => setConflictOpen(false)} footer={<><button type="button" className="button secondary" onClick={() => setConflictOpen(false)}>稍后处理</button><button type="button" className="button secondary" onClick={() => void resolveCanvasConflict(false)}>采用最新画布</button><button type="button" className="button primary" onClick={() => void resolveCanvasConflict(true)}>保留本地修改</button></>}>
         <ul>{canvasConflict.conflicts.map((conflict, index) => <li key={index}>{nodeNames.get(conflict.id) ?? conflict.id} · {conflict.path.join('.') || '节点'}<pre className="canvas-conflict-value">{typeof conflict.after === 'string' ? conflict.after : JSON.stringify(conflict.after, null, 2) ?? '删除'}</pre></li>)}</ul>
+      </AppModal>}
+      {pendingRunWarnings && <AppModal title="提示词存在提示项" description="这些问题只影响成片质量，不会阻止生成。确认后按当前提示词与参考绑定提交并计费。" className="confirm-dialog" onClose={() => setPendingRunWarnings(null)} footer={<><button type="button" className="button secondary" onClick={() => setPendingRunWarnings(null)}>取消</button><button type="button" className="button primary" onClick={() => { const request = pendingRunWarnings; setPendingRunWarnings(null); void createRun(request.mode, request.targetId, true); }}>仍然生成</button></>}>
+        <ul className="run-warning-list">{pendingRunWarnings.warnings.map((warning, index) => <li key={index}><strong>{warning.nodeName}</strong>{warning.message}</li>)}</ul>
       </AppModal>}
       {toast && <motion.div className="toast" role="status" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>{toast}</motion.div>}
     </main>

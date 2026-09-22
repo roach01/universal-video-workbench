@@ -1070,4 +1070,44 @@ describe('RunsService detail', () => {
       code: 'CANVAS_ARTIFACTS_EMPTY', status: 404,
     });
   });
+
+  it('asks for one confirmation before generating with H3 prompt warnings, then freezes the confirmed run', async () => {
+    const now = new Date();
+    const graph = {
+      nodes: [{
+        id: 'video', type: 'generate.video', name: '视频生成', position: { x: 0, y: 0 }, config: {
+          provider: 'autodl', autoDlModel: 'minimax_h3_z0901', durationSeconds: 8, aspectRatio: '16:9', resolution: '768p',
+          promptOptimization: { targetModel: 'minimax-h3' },
+          prompt: '成年女主在房间里抬头看向窗外，镜头缓慢推进。',
+        },
+      }],
+      edges: [], viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    const tx = {
+      canvasVersion: { upsert: vi.fn().mockResolvedValue({ id: 'version' }) },
+      run: { create: vi.fn().mockResolvedValue({ id: 'run', projectId: 'project', canvasId: 'canvas', mode: 'NODE', targetNodeId: 'video', status: 'QUEUED', progress: 0, attempt: 1, errorCategory: null, errorMessage: null, createdAt: now, updatedAt: now, nodeRuns: [{ id: 'nr', nodeId: 'video' }] }) },
+    };
+    const prisma = {
+      canvas: { findFirst: vi.fn().mockResolvedValue({ id: 'canvas', revision: 1, graph, project: { id: 'project' } }) },
+      run: { findFirst: vi.fn().mockResolvedValue(null) },
+      autoDlConfig: { findUnique: vi.fn().mockResolvedValue({ id: 'autodl', enabled: true, apiTokenHint: null }) },
+      $transaction: (work: (client: typeof tx) => unknown) => work(tx),
+    };
+    const service = new RunsService(prisma as never, {} as never);
+
+    await expect(service.create('user', { projectId: 'project', mode: 'NODE', targetNodeId: 'video' })).rejects.toMatchObject({
+      code: 'H3_PREFLIGHT_WARNING_CONFIRMATION_REQUIRED',
+      status: 409,
+      details: { warnings: [expect.objectContaining({
+        nodeId: 'video', nodeName: '视频生成', code: 'H3_PROMPT_AUDIT_FAILED',
+        message: '提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀',
+      })] },
+    });
+    expect(tx.run.create).not.toHaveBeenCalled();
+
+    await service.create('user', { projectId: 'project', mode: 'NODE', targetNodeId: 'video', acknowledgeH3Warnings: true });
+    expect(tx.run.create.mock.calls[0]![0].data.inputSnapshot.acknowledgedH3Warnings).toEqual([{
+      nodeId: 'video', code: 'H3_PROMPT_AUDIT_FAILED', message: '提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀',
+    }]);
+  });
 });

@@ -381,6 +381,44 @@ describe('CanvasPage state continuity', () => {
     expect(saveAttempted).toBe(true);
   });
 
+  it('asks once before generating when the API reports confirmable H3 prompt warnings', async () => {
+    const base = apiJsonMock.getMockImplementation()!;
+    const saved = structuredClone(await base('projects/project-1/canvases/canvas-1'));
+    const submissions: Array<Record<string, unknown>> = [];
+    apiJsonMock.mockImplementation(async (path: string, options?: { json?: Record<string, unknown> }) => {
+      if (path.endsWith('/operations')) return { requestId: options!.json!.requestId, baseRevision: saved.revision, revision: ++saved.revision, changes: options!.json!.changes, idMap: {}, diagnostics: [] };
+      if (path === 'projects/project-1/canvases/canvas-1') return structuredClone(saved);
+      if (path === 'runs') {
+        submissions.push(options!.json as Record<string, unknown>);
+        if (!(options!.json as { acknowledgeH3Warnings?: boolean }).acknowledgeH3Warnings) {
+          throw new ApiClientError({
+            code: 'H3_PREFLIGHT_WARNING_CONFIRMATION_REQUIRED',
+            message: '镜头“视频生成”：成年女主 的画布 token 只能出现一次（确认后可继续生成）',
+            requestId: 'request-1',
+            details: { warnings: [{ nodeId: 'video', nodeName: '视频生成', code: 'H3_PROMPT_AUDIT_FAILED', message: '提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀', path: 'config.prompt.body' }] },
+          } as never, 409);
+        }
+        return { id: 'new-run' };
+      }
+      return base(path, options);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/projects/project-1/canvases/canvas-1']}>
+      <Routes><Route path="/projects/:projectId/canvases/:canvasId" element={<CanvasPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+
+    fireEvent.click(await screen.findByRole('button', { name: '运行画布' }));
+
+    expect(await screen.findByRole('heading', { name: '提示词存在提示项' })).toBeVisible();
+    expect(screen.getByText('提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀')).toBeVisible();
+    expect(submissions).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '仍然生成' }));
+
+    await waitFor(() => expect(submissions).toHaveLength(2));
+    expect(submissions[1]).toMatchObject({ projectId: 'project-1', canvasId: 'canvas-1', mode: 'ALL', acknowledgeH3Warnings: true });
+  });
+
   it('keeps an editor change that has not reached debounced autosave when a remote move arrives', async () => {
     const base = apiJsonMock.getMockImplementation()!;
     const saved = await base('projects/project-1/canvases/canvas-1');

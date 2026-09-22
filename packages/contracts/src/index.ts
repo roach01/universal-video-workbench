@@ -51,22 +51,32 @@ export type VideoProvider = z.infer<typeof videoProviderSchema>;
 export const comfyUiVideoModeSchema = z.enum(['draw', 'replay']);
 export type ComfyUiVideoMode = z.infer<typeof comfyUiVideoModeSchema>;
 export const autoDlModelSchema = z.enum([
+  'minimax_h3_z0901',
   'minimax_h3_image_audio_to_video_v2_15s',
   'minimax_h3_lightx2v_v5_15s',
   'minimax_h3_lightx2v_v5',
 ]);
 export type AutoDlModel = z.infer<typeof autoDlModelSchema>;
 export const AUTO_DL_DEFAULT_MODEL: AutoDlModel = 'minimax_h3_lightx2v_v5_15s';
-export const AUTO_DL_MODEL_CAPABILITIES: Record<AutoDlModel, {
+export interface AutoDlModelCapability {
   label: string;
   maxImages: number;
   maxAudio: number;
   imageRequired: boolean;
-  minDurationSeconds: 5;
+  minDurationSeconds: 1 | 5;
   maxDurationSeconds: 10 | 15;
-  resolutions: Array<'480p' | '768p' | '1080p'>;
+  resolutions: Array<'480p' | '768p' | '1080p' | '1440p'>;
   aspectRatios: Array<'16:9' | '9:16' | '1:1'>;
-}> = {
+}
+export const AUTO_DL_MODEL_CAPABILITIES: Record<AutoDlModel, AutoDlModelCapability> = {
+  // Text-to-video only. The workflow's own registry (GET /api/v1/comfyui/workflows/
+  // minimax_h3_z0901) publishes these rules: prompt 1–10000 chars, duration 1–15,
+  // seed 1–999999999999999, and the eight resolution labels measured on 2026-09-22.
+  minimax_h3_z0901: {
+    label: 'H3 文生视频（高质量创意直出）', maxImages: 0, maxAudio: 0, imageRequired: false,
+    minDurationSeconds: 1, maxDurationSeconds: 15,
+    resolutions: ['480p', '768p', '1080p', '1440p'], aspectRatios: ['16:9', '9:16'],
+  },
   minimax_h3_image_audio_to_video_v2_15s: {
     label: 'H3 多图多音频生视频 15 秒', maxImages: 9, maxAudio: 3, imageRequired: false,
     minDurationSeconds: 5, maxDurationSeconds: 15, resolutions: ['480p', '768p'], aspectRatios: ['16:9', '9:16'],
@@ -80,23 +90,88 @@ export const AUTO_DL_MODEL_CAPABILITIES: Record<AutoDlModel, {
     minDurationSeconds: 5, maxDurationSeconds: 10, resolutions: ['480p', '768p', '1080p'], aspectRatios: ['16:9', '9:16', '1:1'],
   },
 };
+// AutoDL's H3 workflows name resolutions with their own vocabulary and publish
+// the exact output size in the label. The workbench resolution stays the user's
+// quality tier; this table maps it to the provider label and the real pixels.
+export type AutoDlResolutionPreset = '480p' | '768p' | '1088p' | '1440p';
+type AutoDlAspectRatio = '16:9' | '9:16' | '1:1';
+interface AutoDlResolvedResolution {
+  dimensions: { width: number; height: number };
+  // Bare AutoDL label, e.g. `768p横`; `与size() 组成 768p横(1344*768)`.
+  label: string;
+}
+const AUTO_DL_RESOLUTIONS: Record<AutoDlResolutionPreset, Record<AutoDlAspectRatio, AutoDlResolvedResolution>> = {
+  '480p': {
+    '16:9': { dimensions: { width: 864, height: 480 }, label: '480p横' },
+    '9:16': { dimensions: { width: 480, height: 864 }, label: '480p竖' },
+    '1:1': { dimensions: { width: 480, height: 480 }, label: '480p(1:1)' },
+  },
+  '768p': {
+    '16:9': { dimensions: { width: 1344, height: 768 }, label: '768p横' },
+    '9:16': { dimensions: { width: 768, height: 1344 }, label: '768p竖' },
+    '1:1': { dimensions: { width: 768, height: 768 }, label: '768p(1:1)' },
+  },
+  // AutoDL publishes H3's 2 MP tier as 1088p; the workbench labels it 1080p.
+  '1088p': {
+    '16:9': { dimensions: { width: 1920, height: 1088 }, label: '1088p横' },
+    '9:16': { dimensions: { width: 1088, height: 1920 }, label: '1088p竖' },
+    '1:1': { dimensions: { width: 1088, height: 1088 }, label: '1088p(1:1)' },
+  },
+  '1440p': {
+    '16:9': { dimensions: { width: 2560, height: 1440 }, label: '1440p横' },
+    '9:16': { dimensions: { width: 1440, height: 2560 }, label: '1440p竖' },
+    '1:1': { dimensions: { width: 1440, height: 1440 }, label: '1440p(1:1)' },
+  },
+};
+function autoDlResolutionPreset(capability: AutoDlModelCapability, resolution: VideoResolution): AutoDlResolutionPreset {
+  if (resolution === '720p') throw new Error('AutoDL 不支持 720p');
+  // H3 publishes 1088p at the 2 MP tier; the workbench labels that tier 1080p.
+  return (resolution === '1080p' ? '1088p' : resolution) as AutoDlResolutionPreset;
+}
+function autoDlAspectRatio(aspectRatio: VideoAspectRatio): AutoDlAspectRatio {
+  if (aspectRatio === '16:9' || aspectRatio === '9:16' || aspectRatio === '1:1') return aspectRatio;
+  throw new Error(`AutoDL 不支持 ${aspectRatio} 画幅`);
+}
+export function autoDlWorkflowLabelsOutputSize(model: AutoDlModel): boolean {
+  // The text-to-video workflow publishes each resolution as `480p竖(480*864)`
+  // and rejects the bare label; the image workflows take `768p横`.
+  return model === 'minimax_h3_z0901';
+}
+export interface AutoDlVideoOutput {
+  aspectRatio: AutoDlAspectRatio;
+  resolution: VideoResolution;
+  dimensions: { width: number; height: number };
+  // Label sent to AutoDL for this exact node setting.
+  providerLabel: string;
+  // The workflow's own megapixel tier for this label, as published in input_rules.
+  providerMegapixels: number;
+}
+const AUTO_DL_RESOLUTION_MEGAPIXELS: Record<AutoDlResolutionPreset, number> = { '480p': 0.4, '768p': 0.98, '1088p': 2, '1440p': 3.55 };
+export function autoDlVideoOutput(
+  capability: AutoDlModelCapability,
+  aspectRatio: VideoAspectRatio,
+  resolution: VideoResolution,
+  options: { labelledOutputSize?: boolean } = {},
+): AutoDlVideoOutput {
+  const effectiveAspect = autoDlAspectRatio(aspectRatio);
+  if (!capability.resolutions.includes(resolution as AutoDlModelCapability['resolutions'][number])) {
+    throw new Error(`AutoDL 模型不支持 ${resolution}`);
+  }
+  const preset = autoDlResolutionPreset(capability, resolution);
+  const resolved = AUTO_DL_RESOLUTIONS[preset][effectiveAspect];
+  const providerLabel = autoDlResolutionLabel(effectiveAspect, resolution, options.labelledOutputSize === undefined ? {} : { labelledOutputSize: options.labelledOutputSize });
+  return { aspectRatio: effectiveAspect, resolution, dimensions: resolved.dimensions, providerLabel, providerMegapixels: AUTO_DL_RESOLUTION_MEGAPIXELS[preset] };
+}
 export const libTvModelSchema = z.string().trim().min(1).max(200);
 export type LibTvModel = z.infer<typeof libTvModelSchema>;
 export const videoAspectRatioSchema = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '21:9']);
 export type VideoAspectRatio = z.infer<typeof videoAspectRatioSchema>;
-export const videoResolutionSchema = z.enum(['480p', '720p', '768p', '1080p']);
+export const videoResolutionSchema = z.enum(['480p', '720p', '768p', '1080p', '1440p']);
 export type VideoResolution = z.infer<typeof videoResolutionSchema>;
 export const videoDurationSecondsSchema = z.number().int().min(5).max(15);
 export const mediaGenerationCountSchema = z.number().int().min(1).max(10);
 export type MediaGenerationCount = z.infer<typeof mediaGenerationCountSchema>;
-export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '768p': 1.0, '1080p': 2.1 };
-export function autoDlResolutionLabel(aspectRatio: VideoAspectRatio, resolution: VideoResolution): string {
-  if (resolution === '720p') throw new Error('AutoDL 不支持 720p');
-  if (aspectRatio === '16:9') return `${resolution}横`;
-  if (aspectRatio === '9:16') return `${resolution}竖`;
-  if (aspectRatio === '1:1') return `${resolution}(1:1)`;
-  throw new Error(`AutoDL 不支持 ${aspectRatio} 画幅`);
-}
+export const VIDEO_RESOLUTION_MEGAPIXELS: Record<VideoResolution, number> = { '480p': 0.4, '720p': 0.9, '768p': 1.0, '1080p': 2.1, '1440p': 3.55 };
 export function autoDlVideoDimensions(aspectRatio: VideoAspectRatio, resolution: VideoResolution): { width: number; height: number } {
   if (resolution === '720p') throw new Error('AutoDL 不支持 720p');
   const shortEdge = Number.parseInt(resolution, 10);
@@ -105,6 +180,19 @@ export function autoDlVideoDimensions(aspectRatio: VideoAspectRatio, resolution:
   if (aspectRatio === '16:9') return { width: longEdge, height: shortEdge };
   if (aspectRatio === '9:16') return { width: shortEdge, height: longEdge };
   throw new Error(`AutoDL 不支持 ${aspectRatio} 画幅`);
+}
+export function autoDlResolutionLabel(
+  aspectRatio: VideoAspectRatio,
+  resolution: VideoResolution,
+  options: { labelledOutputSize?: boolean } = {},
+): string {
+  const effectiveAspect = autoDlAspectRatio(aspectRatio);
+  const preset = resolution === '1080p' ? '1088p' : resolution;
+  if (!(preset in AUTO_DL_RESOLUTIONS)) throw new Error(`AutoDL 不支持 ${resolution}`);
+  const { dimensions, label } = AUTO_DL_RESOLUTIONS[preset as AutoDlResolutionPreset][effectiveAspect];
+  // Some workflows publish the output size inside the label itself, e.g.
+  // `1440p竖(1440*2560)`; others accept the bare `768p横` form.
+  return options.labelledOutputSize ? `${label}(${dimensions.width}*${dimensions.height})` : label;
 }
 export const VIDEO_ASPECT_RATIO_COMFYUI_VALUES: Record<VideoAspectRatio, string> = {
   '16:9': '16:9 (Widescreen)',
@@ -1110,6 +1198,7 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
     COMFYUI_INPUT_UPLOAD_FAILED: { suggestion: '根据返回文字检查上传接口、工作流输入、文件大小和 ComfyUI 存储权限。', retryable: true },
     COMFYUI_OUTPUT_DOWNLOAD_FAILED: { suggestion: '检查 ComfyUI 输出文件是否存在、下载接口是否可达，然后重试。', retryable: true },
     H3_PROMPT_AUDIT_FAILED: { suggestion: '修正最终提示词格式、主体引用或音频区间后发起新运行；不会提交当前无效输入。', retryable: false },
+    H3_PREFLIGHT_WARNING_CONFIRMATION_REQUIRED: { suggestion: '这些提示只影响成片质量：确认后会按当前提示词与参考绑定直接提交并产生费用，也可以先修正再运行。', retryable: false },
     H3_SEMANTIC_REVIEW_FAILED: { suggestion: '按独立审核指出的问题修改分镜或提示词，再发起新运行。', retryable: false },
     AUDIO_RANGE_INVALID: { suggestion: '重新选择原曲范围内 2–15 秒的音频片段。', retryable: false },
     AUDIO_TAKE_DURATION_MISMATCH: { suggestion: '音频选区必须覆盖完整生成母片时长。', retryable: false },
@@ -1130,6 +1219,17 @@ export function resolveRunDiagnostic(category: string | null, message: string | 
   return { reason, ...(guidance[category ?? ''] ?? { suggestion: '先阅读上方具体错误文字；再检查本次输入、服务配置和 Provider 控制台日志后重试。', retryable: true }) };
 }
 
+export const h3PreflightWarningSchema = z.object({
+  nodeId: idSchema,
+  nodeName: z.string(),
+  code: z.string(),
+  message: z.string(),
+  path: z.string(),
+});
+export type H3PreflightWarning = z.infer<typeof h3PreflightWarningSchema>;
+
+export const h3PreflightWarningsSchema = z.array(h3PreflightWarningSchema);
+
 export const createRunInputSchema = z.object({
   projectId: idSchema,
   canvasId: idSchema.optional(),
@@ -1137,6 +1237,8 @@ export const createRunInputSchema = z.object({
   targetNodeId: idSchema.optional(),
   targetGroupId: idSchema.optional(),
   variables: z.record(z.string(), z.unknown()).optional(),
+  /** Set only after the operator confirmed the H3 prompt warnings of this run. */
+  acknowledgeH3Warnings: z.boolean().optional(),
 }).superRefine((value, context) => {
   if (value.mode === 'GROUP') {
     if (!value.targetGroupId) context.addIssue({ code: 'custom', path: ['targetGroupId'], message: '请选择要运行的分组' });
@@ -1936,7 +2038,7 @@ export const autoDlConfigSchema = z.object({
   apiTokenHints: z.array(z.string()).default([]).optional(),
   tokenCount: z.number().int().min(1).default(1).optional(),
   enabled: z.boolean(),
-  models: z.array(autoDlModelSchema).length(3),
+  models: z.array(autoDlModelSchema).length(autoDlModelSchema.options.length),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

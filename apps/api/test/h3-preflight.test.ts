@@ -46,7 +46,7 @@ describe('H3 shared preflight', () => {
       .replace('The camera slowly moves closer.', 'The camera slowly moves closer.\n[Shot 2] At 00:04.000, the camera cuts to the lamp.');
     const authored = node.config.prompt;
     const result = preflightH3CanvasNode(graph, node.id);
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(parseH3Sections(result.providerPrompt)!.detailed_description).toMatch(/^\[Shot 1\] Live-action cinema/);
     expect(result.providerPrompt).toContain('[Shot 2] At 00:04.000,');
     expect(node.config.prompt).toBe(authored);
@@ -77,7 +77,7 @@ N/A`,
     const node = graph.nodes.find(item => item.id === 'take')!;
     if (node.type !== 'generate.video') throw new Error('fixture');
     const preflight = preflightH3CanvasNode(graph, node.id);
-    expect(preflight.errors).toEqual([]);
+    expect(preflight.warnings).toEqual([]);
     expect(preflight.providerPrompt).toContain('<Subject 4> is one walnut box');
     expect(preflight.providerPrompt).toContain('<Subject 5> is the rose, derived from <Picture 1>');
     expect(preflight.providerPrompt).toContain('starting from <Picture 3> and ending at <Picture 2>');
@@ -90,13 +90,38 @@ N/A`,
     expect(preflightH3CanvasNode(graph, node.id).compiledPrompt).toBe(preflight.compiledPrompt);
   });
 
-  it('rejects missing token/media bindings in preflight before the worker receives them', () => {
+  it('reports missing token/media bindings as confirmable warnings instead of blocking preflight', () => {
     const graph = fixture();
     const node = graph.nodes.find(item => item.id === 'take')!;
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.promptOptimization = { targetModel: 'minimax-h3' };
     node.config.prompt = node.config.prompt.replace('{{node:actor}} ', '');
-    expect(preflightH3CanvasNode(graph, node.id).errors).toContainEqual(expect.objectContaining({ code: 'MINIMAX_H3_REFERENCE_BINDING_INVALID' }));
+    expect(preflightH3CanvasNode(graph, node.id).warnings).toContainEqual(expect.objectContaining({ code: 'MINIMAX_H3_REFERENCE_BINDING_INVALID' }));
+  });
+
+  it('treats a freeform prompt without the six H3 fields as a confirmable warning', () => {
+    const graph = fixture();
+    const node = graph.nodes.find(item => item.id === 'take')!;
+    if (node.type !== 'generate.video') throw new Error('fixture');
+    delete node.config.mv;
+    node.config.promptOptimization = { targetModel: 'minimax-h3' };
+    node.config.prompt = '成年女主在房间里抬头看向窗外，镜头缓慢推进。';
+    const result = preflightH3CanvasNode(graph, 'take');
+    expect(result.warnings).toContainEqual(expect.objectContaining({
+      code: 'H3_PROMPT_AUDIT_FAILED', message: '提示词必须包含顺序正确的六个 H3 字段，且不能有额外前缀',
+    }));
+    expect(result.providerPrompt).toContain('成年女主在房间里抬头看向窗外');
+  });
+
+  it('keeps timing, performer and audio problems advisory so the run can still be created', () => {
+    const graph = fixture();
+    graph.edges = graph.edges.filter(edge => edge.source !== 'song');
+    const take = graph.nodes.find(item => item.id === 'take')!;
+    if (take.type !== 'generate.video') throw new Error('fixture');
+    take.config.prompt = take.config.prompt.replace('[Shot 1] ', '[Shot 2] ');
+    const result = preflightH3CanvasNode(graph, 'take');
+    expect(result.warnings.map(issue => issue.code)).toEqual(expect.arrayContaining(['H3_AUDIO_BINDING_REQUIRED']));
+    expect(result.warnings.some(issue => issue.message.includes('Shot 编号必须从 1 连续递增'))).toBe(true);
   });
 
   it.each(['context', 'reference'] as const)('keeps a %s image subject distinct from the scene when input order changes', referenceRole => {
@@ -106,7 +131,7 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     delete node.config.mv;
     const result = preflightH3CanvasNode(graph, 'take');
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(result.providerPrompt).toContain('<Subject 1> is the actor in <Picture 2>');
     expect(result.providerPrompt).toContain('<Subject 2> is the room in <Picture 1>');
     expect(result.providerPrompt).toContain('<Subject 1> holds the lamp in <Subject 2>');
@@ -119,7 +144,7 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     delete node.config.mv;
     node.config.prompt = node.config.prompt.replaceAll('<Subject 2>', '<Subject 1>');
-    expect(preflightH3CanvasNode(graph, 'take').errors.some(issue => issue.message.includes('重复定义'))).toBe(true);
+    expect(preflightH3CanvasNode(graph, 'take').warnings.some(issue => issue.message.includes('重复定义'))).toBe(true);
   });
   it('keeps ordinary freeform video prompts outside the six-field H3 audit', () => {
     const graph = fixture();
@@ -127,7 +152,7 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     delete node.config.mv;
     node.config.prompt = 'The actor walks across the room.';
-    expect(preflightH3CanvasNode(graph, 'take')).toMatchObject({ errors: [], compiledPrompt: '' });
+    expect(preflightH3CanvasNode(graph, 'take')).toMatchObject({ warnings: [], compiledPrompt: '' });
   });
   it.each([undefined, 'actor-b', 'missing'])('uses only the generated cover in preflight and downstream inputs (%s)', coverAssetId => {
     const graph = fixture();
@@ -138,7 +163,7 @@ N/A`,
     });
     const preflight = preflightH3CanvasNode(graph, 'take');
     expect(preflight.waitingForReferences).toBe(false);
-    expect(preflight.errors).toEqual([]);
+    expect(preflight.warnings).toEqual([]);
     const sources = resolveVideoInputSources('take', '', graph, [{ nodeId: 'actor', output: { assetIds: ['actor-a', 'actor-b'] } }]);
     expect(sources.find(source => source.nodeId === 'actor')?.assetIds).toEqual([coverAssetId === 'actor-b' ? 'actor-b' : 'actor-a']);
     expect(graph.nodes[1]!.resultSnapshot?.artifacts.map(artifact => artifact.assetId)).toEqual(['actor-a', 'actor-b']);
@@ -152,7 +177,7 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:costume}} <Subject 3> is the same actor and costume in <Picture 3>.\n{{node:song}}');
     const preflight = preflightH3CanvasNode(graph, 'take');
-    expect(preflight.errors).toEqual([]);
+    expect(preflight.warnings).toEqual([]);
     expect(preflight.compiledPrompt).toContain('{{node:costume}} <Subject 3> is the same actor and costume in <Picture 2>');
     const transport = resolveVideoInputSources('take', node.config.prompt, graph, []);
     expect(transport.flatMap(source => source.assetIds)).toEqual(['room-image', 'actor-image', 'song-asset']);
@@ -174,7 +199,7 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.prompt = node.config.prompt.replace('summary:', '{{node:song-copy}} <Audio 2> refers to the same original recording.\nsummary:');
     const result = preflightH3CanvasNode(graph, 'take');
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(result.compiledPrompt).toContain('{{node:song-copy}} <Audio 1> refers to the same original recording.');
     expect(result.providerPrompt).not.toContain('<Audio 2>');
     node.config.prompt = result.compiledPrompt;
@@ -183,7 +208,7 @@ N/A`,
   it('compiles articulation for the actual actor slot, preserves prose and is idempotent', () => {
     const graph = fixture();
     const result = preflightH3CanvasNode(graph, 'take');
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(result.providerPrompt).toContain('<Subject 1> lip-syncs');
     expect(result.providerPrompt).toContain('<Subject 1> holds the lamp in <Subject 2>');
     expect(result.providerPrompt).not.toContain('{{node:');
@@ -200,7 +225,7 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.prompt = node.config.prompt.replace('{{node:actor}} <Subject 1> is the actor in <Picture 1>.', '<Subject 1> is the actor from <Picture 1>{{node:actor}} with the costume from <Picture 3>{{node:costume}}.');
     const result = preflightH3CanvasNode(graph, node.id);
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(result.providerPrompt).toContain('<Subject 1> lip-syncs');
     expect(result.providerPrompt).not.toContain('<Subject 3>');
     node.config.prompt = result.compiledPrompt;
@@ -214,14 +239,14 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:costume}} <Subject 3> is the same actor in <Picture 3>.\n{{node:song}}');
     const result = preflightH3CanvasNode(graph, 'take');
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(parseH3Sections(result.providerPrompt)!.subject_definitions).toContain('<Subject 3> is the same actor in <Picture 3>');
     graph.nodes.splice(3, 0, canvasNodeSchema.parse({ id: 'other', type: 'asset.reference', name: 'Other actor', position: { x: 0, y: 160 }, productionContext: { characterIds: ['actor-b'] }, config: { assetIds: ['other-image'] } }));
     graph.edges.push({ id: 'other-take', source: 'other', target: 'take', referenceRole: 'subject' });
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:other}} <Subject 4> is another person in <Picture 4>.\n{{node:song}}')
       .replace('The camera slowly moves closer.', '<Subject 4> stands behind the actor.');
     const withOther = preflightH3CanvasNode(graph, 'take');
-    expect(withOther.errors).toEqual([]);
+    expect(withOther.warnings).toEqual([]);
     expect(withOther.providerPrompt).toContain('<Subject 4> stands behind the actor.');
     node.config.prompt = withOther.compiledPrompt;
     expect(preflightH3CanvasNode(graph, 'take').compiledPrompt).toBe(withOther.compiledPrompt);
@@ -229,12 +254,12 @@ N/A`,
   it('does not replace a missing actor binding with the scene or another person', () => {
     const graph = fixture();
     graph.nodes[1]!.productionContext!.characterIds = ['other-person'];
-    expect(preflightH3CanvasNode(graph, 'take').errors).toContainEqual(expect.objectContaining({ code: 'H3_PERFORMER_BINDING_REQUIRED' }));
+    expect(preflightH3CanvasNode(graph, 'take').warnings).toContainEqual(expect.objectContaining({ code: 'H3_PERFORMER_BINDING_REQUIRED' }));
   });
   it('requires a single identified actor rather than selecting a face from a group reference', () => {
     const graph = fixture();
     graph.nodes[1]!.productionContext!.characterIds = ['actor-a', 'actor-b'];
-    expect(preflightH3CanvasNode(graph, 'take').errors).toContainEqual(expect.objectContaining({ code: 'H3_PERFORMER_BINDING_REQUIRED' }));
+    expect(preflightH3CanvasNode(graph, 'take').warnings).toContainEqual(expect.objectContaining({ code: 'H3_PERFORMER_BINDING_REQUIRED' }));
   });
   it('replaces the previous compiler instruction when a two-person shot changes performers', () => {
     const graph = fixture();
@@ -245,12 +270,12 @@ N/A`,
     node.productionContext!.characterIds = ['actor-a', 'actor-b'];
     node.config.prompt = node.config.prompt.replace('{{node:song}}', '{{node:other}} <Subject 3> is the other actor in <Picture 3>.\n{{node:song}}');
     const first = preflightH3CanvasNode(graph, 'take');
-    expect(first.errors).toEqual([]);
+    expect(first.warnings).toEqual([]);
     expect(first.providerPrompt).toContain('<Subject 1> lip-syncs');
     node.config.prompt = first.compiledPrompt;
     node.config.mv!.performerCharacterId = 'actor-b';
     const second = preflightH3CanvasNode(graph, 'take');
-    expect(second.errors).toEqual([]);
+    expect(second.warnings).toEqual([]);
     expect(second.providerPrompt).toContain('<Subject 3> lip-syncs');
     expect(second.providerPrompt).not.toContain('<Subject 1> lip-syncs');
     expect(second.providerPrompt).toContain('<Subject 1> holds the lamp in <Subject 2>');
@@ -260,12 +285,12 @@ N/A`,
   it.each(['scene.anchor', 'prop.turnaround', 'shot.keyframe'] as const)('does not infer an actor from a %s image mislabeled as a subject', productionRole => {
     const graph = fixture();
     graph.nodes = graph.nodes.map(node => node.id === 'actor' ? canvasNodeSchema.parse({ id: 'actor', type: 'generate.image', name: 'Not a character', position: node.position, config: { prompt: '静态参考', productionRole } }) : node);
-    expect(preflightH3CanvasNode(graph, 'take').errors).toContainEqual(expect.objectContaining({ code: 'H3_PERFORMER_BINDING_REQUIRED' }));
+    expect(preflightH3CanvasNode(graph, 'take').warnings).toContainEqual(expect.objectContaining({ code: 'H3_PERFORMER_BINDING_REQUIRED' }));
   });
   it('requires real connected original audio, not only a configured time range', () => {
     const graph = fixture();
     graph.edges = graph.edges.filter(edge => edge.source !== 'song');
-    expect(preflightH3CanvasNode(graph, 'take').errors).toContainEqual(expect.objectContaining({ code: 'H3_AUDIO_BINDING_REQUIRED' }));
+    expect(preflightH3CanvasNode(graph, 'take').warnings).toContainEqual(expect.objectContaining({ code: 'H3_AUDIO_BINDING_REQUIRED' }));
   });
   it('checks source handles against the original song clock before generation', () => {
     const graph = fixture();
@@ -273,14 +298,14 @@ N/A`,
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.audioSlice!.startMs += 1000;
     node.config.audioSlice!.endMs += 1000;
-    expect(preflightH3CanvasNode(graph, 'take').errors).toContainEqual(expect.objectContaining({ code: 'MV_AUDIO_SYNC_INVALID' }));
+    expect(preflightH3CanvasNode(graph, 'take').warnings).toContainEqual(expect.objectContaining({ code: 'MV_AUDIO_SYNC_INVALID' }));
   });
   it('does not disguise paused creative prose by adding a valid mouth-sync instruction', () => {
     const graph = fixture();
     const node = graph.nodes[3]!;
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.prompt = node.config.prompt.replace('The camera slowly moves closer.', 'HOLD: do not submit until validator repaired.');
-    expect(preflightH3CanvasNode(graph, 'take').errors.some(issue => issue.message.includes('执行控制'))).toBe(true);
+    expect(preflightH3CanvasNode(graph, 'take').warnings.some(issue => issue.message.includes('执行控制'))).toBe(true);
   });
   it('allows expected frame inputs to wait for generation without inventing ready media', () => {
     const graph = fixture();
@@ -288,7 +313,7 @@ N/A`,
     if (room.type !== 'asset.reference') throw new Error('fixture');
     room.config.assetIds = [];
     const result = preflightH3CanvasNode(graph, 'take');
-    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
     expect(result.waitingForReferences).toBe(true);
   });
   it('validates authored H3 content without blocking on historical production status', () => {
@@ -296,6 +321,6 @@ N/A`,
     const node = graph.nodes[3]!;
     if (node.type !== 'generate.video') throw new Error('fixture');
     node.config.productionReadiness = { status: 'PLANNED', missing: ['摄影稿'] };
-    expect(preflightH3CanvasNode(graph, 'take').errors).toEqual([]);
+    expect(preflightH3CanvasNode(graph, 'take').warnings).toEqual([]);
   });
 });

@@ -16,7 +16,9 @@ import {
   AUTO_DL_MODEL_CAPABILITIES,
   AUTO_DL_DEFAULT_MODEL,
   autoDlResolutionLabel,
-  autoDlVideoDimensions,
+  autoDlVideoOutput,
+  autoDlWorkflowLabelsOutputSize,
+  type AutoDlModelCapability,
   canvasGraphSchema,
   comfyUiSeedValuesSchema,
   comfyUiVideoAssetMetadataSchema,
@@ -529,16 +531,11 @@ export class RunExecutorService {
       const reboundPrompt = node.config.promptOptimization?.targetModel === 'minimax-h3'
         ? normalizeMinimaxH3ReferenceTags(referencePrompt, references)
         : referencePrompt;
-      if (node.config.promptOptimization?.targetModel === 'minimax-h3') {
-        const bindingIssues = minimaxH3ReferenceBindingIssues(reboundPrompt, references);
-        if (bindingIssues.length) {
-          throw new DomainError(
-            'MINIMAX_H3_REFERENCE_BINDING_INVALID',
-            `MiniMax H3 参考绑定与实际媒体槽位不一致：${bindingIssues.slice(0, 8).join('；')}`,
-            HttpStatus.UNPROCESSABLE_ENTITY,
-          );
-        }
-      }
+      // H3 reference binding is advisory at run time as well: the operator already
+      // confirmed this node's warnings before the run was created.
+      const h3Warnings = node.config.promptOptimization?.targetModel === 'minimax-h3'
+        ? minimaxH3ReferenceBindingIssues(reboundPrompt, references)
+        : [];
       const providerPrompt = normalizeComfyUiOmniReferencePrompt(this.renderVideoProviderContent(node, upstream, graph, reboundPrompt));
       if (providerPrompt && !snapshot.template.prompt) throw new DomainError('COMFYUI_PROMPT_SLOT_MISSING', '当前 ComfyUI 模板没有识别到可替换的提示词输入');
       for (const kind of ['image', 'video', 'audio'] as const) {
@@ -571,6 +568,7 @@ export class RunExecutorService {
         ...(replaySourceAssetId ? { replaySourceAssetId } : {}),
         dimensions: outputDimensions,
         mediaAssetIds: groupedIds,
+        ...(h3Warnings.length ? { h3Warnings } : {}),
       });
       const progress = await this.recoverMediaProgress(state, 'VIDEO');
       const assetIds = [...progress.assetIds];
@@ -869,7 +867,7 @@ export class RunExecutorService {
     const autoDlModel = node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL;
     const capability = AUTO_DL_MODEL_CAPABILITIES[autoDlModel];
     const resolution = node.config.resolution;
-    if (!capability.resolutions.includes(resolution as '480p' | '768p' | '1080p')) {
+    if (!capability.resolutions.includes(resolution as AutoDlModelCapability['resolutions'][number])) {
       throw new DomainError('AUTODL_RESOLUTION_UNSUPPORTED', `当前 AutoDL 模型不支持 ${resolution}`, HttpStatus.UNPROCESSABLE_ENTITY);
     }
     if (!capability.aspectRatios.includes(node.config.aspectRatio as '16:9' | '9:16' | '1:1')) {
@@ -900,21 +898,16 @@ export class RunExecutorService {
       media: source.assetIds.map((assetId) => ({ assetId, kind: kinds[byId.get(assetId)!.kind] })),
     })));
     const reboundPrompt = normalizeMinimaxH3ReferenceTags(referencePrompt, references);
-    if (node.config.promptOptimization?.targetModel === 'minimax-h3') {
-      const bindingIssues = minimaxH3ReferenceBindingIssues(reboundPrompt, references);
-      if (bindingIssues.length) {
-        throw new DomainError(
-          'MINIMAX_H3_REFERENCE_BINDING_INVALID',
-          `MiniMax H3 参考绑定与实际媒体槽位不一致：${bindingIssues.slice(0, 8).join('；')}`,
-          HttpStatus.UNPROCESSABLE_ENTITY,
-        );
-      }
-    }
+    // H3 reference binding is advisory at run time as well: the operator already
+    // confirmed this node's warnings before the run was created.
+    const h3Warnings = node.config.promptOptimization?.targetModel === 'minimax-h3'
+      ? minimaxH3ReferenceBindingIssues(reboundPrompt, references).map(message => `MiniMax H3 参考绑定与实际媒体槽位不一致：${message}`)
+      : [];
     let providerPrompt = this.renderVideoProviderContent(
       node, upstream, graph, reboundPrompt,
     );
     if (!providerPrompt.trim()) throw new DomainError('AUTODL_PROMPT_REQUIRED', 'AutoDL 视频节点必须填写提示词', HttpStatus.UNPROCESSABLE_ENTITY);
-    if (groupedIds.video.length) throw new DomainError('AUTODL_VIDEO_REFERENCE_UNSUPPORTED', '这三个 AutoDL 工作流不支持视频参考输入', HttpStatus.UNPROCESSABLE_ENTITY);
+    if (groupedIds.video.length) throw new DomainError('AUTODL_VIDEO_REFERENCE_UNSUPPORTED', '当前 AutoDL 工作流不支持视频参考输入', HttpStatus.UNPROCESSABLE_ENTITY);
     if (groupedIds.image.length > capability.maxImages) throw new DomainError('AUTODL_IMAGE_INPUT_LIMIT_EXCEEDED', `当前 AutoDL 模型最多支持 ${capability.maxImages} 张参考图`, HttpStatus.UNPROCESSABLE_ENTITY);
     if (capability.imageRequired && !groupedIds.image.length) throw new DomainError('AUTODL_IMAGE_REQUIRED', '当前 AutoDL 模型至少需要 1 张参考图', HttpStatus.UNPROCESSABLE_ENTITY);
     if (groupedIds.audio.length > capability.maxAudio) {
@@ -926,7 +919,9 @@ export class RunExecutorService {
     if (node.config.audioSlice) {
       if (!capability.maxAudio) throw new DomainError('AUTODL_AUDIO_INPUT_LIMIT_EXCEEDED', '当前工作流不支持原曲参考，请选择 H3 多图多音频工作流');
       if (!this.media) throw new DomainError('MEDIA_PROCESSING_UNAVAILABLE', 'Worker 未加载媒体切片服务');
-      if (node.config.audioSlice.endMs - node.config.audioSlice.startMs !== node.config.durationSeconds * 1000) throw new DomainError('AUDIO_TAKE_DURATION_MISMATCH', '参考音频长度必须覆盖完整生成母片');
+      if (node.config.audioSlice.endMs - node.config.audioSlice.startMs !== node.config.durationSeconds * 1000) {
+        h3Warnings.push('AUDIO_TAKE_DURATION_MISMATCH：参考音频长度不覆盖完整生成母片');
+      }
       const slice = await this.media.slice(run.userId, run.projectId, node.config.audioSlice);
       if (groupedIds.audio.length && groupedIds.audio.some((id) => id !== node.config.audioSlice!.assetId)) throw new DomainError('AUDIO_REFERENCE_AMBIGUOUS', '原曲选区与其他音频参考冲突');
       groupedIds.audio = [slice.asset.id];
@@ -945,18 +940,21 @@ export class RunExecutorService {
     const parsedH3 = parseH3Sections(providerPrompt);
     if (parsedH3) providerPrompt = serializeH3Sections(parsedH3);
     const promptAudit = auditH3Prompt(providerPrompt, { imageCount: groupedIds.image.length, audioCount: groupedIds.audio.length, videoCount: groupedIds.video.length, durationSeconds: node.config.durationSeconds, performance: node.config.mv?.mode === 'performance', performanceMode: node.config.mv?.performanceMode });
-    if (preparedH3?.errors.length) {
-      promptAudit.errors = [...new Set([...promptAudit.errors, ...preparedH3.errors.map(issue => issue.message)])];
-      promptAudit.passed = false;
+    // The audit of the prompt that is actually submitted is a record, never a gate:
+    // the operator confirmed this node's warnings when the run was created.
+    if (preparedH3?.warnings.length) {
+      promptAudit.warnings = [...new Set([...promptAudit.warnings, ...preparedH3.warnings.map(issue => issue.message)])];
     }
-    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v4', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), promptAudit };
+    for (const message of promptAudit.errors) h3Warnings.push(`H3_PROMPT_AUDIT_FAILED：${message}`);
+    const effectiveOutput = autoDlVideoOutput(capability, node.config.aspectRatio, resolution, { labelledOutputSize: autoDlWorkflowLabelsOutputSize(autoDlModel) });
+    const snapshotBody = { version: 'generation-input.v1', compilerVersion: 'h3-compiler.v4', shot: node.config.mv ?? null, continuity: node.productionContext ?? null, providerPrompt, model: autoDlModel, resolution, dimensions: effectiveOutput.dimensions, durationSeconds: node.config.durationSeconds, references, mediaAssetIds: groupedIds, ...(audioSliceSnapshot ? { audioSlice: audioSliceSnapshot } : {}), ...(h3Warnings.length ? { h3Warnings } : {}), promptAudit };
     const generationInputSnapshot = { ...snapshotBody, inputHash: createHash('sha256').update(canonicalJsonStringify(snapshotBody)).digest('hex') };
     await this.recordInput(state.id, { providerPrompt, generationInputSnapshot });
-    if ((node.config.mv || node.config.promptOptimization || parsedH3) && !promptAudit.passed) throw new DomainError('H3_PROMPT_AUDIT_FAILED', promptAudit.errors.join('；'), HttpStatus.UNPROCESSABLE_ENTITY);
     if (await this.controlState(run.id, workerId) !== 'run') throw new Error('RUN_INTERRUPTED');
-    const outputDimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
+    const outputAspectRatio = effectiveOutput.aspectRatio;
+    const outputDimensions = effectiveOutput.dimensions;
     const generationCount = node.config.generationCount ?? 1;
-    const providerResolution = autoDlResolutionLabel(node.config.aspectRatio, resolution);
+    const providerResolution = effectiveOutput.providerLabel;
     await this.recordInput(state.id, {
       prompt: content,
       ...(providerPrompt !== content ? { providerPrompt } : {}),
@@ -964,18 +962,20 @@ export class RunExecutorService {
       provider: 'autodl',
       model: autoDlModel,
       durationSeconds: node.config.durationSeconds,
-      aspectRatio: node.config.aspectRatio,
+      aspectRatio: outputAspectRatio,
       resolution,
-      providerResolution,
+      ...(providerResolution ? { providerResolution } : {}),
+      ...(effectiveOutput.providerMegapixels ? { providerMegapixels: effectiveOutput.providerMegapixels } : {}),
       generationCount,
       dimensions: outputDimensions,
       mediaAssetIds: groupedIds,
+      ...(h3Warnings.length ? { h3Warnings } : {}),
     });
     const progress = await this.recoverMediaProgress(state, 'VIDEO');
     const assetIds = [...progress.assetIds];
     let completedDraws = progress.completedDraws;
     const output = () => ({
-      kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+      kind: 'assets', assetIds, aspectRatio: outputAspectRatio, resolution,
       dimensions: outputDimensions, durationSeconds: node.config.durationSeconds, generationCount,
     });
     if (progress.recoveredCurrentDraw) await this.checkpointMediaProgress(state, output(), completedDraws);
@@ -1058,7 +1058,7 @@ export class RunExecutorService {
             mimeType: downloaded.mimeType,
             filePath,
             metadata: {
-              aspectRatio: node.config.aspectRatio,
+              aspectRatio: outputAspectRatio,
               resolution,
               dimensions: outputDimensions,
               durationSeconds: node.config.durationSeconds,
@@ -1097,8 +1097,10 @@ export class RunExecutorService {
     const assetIds = [...progress.assetIds];
     let completedDraws = progress.completedDraws;
     const resolution = node.config.resolution;
-    const dimensions = autoDlVideoDimensions(node.config.aspectRatio, resolution);
-    const output = () => ({ kind: 'assets', assetIds, aspectRatio: node.config.aspectRatio, resolution,
+    const recoveredCapability = AUTO_DL_MODEL_CAPABILITIES[node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL];
+    const recoveredOutput = autoDlVideoOutput(recoveredCapability, node.config.aspectRatio, resolution, { labelledOutputSize: autoDlWorkflowLabelsOutputSize(node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL) });
+    const dimensions = recoveredOutput.dimensions;
+    const output = () => ({ kind: 'assets', assetIds, aspectRatio: recoveredOutput.aspectRatio, resolution,
       dimensions, durationSeconds: node.config.durationSeconds, generationCount: node.config.generationCount ?? 1 });
     if (!progress.recoveredCurrentDraw) {
       const pending = state.output && typeof state.output === 'object' ? state.output as Record<string, unknown> : {};
@@ -1124,7 +1126,7 @@ export class RunExecutorService {
             userId: run.userId, projectId: run.projectId, runId: run.id, nodeRunId: state.id,
             name: `${node.name}-${assetIds.length + 1}.${extensionForMime(downloaded.mimeType) || 'mp4'}`,
             mimeType: downloaded.mimeType, filePath,
-            metadata: { aspectRatio: node.config.aspectRatio, resolution, dimensions,
+            metadata: { aspectRatio: recoveredOutput.aspectRatio, resolution, dimensions,
               durationSeconds: node.config.durationSeconds,
               autoDlGeneration: { provider: 'autodl', model: node.config.autoDlModel ?? AUTO_DL_DEFAULT_MODEL, taskId },
               ...(frozen ? { generationInputSnapshot: frozen as Prisma.InputJsonObject } : {}),
